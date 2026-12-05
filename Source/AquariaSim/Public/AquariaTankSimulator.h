@@ -1,0 +1,45 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "AquariaFilterState.h"
+#include "AquariaTankState.h"
+
+struct FAquariaSimTuning;
+
+/**
+ * Deterministic tank simulation: pure functions over FAquariaTankState.
+ *
+ * Step() advances one fixed step; the same state, tuning and step size always give the same
+ * result, regardless of frame rate (drive it from FAquariaSimClock). Player actions (feeding,
+ * water changes, media cleaning) are applied immediately through the action functions.
+ * Model, equations and simplifications: Docs/SIMULATION_MODEL.md.
+ */
+struct AQUARIASIM_API FAquariaTankSimulator
+{
+	/** A new tank with clean, oxygen-saturated water. */
+	static FAquariaTankState MakeTank(const FGuid& TankId, double VolumeL, double TemperatureC, double Ph);
+
+	/** Installs a filter built from a model definition. The returned reference is valid until Filters changes. */
+	static FAquariaFilterState& InstallFilter(FAquariaTankState& Tank, const FAquariaFilterModelSpec& Model, const FGuid& FilterId);
+
+	/** Adds a fish. The returned reference is valid until Fish changes. */
+	static FAquariaFishState& AddFish(FAquariaTankState& Tank, const FGuid& FishId, FName SpeciesId, double BodyMassG, double Hunger);
+
+	/** Advances the tank by one fixed step of DtSeconds game time and reports what happened. */
+	static FAquariaStepReport Step(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double DtSeconds);
+
+	/**
+	 * Adds food. Hungry fish eat in proportion to their appetite; uneaten food becomes suspended
+	 * particulates that decompose into ammonia. Returns the dry mass eaten, mg.
+	 */
+	static double Feed(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double FoodMg);
+
+	/** Replaces Fraction (0..1) of the water with nitrogen-poor, oxygen-saturated source water at tank temperature. */
+	static void ApplyWaterChange(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double Fraction);
+
+	/** Cleans or replaces one medium. Returns false if the filter or slot does not exist. */
+	static bool CleanMedia(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
+
+	/** Water clarity for display, 0..100 %, from suspended solids only (not dissolved chemistry). */
+	static double GetClarityPercent(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning);
+};

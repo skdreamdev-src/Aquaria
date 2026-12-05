@@ -1,0 +1,85 @@
+#include "AquariaSimTuning.h"
+
+namespace AquariaSimTuningValidation
+{
+	void CheckFraction(TArray<FString>& OutErrors, const TCHAR* Name, double Value)
+	{
+		if (!FMath::IsFinite(Value) || Value < 0.0 || Value > 1.0)
+		{
+			OutErrors.Add(FString::Printf(TEXT("%s must be within 0..1 (is %g)"), Name, Value));
+		}
+	}
+
+	void CheckNonNegative(TArray<FString>& OutErrors, const TCHAR* Name, double Value)
+	{
+		if (!FMath::IsFinite(Value) || Value < 0.0)
+		{
+			OutErrors.Add(FString::Printf(TEXT("%s must be >= 0 (is %g)"), Name, Value));
+		}
+	}
+
+	void CheckPositive(TArray<FString>& OutErrors, const TCHAR* Name, double Value)
+	{
+		if (!FMath::IsFinite(Value) || Value <= 0.0)
+		{
+			OutErrors.Add(FString::Printf(TEXT("%s must be > 0 (is %g)"), Name, Value));
+		}
+	}
+}
+
+bool FAquariaSimTuning::Validate(TArray<FString>& OutErrors) const
+{
+	using namespace AquariaSimTuningValidation;
+	const int32 ErrorsBefore = OutErrors.Num();
+
+	CheckFraction(OutErrors, TEXT("FoodNitrogenFraction"), FoodNitrogenFraction);
+	CheckFraction(OutErrors, TEXT("FoodInertFraction"), FoodInertFraction);
+	CheckFraction(OutErrors, TEXT("FecesDryMassFraction"), FecesDryMassFraction);
+	CheckFraction(OutErrors, TEXT("FecesInertFraction"), FecesInertFraction);
+	CheckFraction(OutErrors, TEXT("AssimilatedNitrogenFraction"), AssimilatedNitrogenFraction);
+	CheckFraction(OutErrors, TEXT("FecalNitrogenFraction"), FecalNitrogenFraction);
+	if (AssimilatedNitrogenFraction + FecalNitrogenFraction > 1.0)
+	{
+		OutErrors.Add(FString::Printf(TEXT("AssimilatedNitrogenFraction + FecalNitrogenFraction must be <= 1 (is %g)"),
+			AssimilatedNitrogenFraction + FecalNitrogenFraction));
+	}
+	CheckPositive(OutErrors, TEXT("ExcretionTimeConstantHours"), ExcretionTimeConstantHours);
+	CheckNonNegative(OutErrors, TEXT("BasalExcretionMgNPerGramPerDay"), BasalExcretionMgNPerGramPerDay);
+	CheckPositive(OutErrors, TEXT("DailyRationFractionOfBodyMass"), DailyRationFractionOfBodyMass);
+	CheckNonNegative(OutErrors, TEXT("HungerRisePerDay"), HungerRisePerDay);
+	CheckNonNegative(OutErrors, TEXT("FishOxygenUseMgPerGramPerHour"), FishOxygenUseMgPerGramPerHour);
+
+	CheckNonNegative(OutErrors, TEXT("OrganicDecayPerDay"), OrganicDecayPerDay);
+	CheckNonNegative(OutErrors, TEXT("DecayOxygenUseMgPerMg"), DecayOxygenUseMgPerMg);
+
+	CheckFraction(OutErrors, TEXT("MechanicalCaptureEfficiency"), MechanicalCaptureEfficiency);
+	CheckFraction(OutErrors, TEXT("CloggedCaptureEfficiencyLoss"), CloggedCaptureEfficiencyLoss);
+	CheckFraction(OutErrors, TEXT("MaxCloggingFlowLoss"), MaxCloggingFlowLoss);
+	CheckPositive(OutErrors, TEXT("CloggingFlowExponent"), CloggingFlowExponent);
+
+	CheckPositive(OutErrors, TEXT("AmmoniaHalfSaturationMgNPerL"), AmmoniaHalfSaturationMgNPerL);
+	CheckPositive(OutErrors, TEXT("NitriteHalfSaturationMgNPerL"), NitriteHalfSaturationMgNPerL);
+	CheckPositive(OutErrors, TEXT("OxygenHalfSaturationMgPerL"), OxygenHalfSaturationMgPerL);
+	CheckNonNegative(OutErrors, TEXT("AobGrowthPerDay"), AobGrowthPerDay);
+	CheckNonNegative(OutErrors, TEXT("NobGrowthPerDay"), NobGrowthPerDay);
+	CheckFraction(OutErrors, TEXT("MaturitySeed"), MaturitySeed);
+	CheckNonNegative(OutErrors, TEXT("StarvationDecayPerDay"), StarvationDecayPerDay);
+	CheckPositive(OutErrors, TEXT("NitrificationTemperatureCoefficient"), NitrificationTemperatureCoefficient);
+	CheckFraction(OutErrors, TEXT("NitrificationLowPhFactor"), NitrificationLowPhFactor);
+	if (!(NitrificationInhibitedPh < NitrificationOptimalPhMin))
+	{
+		OutErrors.Add(TEXT("NitrificationInhibitedPh must be lower than NitrificationOptimalPhMin"));
+	}
+
+	CheckFraction(OutErrors, TEXT("GentleRinseDebrisRemoved"), GentleRinseDebrisRemoved);
+	CheckFraction(OutErrors, TEXT("GentleRinseBacteriaLoss"), GentleRinseBacteriaLoss);
+	CheckFraction(OutErrors, TEXT("TapWaterRinseDebrisRemoved"), TapWaterRinseDebrisRemoved);
+	CheckFraction(OutErrors, TEXT("TapWaterRinseBacteriaLoss"), TapWaterRinseBacteriaLoss);
+	CheckNonNegative(OutErrors, TEXT("SourceWaterNitrateMgNPerL"), SourceWaterNitrateMgNPerL);
+
+	CheckNonNegative(OutErrors, TEXT("BaseReaerationPerHour"), BaseReaerationPerHour);
+	CheckNonNegative(OutErrors, TEXT("FlowReaerationPerTurnover"), FlowReaerationPerTurnover);
+	CheckPositive(OutErrors, TEXT("ClaritySolidsScaleMgPerL"), ClaritySolidsScaleMgPerL);
+
+	return OutErrors.Num() == ErrorsBefore;
+}

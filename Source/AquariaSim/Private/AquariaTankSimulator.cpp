@@ -1,0 +1,472 @@
+#include "AquariaTankSimulator.h"
+#include "AquariaFiltration.h"
+#include "AquariaSim.h"
+#include "AquariaSimTuning.h"
+#include "AquariaSimUnits.h"
+
+namespace AquariaTankSimulatorImpl
+{
+	using namespace AquariaUnits;
+
+	/** Moves dry mass into the water's particulate pools; organic N stays bound to the degradable part. */
+	void AddParticulates(FAquariaWaterState& Water, double DryMassMg, double InertFraction, double OrganicNMgN)
+	{
+		const double Inert = DryMassMg * FMath::Clamp(InertFraction, 0.0, 1.0);
+		Water.SuspendedInertMg += Inert;
+		Water.SuspendedDegradableMg += DryMassMg - Inert;
+		Water.SuspendedOrganicNMgN += OrganicNMgN;
+	}
+
+	/** Mass a fish can still eat right now, mg. */
+	double AppetiteMg(const FAquariaFishState& Fish, const FAquariaSimTuning& Tuning)
+	{
+		return FMath::Max(Fish.Hunger, 0.0) * Tuning.DailyRationFractionOfBodyMass * FMath::Max(Fish.BodyMassG, 0.0) * MilligramsPerGram;
+	}
+
+	/** Bacterial population change: logistic growth fed by substrate, slow die-off without it. */
+	double UpdateMaturity(double Maturity, double GrowthPerDay, double SubstrateAvailability, double Environment, const FAquariaSimTuning& Tuning, double DtDays)
+	{
+		const double Growth = GrowthPerDay * Environment * SubstrateAvailability * (Maturity + Tuning.MaturitySeed) * (1.0 - Maturity);
+		const double Starvation = Tuning.StarvationDecayPerDay * Maturity * (1.0 - SubstrateAvailability);
+		return FMath::Clamp(Maturity + (Growth - Starvation) * DtDays, 0.0, 1.0);
+	}
+
+	/** Captures suspended particulates in mechanical media, in series, limited by remaining capacity. */
+	void ApplyMechanicalFiltration(FAquariaWaterState& Water, FAquariaFilterState& Filter, const FAquariaSimTuning& Tuning, double PassFraction, FAquariaStepReport& Report)
+	{
+		const double Degradable0 = Water.SuspendedDegradableMg;
+		const double Inert0 = Water.SuspendedInertMg;
+		const double OrganicN0 = Water.SuspendedOrganicNMgN;
+		const double Solids0 = Degradable0 + Inert0;
+		if (PassFraction <= 0.0 || Solids0 <= 0.0)
+		{
+			return;
+		}
+
+		// Share of the tank's particulates still flowing through the filter at this medium.
+		double Passing = PassFraction;
+		for (FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+		{
+			if (Slot.Process != EAquariaFilterProcess::Mechanical || Slot.DebrisCapacityMg <= 0.0 || Passing <= 0.0)
+			{
+				continue;
+			}
+			const double Load = FMath::Clamp(Slot.GetDebrisMg() / Slot.DebrisCapacityMg, 0.0, 1.0);
+			const double Efficiency = Tuning.MechanicalCaptureEfficiency * (1.0 - Tuning.CloggedCaptureEfficiencyLoss * Load);
+			const double RemainingCapacityMg = FMath::Max(Slot.DebrisCapacityMg - Slot.GetDebrisMg(), 0.0);
+			const double CapturedFraction = FMath::Min(Passing * Efficiency, RemainingCapacityMg / Solids0);
+			if (CapturedFraction <= 0.0)
+			{
+				continue;
+			}
+
+			const double Degradable = FMath::Min(Degradable0 * CapturedFraction, Water.SuspendedDegradableMg);
+			const double Inert = FMath::Min(Inert0 * CapturedFraction, Water.SuspendedInertMg);
+			const double OrganicN = FMath::Min(OrganicN0 * CapturedFraction, Water.SuspendedOrganicNMgN);
+			Water.SuspendedDegradableMg -= Degradable;
+			Water.SuspendedInertMg -= Inert;
+			Water.SuspendedOrganicNMgN -= OrganicN;
+			Slot.DebrisDegradableMg += Degradable;
+			Slot.DebrisInertMg += Inert;
+			Slot.DebrisOrganicNMgN += OrganicN;
+
+			Report.SolidsCapturedMg += Degradable + Inert;
+			Passing -= CapturedFraction;
+		}
+	}
+
+	/** Nitrification in the filter (ammonia -> nitrite -> nitrate) and bacterial growth. */
+	void ApplyBiologicalFiltration(FAquariaWaterState& Water, FAquariaFilterState& Filter, const FAquariaSimTuning& Tuning, double PassFraction, double DtDays, FAquariaStepReport& Report)
+	{
+		double AobCapacity = 0.0;
+		double NobCapacity = 0.0;
+		for (const FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+		{
+			const double SlotCapacity = FMath::Max(Slot.BioCapacityMgNPerDay, 0.0);
+			AobCapacity += SlotCapacity * Slot.AobMaturity;
+			NobCapacity += SlotCapacity * Slot.NobMaturity;
+		}
+
+		const double Environment = FAquariaFiltration::TemperatureFactor(Water.TemperatureC, Tuning) * FAquariaFiltration::PhFactor(Water.Ph, Tuning);
+		const double AmmoniaAvailability = PassFraction > 0.0 ? FAquariaFiltration::Saturation(Water.GetAmmoniaMgNPerL(), Tuning.AmmoniaHalfSaturationMgNPerL) : 0.0;
+		const double NitriteAvailability = PassFraction > 0.0 ? FAquariaFiltration::Saturation(Water.GetNitriteMgNPerL(), Tuning.NitriteHalfSaturationMgNPerL) : 0.0;
+
+		if (PassFraction > 0.0)
+		{
+			// Ammonia -> nitrite. Limited by bacteria, substrate reaching the filter, and oxygen.
+			const double OxygenFactorA = FAquariaFiltration::Saturation(Water.GetDissolvedOxygenMgPerL(), Tuning.OxygenHalfSaturationMgPerL);
+			double AmmoniaOxidized = AobCapacity * Environment * OxygenFactorA * AmmoniaAvailability * DtDays;
+			AmmoniaOxidized = FMath::Min3(AmmoniaOxidized, Water.AmmoniaMgN * PassFraction, Water.DissolvedOxygenMg / OxygenPerAmmoniaNitrogen);
+			AmmoniaOxidized = FMath::Clamp(AmmoniaOxidized, 0.0, Water.AmmoniaMgN);
+			Water.AmmoniaMgN -= AmmoniaOxidized;
+			Water.NitriteMgN += AmmoniaOxidized;
+			Water.DissolvedOxygenMg = FMath::Max(Water.DissolvedOxygenMg - AmmoniaOxidized * OxygenPerAmmoniaNitrogen, 0.0);
+			Report.AmmoniaOxidizedMgN += AmmoniaOxidized;
+			Report.OxygenConsumedMg += AmmoniaOxidized * OxygenPerAmmoniaNitrogen;
+
+			// Nitrite -> nitrate. Nitrate is NOT removed by nitrification.
+			const double OxygenFactorN = FAquariaFiltration::Saturation(Water.GetDissolvedOxygenMgPerL(), Tuning.OxygenHalfSaturationMgPerL);
+			const double CurrentNitriteAvailability = FAquariaFiltration::Saturation(Water.GetNitriteMgNPerL(), Tuning.NitriteHalfSaturationMgNPerL);
+			double NitriteOxidized = NobCapacity * Environment * OxygenFactorN * CurrentNitriteAvailability * DtDays;
+			NitriteOxidized = FMath::Min3(NitriteOxidized, Water.NitriteMgN * PassFraction, Water.DissolvedOxygenMg / OxygenPerNitriteNitrogen);
+			NitriteOxidized = FMath::Clamp(NitriteOxidized, 0.0, Water.NitriteMgN);
+			Water.NitriteMgN -= NitriteOxidized;
+			Water.NitrateMgN += NitriteOxidized;
+			Water.DissolvedOxygenMg = FMath::Max(Water.DissolvedOxygenMg - NitriteOxidized * OxygenPerNitriteNitrogen, 0.0);
+			Report.NitriteOxidizedMgN += NitriteOxidized;
+			Report.OxygenConsumedMg += NitriteOxidized * OxygenPerNitriteNitrogen;
+		}
+
+		// Bacteria grow where they are fed (substrate reaching the media) and slowly die back without it.
+		for (FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+		{
+			if (Slot.BioCapacityMgNPerDay <= 0.0)
+			{
+				continue;
+			}
+			Slot.AobMaturity = UpdateMaturity(Slot.AobMaturity, Tuning.AobGrowthPerDay, AmmoniaAvailability, Environment, Tuning, DtDays);
+			Slot.NobMaturity = UpdateMaturity(Slot.NobMaturity, Tuning.NobGrowthPerDay, NitriteAvailability, Environment, Tuning, DtDays);
+		}
+	}
+
+	/** Clamps one value to >= 0 and finite. Returns the amount added by the correction. */
+	double SanitizeNonNegative(double& Value, int32& Corrections)
+	{
+		if (!FMath::IsFinite(Value))
+		{
+			Value = 0.0;
+			++Corrections;
+			return 0.0;
+		}
+		if (Value < 0.0)
+		{
+			const double Added = -Value;
+			Value = 0.0;
+			++Corrections;
+			return Added;
+		}
+		return 0.0;
+	}
+
+	void SanitizeUnit(double& Value, int32& Corrections)
+	{
+		const double Clamped = FMath::IsFinite(Value) ? FMath::Clamp(Value, 0.0, 1.0) : 0.0;
+		if (Clamped != Value)
+		{
+			Value = Clamped;
+			++Corrections;
+		}
+	}
+
+	/** Final validation: no negative or non-finite state. Corrections are logged and recorded. */
+	void SanitizeTank(FAquariaTankState& Tank)
+	{
+		int32 Corrections = 0;
+		double NitrogenAdded = 0.0;
+		FAquariaWaterState& Water = Tank.Water;
+
+		NitrogenAdded += SanitizeNonNegative(Water.AmmoniaMgN, Corrections);
+		NitrogenAdded += SanitizeNonNegative(Water.NitriteMgN, Corrections);
+		NitrogenAdded += SanitizeNonNegative(Water.NitrateMgN, Corrections);
+		NitrogenAdded += SanitizeNonNegative(Water.SuspendedOrganicNMgN, Corrections);
+		SanitizeNonNegative(Water.DissolvedOxygenMg, Corrections);
+		SanitizeNonNegative(Water.SuspendedDegradableMg, Corrections);
+		SanitizeNonNegative(Water.SuspendedInertMg, Corrections);
+
+		for (FAquariaFishState& Fish : Tank.Fish)
+		{
+			NitrogenAdded += SanitizeNonNegative(Fish.PendingExcretionMgN, Corrections);
+			SanitizeUnit(Fish.Hunger, Corrections);
+		}
+		for (FAquariaFilterState& Filter : Tank.Filters)
+		{
+			SanitizeNonNegative(Filter.CurrentFlowLph, Corrections);
+			for (FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+			{
+				NitrogenAdded += SanitizeNonNegative(Slot.DebrisOrganicNMgN, Corrections);
+				SanitizeNonNegative(Slot.DebrisDegradableMg, Corrections);
+				SanitizeNonNegative(Slot.DebrisInertMg, Corrections);
+				SanitizeUnit(Slot.AobMaturity, Corrections);
+				SanitizeUnit(Slot.NobMaturity, Corrections);
+			}
+		}
+
+		if (Corrections > 0)
+		{
+			Tank.InvalidValueCorrections += Corrections;
+			Tank.Ledger.SanitizeCorrectionMgN += NitrogenAdded;
+			UE_LOG(LogAquariaSim, Warning, TEXT("Tank %s: corrected %d invalid simulation value(s) (%.6f mg N added)."),
+				*Tank.TankId.ToString(), Corrections, NitrogenAdded);
+		}
+	}
+}
+
+FAquariaTankState FAquariaTankSimulator::MakeTank(const FGuid& TankId, double VolumeL, double TemperatureC, double Ph)
+{
+	FAquariaTankState Tank;
+	Tank.TankId = TankId.IsValid() ? TankId : FGuid::NewGuid();
+	Tank.Water.VolumeL = FMath::Max(VolumeL, 0.0);
+	Tank.Water.TemperatureC = TemperatureC;
+	Tank.Water.Ph = Ph;
+	Tank.Water.DissolvedOxygenMg = AquariaUnits::OxygenSaturationMgPerL(TemperatureC) * Tank.Water.VolumeL;
+	return Tank;
+}
+
+FAquariaFilterState& FAquariaTankSimulator::InstallFilter(FAquariaTankState& Tank, const FAquariaFilterModelSpec& Model, const FGuid& FilterId)
+{
+	FAquariaFilterState& Filter = Tank.Filters.AddDefaulted_GetRef();
+	Filter.FilterId = FilterId.IsValid() ? FilterId : FGuid::NewGuid();
+	Filter.TankId = Tank.TankId;
+	Filter.ModelId = Model.ModelId;
+	Filter.NominalFlowLph = FMath::Max(Model.NominalFlowLph, 0.0);
+	Filter.PowerW = FMath::Max(Model.PowerW, 0.0);
+	Filter.RatedTankVolumeL = FMath::Max(Model.RatedTankVolumeL, 0.0);
+	Filter.MediaResistanceFactor = FMath::Clamp(Model.MediaResistanceFactor, 0.0, 1.0);
+
+	for (const FAquariaMediaSlotSpec& SlotSpec : Model.MediaSlots)
+	{
+		FAquariaMediaSlotState& Slot = Filter.MediaSlots.AddDefaulted_GetRef();
+		Slot.SlotId = FGuid::NewGuid();
+		Slot.MediaId = SlotSpec.MediaId;
+		Slot.Process = SlotSpec.Process;
+		Slot.DebrisCapacityMg = FMath::Max(SlotSpec.DebrisCapacityMg, 0.0);
+		Slot.BioCapacityMgNPerDay = FMath::Max(SlotSpec.BioCapacityMgNPerDay, 0.0);
+		Slot.ChemicalCapacity = FMath::Max(SlotSpec.ChemicalCapacity, 0.0);
+		Slot.InstalledAtSimSeconds = Tank.SimTimeSeconds;
+	}
+	return Filter;
+}
+
+FAquariaFishState& FAquariaTankSimulator::AddFish(FAquariaTankState& Tank, const FGuid& FishId, FName SpeciesId, double BodyMassG, double Hunger)
+{
+	FAquariaFishState& Fish = Tank.Fish.AddDefaulted_GetRef();
+	Fish.FishId = FishId.IsValid() ? FishId : FGuid::NewGuid();
+	Fish.SpeciesId = SpeciesId;
+	Fish.BodyMassG = FMath::Max(BodyMassG, 0.0);
+	Fish.Hunger = FMath::Clamp(Hunger, 0.0, 1.0);
+	return Fish;
+}
+
+FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double DtSeconds)
+{
+	using namespace AquariaTankSimulatorImpl;
+
+	FAquariaStepReport Report;
+	if (!FMath::IsFinite(DtSeconds) || DtSeconds <= 0.0)
+	{
+		return Report;
+	}
+	Report.Steps = 1;
+
+	const double DtHours = DtSeconds / SecondsPerHour;
+	const double DtDays = DtSeconds / SecondsPerDay;
+	FAquariaWaterState& Water = Tank.Water;
+	double OxygenDemandMg = 0.0; // respiration and decomposition, settled in the oxygen phase
+
+	// 1. Fish: hunger, ammonia excretion (meal-driven and basal), respiration demand.
+	const double ExcretionRelease = 1.0 - FMath::Exp(-DtHours / FMath::Max(Tuning.ExcretionTimeConstantHours, UE_SMALL_NUMBER));
+	for (FAquariaFishState& Fish : Tank.Fish)
+	{
+		Fish.Hunger = FMath::Clamp(Fish.Hunger + Tuning.HungerRisePerDay * DtDays, 0.0, 1.0);
+
+		const double Released = Fish.PendingExcretionMgN * ExcretionRelease;
+		Fish.PendingExcretionMgN -= Released;
+		const double Basal = Tuning.BasalExcretionMgNPerGramPerDay * Fish.BodyMassG * DtDays;
+		Water.AmmoniaMgN += Released + Basal;
+		Tank.Ledger.BasalExcretionMgN += Basal;
+		Report.AmmoniaExcretedMgN += Released + Basal;
+
+		OxygenDemandMg += Tuning.FishOxygenUseMgPerGramPerHour * Fish.BodyMassG * DtHours;
+	}
+
+	// 2. Decomposition of degradable particulates, in the water and trapped in filter media.
+	//    Trapped waste keeps releasing ammonia until the player cleans the media.
+	const double DecayFraction = 1.0 - FMath::Exp(-Tuning.OrganicDecayPerDay * DtDays);
+	auto Decompose = [&](double& DegradableMg, double& OrganicNMgN)
+	{
+		const double DecayedMass = DegradableMg * DecayFraction;
+		const double DecayedN = OrganicNMgN * DecayFraction;
+		DegradableMg -= DecayedMass;
+		OrganicNMgN -= DecayedN;
+		Water.AmmoniaMgN += DecayedN;
+		Report.AmmoniaFromDecayMgN += DecayedN;
+		Report.DegradableDecayedMg += DecayedMass;
+		OxygenDemandMg += DecayedMass * Tuning.DecayOxygenUseMgPerMg;
+	};
+	Decompose(Water.SuspendedDegradableMg, Water.SuspendedOrganicNMgN);
+	for (FAquariaFilterState& Filter : Tank.Filters)
+	{
+		for (FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+		{
+			Decompose(Slot.DebrisDegradableMg, Slot.DebrisOrganicNMgN);
+		}
+	}
+
+	// 3. Filtration: flow, mechanical capture, biological conversion. Chemical media: Phase 4.
+	double TotalFlowLph = 0.0;
+	for (FAquariaFilterState& Filter : Tank.Filters)
+	{
+		Filter.CurrentFlowLph = FAquariaFiltration::ComputeEffectiveFlowLph(Filter, Tuning);
+		TotalFlowLph += Filter.CurrentFlowLph;
+		if (Filter.bPowered)
+		{
+			Filter.EnergyUsedWh += Filter.PowerW * DtHours;
+		}
+
+		// Share of the tank's water that passes through this filter during the step (well-mixed tank).
+		const double PassFraction = Water.VolumeL > 0.0 ? 1.0 - FMath::Exp(-Filter.CurrentFlowLph * DtHours / Water.VolumeL) : 0.0;
+		ApplyMechanicalFiltration(Water, Filter, Tuning, PassFraction, Report);
+		ApplyBiologicalFiltration(Water, Filter, Tuning, PassFraction, DtDays, Report);
+	}
+
+	// 4. Oxygen: respiration and decomposition, then surface gas exchange (more with filter flow).
+	//    Decomposition continues without oxygen (anaerobic); consumption cannot exceed what is present.
+	const double Consumed = FMath::Min(Water.DissolvedOxygenMg, OxygenDemandMg);
+	Water.DissolvedOxygenMg -= Consumed;
+	Report.OxygenConsumedMg += Consumed;
+
+	const double SaturationMg = AquariaUnits::OxygenSaturationMgPerL(Water.TemperatureC) * Water.VolumeL;
+	const double TurnoversPerHour = Water.VolumeL > 0.0 ? TotalFlowLph / Water.VolumeL : 0.0;
+	const double ExchangePerHour = FMath::Max(Tuning.BaseReaerationPerHour + Tuning.FlowReaerationPerTurnover * TurnoversPerHour, 0.0);
+	const double OxygenBefore = Water.DissolvedOxygenMg;
+	Water.DissolvedOxygenMg = SaturationMg - (SaturationMg - OxygenBefore) * FMath::Exp(-ExchangePerHour * DtHours);
+	Report.OxygenExchangedMg += Water.DissolvedOxygenMg - OxygenBefore;
+
+	// 5. Advance time and validate.
+	Tank.SimTimeSeconds += DtSeconds;
+	SanitizeTank(Tank);
+	return Report;
+}
+
+double FAquariaTankSimulator::Feed(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double FoodMg)
+{
+	using namespace AquariaTankSimulatorImpl;
+
+	if (!FMath::IsFinite(FoodMg) || FoodMg <= 0.0)
+	{
+		return 0.0;
+	}
+	Tank.Ledger.AddedAsFoodMgN += FoodMg * Tuning.FoodNitrogenFraction;
+
+	double TotalAppetiteMg = 0.0;
+	for (const FAquariaFishState& Fish : Tank.Fish)
+	{
+		TotalAppetiteMg += AppetiteMg(Fish, Tuning);
+	}
+
+	const double EatenMg = FMath::Min(FoodMg, TotalAppetiteMg);
+	if (EatenMg > 0.0)
+	{
+		const double ExcretedShare = FMath::Max(1.0 - Tuning.AssimilatedNitrogenFraction - Tuning.FecalNitrogenFraction, 0.0);
+		for (FAquariaFishState& Fish : Tank.Fish)
+		{
+			const double Appetite = AppetiteMg(Fish, Tuning);
+			if (Appetite <= 0.0)
+			{
+				continue;
+			}
+			const double FishEatenMg = EatenMg * (Appetite / TotalAppetiteMg);
+			const double FullRationMg = Tuning.DailyRationFractionOfBodyMass * Fish.BodyMassG * MilligramsPerGram;
+			Fish.Hunger = FMath::Clamp(Fish.Hunger - FishEatenMg / FullRationMg, 0.0, 1.0);
+
+			const double EatenN = FishEatenMg * Tuning.FoodNitrogenFraction;
+			const double RetainedN = EatenN * Tuning.AssimilatedNitrogenFraction;
+			const double ExcretedN = EatenN * ExcretedShare;
+			const double FecalN = EatenN - RetainedN - ExcretedN;
+
+			Tank.Ledger.RetainedByFishMgN += RetainedN;
+			Fish.PendingExcretionMgN += ExcretedN;
+			AddParticulates(Tank.Water, FishEatenMg * Tuning.FecesDryMassFraction, Tuning.FecesInertFraction, FecalN);
+		}
+	}
+
+	const double UneatenMg = FoodMg - EatenMg;
+	if (UneatenMg > 0.0)
+	{
+		AddParticulates(Tank.Water, UneatenMg, Tuning.FoodInertFraction, UneatenMg * Tuning.FoodNitrogenFraction);
+	}
+	return EatenMg;
+}
+
+void FAquariaTankSimulator::ApplyWaterChange(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double Fraction)
+{
+	const double F = FMath::IsFinite(Fraction) ? FMath::Clamp(Fraction, 0.0, 1.0) : 0.0;
+	if (F <= 0.0)
+	{
+		return;
+	}
+	FAquariaWaterState& Water = Tank.Water;
+	const double Keep = 1.0 - F;
+
+	Tank.Ledger.RemovedByWaterChangeMgN += Water.GetNitrogenMgN() * F;
+	Water.AmmoniaMgN *= Keep;
+	Water.NitriteMgN *= Keep;
+	Water.NitrateMgN *= Keep;
+	Water.SuspendedDegradableMg *= Keep;
+	Water.SuspendedInertMg *= Keep;
+	Water.SuspendedOrganicNMgN *= Keep;
+
+	// Replacement water: dechlorinated, at tank temperature, oxygen-saturated; may carry nitrate.
+	const double AddedVolumeL = Water.VolumeL * F;
+	const double SourceNitrateMgN = FMath::Max(Tuning.SourceWaterNitrateMgNPerL, 0.0) * AddedVolumeL;
+	Water.NitrateMgN += SourceNitrateMgN;
+	Tank.Ledger.AddedBySourceWaterMgN += SourceNitrateMgN;
+	Water.DissolvedOxygenMg = Water.DissolvedOxygenMg * Keep + AquariaUnits::OxygenSaturationMgPerL(Water.TemperatureC) * AddedVolumeL;
+}
+
+bool FAquariaTankSimulator::CleanMedia(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
+{
+	FAquariaFilterState* Filter = Tank.FindFilter(FilterId);
+	FAquariaMediaSlotState* Slot = Filter ? Filter->MediaSlots.FindByPredicate([&SlotId](const FAquariaMediaSlotState& S) { return S.SlotId == SlotId; }) : nullptr;
+	if (!Slot)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("CleanMedia: filter %s / slot %s not found in tank %s."), *FilterId.ToString(), *SlotId.ToString(), *Tank.TankId.ToString());
+		return false;
+	}
+
+	double DebrisRemoved = 1.0;
+	double BacteriaLoss = 1.0;
+	switch (Method)
+	{
+	case EAquariaMediaCleaning::GentleRinseInTankWater:
+		DebrisRemoved = Tuning.GentleRinseDebrisRemoved;
+		BacteriaLoss = Tuning.GentleRinseBacteriaLoss;
+		break;
+	case EAquariaMediaCleaning::RinseInTapWater:
+		DebrisRemoved = Tuning.TapWaterRinseDebrisRemoved;
+		BacteriaLoss = Tuning.TapWaterRinseBacteriaLoss;
+		break;
+	case EAquariaMediaCleaning::Replace:
+	default:
+		break;
+	}
+	DebrisRemoved = FMath::Clamp(DebrisRemoved, 0.0, 1.0);
+	BacteriaLoss = FMath::Clamp(BacteriaLoss, 0.0, 1.0);
+
+	const double RemovedN = Slot->DebrisOrganicNMgN * DebrisRemoved;
+	Tank.Ledger.RemovedByMaintenanceMgN += RemovedN;
+	Slot->DebrisOrganicNMgN -= RemovedN;
+	Slot->DebrisDegradableMg *= 1.0 - DebrisRemoved;
+	Slot->DebrisInertMg *= 1.0 - DebrisRemoved;
+	Slot->AobMaturity *= 1.0 - BacteriaLoss;
+	Slot->NobMaturity *= 1.0 - BacteriaLoss;
+
+	if (Method == EAquariaMediaCleaning::Replace)
+	{
+		Slot->DebrisOrganicNMgN = 0.0;
+		Slot->DebrisDegradableMg = 0.0;
+		Slot->DebrisInertMg = 0.0;
+		Slot->AobMaturity = 0.0;
+		Slot->NobMaturity = 0.0;
+		Slot->InstalledAtSimSeconds = Tank.SimTimeSeconds;
+	}
+
+	Filter->CurrentFlowLph = FAquariaFiltration::ComputeEffectiveFlowLph(*Filter, Tuning);
+	return true;
+}
+
+double FAquariaTankSimulator::GetClarityPercent(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning)
+{
+	const double Scale = FMath::Max(Tuning.ClaritySolidsScaleMgPerL, UE_SMALL_NUMBER);
+	return 100.0 * FMath::Exp(-Water.GetSuspendedSolidsMgPerL() / Scale);
+}
