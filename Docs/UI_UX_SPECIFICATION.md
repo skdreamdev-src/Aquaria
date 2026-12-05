@@ -1,0 +1,81 @@
+# AQUARIA — UI/UX Specification
+
+## 1. Visual hierarchy
+- Primary gameplay composition: aquarium occupies about 75% of visible area.
+- Secondary UI: compact status strip and contextual controls.
+- Detailed management panels open on demand and should not permanently cover the aquarium.
+- Use restrained cyan/teal accents, deep navy surfaces, warm highlights for alerts, and natural aquatic colors.
+- Avoid excessive glow, dense microtext, and too many simultaneous panels.
+
+## 2. Main aquarium screen
+Persistent elements:
+- Small top bar: level/progression, currency, settings.
+- Compact left or lower status chips: fish health, water quality, tank size/volume.
+- Context toolbar: Aquarium, Fish, Plants, Equipment, Filtration, Build, Research.
+- Aquarium viewport remains visually dominant.
+- Optional hide-UI showcase mode.
+
+## 3. Water quality panel
+Show:
+- Overall status with text and icon, not color alone.
+- Temperature, pH, ammonia, nitrite, nitrate, dissolved oxygen, clarity.
+- Short trends over time.
+- Safe/target bands configured per tank/species.
+- Cause-and-effect explanations and recommended next action.
+- Avoid a single opaque “water quality percentage” as the only metric.
+
+## 4. Filtration panel
+Compact card with:
+- Filter name/type and tank.
+- Flow L/h and status.
+- Mechanical media condition.
+- Bio-media maturity/activity.
+- Chemical media capacity remaining.
+- Power and maintenance.
+- Actions: inspect, clean, replace media, repair.
+- Explanation of the current water-quality effect.
+The aquarium remains visible behind or beside this panel.
+
+## 5. Fish detail panel
+- Species common/scientific name.
+- Individual fish name/ID.
+- Health, hunger, stress, age/size.
+- Preferred temperature and pH ranges.
+- Diet, temperament, social group needs, habitat zone.
+- Recent events and actionable care suggestions.
+- Avoid presenting care information as a wall of text; use sections and tooltips.
+
+## 6. Fish encyclopedia
+- Search/filter by freshwater/saltwater (if saltwater is later supported), size, difficulty, temperament, habitat zone, water range.
+- Species cards use clear artwork and concise care summaries.
+- Show compatibility reasons rather than only a green/red label.
+
+## 7. Construction mode
+- Left category panel: substrate, rocks, driftwood, plants, equipment, decorations.
+- Central aquarium viewport with placement ghost.
+- Compact contextual controls: place, rotate, move, scale (when supported), undo, redo, cancel.
+- Right properties panel for selected item.
+- Provide snap toggle and precision controls.
+- Clearly show invalid placement reasons.
+
+## 8. Equipment store
+- Filters, heaters, lighting, pumps, oxygenation, feeders, CO2 (later).
+- Cards show price, footprint, rated capacity, power, and maintenance.
+- Compare equipment based on relevant specs, not arbitrary star scores alone.
+
+## 9. Accessibility and usability
+- UI scale setting.
+- Text size options.
+- High contrast option.
+- Color-independent indicators (icons, labels, patterns).
+- Keyboard navigation for all key panels.
+- Adjustable camera sensitivity and motion.
+- Pause and simulation speed controls.
+- Avoid flashing alerts; allow notification preferences.
+
+## 10. Interaction principles
+- One click to inspect; clear secondary action to modify.
+- Destructive actions require confirmation or undo.
+- Use consistent units and terminology.
+- Provide contextual help for technical terms.
+- Keep a clear distinction between warning, critical alert, and informational hint.

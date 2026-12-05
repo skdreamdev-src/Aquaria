@@ -1,0 +1,22 @@
+{
+  "units": {
+    "temperature": "degC",
+    "ammonia": "mg/L",
+    "nitrite": "mg/L",
+    "nitrate": "mg/L",
+    "dissolved_oxygen": "mg/L",
+    "flow": "L/h",
+    "volume": "L"
+  },
+  "parameters": [
+    "temperature_c",
+    "ph",
+    "ammonia_mg_l",
+    "nitrite_mg_l",
+    "nitrate_mg_l",
+    "dissolved_oxygen_mg_l",
+    "suspended_solids_index",
+    "organic_waste_index"
+  ],
+  "warning": "Gameplay thresholds must be species- and scenario-aware. Do not treat these generic fields as universal husbandry recommendations."
+}

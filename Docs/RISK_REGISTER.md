@@ -1,0 +1,15 @@
+# AQUARIA — Risk Register
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Scope becomes too large before a playable loop exists | High | Build one vertical slice first; defer advanced systems |
+| Unreal version/toolchain mismatch | High | Inspect and verify before creating project files |
+| Fish movement looks robotic | High | Prototype animation and movement early; use species-specific motion |
+| Aquarium UI overwhelms the tank | High | Enforce aquarium-first composition and contextual panels |
+| Filtration is only cosmetic | High | Implement separate mechanical, biological, and chemical behavior with tests |
+| Water chemistry becomes opaque | Medium | Use clear cause-and-effect UI and documented simplified models |
+| Too many actors/ticks hurt performance | High | Profile, batch simulation, use instancing and LODs |
+| Save data breaks after schema changes | High | Version save format and add migrations |
+| Blender exports are inconsistent | Medium | Verify one test asset and document pipeline before batch export |
+| Overly realistic simulation becomes tedious | Medium | Tune for readability and player agency; make assumptions explicit |
+| Visual asset workload grows too quickly | High | Establish reusable modular assets and content priorities |

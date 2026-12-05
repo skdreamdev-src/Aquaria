@@ -1,0 +1,17 @@
+[
+  {
+    "id": "species.example.community_fish",
+    "common_name": "Example Community Fish",
+    "scientific_name": "Species example",
+    "water_type": "freshwater",
+    "adult_length_cm": 6.0,
+    "temperature_c": { "min": 23.0, "max": 27.0, "preferred": 25.0 },
+    "ph": { "min": 6.5, "max": 7.5, "preferred": 7.0 },
+    "diet": ["omnivore"],
+    "temperament": "peaceful",
+    "social_group_minimum": 6,
+    "swimming_zone": "midwater",
+    "care_difficulty": "beginner",
+    "notes": "Placeholder data only. Replace with researched species-specific husbandry data before shipping."
+  }
+]

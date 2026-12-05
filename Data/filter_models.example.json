@@ -1,0 +1,16 @@
+[
+  {
+    "id": "filter.example.compact_canister",
+    "display_name": "Compact Canister Filter",
+    "type": "canister",
+    "rated_tank_volume_l": 250,
+    "nominal_flow_lph": 700,
+    "power_w": 10,
+    "media_slots": [
+      { "process": "mechanical", "capacity": 100, "media_id": "media.example.coarse_sponge" },
+      { "process": "biological", "capacity": 120, "media_id": "media.example.ceramic_rings" },
+      { "process": "chemical", "capacity": 40, "media_id": "media.example.activated_carbon" }
+    ],
+    "notes": "All values are balancing placeholders, not real product specifications."
+  }
+]
