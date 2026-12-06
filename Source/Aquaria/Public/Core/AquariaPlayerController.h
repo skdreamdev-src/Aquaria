@@ -1,0 +1,91 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/PlayerController.h"
+#include "Core/AquariaInputSet.h"
+#include "AquariaPlayerController.generated.h"
+
+class AAquariaCameraPawn;
+class AAquariaTankActor;
+class UAquariaSimulationSubsystem;
+struct FInputActionValue;
+
+/**
+ * Turns player input into camera moves and game commands: feeding the focused tank, pausing,
+ * and the simulation speed. The mouse cursor stays visible; drags capture it while a button is
+ * held. Key bindings are listed on FAquariaInputSet.
+ */
+UCLASS(Config = Game)
+class AQUARIA_API AAquariaPlayerController : public APlayerController
+{
+	GENERATED_BODY()
+
+public:
+	AAquariaPlayerController();
+
+	/** Degrees of orbit per pixel of mouse drag. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0.01", ClampMax = "2"))
+	double OrbitDegreesPerPixel = 0.2;
+
+	/** Inverts the vertical direction of mouse orbiting. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camera")
+	bool bInvertOrbitPitch = false;
+
+	/** Orbit speed of the Q/E keys, degrees per second. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "5", ClampMax = "360"))
+	double KeyOrbitDegreesPerSec = 60.0;
+
+	/** Pan speed of the WASD keys, in visible widths per second. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0.05", ClampMax = "5"))
+	double KeyPanViewWidthsPerSec = 0.5;
+
+	/** Zoom steps per mouse-wheel notch. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0.1", ClampMax = "5"))
+	double ZoomStepsPerNotch = 1.0;
+
+	/** Simulation speeds for keys 1-4, game seconds per real second. */
+	static const double TimeScalePresets[FAquariaInputSet::NumTimeScalePresets];
+
+	AAquariaCameraPawn* GetCameraPawn() const;
+
+	/** The tank the camera looks at, or null. */
+	AAquariaTankActor* GetFocusedTank() const;
+
+	/** Feeds the focused tank one portion. Returns false if there is no running tank. */
+	bool FeedFocusedTank();
+
+	/** Pauses or resumes the simulation (the camera and fish keep moving). */
+	void TogglePause();
+
+	/** Sets the simulation speed to TimeScalePresets[Index]. Returns false for an invalid index. */
+	bool SetTimeScalePreset(int32 Index);
+
+	/** Shows or hides the debug overlay. */
+	void ToggleDebugOverlay();
+
+	const FAquariaInputSet& GetInputSet() const { return InputSet; }
+
+protected:
+	virtual void SetupInputComponent() override;
+	virtual void BeginPlay() override;
+
+private:
+	UAquariaSimulationSubsystem* GetSimulationSubsystem() const;
+
+	void HandleOrbitDrag(const FInputActionValue& Value);
+	void HandlePanDrag(const FInputActionValue& Value);
+	void HandleZoom(const FInputActionValue& Value);
+	void HandlePanKeys(const FInputActionValue& Value);
+	void HandleOrbitKeys(const FInputActionValue& Value);
+	void HandleFeed();
+	void HandleTogglePause();
+	void HandleResetView();
+	void HandleToggleOverlay();
+	void HandleTimeScalePreset(int32 Index);
+
+	/** Real seconds since the last frame, for key-held camera moves (independent of simulation speed). */
+	double GetRealDeltaSeconds() const;
+
+	UPROPERTY(Transient)
+	FAquariaInputSet InputSet;
+};

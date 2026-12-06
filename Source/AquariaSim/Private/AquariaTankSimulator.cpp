@@ -1,6 +1,7 @@
 #include "AquariaTankSimulator.h"
 #include "AquariaFiltration.h"
 #include "AquariaSim.h"
+#include "AquariaSimIds.h"
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
 
@@ -223,10 +224,19 @@ FAquariaFilterState& FAquariaTankSimulator::InstallFilter(FAquariaTankState& Tan
 	Filter.RatedTankVolumeL = FMath::Max(Model.RatedTankVolumeL, 0.0);
 	Filter.MediaResistanceFactor = FMath::Clamp(Model.MediaResistanceFactor, 0.0, 1.0);
 
-	for (const FAquariaMediaSlotSpec& SlotSpec : Model.MediaSlots)
+	for (int32 SlotIndex = 0; SlotIndex < Model.MediaSlots.Num(); ++SlotIndex)
 	{
+		const FAquariaMediaSlotSpec& SlotSpec = Model.MediaSlots[SlotIndex];
 		FAquariaMediaSlotState& Slot = Filter.MediaSlots.AddDefaulted_GetRef();
-		Slot.SlotId = FGuid::NewGuid();
+		// Derived from the filter id and the medium the slot holds, counting earlier slots with the
+		// same medium: the same filter always has the same slot ids, and reordering the model's
+		// slots keeps each medium's id.
+		int32 Ordinal = 0;
+		for (int32 Earlier = 0; Earlier < SlotIndex; ++Earlier)
+		{
+			Ordinal += Model.MediaSlots[Earlier].MediaId == SlotSpec.MediaId ? 1 : 0;
+		}
+		Slot.SlotId = AquariaIds::Derive(Filter.FilterId, FString(TEXT("media-slot/")) + SlotSpec.MediaId.ToString(), Ordinal);
 		Slot.MediaId = SlotSpec.MediaId;
 		Slot.Process = SlotSpec.Process;
 		Slot.DebrisCapacityMg = FMath::Max(SlotSpec.DebrisCapacityMg, 0.0);
@@ -338,10 +348,38 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 	return Report;
 }
 
-double FAquariaTankSimulator::Feed(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double FoodMg)
+void FAquariaTankSimulator::SetBacterialMaturity(FAquariaFilterState& Filter, double AobMaturity, double NobMaturity)
+{
+	const double Aob = FMath::IsFinite(AobMaturity) ? FMath::Clamp(AobMaturity, 0.0, 1.0) : 0.0;
+	const double Nob = FMath::IsFinite(NobMaturity) ? FMath::Clamp(NobMaturity, 0.0, 1.0) : 0.0;
+	for (FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+	{
+		if (Slot.BioCapacityMgNPerDay > 0.0)
+		{
+			Slot.AobMaturity = Aob;
+			Slot.NobMaturity = Nob;
+		}
+	}
+}
+
+double FAquariaTankSimulator::GetDailyRationMg(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+{
+	double RationMg = 0.0;
+	for (const FAquariaFishState& Fish : Tank.Fish)
+	{
+		RationMg += Tuning.DailyRationFractionOfBodyMass * FMath::Max(Fish.BodyMassG, 0.0) * AquariaUnits::MilligramsPerGram;
+	}
+	return FMath::Max(RationMg, 0.0);
+}
+
+double FAquariaTankSimulator::Feed(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double FoodMg, FAquariaFeedResult* OutResult)
 {
 	using namespace AquariaTankSimulatorImpl;
 
+	if (OutResult)
+	{
+		*OutResult = FAquariaFeedResult();
+	}
 	if (!FMath::IsFinite(FoodMg) || FoodMg <= 0.0)
 	{
 		return 0.0;
@@ -377,13 +415,27 @@ double FAquariaTankSimulator::Feed(FAquariaTankState& Tank, const FAquariaSimTun
 			Tank.Ledger.RetainedByFishMgN += RetainedN;
 			Fish.PendingExcretionMgN += ExcretedN;
 			AddParticulates(Tank.Water, FishEatenMg * Tuning.FecesDryMassFraction, Tuning.FecesInertFraction, FecalN);
+
+			if (OutResult && FishEatenMg > 0.0)
+			{
+				FAquariaFishMeal& Meal = OutResult->Meals.AddDefaulted_GetRef();
+				Meal.FishId = Fish.FishId;
+				Meal.EatenMg = FishEatenMg;
+			}
 		}
 	}
 
-	const double UneatenMg = FoodMg - EatenMg;
+	const double UneatenMg = FMath::Max(FoodMg - EatenMg, 0.0);
 	if (UneatenMg > 0.0)
 	{
 		AddParticulates(Tank.Water, UneatenMg, Tuning.FoodInertFraction, UneatenMg * Tuning.FoodNitrogenFraction);
+	}
+
+	if (OutResult)
+	{
+		OutResult->FoodMg = FoodMg;
+		OutResult->EatenMg = EatenMg;
+		OutResult->UneatenMg = UneatenMg;
 	}
 	return EatenMg;
 }

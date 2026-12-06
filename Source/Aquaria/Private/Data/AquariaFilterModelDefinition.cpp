@@ -1,0 +1,121 @@
+#include "Data/AquariaFilterModelDefinition.h"
+
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+#endif
+
+#define LOCTEXT_NAMESPACE "AquariaFilterModelDefinition"
+
+namespace AquariaFilterModelDefinitionImpl
+{
+	/** Largest footprint side a filter may have: filtration stays visually secondary. */
+	constexpr double MaxFootprintCm = 60.0;
+
+	bool IsWithin(double Value, double Min, double Max)
+	{
+		return FMath::IsFinite(Value) && Value >= Min && Value <= Max;
+	}
+}
+
+bool UAquariaFilterModelDefinition::Validate(TArray<FString>& OutErrors) const
+{
+	using namespace AquariaFilterModelDefinitionImpl;
+
+	const int32 ErrorsBefore = OutErrors.Num();
+	if (Spec.ModelId.IsNone() || Spec.ModelId.ToString().Contains(TEXT(" ")))
+	{
+		OutErrors.Add(TEXT("Spec.ModelId must be set and contain no spaces."));
+	}
+	if (DisplayName.IsEmpty())
+	{
+		OutErrors.Add(TEXT("DisplayName must be set."));
+	}
+	if (MaintenanceNotes.IsEmpty())
+	{
+		OutErrors.Add(TEXT("MaintenanceNotes must be written."));
+	}
+	if (!IsWithin(Spec.NominalFlowLph, 1.0, 20000.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("NominalFlowLph must be within 1..20000 (is %g)."), Spec.NominalFlowLph));
+	}
+	if (!IsWithin(Spec.PowerW, 0.0, 1000.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("PowerW must be within 0..1000 (is %g)."), Spec.PowerW));
+	}
+	if (!IsWithin(Spec.RatedTankVolumeL, 1.0, 10000.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("RatedTankVolumeL must be within 1..10000 (is %g)."), Spec.RatedTankVolumeL));
+	}
+	if (!IsWithin(Spec.MediaResistanceFactor, 0.05, 1.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("MediaResistanceFactor must be within 0.05..1 (is %g)."), Spec.MediaResistanceFactor));
+	}
+
+	bool bHasMechanical = false;
+	bool bHasBiological = false;
+	TSet<FName> MediaIds;
+	for (int32 Index = 0; Index < Spec.MediaSlots.Num(); ++Index)
+	{
+		const FAquariaMediaSlotSpec& Slot = Spec.MediaSlots[Index];
+		if (Slot.MediaId.IsNone())
+		{
+			OutErrors.Add(FString::Printf(TEXT("Media slot %d needs a MediaId."), Index));
+		}
+		else if (MediaIds.Contains(Slot.MediaId))
+		{
+			OutErrors.Add(FString::Printf(TEXT("Media slot %d repeats MediaId '%s'."), Index, *Slot.MediaId.ToString()));
+		}
+		MediaIds.Add(Slot.MediaId);
+		if (!IsWithin(Slot.DebrisCapacityMg, 0.0, 1.0e7) || !IsWithin(Slot.BioCapacityMgNPerDay, 0.0, 1.0e5) || !IsWithin(Slot.ChemicalCapacity, 0.0, 1.0e7))
+		{
+			OutErrors.Add(FString::Printf(TEXT("Media slot %d has a negative or non-finite capacity."), Index));
+		}
+		bHasMechanical |= Slot.Process == EAquariaFilterProcess::Mechanical && Slot.DebrisCapacityMg > 0.0;
+		bHasBiological |= Slot.BioCapacityMgNPerDay > 0.0;
+	}
+	if (!bHasMechanical)
+	{
+		OutErrors.Add(TEXT("The filter needs a mechanical medium with DebrisCapacityMg > 0."));
+	}
+	if (!bHasBiological)
+	{
+		OutErrors.Add(TEXT("The filter needs a medium with BioCapacityMgNPerDay > 0 (biological filtration)."));
+	}
+
+	for (int32 Axis = 0; Axis < 3; ++Axis)
+	{
+		if (!IsWithin(FootprintCm[Axis], 1.0, MaxFootprintCm))
+		{
+			OutErrors.Add(FString::Printf(TEXT("FootprintCm must be within 1..%g cm on every axis (is %s)."), MaxFootprintCm, *FootprintCm.ToString()));
+			break;
+		}
+	}
+	if (!IsWithin(IntakePipeRadiusCm, 0.3, 5.0) || !IsWithin(OutletPipeRadiusCm, 0.3, 5.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("Pipe radii must be within 0.3..5 cm (intake %g, outlet %g)."), IntakePipeRadiusCm, OutletPipeRadiusCm));
+	}
+	return OutErrors.Num() == ErrorsBefore;
+}
+
+#if WITH_EDITOR
+EDataValidationResult UAquariaFilterModelDefinition::IsDataValid(FDataValidationContext& Context) const
+{
+	EDataValidationResult Result = CombineDataValidationResults(Super::IsDataValid(Context), EDataValidationResult::Valid);
+	TArray<FString> Errors;
+	if (!Validate(Errors))
+	{
+		for (const FString& Error : Errors)
+		{
+			Context.AddError(FText::FromString(Error));
+		}
+		Result = EDataValidationResult::Invalid;
+	}
+	if (DataStatus == EAquariaDataStatus::Placeholder)
+	{
+		Context.AddWarning(LOCTEXT("PlaceholderData", "Filter values are development placeholders; research them before release."));
+	}
+	return Result;
+}
+#endif
+
+#undef LOCTEXT_NAMESPACE

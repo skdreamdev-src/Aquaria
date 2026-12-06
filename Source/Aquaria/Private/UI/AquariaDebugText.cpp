@@ -1,0 +1,158 @@
+#include "UI/AquariaDebugText.h"
+
+#include "AquariaFiltration.h"
+#include "AquariaSimUnits.h"
+#include "AquariaTankSimulator.h"
+#include "AquariaTankState.h"
+
+namespace AquariaDebugTextImpl
+{
+	/** Up to one decimal, without a trailing ".0". */
+	FString FormatCompact(double Value)
+	{
+		const double Rounded = FMath::RoundToDouble(Value * 10.0) / 10.0;
+		return FMath::IsNearlyEqual(Rounded, FMath::RoundToDouble(Rounded))
+			? FString::Printf(TEXT("%.0f"), Rounded)
+			: FString::Printf(TEXT("%.1f"), Rounded);
+	}
+
+	double Percent(double Fraction)
+	{
+		return 100.0 * FMath::Clamp(Fraction, 0.0, 1.0);
+	}
+}
+
+FString AquariaDebugText::FormatGameTime(double SimSeconds)
+{
+	const double Seconds = FMath::IsFinite(SimSeconds) ? FMath::Max(SimSeconds, 0.0) : 0.0;
+	const int64 TotalMinutes = static_cast<int64>(FMath::FloorToDouble(Seconds / 60.0));
+	const int64 Day = TotalMinutes / (24 * 60) + 1;
+	const int32 Hour = static_cast<int32>((TotalMinutes / 60) % 24);
+	const int32 Minute = static_cast<int32>(TotalMinutes % 60);
+	return FString::Printf(TEXT("Day %lld, %02d:%02d"), Day, Hour, Minute);
+}
+
+FString AquariaDebugText::FormatTimeScale(double TimeScale)
+{
+	using namespace AquariaDebugTextImpl;
+	if (!FMath::IsFinite(TimeScale) || TimeScale <= 0.0)
+	{
+		return TEXT("stopped");
+	}
+	if (TimeScale >= AquariaUnits::SecondsPerHour)
+	{
+		return FormatCompact(TimeScale / AquariaUnits::SecondsPerHour) + TEXT(" game h/s");
+	}
+	if (TimeScale >= 60.0)
+	{
+		return FormatCompact(TimeScale / 60.0) + TEXT(" game min/s");
+	}
+	return FormatCompact(TimeScale) + TEXT(" game s/s");
+}
+
+FString AquariaDebugText::GetControlsHelp()
+{
+	return TEXT("Right-drag orbit | Middle-drag pan | Wheel zoom | WASD pan | Q/E rotate | F feed | P/Space pause | 1-4 speed | R reset view | F3 overlay");
+}
+
+TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextInput& Input)
+{
+	using namespace AquariaDebugTextImpl;
+
+	TArray<FAquariaDebugLine> Lines;
+	auto Add = [&Lines](EAquariaDebugLineKind Kind, FString Text)
+	{
+		Lines.Add({ MoveTemp(Text), Kind });
+	};
+
+	const FString Name = Input.TankName.IsEmpty() ? FString(TEXT("Aquarium")) : Input.TankName;
+	const FString Speed = Input.bPaused ? FString(TEXT("PAUSED")) : FString::Printf(TEXT("Speed %s"), *FormatTimeScale(Input.TimeScale));
+
+	if (!Input.Tank)
+	{
+		Add(EAquariaDebugLineKind::Title, FString::Printf(TEXT("%s | not running | %s"), *Name, *Speed));
+	}
+	else
+	{
+		const FAquariaTankState& Tank = *Input.Tank;
+		const FAquariaWaterState& Water = Tank.Water;
+		Add(EAquariaDebugLineKind::Title, FString::Printf(TEXT("%s | %s | %s"), *Name, *FormatGameTime(Tank.SimTimeSeconds), *Speed));
+
+		Add(EAquariaDebugLineKind::Normal, FString::Printf(TEXT("Water %.1f L | %.1f°C | pH %.1f"), Water.VolumeL, Water.TemperatureC, Water.Ph));
+		Add(EAquariaDebugLineKind::Normal, FString::Printf(TEXT("Total ammonia (as NH3) %.2f mg/L | Nitrite (NO2) %.2f mg/L | Nitrate (NO3) %.1f mg/L"),
+			Water.GetAmmoniaMgNPerL() * AquariaUnits::NitrogenToAmmoniaNH3,
+			Water.GetNitriteMgNPerL() * AquariaUnits::NitrogenToNitriteNO2,
+			Water.GetNitrateMgNPerL() * AquariaUnits::NitrogenToNitrateNO3));
+
+		const double OxygenMgPerL = Water.GetDissolvedOxygenMgPerL();
+		const double Saturation = AquariaUnits::OxygenSaturationMgPerL(Water.TemperatureC);
+		const double OxygenPercent = Saturation > 0.0 ? 100.0 * OxygenMgPerL / Saturation : 0.0;
+		FString OxygenAndClarity = FString::Printf(TEXT("Oxygen %.1f mg/L (%.0f%% of saturation)"), OxygenMgPerL, OxygenPercent);
+		if (Input.Tuning)
+		{
+			OxygenAndClarity += FString::Printf(TEXT(" | Clarity %.0f%% (suspended solids %.1f mg/L)"),
+				FAquariaTankSimulator::GetClarityPercent(Water, *Input.Tuning), Water.GetSuspendedSolidsMgPerL());
+		}
+		else
+		{
+			OxygenAndClarity += FString::Printf(TEXT(" | Suspended solids %.1f mg/L"), Water.GetSuspendedSolidsMgPerL());
+		}
+		Add(EAquariaDebugLineKind::Normal, MoveTemp(OxygenAndClarity));
+
+		if (Tank.Filters.IsEmpty())
+		{
+			Add(EAquariaDebugLineKind::Error, TEXT("No filter installed: waste is not removed or processed."));
+		}
+		for (const FAquariaFilterState& Filter : Tank.Filters)
+		{
+			const double FlowPercent = Filter.NominalFlowLph > 0.0 ? 100.0 * Filter.CurrentFlowLph / Filter.NominalFlowLph : 0.0;
+			FString FilterLine = FString::Printf(TEXT("Filter %s: flow %.0f L/h (%.0f%%) | clogging %.0f%% | bacteria %.0f%% mature | %s"),
+				*Filter.ModelId.ToString(), Filter.CurrentFlowLph, FlowPercent,
+				Percent(FAquariaFiltration::GetMechanicalLoadFraction(Filter)),
+				Percent(FAquariaFiltration::GetBiologicalMaturity(Filter)),
+				Filter.bPowered ? *FString::Printf(TEXT("%.0f W"), Filter.PowerW) : TEXT("OFF"));
+			if (Filter.PumpCondition < 0.995)
+			{
+				FilterLine += FString::Printf(TEXT(" | pump %.0f%%"), Percent(Filter.PumpCondition));
+			}
+			Add(Filter.bPowered ? EAquariaDebugLineKind::Normal : EAquariaDebugLineKind::Warning, MoveTemp(FilterLine));
+		}
+
+		double HungerSum = 0.0;
+		for (const FAquariaFishState& Fish : Tank.Fish)
+		{
+			HungerSum += Fish.Hunger;
+		}
+		FString FishLine = FString::Printf(TEXT("Fish %d"), Tank.Fish.Num());
+		if (Input.SwimmingFish != INDEX_NONE && Input.SwimmingFish != Tank.Fish.Num())
+		{
+			FishLine += FString::Printf(TEXT(" (%d shown)"), Input.SwimmingFish);
+		}
+		if (!Tank.Fish.IsEmpty())
+		{
+			FishLine += FString::Printf(TEXT(" | average hunger %.0f%%"), Percent(HungerSum / Tank.Fish.Num()));
+		}
+		Add(EAquariaDebugLineKind::Normal, MoveTemp(FishLine));
+
+		if (Input.LastFeeding)
+		{
+			const FAquariaFeedResult& Feeding = *Input.LastFeeding;
+			Add(EAquariaDebugLineKind::Normal, FString::Printf(TEXT("Last feeding %.0f mg: %.0f mg eaten, %.0f mg left over as waste"),
+				Feeding.FoodMg, Feeding.EatenMg, Feeding.UneatenMg));
+		}
+	}
+
+	for (const FString& Error : Input.Errors)
+	{
+		Add(EAquariaDebugLineKind::Error, TEXT("Error: ") + Error);
+	}
+	for (const FString& Warning : Input.Warnings)
+	{
+		Add(EAquariaDebugLineKind::Warning, TEXT("Warning: ") + Warning);
+	}
+	if (Input.bShowControls)
+	{
+		Add(EAquariaDebugLineKind::Hint, GetControlsHelp());
+	}
+	return Lines;
+}

@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "notes": "The vertical-slice aquarium in the startup map. Lengths in cm, tank-local frame: origin at the centre of the inside floor, X = depth (front glass at -X, the viewer looks along +X), Y = width, Z = up. Placement is in world cm; the tank stands on the floor when location_cm.z = stand_height_cm + glass_thickness_cm. tank_id is the tank's stable identity (32 hex digits): simulation state and, later, saves refer to it, so do not change it once players have saves. Applied by Scripts/Editor/ImportContent.py.",
+  "map": "/Game/Aquaria/Maps/L_Aquarium",
+  "actor_label": "Aquarium_Main",
+  "tank_id": "0100F3504B9ECB3F79CAB1BD3ED21805",
+  "location_cm": [0.0, 0.0, 81.0],
+  "yaw_deg": 0.0,
+  "filter_model": "filter.compact_canister",
+  "geometry": {
+    "interior_width_cm": 120.0,
+    "interior_depth_cm": 45.0,
+    "interior_height_cm": 50.0,
+    "water_level_cm": 47.0,
+    "substrate_depth_cm": 5.0,
+    "glass_thickness_cm": 1.0,
+    "stand_height_cm": 80.0
+  },
+  "water": { "temperature_c": 25.0, "ph": 6.8 },
+  "filter_start": { "initial_aob_maturity": 1.0, "initial_nob_maturity": 1.0 },
+  "initial_hunger": 0.5,
+  "stocking": [
+    { "species": "species.neon_tetra", "count": 12 },
+    { "species": "species.bronze_corydoras", "count": 6 },
+    { "species": "species.pearl_gourami", "count": 2 }
+  ],
+  "rocks": [
+    { "center_cm": [8.0, -32.0, 10.0], "radius_cm": 10.0 },
+    { "center_cm": [10.0, 30.0, 8.0], "radius_cm": 8.0 },
+    { "center_cm": [-6.0, 8.0, 6.0], "radius_cm": 5.0 }
+  ]
+}

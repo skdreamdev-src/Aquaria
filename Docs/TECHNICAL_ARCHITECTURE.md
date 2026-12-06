@@ -122,3 +122,105 @@ Validate references and required ranges in editor or automated tests.
 - Profile aquarium scenes with representative maximum content.
 - Avoid per-frame full-world scans.
 - Use Unreal Insights and built-in profiling tools before optimization.
+
+## 11. Implemented structure (as of M2)
+Sections 1–10 are the original proposal. This section records what exists.
+
+### Modules
+| Module | Depends on | Holds |
+|---|---|---|
+| `AquariaSim` | Core, CoreUObject | The deterministic simulation: units, tuning, state structs, the fixed-step clock, the tank simulator and the multi-tank host. No actors, rendering or UI; tested without a world. |
+| `Aquaria` | Engine, InputCore, EnhancedInput, AquariaSim (EngineSettings and Json privately; in editor builds also UnrealEd, privately, for the tank identity's editor hooks and the editor-only tests, and MeshDescription for the tests) | Everything in the world: tank, filter visual, fish, camera, input, debug HUD, data assets, and the presentation and content tests. |
+
+### Class map
+**Simulation core (`AquariaSim`)**
+- `FAquariaTankSimulator`: pure functions over `FAquariaTankState` (`Step`, `Feed`, `ApplyWaterChange`, `CleanMedia`). `Feed` returns the dry food mass eaten (mg); pass an `FAquariaFeedResult*` to also get which fish ate how much and what was left over. `FAquariaSimulation::FeedTank` and `UAquariaSimulationSubsystem::FeedTank` return whether the tank was fed and fill an `FAquariaFeedResult&`; the subsystem also broadcasts it in `OnTankFed`.
+- `FAquariaSimulation`: every tank of one world, keyed by `TankId`, stepped by one `FAquariaSimClock`. Holds the tuning.
+- `AquariaIds`: stable child ids derived from a parent id and a name: the filter; its media slots, named by their medium; the starting fish, named by their species.
+- `FAquariaSpeciesSimSpec`: what the simulation needs from a species. Body mass is used now; water ranges are validated and will drive fish health later.
+
+**World integration (`Aquaria`)**
+- `UAquariaSimulationSubsystem`: a tickable world subsystem, created for game and PIE worlds only.
+  - Owns the `FAquariaSimulation` and feeds it real frame time.
+  - Broadcasts `OnTankStepped` (once per tank, with that tank's step report), `OnTankFed`, `OnTankChanged` and `OnClockChanged`.
+  - Tank state is acquired and released by an owner; a second live owner of the same id is refused.
+- `AAquariaTankActor`: a view of one tank's state. It does not tick.
+  - Builds the placeholder glass, water, substrate, stand and rocks from its `FAquariaTankSetup`.
+  - In BeginPlay it validates the setup, acquires its state (building the starting state if the simulation has none) and starts the fish. In EndPlay it releases the state.
+- `UAquariaFilterComponent`: the tank's filter model and its compact placeholder visual: a canister on the stand's shelf, thin intake and return pipes at the back, hoses behind the tank. The filter's state lives in the simulation.
+  - The layout's checks run in setup validation. Sizes within 1e-6 cm of a limit pass (`AquariaTankFit::ToleranceCm`): sums of decimal sizes carry floating-point error. Each rejection names the size needed, rounded up to 0.01 cm from 0.4 of that tolerance below the need (`AquariaTankFit::RoundUpForMessage`), so the size as read always passes and floating-point error just above a hundredth doesn't push the name to the next one. Messages print sizes to the nearest 0.000001 cm (`AquariaTankFit::FormatCm`). A rejected size is more than the tolerance short of the need, so at least 0.6 of the tolerance below the size named, more than the printing's rounding of half a millionth: it never reads as the size named (one within half a millionth of passing can read as a size that passes). The stand message also lists the parts of the height it names; for a canister height 0.4 to 0.5 millionth above a hundredth, which prints rounded down, those parts add up to the hundredth below the one named. They reject:
+    - a canister narrower than 2 x (3 x 0.8 + 0.5) / 0.75 = about 7.733 cm (the message rounds this up to 7.74), whose pump head can't take the intake and return hoses side by side (`CheckCanisterSize`, `GetMinCanisterAcrossCm`);
+    - a canister that doesn't fit the stand: too tall for the shelf, or too wide or deep for the cabinet (`CheckFitsStand`). The messages give the stand height, or the tank width or depth, that would fit it;
+    - a tank too narrow for the intake and return runs to stay 0.5 cm apart (`GetMinTankWidthForPipesCm`; 19.46 cm for the slice canister, below the 20 cm minimum tank width, so it never binds for the slice). This is a simplified rule: it takes the strainer as level with the nozzle, so it can ask for up to about 2 cm more than a particular water level needs;
+    - a tank with less than 20 cm of water above the substrate, which the intake strainer needs (`GetMinWaterDepthForPipesCm`).
+  - Setup validation also rejects a rock in the way of the intake pipe or the return pipe and nozzle. The layout lists each in-water obstacle with the run it belongs to (`FAquariaFilterLayout::ObstacleGroups`).
+  - The intake pipe stands to the right of the canister's centre, so the return hose always enters the pump head on the left, clear of the intake hose.
+  - Stands taller than 9 cm are drawn as a cabinet with a shelf. Lower stands are drawn as a solid plinth.
+- `UAquariaFishSchoolComponent` with `FAquariaFishSchoolSim`: the visible fish. This is presentation only.
+  - Steering, schooling, height bands, obstacle avoidance and pellet chasing run every frame in tank-local space.
+  - Drawn with instanced meshes.
+  - Hunger and eating are decided by the simulation; the feed result says which fish eat.
+- `AAquariaCameraPawn` with `FAquariaOrbitCamera`: frames the nearest tank. Orbit, pan and zoom have limits that keep the camera outside the glass and above the floor.
+- `AAquariaPlayerController` with `FAquariaInputSet`: Enhanced Input actions and mapping context created in code (no input assets). Commands: feed the focused tank, pause, speed presets, reset view and the debug overlay.
+- `AAquariaDebugHUD` with `AquariaDebugText`: the M2 debug overlay, replaced by the UI panels in M3. The text is rebuilt on simulation events; each frame only draws the cached lines.
+- `AAquariaGameMode`: sets the camera pawn, the controller and the debug HUD.
+
+**Content**
+- `UAquariaSpeciesDefinition` and `UAquariaFilterModelDefinition`: primary data assets, each with `Validate()`.
+- `FAquariaTankSetup`: stored on the tank actor.
+- The source of truth is `Data/species.json`, `Data/filter_models.json` and `Data/tank_setup.json`.
+- `Scripts/Editor/ImportContent.py` applies them. It is idempotent: unchanged data leaves assets and the map untouched, and the tank keeps its `TankId`.
+- Validation rules live in one place:
+  - The import checks only the shape of the JSON first: known and required fields, value types, ids and references. It lists every problem at once.
+  - Value ranges are checked only by the C++ `Validate()` functions. The import runs them through the editor's data validation before saving anything.
+  - Nothing is written unless every stage succeeds.
+- `Scripts/RunEditorScript.ps1` exits 1 unless the script's OK line is in this run's log and no Python error was logged.
+
+### Data flow
+1. `ImportContent.py` writes the data assets and the startup map's tank setup from `Data/*.json`.
+2. `AAquariaTankActor::BeginPlay` validates the setup and acquires the tank's state from the subsystem by `TankId`. The starting state comes from `AquariaTankSetup::BuildInitialState`, with every child id derived from the `TankId`.
+3. Each frame, the subsystem advances the clock. Whole fixed steps run on every tank, followed by one `OnTankStepped(TankId, report)` broadcast per tank, carrying that tank's report for the frame.
+4. The HUD rebuilds its text on those events. The tank actor passes each `OnTankFed` result to its fish school, which shows the fish that ate chasing pellets.
+
+### Identity rules
+- `TankId` is saved with the actor, and also in copy-paste text. It isn't an editable property: the Details panel doesn't show it, "Reset to Blueprint Default" doesn't touch it, and code and editor scripts read it with `GetTankId()` (`get_tank_id()` in Python). It isn't transacted, so undo never brings back an old id. Undoing a delete brings the same tank object back, with its id.
+- Templates never carry an id: a class default, a Blueprint's default object or a Child Actor Component's template has none, so instances made from them can't share one.
+- The startup tank's id is the `tank_id` in `Data/tank_setup.json`. The import pins it with `AssignTankIdFromData`, which only works in editor worlds and is refused if another tank in that world uses the id.
+- New tanks get a new id, whether they are placed, spawned or pasted. That includes a tank spawned with a live tank as its template (`FActorSpawnParameters::Template`), which copies the template's properties, id included.
+- A copy is a different tank and gets a new id. This covers copy-paste, Ctrl+D, Alt-drag, and any duplication other than PIE, including a duplicated level.
+- A moved tank keeps its id. Cut-paste and Move to Level delete the tank and then paste it back.
+  - The editor remembers the ids it deleted this session. It skips an id that another tank in the world still uses, as after Blueprint reinstancing, and the id of a child-actor tank, which is never pasted and gets a new id each time it is spawned.
+  - The first paste of a remembered id keeps it, unless a live tank in the destination world already uses it. Later pastes are copies.
+  - Undo keeps the list in step. Undoing a delete takes the id off the list again. Undoing the paste of a moved tank puts the id back, so the next paste still moves it. Blueprint tanks reach this through the editor's annotated undo, which the tests cover too.
+  - A deletion that is never saved doesn't free the id: the level's file still holds the tank. So the editor lists, for each id, the levels whose files may still hold a tank with it: every level a tank with the id was deleted from since (by a cut, by moving it away, or by undoing its paste). The list is kept by id, so it follows a tank through Blueprint reinstancing, stays when a release is refused or forgotten, and is found again by a tank loaded from one of those files.
+  - A listed level stops counting once the deletion reaches its file: when the user saves the level's package without the tank (or, with one file per actor, when saving is about to delete the tank's own file; see the limitation below). Only real saves of that package count: not autosaves, cooking or other procedural saves, a copy saved into another file, or marking the level unchanged. A level saved after the cut and changed again later still counts as saved for the cut, since its file no longer holds the tank. A level saved while it holds a tank with the id (one loaded again from its file, below) keeps counting, since its file still holds that tank. Only a tank in the listed package counts: with one file per actor, a tank pasted back into the same level gets a package of its own, so it doesn't keep the deleted tank's file. A tank deleted from a package of its own that was never written isn't listed at all: no file holds it there, and saving the level drops such a package without a save or deletion event, so nothing would settle it. A level's own package is listed even before its first save.
+  - A listed level that leaves the editor first (its map closes, or the Levels panel removes it from its world) still holds the tank on disk. So does one that a reload of its package replaces (a revision-control revert, or the Content Browser's Reload); it counts as lost from when the reload starts: a reloaded sublevel is marked replaced before the new one loads, and reloading or reverting the open map closes the map first. Either way the level is lost, the id is forgotten, and a later paste of the tank's text makes a copy. So does the paste after any later cut of a tank with the id, until that file is loaded again (below). A level that goes without being seen leaving counts the same once it is unloaded.
+  - Loading a level file that holds a tank with a remembered id forgets the id too, since that file may have been restored after the cut was saved (a revision-control revert, for example). If that level was lost, the loaded level takes its place: cut the tank there and save the level, and the tank moves again (unless another of its levels was lost); the level leaving unsaved loses it again. The loaded level counts only while it is in an editor world: a level loaded only as an asset (the local side of a diff, changelist validation, a script) stays lost, since the editor would not see it leave. Only lost levels of that file's package take the loaded level as their place. A revision-control diff loads an old revision of a level into a package of its own, so it does neither.
+  - Hiding a sublevel is not leaving: the editor keeps a hidden level in its world, so a cut from it stands.
+  - When a cut or Move to Level spans several levels, the editor passes the tanks through a transient buffer level: it deletes them, pastes them into the buffer, copies them from there and deletes them again. The buffer is never saved, so it is never listed: the release keeps the tank's original levels. A Move to Level within one level is a plain cut and paste.
+- How the paste is handled: the editor's paste (`UUnrealEdEngine::PasteActors`) calls `PostEditImport` twice for each pasted actor, then `PostDuplicate`.
+  - The first call decides, and the tank records the decision in `MovedTankId`. That member isn't a property, so no copy carries it.
+  - The later calls keep the decision.
+  - The double call was found by `Aquaria.World.TankIdentityInTheEditor`, which drives the editor's own copy, cut, paste, duplicate, undo and saves (also an autosave and a save into another file), its own level operations (adding a sublevel, hiding it, removing it, loading it again) and its diff loader. A hand-written call sequence had hidden it. The test also reloads a sublevel's package in place, running on its own world the steps the editor's revert and Reload take (`UPackageTools::ReloadPackages` takes them only for the editor's own world), and loads a level file only as an asset.
+- A PIE duplicate keeps the id, because the PIE world runs the same tank.
+- A tank spawned by a Child Actor Component gets a new id each time it is spawned (when its parent is built, loaded or played), so its state can't be kept from one session to the next. Validation warns about it; place tanks in the level directly.
+- Data validation (`IsDataValid`) reports a tank with no id, or one whose id another tank in the world also uses.
+- If two tanks in one world still share an id at play time, the second runs under a temporary id for that session, logs an error, and will not be saved (M4).
+- Filter, media-slot and starting-fish ids are derived from the `TankId`, never from array positions alone. A media slot's id comes from its medium and a fish's from its species, each with an ordinal among the slots or fish of the same name, so reordering a filter model's slots or a tank's stocking keeps the ids.
+- **Open for M4 (save/load):** these cases need a save identity beyond `TankId`, such as a per-instance qualifier:
+  - Every Level Instance of a level that holds a tank loads the same `TankId`.
+  - World Partition cooking duplicates actors; check that cooked tanks keep their ids. The startup map isn't a World Partition map.
+  - Every tank spawned by a Child Actor Component (see above).
+  - A tank cut from map A and pasted into map B keeps its id. If A is then closed without saving, A's file and B hold the same id. `IsDataValid` checks one world at a time, so it can't see this. (If A is closed unsaved before the paste, the paste makes a copy.)
+  - The transient buffer level is tested through the editor's own Cut of a selection that spans two levels (`Aquaria.World.TankIdentityInTheEditor`); Move to Level itself isn't driven, but it uses the same copy and delete.
+  - With one file per actor (World Partition), a saved deletion reaches the tank's own file by deleting it. The tests cover that path by giving tanks packages of their own (`SetPackageExternal`), saving those into their own files with the editor's SavePackage command, and doing what saving the level does to a deleted tank's file: broadcasting the deletion event, then deleting the file. The editor's own save of a one-file-per-actor level isn't driven. The editor reports the file as deleted before it deletes it, and the deletion can still fail (source control can't open the file for delete, or the user declines to delete a read-only file): the level has then stopped counting while its file still holds the tank, so a paste keeps the id.
+  - A file reverted while its map is closed isn't seen until the map is loaded again. A paste made before that still moves the tank, and the reverted file holds it too.
+  - The typed-elements paste path (`TypedElements.EnableElementsCopyAndPaste`, off by default) isn't covered by the tests.
+
+### What ticks
+- The simulation subsystem, only while tanks exist.
+- Each fish school component, only while its tank runs.
+- The camera pawn, for smoothing.
+- The player controller, for the engine's input processing (also while paused).
+
+Everything else reacts to events. The debug HUD doesn't tick: the viewport draws it every frame.

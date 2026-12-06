@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "notes": "Vertical-slice filter models. All values are balancing PLACEHOLDERS, not real product specifications. Units are in the field names. Imported into /Game/Aquaria/Data/Filters by Scripts/Editor/ImportContent.py.",
+  "filters": [
+    {
+      "id": "filter.compact_canister",
+      "asset_name": "DA_Filter_CompactCanister",
+      "display_name": "Compact canister filter",
+      "data_status": "placeholder",
+      "source_notes": "Balancing placeholders for the vertical slice; not modelled on a specific product.",
+      "type": "canister",
+      "nominal_flow_lph": 700.0,
+      "power_w": 10.0,
+      "rated_tank_volume_l": 250.0,
+      "media_resistance_factor": 1.0,
+      "media_slots": [
+        {
+          "media_id": "media.coarse_sponge",
+          "process": "mechanical",
+          "debris_capacity_mg": 4000.0,
+          "bio_capacity_mg_n_per_day": 40.0,
+          "chemical_capacity": 0.0
+        },
+        {
+          "media_id": "media.ceramic_rings",
+          "process": "biological",
+          "debris_capacity_mg": 0.0,
+          "bio_capacity_mg_n_per_day": 400.0,
+          "chemical_capacity": 0.0
+        },
+        {
+          "media_id": "media.activated_carbon",
+          "process": "chemical",
+          "debris_capacity_mg": 0.0,
+          "bio_capacity_mg_n_per_day": 0.0,
+          "chemical_capacity": 40.0
+        }
+      ],
+      "footprint_cm": { "depth": 20.0, "width": 20.0, "height": 32.0 },
+      "intake_pipe_radius_cm": 2.0,
+      "outlet_pipe_radius_cm": 1.2,
+      "body_color": [0.03, 0.03, 0.032],
+      "maintenance_notes": "Rinse the sponge in a bucket of old tank water when the flow drops; tap water kills the beneficial bacteria. Leave the ceramic rings alone unless they are clogged. Replace the carbon when it is exhausted (chemical filtration is not simulated yet)."
+    }
+  ]
+}

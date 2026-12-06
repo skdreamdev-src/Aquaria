@@ -1,0 +1,153 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DataAsset.h"
+#include "AquariaSpeciesSpec.h"
+#include "Data/AquariaDataTypes.h"
+#include "Fish/AquariaFishSchoolSim.h"
+#include "AquariaSpeciesDefinition.generated.h"
+
+/**
+ * One fish species: identity, care requirements, simulation inputs, movement style and
+ * placeholder visuals. Generic code reads these values; no species is special-cased in code.
+ * Created from Data/species.json by Scripts/Editor/ImportContent.py.
+ */
+UCLASS(BlueprintType)
+class AQUARIA_API UAquariaSpeciesDefinition : public UPrimaryDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	/** Stable id used by saves and simulation state, e.g. "species.neon_tetra". Never rename once shipped. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity")
+	FName SpeciesId;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity")
+	FText CommonName;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity")
+	FText ScientificName;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity")
+	EAquariaDataStatus DataStatus = EAquariaDataStatus::Placeholder;
+
+	/** Where the values come from and how far they have been checked. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity", meta = (MultiLine = "true"))
+	FText SourceNotes;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care")
+	EAquariaWaterType WaterType = EAquariaWaterType::Freshwater;
+
+	/** Typical adult total length, cm. Also the length of the placeholder fish. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care", meta = (ClampMin = "0.5", ClampMax = "60"))
+	double AdultLengthCm = 4.0;
+
+	/** Simulation inputs: adult body mass and tolerated water ranges. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care")
+	FAquariaSpeciesSimSpec Sim;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care")
+	EAquariaDiet Diet = EAquariaDiet::Omnivore;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care")
+	EAquariaTemperament Temperament = EAquariaTemperament::Peaceful;
+
+	/** Smallest group the species should be kept in (1 = can be kept singly). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care", meta = (ClampMin = "1"))
+	int32 SocialGroupMinimum = 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care")
+	EAquariaCareDifficulty CareDifficulty = EAquariaCareDifficulty::Beginner;
+
+	/** Natural habitat, shown to the player. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care", meta = (MultiLine = "true"))
+	FText Habitat;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care", meta = (MultiLine = "true"))
+	FText CareNotes;
+
+	/** Usual swimming speed, cm/s. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Movement", meta = (ClampMin = "0.1"))
+	double CruiseSpeedCmPerSec = 6.0;
+
+	/** Burst speed (feeding), cm/s. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Movement", meta = (ClampMin = "0.1"))
+	double MaxSpeedCmPerSec = 15.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Movement", meta = (ClampMin = "10"))
+	double TurnRateDegPerSec = 180.0;
+
+	/** 0 = solitary, 1 = tight school with its own species. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Movement", meta = (ClampMin = "0", ClampMax = "1"))
+	double SchoolingWeight = 0.0;
+
+	/**
+	 * Preferred height band, as fractions of the swimmable height (0 = on the substrate,
+	 * 1 = just below the surface). The swimming-zone label is derived from it.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Movement", meta = (ClampMin = "0", ClampMax = "1"))
+	double SwimHeightMinFraction = 0.3;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Movement", meta = (ClampMin = "0", ClampMax = "1"))
+	double SwimHeightMaxFraction = 0.8;
+
+	/** How far a fish roams when it picks its next destination, cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Movement", meta = (ClampMin = "1"))
+	double WanderRadiusCm = 30.0;
+
+	/** Chance (0..1) to pause, hovering or resting, after reaching a destination. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Movement", meta = (ClampMin = "0", ClampMax = "1"))
+	double HoverTendency = 0.0;
+
+	/** Picks food up from the substrate. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Movement")
+	bool bFeedsFromSubstrate = false;
+
+	/** Tail beats per second at cruise speed. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animation", meta = (ClampMin = "0", ClampMax = "20"))
+	double TailBeatHz = 3.0;
+
+	/** Tail swing amplitude, degrees. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animation", meta = (ClampMin = "0", ClampMax = "45"))
+	double TailSwingDeg = 20.0;
+
+	/** Placeholder body colour, until species meshes exist. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual")
+	FLinearColor BodyColor = FLinearColor(0.6f, 0.6f, 0.6f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual")
+	FLinearColor FinColor = FLinearColor(0.8f, 0.8f, 0.8f);
+
+	/** Body height as a fraction of body length (placeholder shape). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual", meta = (ClampMin = "0.05", ClampMax = "0.6"))
+	double BodyHeightRatio = 0.25;
+
+	/** Body width as a fraction of body length (placeholder shape). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual", meta = (ClampMin = "0.05", ClampMax = "0.6"))
+	double BodyWidthRatio = 0.15;
+
+	/** Appends a readable message for every invalid value. Returns true if the species is valid. */
+	bool Validate(TArray<FString>& OutErrors) const;
+
+	/**
+	 * As Validate(OutErrors), and also appends warnings: values that are allowed but unusual
+	 * enough to be worth a second look (e.g. a body mass that does not fit the length).
+	 */
+	bool Validate(TArray<FString>& OutErrors, TArray<FString>& OutWarnings) const;
+
+	/**
+	 * Fulton's condition factor K = 100 x mass (g) / length (cm)^3: how heavy the fish is for its
+	 * length. Most fish are about 0.5..3; eel-like ones lower, very deep-bodied ones higher.
+	 */
+	double GetConditionFactor() const;
+
+	/** Movement and body parameters for the fish school. */
+	FAquariaSwimProfile MakeSwimProfile() const;
+
+	/** Swimming zone for display ("Bottom", "Middle", ...), derived from the height band. */
+	FText GetSwimmingZoneLabel() const;
+
+#if WITH_EDITOR
+	virtual EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;
+#endif
+};

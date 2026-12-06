@@ -1,0 +1,428 @@
+// M2 slice scenarios: the startup map's aquarium, built from the real content the way the game
+// builds it, run for weeks of game time by the simulation core and kept the way a diligent player
+// keeps it in the slice (the Feed command four times a day, nothing else). These are balancing
+// tests for the slice content: thresholds state design intent (Docs/SIMULATION_MODEL.md), not
+// husbandry advice, and the measured values are logged in the test report.
+
+#include "AquariaTestHelpers.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "AquariaFiltration.h"
+#include "AquariaSimTuning.h"
+#include "AquariaSimUnits.h"
+#include "AquariaTankSimulator.h"
+#include "Engine/Level.h"
+#include "Engine/World.h"
+#include "Tank/AquariaFilterComponent.h"
+#include "Tank/AquariaTankActor.h"
+#include <limits>
+
+namespace AquariaSliceScenario
+{
+	const TCHAR* const StartupMapObject = TEXT("/Game/Aquaria/Maps/L_Aquarium.L_Aquarium");
+
+	/** The simulation clock's fixed step, s. */
+	constexpr double StepSeconds = 60.0;
+	constexpr int32 StepsPerHour = 60;
+	constexpr double Day = AquariaUnits::SecondsPerDay;
+
+	/** Hours of the day at which the diligent player feeds one portion. */
+	constexpr int32 FeedingHours[] = { 8, 12, 16, 20 };
+
+	// Design intent for an established tank that is kept properly: it reads "zero" ammonia and
+	// nitrite, i.e. below 0.25 mg/L (the first step above zero on typical hobby test kits), and
+	// keeps dissolved oxygen above 5 mg/L (a common minimum for tropical fish).
+	constexpr double SafeAmmoniaNH3MgPerL = 0.25;
+	constexpr double SafeNitriteNO2MgPerL = 0.25;
+	constexpr double MinHealthyOxygenMgPerL = 5.0;
+
+	double AmmoniaNH3(const FAquariaWaterState& Water) { return Water.GetAmmoniaMgNPerL() * AquariaUnits::NitrogenToAmmoniaNH3; }
+	double NitriteNO2(const FAquariaWaterState& Water) { return Water.GetNitriteMgNPerL() * AquariaUnits::NitrogenToNitriteNO2; }
+	double NitrateNO3(const FAquariaWaterState& Water) { return Water.GetNitrateMgNPerL() * AquariaUnits::NitrogenToNitrateNO3; }
+
+	/** The startup map's tank, as the game starts it. */
+	struct FSliceTank
+	{
+		FAquariaTankState Start;
+		double FeedPortionFraction = 0.0;
+		double MinFeedPortionMg = 0.0;
+		/** The filter's first mechanical medium (the sponge). */
+		int32 SpongeSlot = INDEX_NONE;
+		/** The biological medium with the most capacity (the ceramic rings). */
+		int32 BioSlot = INDEX_NONE;
+	};
+
+	/** Builds the startup map's tank from its saved setup and content, as AAquariaTankActor does in BeginPlay. */
+	bool LoadSliceTank(FAutomationTestBase& Test, FSliceTank& Out)
+	{
+		const UWorld* World = LoadObject<UWorld>(nullptr, StartupMapObject);
+		if (!Test.TestNotNull(TEXT("The startup map loads"), World) || !Test.TestNotNull(TEXT("The startup map has a persistent level"), World->PersistentLevel.Get()))
+		{
+			return false;
+		}
+		const AAquariaTankActor* TankActor = nullptr;
+		for (const AActor* Actor : World->PersistentLevel->Actors)
+		{
+			if (const AAquariaTankActor* Candidate = Cast<AAquariaTankActor>(Actor))
+			{
+				if (TankActor)
+				{
+					Test.AddError(TEXT("The startup map has more than one aquarium."));
+					return false;
+				}
+				TankActor = Candidate;
+			}
+		}
+		if (!Test.TestNotNull(TEXT("The startup map has an aquarium"), TankActor))
+		{
+			return false;
+		}
+
+		const UAquariaFilterModelDefinition* Model = TankActor->GetFilter() ? TankActor->GetFilter()->FilterModel.Get() : nullptr;
+		TArray<FString> Errors;
+		TArray<FString> Warnings;
+		const bool bValid = AquariaTankSetup::Validate(TankActor->Setup, Model, Errors, Warnings);
+		for (const FString& Error : Errors)
+		{
+			Test.AddError(FString::Printf(TEXT("Startup tank: %s"), *Error));
+		}
+		if (!bValid || !Model || !Test.TestTrue(TEXT("The startup tank has a valid id"), TankActor->GetTankId().IsValid()))
+		{
+			return false;
+		}
+
+		Out.Start = AquariaTankSetup::BuildInitialState(TankActor->GetTankId(), TankActor->Setup, *Model);
+		Out.FeedPortionFraction = TankActor->FeedPortionFractionOfDailyRation;
+		Out.MinFeedPortionMg = TankActor->MinFeedPortionMg;
+		if (!Test.TestEqual(TEXT("The startup tank has one filter"), Out.Start.Filters.Num(), 1) || !Test.TestTrue(TEXT("The startup tank has fish"), Out.Start.Fish.Num() > 0))
+		{
+			return false;
+		}
+		const TArray<FAquariaMediaSlotState>& Slots = Out.Start.Filters[0].MediaSlots;
+		for (int32 Index = 0; Index < Slots.Num(); ++Index)
+		{
+			if (Slots[Index].Process == EAquariaFilterProcess::Mechanical && Out.SpongeSlot == INDEX_NONE)
+			{
+				Out.SpongeSlot = Index;
+			}
+			if (Slots[Index].Process == EAquariaFilterProcess::Biological && (Out.BioSlot == INDEX_NONE || Slots[Index].BioCapacityMgNPerDay > Slots[Out.BioSlot].BioCapacityMgNPerDay))
+			{
+				Out.BioSlot = Index;
+			}
+		}
+		return Test.TestTrue(TEXT("The startup filter has a mechanical and a biological medium"), Out.SpongeSlot != INDEX_NONE && Out.BioSlot != INDEX_NONE);
+	}
+
+	/** One feeding: the Feed command's rule (AAquariaTankActor::GetFeedPortionMg). */
+	double FeedPortionMg(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FSliceTank& Slice)
+	{
+		return FMath::Max(Slice.FeedPortionFraction * FAquariaTankSimulator::GetDailyRationMg(Tank, Tuning), Slice.MinFeedPortionMg);
+	}
+
+	/** Readings at one moment, in display units. */
+	struct FReading
+	{
+		double Day = 0.0;
+		double AmmoniaNH3 = 0.0;
+		double NitriteNO2 = 0.0;
+		double NitrateNO3 = 0.0;
+		double OxygenMgPerL = 0.0;
+		double ClarityPercent = 0.0;
+		double FlowLph = 0.0;
+		double CloggingPercent = 0.0;
+		double MaturityPercent = 0.0;
+	};
+
+	FReading Read(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+	{
+		FReading Reading;
+		Reading.Day = Tank.SimTimeSeconds / Day;
+		Reading.AmmoniaNH3 = AmmoniaNH3(Tank.Water);
+		Reading.NitriteNO2 = NitriteNO2(Tank.Water);
+		Reading.NitrateNO3 = NitrateNO3(Tank.Water);
+		Reading.OxygenMgPerL = Tank.Water.GetDissolvedOxygenMgPerL();
+		Reading.ClarityPercent = FAquariaTankSimulator::GetClarityPercent(Tank.Water, Tuning);
+		if (Tank.Filters.Num() > 0)
+		{
+			const FAquariaFilterState& Filter = Tank.Filters[0];
+			Reading.FlowLph = FAquariaFiltration::ComputeEffectiveFlowLph(Filter, Tuning);
+			Reading.CloggingPercent = 100.0 * FAquariaFiltration::GetMechanicalLoadFraction(Filter);
+			Reading.MaturityPercent = 100.0 * FAquariaFiltration::GetBiologicalMaturity(Filter);
+		}
+		return Reading;
+	}
+
+	FString Describe(const FReading& Reading)
+	{
+		return FString::Printf(TEXT("Day %4.1f: ammonia %.3f, nitrite %.3f, nitrate %.1f mg/L | O2 %.2f mg/L | clarity %.0f%% | flow %.0f L/h, clogging %.0f%% | bacteria %.0f%% mature"),
+			Reading.Day, Reading.AmmoniaNH3, Reading.NitriteNO2, Reading.NitrateNO3, Reading.OxygenMgPerL,
+			Reading.ClarityPercent, Reading.FlowLph, Reading.CloggingPercent, Reading.MaturityPercent);
+	}
+
+	/** What happened over a run. */
+	struct FRun
+	{
+		double MaxAmmoniaNH3 = 0.0;
+		double MaxAmmoniaDay = 0.0;
+		double MaxNitriteNO2 = 0.0;
+		double MaxNitriteDay = 0.0;
+		double MinOxygenMgPerL = std::numeric_limits<double>::max();
+		double MinOxygenDay = 0.0;
+		int32 Feedings = 0;
+		double FoodMg = 0.0;
+		double EatenMg = 0.0;
+		double ThroughputMgN = 0.0;
+		double WorstImbalanceMgN = 0.0;
+		FAquariaStepReport Report;
+		/** Readings at the start and at the end of every day: Daily[N] is the end of day N. */
+		TArray<FReading> Daily;
+	};
+
+	bool IsFeedingHour(const FAquariaTankState& Tank)
+	{
+		const int64 HourOfDay = FMath::RoundToInt64(Tank.SimTimeSeconds / AquariaUnits::SecondsPerHour) % 24;
+		for (const int32 FeedingHour : FeedingHours)
+		{
+			if (HourOfDay == FeedingHour)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Runs whole days in fixed steps, feeding one portion at each feeding hour (when bFeed). Records
+	 * the extremes of every step and checks the nitrogen balance at the end of every day. The tank's
+	 * clock must be on a whole hour.
+	 */
+	FRun RunDays(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FSliceTank& Slice, int32 Days, bool bFeed = true)
+	{
+		FRun Run;
+		Run.Daily.Add(Read(Tank, Tuning));
+		const double SystemStart = Tank.GetSystemNitrogenMgN();
+		const double NetStart = Tank.Ledger.GetNetAddedMgN();
+		const FAquariaNitrogenLedger LedgerStart = Tank.Ledger;
+
+		for (int32 DayIndex = 0; DayIndex < Days; ++DayIndex)
+		{
+			for (int32 HourIndex = 0; HourIndex < 24; ++HourIndex)
+			{
+				if (bFeed && IsFeedingHour(Tank))
+				{
+					const double PortionMg = FeedPortionMg(Tank, Tuning, Slice);
+					Run.EatenMg += FAquariaTankSimulator::Feed(Tank, Tuning, PortionMg);
+					Run.FoodMg += PortionMg;
+					++Run.Feedings;
+				}
+				for (int32 StepIndex = 0; StepIndex < StepsPerHour; ++StepIndex)
+				{
+					Run.Report.Accumulate(FAquariaTankSimulator::Step(Tank, Tuning, StepSeconds));
+					const double Now = Tank.SimTimeSeconds / Day;
+					if (AmmoniaNH3(Tank.Water) > Run.MaxAmmoniaNH3)
+					{
+						Run.MaxAmmoniaNH3 = AmmoniaNH3(Tank.Water);
+						Run.MaxAmmoniaDay = Now;
+					}
+					if (NitriteNO2(Tank.Water) > Run.MaxNitriteNO2)
+					{
+						Run.MaxNitriteNO2 = NitriteNO2(Tank.Water);
+						Run.MaxNitriteDay = Now;
+					}
+					if (Tank.Water.GetDissolvedOxygenMgPerL() < Run.MinOxygenMgPerL)
+					{
+						Run.MinOxygenMgPerL = Tank.Water.GetDissolvedOxygenMgPerL();
+						Run.MinOxygenDay = Now;
+					}
+				}
+			}
+			const double Imbalance = FMath::Abs((Tank.GetSystemNitrogenMgN() - SystemStart) - (Tank.Ledger.GetNetAddedMgN() - NetStart));
+			Run.WorstImbalanceMgN = FMath::Max(Run.WorstImbalanceMgN, Imbalance);
+			Run.Daily.Add(Read(Tank, Tuning));
+		}
+		Run.ThroughputMgN = (Tank.Ledger.AddedAsFoodMgN - LedgerStart.AddedAsFoodMgN)
+			+ (Tank.Ledger.BasalExcretionMgN - LedgerStart.BasalExcretionMgN)
+			+ (Tank.Ledger.AddedBySourceWaterMgN - LedgerStart.AddedBySourceWaterMgN);
+		return Run;
+	}
+
+	void LogDays(FAutomationTestBase& Test, const TCHAR* Label, const FRun& Run, std::initializer_list<int32> Days)
+	{
+		for (const int32 DayNumber : Days)
+		{
+			if (Run.Daily.IsValidIndex(DayNumber))
+			{
+				Test.AddInfo(FString::Printf(TEXT("%s %s"), Label, *Describe(Run.Daily[DayNumber])));
+			}
+		}
+		Test.AddInfo(FString::Printf(TEXT("%s peaks: ammonia %.3f mg/L (day %.2f), nitrite %.3f mg/L (day %.2f), lowest O2 %.2f mg/L (day %.2f); %d feedings, %.0f of %.0f mg eaten"),
+			Label, Run.MaxAmmoniaNH3, Run.MaxAmmoniaDay, Run.MaxNitriteNO2, Run.MaxNitriteDay, Run.MinOxygenMgPerL, Run.MinOxygenDay,
+			Run.Feedings, Run.EatenMg, Run.FoodMg));
+	}
+
+	/** Checks that nitrogen balanced every day and that the model never had to clamp a value. */
+	void TestModelHealthy(FAutomationTestBase& Test, const TCHAR* Label, const FRun& Run, const FAquariaTankState& Tank)
+	{
+		Test.TestTrue(FString::Printf(TEXT("%s: nitrogen balances every day (worst %.3g mg N of %.1f mg N)"), Label, Run.WorstImbalanceMgN, Run.ThroughputMgN),
+			Run.WorstImbalanceMgN <= 1e-6 * FMath::Max(Run.ThroughputMgN, 1.0));
+		Test.TestEqual(FString::Printf(TEXT("%s: no nitrogen created by clamping invalid values"), Label), Tank.Ledger.SanitizeCorrectionMgN, 0.0, 0.0);
+		Test.TestEqual(FString::Printf(TEXT("%s: no invalid values corrected"), Label), Tank.InvalidValueCorrections, 0);
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSliceThirtyDaysTest, "Aquaria.Scenario.SliceTankThirtyDays", AquariaTest::Flags)
+
+bool FAquariaSliceThirtyDaysTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSliceScenario;
+	FSliceTank Slice;
+	if (!LoadSliceTank(*this, Slice))
+	{
+		return false;
+	}
+	const FAquariaSimTuning Tuning;
+	FAquariaTankState Tank = Slice.Start;
+	const FAquariaFilterState& Filter = Tank.Filters[0];
+	double FishMassG = 0.0;
+	for (const FAquariaFishState& Fish : Tank.Fish)
+	{
+		FishMassG += Fish.BodyMassG;
+	}
+	AddInfo(FString::Printf(TEXT("Slice tank: %.1f L at %.1f degC, pH %.1f; %d fish, %.1f g; daily ration %.0f mg, portion %.0f mg; filter %s: %.0f L/h, %.0f mg N/day of bacteria"),
+		Tank.Water.VolumeL, Tank.Water.TemperatureC, Tank.Water.Ph, Tank.Fish.Num(), FishMassG,
+		FAquariaTankSimulator::GetDailyRationMg(Tank, Tuning), FeedPortionMg(Tank, Tuning, Slice),
+		*Filter.ModelId.ToString(), Filter.NominalFlowLph, FAquariaFiltration::GetBioCapacityMgNPerDay(Filter)));
+
+	const FRun Run = RunDays(Tank, Tuning, Slice, 30);
+	LogDays(*this, TEXT("Kept:"), Run, { 0, 1, 2, 3, 5, 7, 10, 14, 21, 30 });
+	if (!TestEqual(TEXT("A reading for every day"), Run.Daily.Num(), 31))
+	{
+		return false;
+	}
+
+	TestTrue(TEXT("Fish fed four default portions a day eat all of it (the Feed command does not pollute the tank)"), Run.EatenMg >= 0.99 * Run.FoodMg);
+	TestTrue(FString::Printf(TEXT("Ammonia reads zero on a test kit for 30 days (peak %.3f mg/L as NH3)"), Run.MaxAmmoniaNH3), Run.MaxAmmoniaNH3 < SafeAmmoniaNH3MgPerL);
+	TestTrue(FString::Printf(TEXT("Nitrite reads zero on a test kit for 30 days (peak %.3f mg/L as NO2)"), Run.MaxNitriteNO2), Run.MaxNitriteNO2 < SafeNitriteNO2MgPerL);
+	TestTrue(FString::Printf(TEXT("Oxygen stays healthy for 30 days (lowest %.2f mg/L)"), Run.MinOxygenMgPerL), Run.MinOxygenMgPerL > MinHealthyOxygenMgPerL);
+
+	const FReading& Day5 = Run.Daily[5];
+	const FReading& Day10 = Run.Daily[10];
+	const FReading& Day30 = Run.Daily[30];
+	TestTrue(TEXT("Nitrate accumulates: the biological filter makes nitrate and does not remove it"), Day30.NitrateNO3 > Day10.NitrateNO3 && Day10.NitrateNO3 > 0.0);
+	TestTrue(TEXT("The bacteria stay established while they are fed"), Day30.MaturityPercent >= 50.0);
+	TestTrue(TEXT("A month without maintenance clogs the sponge: flow is below half of nominal by day 30 (the cue to rinse it)"), Day30.FlowLph < 0.5 * Filter.NominalFlowLph);
+	TestTrue(TEXT("Clarity is not chemistry: the full sponge lets the water cloud while ammonia and nitrite stay safe"), Day30.ClarityPercent < Day5.ClarityPercent);
+	TestTrue(TEXT("The filter used its rated power for 30 days"), FMath::IsNearlyEqual(Filter.EnergyUsedWh, Filter.PowerW * 30.0 * 24.0, 1e-6 * Filter.PowerW * 30.0 * 24.0));
+	TestModelHealthy(*this, TEXT("30 days"), Run, Tank);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSliceFilterOutageTest, "Aquaria.Scenario.SliceTankFilterOutage", AquariaTest::Flags)
+
+bool FAquariaSliceFilterOutageTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSliceScenario;
+	FSliceTank Slice;
+	if (!LoadSliceTank(*this, Slice))
+	{
+		return false;
+	}
+	const FAquariaSimTuning Tuning;
+
+	FAquariaTankState Powered = Slice.Start;
+	const FRun PoweredRun = RunDays(Powered, Tuning, Slice, 3);
+	FAquariaTankState Outage = Slice.Start;
+	Outage.Filters[0].bPowered = false;
+	const FRun OutageRun = RunDays(Outage, Tuning, Slice, 3);
+	LogDays(*this, TEXT("Powered:"), PoweredRun, { 3 });
+	LogDays(*this, TEXT("Outage:"), OutageRun, { 1, 2, 3 });
+	if (!TestEqual(TEXT("A reading for every day"), OutageRun.Daily.Num(), 4))
+	{
+		return false;
+	}
+
+	const FReading& PoweredDay3 = PoweredRun.Daily[3];
+	const FReading& OutageDay3 = OutageRun.Daily[3];
+	TestEqual(TEXT("An unpowered filter does not nitrify"), OutageRun.Report.AmmoniaOxidizedMgN + OutageRun.Report.NitriteOxidizedMgN, 0.0, 0.0);
+	TestEqual(TEXT("An unpowered filter captures no particulates"), OutageRun.Report.SolidsCapturedMg, 0.0, 0.0);
+	TestEqual(TEXT("An unpowered filter uses no energy"), Outage.Filters[0].EnergyUsedWh, 0.0, 0.0);
+	TestTrue(FString::Printf(TEXT("Without the filter, ammonia shows on a test kit within 3 days (%.3f mg/L as NH3)"), OutageDay3.AmmoniaNH3), OutageDay3.AmmoniaNH3 > 2.0 * SafeAmmoniaNH3MgPerL);
+	TestTrue(TEXT("The filter is what keeps ammonia down (at least 4x the powered tank's peak)"), OutageDay3.AmmoniaNH3 >= 4.0 * PoweredRun.MaxAmmoniaNH3);
+	TestTrue(TEXT("Without the filter's surface agitation, oxygen falls lower"), OutageRun.MinOxygenMgPerL < PoweredRun.MinOxygenMgPerL);
+	TestTrue(TEXT("Without mechanical filtration the water clouds"), OutageDay3.ClarityPercent < PoweredDay3.ClarityPercent - 10.0);
+	TestTrue(TEXT("Without flow the bacteria starve, slowly"), OutageDay3.MaturityPercent < OutageRun.Daily[0].MaturityPercent && OutageDay3.MaturityPercent >= 0.9 * OutageRun.Daily[0].MaturityPercent);
+	TestModelHealthy(*this, TEXT("Outage"), OutageRun, Outage);
+
+	// Power back on: the established filter clears the backlog within days.
+	Outage.Filters[0].bPowered = true;
+	const FRun RecoveryRun = RunDays(Outage, Tuning, Slice, 4);
+	LogDays(*this, TEXT("Recovery:"), RecoveryRun, { 1, 2, 3, 4 });
+	const FReading& RecoveryEnd = RecoveryRun.Daily.Last();
+	TestTrue(TEXT("After power returns, ammonia is safe again within 4 days"), RecoveryEnd.AmmoniaNH3 < SafeAmmoniaNH3MgPerL);
+	TestTrue(TEXT("After power returns, nitrite is safe again within 4 days"), RecoveryEnd.NitriteNO2 < SafeNitriteNO2MgPerL);
+	TestModelHealthy(*this, TEXT("Recovery"), RecoveryRun, Outage);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSliceMaintenanceTest, "Aquaria.Scenario.SliceTankMediaMaintenance", AquariaTest::Flags)
+
+bool FAquariaSliceMaintenanceTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSliceScenario;
+	FSliceTank Slice;
+	if (!LoadSliceTank(*this, Slice))
+	{
+		return false;
+	}
+	const FAquariaSimTuning Tuning;
+	FAquariaTankState Unmaintained = Slice.Start;
+	RunDays(Unmaintained, Tuning, Slice, 30);
+	const FGuid FilterId = Unmaintained.Filters[0].FilterId;
+	const FGuid SpongeId = Unmaintained.Filters[0].MediaSlots[Slice.SpongeSlot].SlotId;
+	const FGuid BioId = Unmaintained.Filters[0].MediaSlots[Slice.BioSlot].SlotId;
+	const FReading Before = Read(Unmaintained, Tuning);
+	AddInfo(FString::Printf(TEXT("Before maintenance %s"), *Describe(Before)));
+
+	// A gentle rinse of the sponge in old tank water: flow back, bacteria kept, no ammonia spike.
+	{
+		FAquariaTankState Tank = Unmaintained;
+		const double SystemBefore = Tank.GetSystemNitrogenMgN();
+		const double NetBefore = Tank.Ledger.GetNetAddedMgN();
+		TestTrue(TEXT("The sponge can be rinsed"), FAquariaTankSimulator::CleanMedia(Tank, Tuning, FilterId, SpongeId, EAquariaMediaCleaning::GentleRinseInTankWater));
+		const FReading Rinsed = Read(Tank, Tuning);
+		AddInfo(FString::Printf(TEXT("Gentle sponge rinse %s"), *Describe(Rinsed)));
+		TestTrue(TEXT("Rinsing the sponge restores the flow (at least 80% of nominal)"), Rinsed.FlowLph >= 0.8 * Tank.Filters[0].NominalFlowLph && Rinsed.FlowLph > Before.FlowLph);
+		TestTrue(TEXT("Rinsing the sponge removes most of its debris"), Rinsed.CloggingPercent <= 0.25 * FMath::Max(Before.CloggingPercent, 1.0));
+		TestTrue(TEXT("A gentle rinse keeps the bacteria (at least 90%)"), Rinsed.MaturityPercent >= 0.9 * Before.MaturityPercent);
+		TestTrue(TEXT("The discarded debris nitrogen is recorded"), Tank.Ledger.RemovedByMaintenanceMgN > Unmaintained.Ledger.RemovedByMaintenanceMgN);
+		TestTrue(TEXT("Nitrogen balances across the rinse"), FMath::IsNearlyEqual(Tank.GetSystemNitrogenMgN() - SystemBefore, Tank.Ledger.GetNetAddedMgN() - NetBefore, 1e-6 * FMath::Max(SystemBefore, 1.0)));
+
+		const FRun After = RunDays(Tank, Tuning, Slice, 2);
+		LogDays(*this, TEXT("After the gentle rinse:"), After, { 1, 2 });
+		TestTrue(TEXT("No ammonia spike after a gentle rinse"), After.MaxAmmoniaNH3 < SafeAmmoniaNH3MgPerL);
+		TestTrue(TEXT("No nitrite spike after a gentle rinse"), After.MaxNitriteNO2 < SafeNitriteNO2MgPerL);
+		TestTrue(TEXT("The working sponge clears the water again"), After.Daily.Last().ClarityPercent > Before.ClarityPercent);
+		TestModelHealthy(*this, TEXT("After the gentle rinse"), After, Tank);
+	}
+
+	// Rinsing the ceramic rings under tap water kills most of their bacteria: the cycle is set back.
+	{
+		FAquariaTankState Untouched = Unmaintained;
+		FAquariaTankState Tank = Unmaintained;
+		TestTrue(TEXT("The rings can be rinsed"), FAquariaTankSimulator::CleanMedia(Tank, Tuning, FilterId, BioId, EAquariaMediaCleaning::RinseInTapWater));
+		const FReading Rinsed = Read(Tank, Tuning);
+		TestTrue(TEXT("A tap-water rinse of the main biological medium kills most of the filter's bacteria"), Rinsed.MaturityPercent < 0.6 * Before.MaturityPercent);
+
+		const FRun UntouchedRun = RunDays(Untouched, Tuning, Slice, 3);
+		const FRun TapRun = RunDays(Tank, Tuning, Slice, 3);
+		LogDays(*this, TEXT("Untouched:"), UntouchedRun, { 3 });
+		LogDays(*this, TEXT("After the tap-water rinse:"), TapRun, { 1, 2, 3 });
+		TestTrue(TEXT("Ammonia rises after a tap-water rinse (peak at least 1.5x the untouched tank's)"), TapRun.MaxAmmoniaNH3 >= 1.5 * UntouchedRun.MaxAmmoniaNH3);
+		TestTrue(TEXT("Nitrite rises after a tap-water rinse"), TapRun.MaxNitriteNO2 > UntouchedRun.MaxNitriteNO2);
+		TestModelHealthy(*this, TEXT("After the tap-water rinse"), TapRun, Tank);
+	}
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS

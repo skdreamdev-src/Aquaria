@@ -1,0 +1,666 @@
+"""Import AQUARIA content from Data/*.json into the project. Safe to run repeatedly.
+
+- Data/species.json       -> /Game/Aquaria/Data/Species/<asset_name>  (UAquariaSpeciesDefinition)
+- Data/filter_models.json -> /Game/Aquaria/Data/Filters/<asset_name>  (UAquariaFilterModelDefinition)
+- Data/tank_setup.json    -> the single AAquariaTankActor in the startup map (created if missing),
+  including its TankId (tank_id), so the startup tank's identity is reproducible.
+
+The import runs in stages and writes nothing unless every stage succeeds:
+1. Check all three data files: known and required fields, value types, ids, references.
+   Every problem is listed at once.
+2. Load the map and find (or spawn) the tank.
+3. Apply species and filter values to their assets, in memory.
+4. Apply tank_setup.json to the tank, in memory.
+5. Validate every asset and the tank with the editor's data validation (the same checks the
+   game runs; placeholder data is a warning, not an error).
+6. Save the assets and the map that changed. A second run changes no files.
+
+Run headless from the repo root:
+    powershell -ExecutionPolicy Bypass -File Scripts/RunEditorScript.ps1 -Script Scripts/Editor/ImportContent.py
+The log ends with "[AQUARIA] ImportContent OK" or "[AQUARIA] ImportContent FAILED"; the runner
+exits 1 unless the OK line is there and no Python error was logged.
+"""
+
+import json
+import math
+import os
+import re
+
+import unreal
+
+SPECIES_PATH = "/Game/Aquaria/Data/Species"
+FILTER_PATH = "/Game/Aquaria/Data/Filters"
+SUPPORTED_SCHEMA = 1
+
+ID_PATTERN = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)+$")
+ASSET_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+TANK_ID_PATTERN = re.compile(r"^[0-9A-Fa-f]{32}$")
+
+
+class ImportError_(RuntimeError):
+    pass
+
+
+# ----------------------------------------------------------------------------- stage 1: check the data files
+
+def project_file(*parts):
+    root = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
+    return os.path.join(root, *parts)
+
+
+def read_json(name):
+    path = project_file("Data", name)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError) as error:
+        raise ImportError_(f"{name}: cannot be read as JSON ({error}).") from error
+
+
+def kind(value):
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, int):
+        return "an integer"
+    if isinstance(value, float):
+        return "a number" if math.isfinite(value) else "a non-finite number"
+    if isinstance(value, str):
+        return "a string"
+    if isinstance(value, list):
+        return "a list"
+    if isinstance(value, dict):
+        return "an object"
+    return type(value).__name__
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def is_text(value):
+    return isinstance(value, str) and value.strip() != ""
+
+
+def enum_name(text):
+    return str(text).strip().upper()
+
+
+class Checker:
+    """Collects every problem in one data file as "<file> <where>: <field> <problem>"."""
+
+    def __init__(self, file_name, problems):
+        self.file_name = file_name
+        self.problems = problems
+
+    def report(self, where, field, message):
+        location = f"{self.file_name} {where}" if where else self.file_name
+        self.problems.append(f"{location}: {field} {message}" if field else f"{location}: {message}")
+
+    def fields(self, value, where, field, required):
+        """value must be an object with exactly the required keys. Returns it, or None."""
+        if not isinstance(value, dict):
+            self.report(where, field or ("the entry" if where else "the file"), f"must be a JSON object (is {kind(value)})")
+            return None
+        prefix = f"{field}." if field else ""
+        for key in required:
+            if key not in value:
+                self.report(where, prefix + key, "is missing")
+        for key in value:
+            if key not in required:
+                self.report(where, prefix + key, "is not a known field")
+        return value
+
+    def _typed(self, container, key, where, prefix, accept, expected):
+        if container is None or key not in container:
+            return None  # A missing key was reported by fields().
+        value = container[key]
+        if not accept(value):
+            self.report(where, prefix + key, f"must be {expected} (is {kind(value)}: {value!r})")
+            return None
+        return value
+
+    def number(self, container, key, where, prefix=""):
+        return self._typed(container, key, where, prefix, is_number, "a finite number")
+
+    def integer(self, container, key, where, prefix=""):
+        return self._typed(container, key, where, prefix, is_int, "a whole number")
+
+    def boolean(self, container, key, where, prefix=""):
+        return self._typed(container, key, where, prefix, lambda v: isinstance(v, bool), "true or false")
+
+    def text(self, container, key, where, prefix=""):
+        return self._typed(container, key, where, prefix, is_text, "a non-empty string")
+
+    def identifier(self, container, key, where, prefix=""):
+        return self._typed(container, key, where, prefix, lambda v: isinstance(v, str) and ID_PATTERN.match(v) is not None,
+                           "a lower-case dotted id such as 'species.neon_tetra'")
+
+    def asset_name(self, container, key, where, prefix=""):
+        return self._typed(container, key, where, prefix, lambda v: isinstance(v, str) and ASSET_NAME_PATTERN.match(v) is not None,
+                           "an asset name (a letter, then letters, digits or _)")
+
+    def enum(self, container, key, where, enum_type, prefix=""):
+        value = self.text(container, key, where, prefix)
+        if value is not None and not hasattr(enum_type, enum_name(value)):
+            self.report(where, prefix + key, f"'{value}' is not a {enum_type.__name__} value")
+            return None
+        return value
+
+    def numbers(self, container, key, where, counts, prefix=""):
+        expected = " or ".join(str(count) for count in counts)
+        return self._typed(container, key, where, prefix,
+                           lambda v: isinstance(v, list) and len(v) in counts and all(is_number(n) for n in v),
+                           f"a list of {expected} finite numbers")
+
+    def items(self, container, key, where, prefix=""):
+        value = self._typed(container, key, where, prefix, lambda v: isinstance(v, list), "a list")
+        return value if value is not None else []
+
+    def tolerance(self, container, key, where):
+        if container is None or key not in container:
+            return
+        value = self.fields(container[key], where, key, ("min", "max", "preferred"))
+        for part in ("min", "max", "preferred"):
+            self.number(value, part, where, f"{key}.")
+
+    def header(self, data, list_key):
+        """Checks the file's top level and returns its list of entries."""
+        top = self.fields(data, "", "", ("schema_version", "notes", list_key))
+        if top is None:
+            return []
+        version = top.get("schema_version")
+        if "schema_version" in top and not (is_int(version) and version == SUPPORTED_SCHEMA):
+            self.report("", "schema_version", f"must be {SUPPORTED_SCHEMA} (is {version!r})")
+        self.text(top, "notes", "")
+        return self.items(top, list_key, "")
+
+
+def entry_where(index, entry):
+    if isinstance(entry, dict) and is_text(entry.get("id")):
+        return f"entry '{entry['id']}'"
+    return f"entry {index}"
+
+
+def check_unique(checker, entries, key, what):
+    seen = {}
+    for index, entry in enumerate(entries):
+        value = entry.get(key) if isinstance(entry, dict) else None
+        if not isinstance(value, str):
+            continue
+        if value in seen:
+            checker.report(entry_where(index, entry), key, f"'{value}' repeats the {what} of {seen[value]}")
+        else:
+            seen[value] = entry_where(index, entry)
+
+
+SPECIES_FIELDS = ("id", "asset_name", "common_name", "scientific_name", "data_status", "source_notes", "water_type",
+                  "adult_length_cm", "adult_body_mass_g", "temperature_c", "ph", "diet", "temperament",
+                  "social_group_minimum", "care_difficulty", "habitat", "care_notes", "movement", "animation", "visual")
+MOVEMENT_NUMBERS = ("cruise_speed_cm_per_s", "max_speed_cm_per_s", "turn_rate_deg_per_s", "schooling_weight",
+                    "swim_height_min_fraction", "swim_height_max_fraction", "wander_radius_cm", "hover_tendency")
+ANIMATION_NUMBERS = ("tail_beat_hz", "tail_swing_deg")
+FILTER_FIELDS = ("id", "asset_name", "display_name", "data_status", "source_notes", "type", "nominal_flow_lph", "power_w",
+                 "rated_tank_volume_l", "media_resistance_factor", "media_slots", "footprint_cm", "intake_pipe_radius_cm",
+                 "outlet_pipe_radius_cm", "body_color", "maintenance_notes")
+SLOT_FIELDS = ("media_id", "process", "debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_capacity")
+GEOMETRY_FIELDS = ("interior_width_cm", "interior_depth_cm", "interior_height_cm", "water_level_cm", "substrate_depth_cm",
+                   "glass_thickness_cm", "stand_height_cm")
+TANK_FIELDS = ("schema_version", "notes", "map", "actor_label", "tank_id", "location_cm", "yaw_deg", "filter_model",
+               "geometry", "water", "filter_start", "initial_hunger", "stocking", "rocks")
+
+
+def check_species_file(data, problems):
+    checker = Checker("species.json", problems)
+    entries = checker.header(data, "species")
+    for index, entry in enumerate(entries):
+        where = entry_where(index, entry)
+        entry = checker.fields(entry, where, "", SPECIES_FIELDS)
+        if entry is None:
+            continue
+        checker.identifier(entry, "id", where)
+        checker.asset_name(entry, "asset_name", where)
+        for key in ("common_name", "scientific_name", "source_notes", "habitat", "care_notes"):
+            checker.text(entry, key, where)
+        checker.enum(entry, "data_status", where, unreal.AquariaDataStatus)
+        checker.enum(entry, "water_type", where, unreal.AquariaWaterType)
+        checker.enum(entry, "diet", where, unreal.AquariaDiet)
+        checker.enum(entry, "temperament", where, unreal.AquariaTemperament)
+        checker.enum(entry, "care_difficulty", where, unreal.AquariaCareDifficulty)
+        checker.number(entry, "adult_length_cm", where)
+        checker.number(entry, "adult_body_mass_g", where)
+        checker.integer(entry, "social_group_minimum", where)
+        checker.tolerance(entry, "temperature_c", where)
+        checker.tolerance(entry, "ph", where)
+        movement = checker.fields(entry["movement"], where, "movement", MOVEMENT_NUMBERS + ("feeds_from_substrate",)) if "movement" in entry else None
+        for key in MOVEMENT_NUMBERS:
+            checker.number(movement, key, where, "movement.")
+        checker.boolean(movement, "feeds_from_substrate", where, "movement.")
+        animation = checker.fields(entry["animation"], where, "animation", ANIMATION_NUMBERS) if "animation" in entry else None
+        for key in ANIMATION_NUMBERS:
+            checker.number(animation, key, where, "animation.")
+        visual = checker.fields(entry["visual"], where, "visual", ("body_color", "fin_color", "body_height_ratio", "body_width_ratio")) if "visual" in entry else None
+        checker.numbers(visual, "body_color", where, (3, 4), "visual.")
+        checker.numbers(visual, "fin_color", where, (3, 4), "visual.")
+        checker.number(visual, "body_height_ratio", where, "visual.")
+        checker.number(visual, "body_width_ratio", where, "visual.")
+    check_unique(checker, entries, "id", "id")
+    check_unique(checker, entries, "asset_name", "asset_name")
+    return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+
+
+def check_filter_file(data, problems):
+    checker = Checker("filter_models.json", problems)
+    entries = checker.header(data, "filters")
+    for index, entry in enumerate(entries):
+        where = entry_where(index, entry)
+        entry = checker.fields(entry, where, "", FILTER_FIELDS)
+        if entry is None:
+            continue
+        checker.identifier(entry, "id", where)
+        checker.asset_name(entry, "asset_name", where)
+        for key in ("display_name", "source_notes", "maintenance_notes"):
+            checker.text(entry, key, where)
+        checker.enum(entry, "data_status", where, unreal.AquariaDataStatus)
+        checker.enum(entry, "type", where, unreal.AquariaFilterType)
+        for key in ("nominal_flow_lph", "power_w", "rated_tank_volume_l", "media_resistance_factor",
+                    "intake_pipe_radius_cm", "outlet_pipe_radius_cm"):
+            checker.number(entry, key, where)
+        checker.numbers(entry, "body_color", where, (3, 4))
+        footprint = checker.fields(entry["footprint_cm"], where, "footprint_cm", ("depth", "width", "height")) if "footprint_cm" in entry else None
+        for key in ("depth", "width", "height"):
+            checker.number(footprint, key, where, "footprint_cm.")
+        for slot_index, slot in enumerate(checker.items(entry, "media_slots", where)):
+            prefix = f"media_slots[{slot_index}]"
+            slot = checker.fields(slot, where, prefix, SLOT_FIELDS)
+            checker.identifier(slot, "media_id", where, prefix + ".")
+            checker.enum(slot, "process", where, unreal.AquariaFilterProcess, prefix + ".")
+            for key in ("debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_capacity"):
+                checker.number(slot, key, where, prefix + ".")
+    check_unique(checker, entries, "id", "id")
+    check_unique(checker, entries, "asset_name", "asset_name")
+    return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+
+
+def check_tank_file(data, problems, species_ids, filter_ids):
+    checker = Checker("tank_setup.json", problems)
+    setup = checker.fields(data, "", "", TANK_FIELDS)
+    if setup is None:
+        return
+    version = setup.get("schema_version")
+    if "schema_version" in setup and not (is_int(version) and version == SUPPORTED_SCHEMA):
+        checker.report("", "schema_version", f"must be {SUPPORTED_SCHEMA} (is {version!r})")
+    checker.text(setup, "notes", "")
+    map_path = checker.text(setup, "map", "")
+    if map_path is not None and not map_path.startswith("/Game/"):
+        checker.report("", "map", f"must be a /Game/ package path (is {map_path!r})")
+    checker.text(setup, "actor_label", "")
+    tank_id = checker.text(setup, "tank_id", "")
+    if tank_id is not None and (TANK_ID_PATTERN.match(tank_id) is None or int(tank_id, 16) == 0):
+        checker.report("", "tank_id", f"must be 32 hexadecimal digits and not all zero (is {tank_id!r})")
+    checker.numbers(setup, "location_cm", "", (3,))
+    checker.number(setup, "yaw_deg", "")
+    filter_model = checker.identifier(setup, "filter_model", "")
+    if filter_model is not None and filter_model not in filter_ids:
+        checker.report("", "filter_model", f"'{filter_model}' is not in filter_models.json")
+    geometry = checker.fields(setup["geometry"], "", "geometry", GEOMETRY_FIELDS) if "geometry" in setup else None
+    for key in GEOMETRY_FIELDS:
+        checker.number(geometry, key, "", "geometry.")
+    water = checker.fields(setup["water"], "", "water", ("temperature_c", "ph")) if "water" in setup else None
+    for key in ("temperature_c", "ph"):
+        checker.number(water, key, "", "water.")
+    start = checker.fields(setup["filter_start"], "", "filter_start", ("initial_aob_maturity", "initial_nob_maturity")) if "filter_start" in setup else None
+    for key in ("initial_aob_maturity", "initial_nob_maturity"):
+        checker.number(start, key, "", "filter_start.")
+    checker.number(setup, "initial_hunger", "")
+    for index, entry in enumerate(checker.items(setup, "stocking", "")):
+        prefix = f"stocking[{index}]"
+        entry = checker.fields(entry, "", prefix, ("species", "count"))
+        species = checker.identifier(entry, "species", "", prefix + ".")
+        if species is not None and species not in species_ids:
+            checker.report("", prefix + ".species", f"'{species}' is not in species.json")
+        checker.integer(entry, "count", "", prefix + ".")
+    for index, rock in enumerate(checker.items(setup, "rocks", "")):
+        prefix = f"rocks[{index}]"
+        rock = checker.fields(rock, "", prefix, ("center_cm", "radius_cm"))
+        checker.numbers(rock, "center_cm", "", (3,), prefix + ".")
+        checker.number(rock, "radius_cm", "", prefix + ".")
+
+
+def read_and_check_data():
+    """Stage 1: reads all three files and raises one error listing every problem."""
+    species_data = read_json("species.json")
+    filter_data = read_json("filter_models.json")
+    setup_data = read_json("tank_setup.json")
+    problems = []
+    species_ids = check_species_file(species_data, problems)
+    filter_ids = check_filter_file(filter_data, problems)
+    check_tank_file(setup_data, problems, species_ids, filter_ids)
+    if problems:
+        for problem in problems:
+            unreal.log_error(f"[AQUARIA]   {problem}")
+        raise ImportError_(f"the data files have {len(problems)} problem(s); nothing was changed.")
+    unreal.log("[AQUARIA] Data files checked")
+    return species_data, filter_data, setup_data
+
+
+# ----------------------------------------------------------------------------- value helpers
+
+def enum_member(enum_type, text):
+    return getattr(enum_type, enum_name(text))
+
+
+def linear_color(values):
+    alpha = values[3] if len(values) == 4 else 1.0
+    return unreal.LinearColor(float(values[0]), float(values[1]), float(values[2]), float(alpha))
+
+
+def tolerance(values):
+    return unreal.AquariaToleranceRange(min=float(values["min"]), max=float(values["max"]), preferred=float(values["preferred"]))
+
+
+def vector(values):
+    return unreal.Vector(float(values[0]), float(values[1]), float(values[2]))
+
+
+def same_value(current, new):
+    """Value equality for property writes; anything uncomparable counts as changed.
+
+    Structs compare by their exported text (UE's own value serialization), arrays element by
+    element: Python's == on wrapped structs is not a dependable value comparison.
+    """
+    try:
+        if isinstance(current, unreal.StructBase) and isinstance(new, unreal.StructBase):
+            return type(current) is type(new) and current.export_text() == new.export_text()
+        if isinstance(current, (unreal.Array, list, tuple)) and isinstance(new, (unreal.Array, list, tuple)):
+            return len(current) == len(new) and all(same_value(a, b) for a, b in zip(current, new))
+        if isinstance(current, (unreal.Text, unreal.Name, str)) or isinstance(new, (unreal.Text, unreal.Name, str)):
+            return str(current) == str(new)
+        if isinstance(current, float) or isinstance(new, float):
+            return math.isclose(float(current), float(new), rel_tol=1e-12, abs_tol=1e-12)
+        return current == new
+    except Exception as error:  # pylint: disable=broad-except
+        unreal.log_warning(f"[AQUARIA]   could not compare values ({error}); rewriting")
+        return False
+
+
+def describe(value):
+    return value.export_text() if isinstance(value, unreal.StructBase) else repr(value)
+
+
+def set_properties(obj, values):
+    """Sets only the properties whose value differs. Returns the names that changed."""
+    changed = []
+    for name, value in values.items():
+        current = obj.get_editor_property(name)
+        if not same_value(current, value):
+            unreal.log(f"[AQUARIA]   {obj.get_name()}.{name}: {describe(current)} -> {describe(value)}")
+            obj.set_editor_property(name, value)
+            changed.append(name)
+    return changed
+
+
+class Staged:
+    """An asset (or the tank) with the changes applied in memory, waiting for validation."""
+
+    def __init__(self, obj, created, changed):
+        self.obj = obj
+        self.created = created
+        self.changed = changed
+
+
+def get_or_create_asset(asset_name, package_path, asset_class):
+    path = f"{package_path}/{asset_name}"
+    if unreal.EditorAssetLibrary.does_asset_exist(path):
+        asset = unreal.EditorAssetLibrary.load_asset(path)
+        if not isinstance(asset, asset_class):
+            raise ImportError_(f"{path} exists but is a {type(asset).__name__}, not a {asset_class.__name__}.")
+        return asset, False
+    asset = unreal.AssetToolsHelpers.get_asset_tools().create_asset(asset_name, package_path, asset_class, unreal.DataAssetFactory())
+    if asset is None:
+        raise ImportError_(f"Could not create {path}.")
+    return asset, True
+
+
+# ----------------------------------------------------------------------------- stage 2: map and tank
+
+def open_map_and_find_tank(setup_data):
+    levels = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+    actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    map_path = setup_data["map"]
+    if not levels.load_level(map_path):
+        raise ImportError_(f"Could not load {map_path}.")
+
+    label = setup_data["actor_label"]
+    tanks = [actor for actor in actors.get_all_level_actors() if isinstance(actor, unreal.AquariaTankActor)]
+    if not tanks:
+        tank = actors.spawn_actor_from_class(unreal.AquariaTankActor, vector(setup_data["location_cm"]),
+                                             unreal.Rotator(roll=0.0, pitch=0.0, yaw=float(setup_data["yaw_deg"])))
+        if tank is None:
+            raise ImportError_("Could not spawn the aquarium actor.")
+        return tank, True
+    if len(tanks) == 1:
+        return tanks[0], False
+    labelled = [actor for actor in tanks if actor.get_actor_label() == label]
+    if len(labelled) != 1:
+        raise ImportError_(f"{map_path} has {len(tanks)} aquarium actors and none (or several) labelled '{label}'.")
+    return labelled[0], False
+
+
+# ----------------------------------------------------------------------------- stage 3: species and filters
+
+def apply_species(entry):
+    asset, created = get_or_create_asset(entry["asset_name"], SPECIES_PATH, unreal.AquariaSpeciesDefinition)
+    movement = entry["movement"]
+    animation = entry["animation"]
+    visual = entry["visual"]
+    sim = unreal.AquariaSpeciesSimSpec(
+        adult_body_mass_g=float(entry["adult_body_mass_g"]),
+        temperature_c=tolerance(entry["temperature_c"]),
+        ph=tolerance(entry["ph"]))
+    changed = set_properties(asset, {
+        "species_id": unreal.Name(entry["id"]),
+        "common_name": entry["common_name"],
+        "scientific_name": entry["scientific_name"],
+        "data_status": enum_member(unreal.AquariaDataStatus, entry["data_status"]),
+        "source_notes": entry["source_notes"],
+        "water_type": enum_member(unreal.AquariaWaterType, entry["water_type"]),
+        "adult_length_cm": float(entry["adult_length_cm"]),
+        "sim": sim,
+        "diet": enum_member(unreal.AquariaDiet, entry["diet"]),
+        "temperament": enum_member(unreal.AquariaTemperament, entry["temperament"]),
+        "social_group_minimum": int(entry["social_group_minimum"]),
+        "care_difficulty": enum_member(unreal.AquariaCareDifficulty, entry["care_difficulty"]),
+        "habitat": entry["habitat"],
+        "care_notes": entry["care_notes"],
+        "cruise_speed_cm_per_sec": float(movement["cruise_speed_cm_per_s"]),
+        "max_speed_cm_per_sec": float(movement["max_speed_cm_per_s"]),
+        "turn_rate_deg_per_sec": float(movement["turn_rate_deg_per_s"]),
+        "schooling_weight": float(movement["schooling_weight"]),
+        "swim_height_min_fraction": float(movement["swim_height_min_fraction"]),
+        "swim_height_max_fraction": float(movement["swim_height_max_fraction"]),
+        "wander_radius_cm": float(movement["wander_radius_cm"]),
+        "hover_tendency": float(movement["hover_tendency"]),
+        "feeds_from_substrate": bool(movement["feeds_from_substrate"]),
+        "tail_beat_hz": float(animation["tail_beat_hz"]),
+        "tail_swing_deg": float(animation["tail_swing_deg"]),
+        "body_color": linear_color(visual["body_color"]),
+        "fin_color": linear_color(visual["fin_color"]),
+        "body_height_ratio": float(visual["body_height_ratio"]),
+        "body_width_ratio": float(visual["body_width_ratio"]),
+    })
+    return Staged(asset, created, changed)
+
+
+def apply_filter(entry):
+    asset, created = get_or_create_asset(entry["asset_name"], FILTER_PATH, unreal.AquariaFilterModelDefinition)
+    slots = []
+    for slot in entry["media_slots"]:
+        slots.append(unreal.AquariaMediaSlotSpec(
+            media_id=unreal.Name(slot["media_id"]),
+            process=enum_member(unreal.AquariaFilterProcess, slot["process"]),
+            debris_capacity_mg=float(slot["debris_capacity_mg"]),
+            bio_capacity_mg_n_per_day=float(slot["bio_capacity_mg_n_per_day"]),
+            chemical_capacity=float(slot["chemical_capacity"])))
+    spec = unreal.AquariaFilterModelSpec(
+        model_id=unreal.Name(entry["id"]),
+        nominal_flow_lph=float(entry["nominal_flow_lph"]),
+        power_w=float(entry["power_w"]),
+        rated_tank_volume_l=float(entry["rated_tank_volume_l"]),
+        media_resistance_factor=float(entry["media_resistance_factor"]),
+        media_slots=slots)
+    footprint = entry["footprint_cm"]
+    changed = set_properties(asset, {
+        "display_name": entry["display_name"],
+        "data_status": enum_member(unreal.AquariaDataStatus, entry["data_status"]),
+        "source_notes": entry["source_notes"],
+        "filter_type": enum_member(unreal.AquariaFilterType, entry["type"]),
+        "spec": spec,
+        "footprint_cm": unreal.Vector(float(footprint["depth"]), float(footprint["width"]), float(footprint["height"])),
+        "intake_pipe_radius_cm": float(entry["intake_pipe_radius_cm"]),
+        "outlet_pipe_radius_cm": float(entry["outlet_pipe_radius_cm"]),
+        "body_color": linear_color(entry["body_color"]),
+        "maintenance_notes": entry["maintenance_notes"],
+    })
+    return Staged(asset, created, changed)
+
+
+# ----------------------------------------------------------------------------- stage 4: the tank
+
+def apply_tank(tank, created, setup_data, species_by_id, filters_by_id):
+    changed = []
+    label = setup_data["actor_label"]
+    location = vector(setup_data["location_cm"])
+    rotation = unreal.Rotator(roll=0.0, pitch=0.0, yaw=float(setup_data["yaw_deg"]))
+    if tank.get_actor_label() != label:
+        tank.set_actor_label(label)
+        changed.append("label")
+    if not tank.get_actor_location().is_near_equal(location, 1e-3):
+        tank.set_actor_location(location, False, False)
+        changed.append("location")
+    if not tank.get_actor_rotation().is_near_equal(rotation, 1e-3):
+        tank.set_actor_rotation(rotation, False)
+        changed.append("rotation")
+
+    wanted_id = setup_data["tank_id"].upper()
+    # TankId is not an editable property (see AAquariaTankActor::TankId); read it through GetTankId.
+    if tank.get_tank_id().to_string().upper() != wanted_id:
+        guid, parsed = unreal.GuidLibrary.parse_string_to_guid(wanted_id)
+        if not parsed or not tank.assign_tank_id_from_data(guid):
+            raise ImportError_(f"Could not give the aquarium the tank_id {wanted_id} (see the log).")
+        changed.append("tank_id")
+
+    geometry_data = setup_data["geometry"]
+    geometry = unreal.AquariaTankGeometry(
+        interior_width_cm=float(geometry_data["interior_width_cm"]),
+        interior_depth_cm=float(geometry_data["interior_depth_cm"]),
+        interior_height_cm=float(geometry_data["interior_height_cm"]),
+        water_level_cm=float(geometry_data["water_level_cm"]),
+        substrate_depth_cm=float(geometry_data["substrate_depth_cm"]),
+        glass_thickness_cm=float(geometry_data["glass_thickness_cm"]),
+        stand_height_cm=float(geometry_data["stand_height_cm"]))
+    stocking = [unreal.AquariaStockingEntry(species=species_by_id[entry["species"]], count=int(entry["count"]))
+                for entry in setup_data["stocking"]]
+    rocks = [unreal.AquariaRockPlacement(center_cm=vector(rock["center_cm"]), radius_cm=float(rock["radius_cm"]))
+             for rock in setup_data["rocks"]]
+    setup = unreal.AquariaTankSetup(
+        geometry=geometry,
+        temperature_c=float(setup_data["water"]["temperature_c"]),
+        ph=float(setup_data["water"]["ph"]),
+        initial_aob_maturity=float(setup_data["filter_start"]["initial_aob_maturity"]),
+        initial_nob_maturity=float(setup_data["filter_start"]["initial_nob_maturity"]),
+        initial_hunger=float(setup_data["initial_hunger"]),
+        stocking=stocking,
+        rocks=rocks)
+    changed += set_properties(tank, {"setup": setup})
+
+    filter_component = tank.get_editor_property("filter")
+    if filter_component is None:
+        raise ImportError_("The aquarium actor has no filter component.")
+    changed += ["filter." + name for name in set_properties(filter_component, {"filter_model": filters_by_id[setup_data["filter_model"]]})]
+    return Staged(tank, created, changed)
+
+
+# ----------------------------------------------------------------------------- stages 5 and 6: validate, save
+
+def validate(staged_objects):
+    """Stage 5: runs the editor's data validation on everything; raises if anything is invalid."""
+    validator = unreal.get_editor_subsystem(unreal.EditorValidatorSubsystem)
+    invalid = []
+    for staged in staged_objects:
+        obj = staged.obj
+        result, errors, warnings = validator.is_object_valid(obj, unreal.DataValidationUsecase.SCRIPT)
+        for warning in warnings:
+            unreal.log_warning(f"[AQUARIA]   {obj.get_name()}: {warning}")
+        for error in errors:
+            unreal.log_error(f"[AQUARIA]   {obj.get_name()}: {error}")
+        if result == unreal.DataValidationResult.INVALID:
+            invalid.append(obj.get_path_name())
+        elif result != unreal.DataValidationResult.VALID:
+            unreal.log_warning(f"[AQUARIA]   {obj.get_name()}: data validation returned {result}")
+    if invalid:
+        raise ImportError_(f"data validation failed for {', '.join(invalid)}; nothing was saved.")
+
+
+def describe_change(staged):
+    return "created" if staged.created else "updated (" + ", ".join(staged.changed) + ")"
+
+
+def save_assets(staged_assets):
+    for staged in staged_assets:
+        asset = staged.obj
+        if staged.created or staged.changed:
+            if not unreal.EditorAssetLibrary.save_loaded_asset(asset, False):
+                raise ImportError_(f"Could not save {asset.get_path_name()}.")
+            unreal.log(f"[AQUARIA] {asset.get_path_name()} {describe_change(staged)}")
+        else:
+            unreal.log(f"[AQUARIA] {asset.get_path_name()} unchanged")
+
+
+def save_map(staged_tank, setup_data):
+    tank = staged_tank.obj
+    map_path = setup_data["map"]
+    label = setup_data["actor_label"]
+    tank_id = tank.get_tank_id().to_string()
+    if staged_tank.created or staged_tank.changed:
+        if not unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).save_current_level():
+            raise ImportError_(f"Could not save {map_path}.")
+        unreal.log(f"[AQUARIA] {map_path}: aquarium '{label}' {describe_change(staged_tank)}; TankId {tank_id}")
+    else:
+        unreal.log(f"[AQUARIA] {map_path}: aquarium '{label}' unchanged; TankId {tank_id}")
+
+
+def import_content():
+    species_data, filter_data, setup_data = read_and_check_data()
+    tank, tank_created = open_map_and_find_tank(setup_data)
+
+    species_by_id = {}
+    staged_assets = []
+    for entry in species_data["species"]:
+        staged = apply_species(entry)
+        species_by_id[entry["id"]] = staged.obj
+        staged_assets.append(staged)
+    filters_by_id = {}
+    for entry in filter_data["filters"]:
+        staged = apply_filter(entry)
+        filters_by_id[entry["id"]] = staged.obj
+        staged_assets.append(staged)
+    staged_tank = apply_tank(tank, tank_created, setup_data, species_by_id, filters_by_id)
+
+    validate(staged_assets + [staged_tank])
+    save_assets(staged_assets)
+    save_map(staged_tank, setup_data)
+
+
+try:
+    import_content()
+    unreal.log("[AQUARIA] ImportContent OK")
+except Exception as error:  # pylint: disable=broad-except
+    unreal.log_error(f"[AQUARIA] ImportContent FAILED: {error}")
+finally:
+    unreal.SystemLibrary.quit_editor()

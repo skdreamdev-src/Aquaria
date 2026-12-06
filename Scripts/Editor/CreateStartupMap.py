@@ -4,7 +4,9 @@ A neutral presentation space only: sun, sky light, atmosphere, placeholder floor
 The aquarium tank, fish and filter arrive with the first vertical slice (M2).
 
 Never overwrites an existing map. Run headless from the repo root:
-    powershell -File Scripts/RunEditorScript.ps1 -Script Scripts/Editor/CreateStartupMap.py
+    powershell -ExecutionPolicy Bypass -File Scripts/RunEditorScript.ps1 -Script Scripts/Editor/CreateStartupMap.py
+The log ends with "[AQUARIA] CreateStartupMap OK" (also when the map already exists) or
+"[AQUARIA] CreateStartupMap FAILED"; the runner exits 1 unless the OK line is there.
 """
 
 import unreal
@@ -60,7 +62,9 @@ def create_startup_map():
 
 
 try:
-    if not create_startup_map():
+    if create_startup_map():
+        unreal.log("[AQUARIA] CreateStartupMap OK")
+    else:
         unreal.log_error("[AQUARIA] CreateStartupMap FAILED")
 except Exception as error:  # Log and still quit so a headless run never hangs.
     unreal.log_error(f"[AQUARIA] CreateStartupMap FAILED: {error}")

@@ -1,0 +1,116 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "Templates/Function.h"
+#include "AquariaSimulation.h"
+#include "AquariaSimulationSubsystem.generated.h"
+
+/** A tank was fed: (TankId, what the simulation decided). Every feeding path broadcasts this. */
+DECLARE_MULTICAST_DELEGATE_TwoParams(FAquariaOnTankFed, const FGuid& /*TankId*/, const FAquariaFeedResult& /*Result*/);
+
+/** Simulation steps ran for a tank this frame: (TankId, what happened during them). */
+DECLARE_MULTICAST_DELEGATE_TwoParams(FAquariaOnTankStepped, const FGuid& /*TankId*/, const FAquariaStepReport& /*Report*/);
+
+/** A tank was added, removed or changed outside the regular steps (feeding, maintenance). */
+DECLARE_MULTICAST_DELEGATE_OneParam(FAquariaOnTankChanged, const FGuid& /*TankId*/);
+
+/** The clock's pause state or time scale changed. */
+DECLARE_MULTICAST_DELEGATE(FAquariaOnClockChanged);
+
+/**
+ * Runs the AQUARIA simulation for one game world: owns every tank's live state (an
+ * FAquariaSimulation) and advances it with the world's frame time. Exists in game and PIE
+ * worlds only, not in the editor world.
+ *
+ * Tank actors are views: in BeginPlay they acquire their tank's state by id (supplying the
+ * starting state in case none exists yet), and in EndPlay they release it. Presentation reads
+ * state through FindTank() and reacts to the delegates instead of polling every frame.
+ * Pause and speed belong to the simulation clock, so presentation keeps running while paused.
+ */
+UCLASS()
+class AQUARIA_API UAquariaSimulationSubsystem : public UTickableWorldSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	/** The world types this subsystem is created for (game and PIE). */
+	static bool SupportsWorldType(EWorldType::Type WorldType);
+
+	// UTickableWorldSubsystem
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
+	virtual void Tick(float DeltaTime) override;
+	virtual TStatId GetStatId() const override;
+	virtual bool IsTickable() const override;
+
+	/**
+	 * Returns the live state of a tank for Owner. If no state exists for TankId, registers the
+	 * state MakeInitial builds. Returns null, changing nothing, if TankId is invalid, Owner is
+	 * null, or another live object already owns this id (two actors with the same id).
+	 * The pointer is valid only until a tank is added or removed; do not keep it.
+	 */
+	const FAquariaTankState* AcquireTank(const FGuid& TankId, const UObject* Owner, TFunctionRef<FAquariaTankState()> MakeInitial);
+
+	/**
+	 * Ends Owner's use of a tank. With bRemoveState the tank's state is deleted (the tank was
+	 * destroyed); otherwise it stays registered and keeps simulating (e.g. its level streamed
+	 * out). Returns false if Owner does not own the tank.
+	 */
+	bool ReleaseTank(const FGuid& TankId, const UObject* Owner, bool bRemoveState);
+
+	/** Current state of a tank, or null. Valid until a tank is added or removed. */
+	const FAquariaTankState* FindTank(const FGuid& TankId) const;
+
+	/** What happened to the tank during the most recent frame that ran steps, or null. */
+	const FAquariaStepReport* FindLastReport(const FGuid& TankId) const;
+
+	/** The object that currently owns a tank, or null. */
+	const UObject* FindTankOwner(const FGuid& TankId) const;
+
+	int32 GetTankCount() const;
+	TArray<FGuid> GetTankIds() const;
+
+	/**
+	 * Feeds a tank now and broadcasts OnTankFed and OnTankChanged. Returns false, with an empty
+	 * result, if the tank is not registered or FoodMg is not a positive amount.
+	 */
+	bool FeedTank(const FGuid& TankId, double FoodMg, FAquariaFeedResult& OutResult);
+
+	/** What a tank's fish eat in a game day, mg dry mass (0 for an unknown tank). */
+	double GetDailyRationMg(const FGuid& TankId) const;
+
+	/** Advances the simulation by a real-time delta (what Tick does). Returns the steps run. */
+	int32 AdvanceRealTime(double RealDeltaSeconds);
+
+	/** Runs Steps fixed steps now, even while paused (debug fast-forward, tests). */
+	void RunSteps(int32 Steps);
+
+	void SetPaused(bool bPaused);
+	bool IsPaused() const;
+
+	/** Game seconds per real second. Values that are not finite and positive are ignored. */
+	void SetTimeScale(double TimeScale);
+	double GetTimeScale() const;
+
+	const FAquariaSimClock& GetClock() const;
+	const FAquariaSimTuning& GetTuning() const;
+
+	FAquariaOnTankFed OnTankFed;
+	FAquariaOnTankStepped OnTankStepped;
+	FAquariaOnTankChanged OnTankChanged;
+	FAquariaOnClockChanged OnClockChanged;
+
+protected:
+	// UWorldSubsystem
+	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
+
+private:
+	void BroadcastSteppedTanks();
+
+	UPROPERTY()
+	FAquariaSimulation Simulation;
+
+	/** Which object uses each registered tank. A stale entry no longer blocks a new owner. */
+	TMap<FGuid, TWeakObjectPtr<const UObject>> Owners;
+};

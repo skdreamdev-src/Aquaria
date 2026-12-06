@@ -126,3 +126,43 @@ struct AQUARIASIM_API FAquariaStepReport
 
 	void Accumulate(const FAquariaStepReport& Other);
 };
+
+/** What one fish ate in a feeding. */
+USTRUCT(BlueprintType)
+struct AQUARIASIM_API FAquariaFishMeal
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeding")
+	FGuid FishId;
+
+	/** Dry mass eaten, mg. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeding")
+	double EatenMg = 0.0;
+};
+
+/**
+ * Outcome of one feeding, decided by the simulation: who ate how much, and how much food was
+ * left over (which became suspended particulates). Presentation shows this outcome (in whole
+ * pellets, see Docs/SIMULATION_MODEL.md section 6.1) and never changes it.
+ */
+USTRUCT(BlueprintType)
+struct AQUARIASIM_API FAquariaFeedResult
+{
+	GENERATED_BODY()
+
+	/** Food added, mg dry mass. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeding")
+	double FoodMg = 0.0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeding")
+	double EatenMg = 0.0;
+
+	/** Food nobody ate; it is now suspended waste in the water, mg. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeding")
+	double UneatenMg = 0.0;
+
+	/** One entry for each fish that ate, in tank order. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeding")
+	TArray<FAquariaFishMeal> Meals;
+};

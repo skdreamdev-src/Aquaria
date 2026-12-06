@@ -19,7 +19,11 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	/** A new tank with clean, oxygen-saturated water. */
 	static FAquariaTankState MakeTank(const FGuid& TankId, double VolumeL, double TemperatureC, double Ph);
 
-	/** Installs a filter built from a model definition. The returned reference is valid until Filters changes. */
+	/**
+	 * Installs a filter built from a model definition. An invalid FilterId gets a new random id.
+	 * Media slot ids are derived from the filter id (see AquariaIds::Derive).
+	 * The returned reference is valid until Filters changes.
+	 */
 	static FAquariaFilterState& InstallFilter(FAquariaTankState& Tank, const FAquariaFilterModelSpec& Model, const FGuid& FilterId);
 
 	/** Adds a fish. The returned reference is valid until Fish changes. */
@@ -29,10 +33,20 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	static FAquariaStepReport Step(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double DtSeconds);
 
 	/**
-	 * Adds food. Hungry fish eat in proportion to their appetite; uneaten food becomes suspended
-	 * particulates that decompose into ammonia. Returns the dry mass eaten, mg.
+	 * Sets the bacterial maturity (0..1) of every medium that can host bacteria
+	 * (BioCapacityMgNPerDay > 0). Used for starting conditions such as an established filter.
 	 */
-	static double Feed(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double FoodMg);
+	static void SetBacterialMaturity(FAquariaFilterState& Filter, double AobMaturity, double NobMaturity);
+
+	/**
+	 * Adds food. Hungry fish eat in proportion to their appetite; uneaten food becomes suspended
+	 * particulates that decompose into ammonia. Returns the dry mass eaten, mg. OutResult, when
+	 * given, receives the full outcome (what each fish ate and what was left over).
+	 */
+	static double Feed(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double FoodMg, FAquariaFeedResult* OutResult = nullptr);
+
+	/** Food the tank's fish eat in a day when fully hungry (sum of their daily rations), mg. */
+	static double GetDailyRationMg(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
 
 	/** Replaces Fraction (0..1) of the water with nitrogen-poor, oxygen-saturated source water at tank temperature. */
 	static void ApplyWaterChange(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double Fraction);

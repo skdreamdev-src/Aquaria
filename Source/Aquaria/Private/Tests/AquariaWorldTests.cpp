@@ -1,0 +1,2428 @@
+// M2 world tests: the slice running in a real, manually ticked game world. The simulation
+// subsystem's ownership and clock rules, a tank's start / feed / stop cycle, what happens with a
+// missing filter or a duplicated tank id, tank identity (also through the editor's own copy, cut,
+// paste, duplicate, undo and saves, across editor worlds and streaming sublevels), the camera
+// pawn's framing and moves, and the player controller's key bindings and debug HUD plumbing.
+// Content comes from transient definitions.
+
+#include "AquariaTestHelpers.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "AquariaTankState.h"
+#include "Camera/AquariaCameraPawn.h"
+#include "Camera/CameraComponent.h"
+#include "Camera/CameraTypes.h"
+#include "Components/ChildActorComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Core/AquariaGameMode.h"
+#include "Core/AquariaPlayerController.h"
+#include "EnhancedInputComponent.h"
+#include "Engine/World.h"
+#include "Fish/AquariaFishSchoolComponent.h"
+#include "InputAction.h"
+#include "Materials/Material.h"
+#include "Misc/DataValidation.h"
+#include "Simulation/AquariaSimulationSubsystem.h"
+#include "Tank/AquariaFilterComponent.h"
+#include "Tank/AquariaTankActor.h"
+#include "UI/AquariaDebugHUD.h"
+#include "Misc/ScopeExit.h"
+#include "UObject/UnrealType.h"
+#include <limits>
+
+#if WITH_EDITOR
+#include "ComponentReregisterContext.h"
+#include "DiffUtils.h"
+#include "Editor.h"
+#include "Editor/UnrealEdEngine.h"
+#include "EditorLevelUtils.h"
+#include "Engine/Blueprint.h"
+#include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/Level.h"
+#include "Engine/LevelStreaming.h"
+#include "Engine/LevelStreamingAlwaysLoaded.h"
+#include "Engine/SCS_Node.h"
+#include "Engine/SimpleConstructionScript.h"
+#include "EngineUtils.h"
+#include "HAL/FileManager.h"
+#include "Kismet2/KismetEditorUtilities.h"
+#include "Misc/App.h"
+#include "Misc/PackageName.h"
+#include "Misc/PackagePath.h"
+#include "Misc/Paths.h"
+#include "PackageTools.h"
+#include "Tank/AquariaTankIdentity.h"
+#include "Templates/GuardValueAccessors.h"
+#include "UObject/Package.h"
+#include "UObject/PackageReload.h"
+#include "UObject/UObjectGlobals.h"
+#include "UnrealEdGlobals.h"
+#endif
+
+namespace AquariaWorldTests
+{
+	/** Transient content for one test: two species and a filter model. */
+	struct FContent
+	{
+		TStrongObjectPtr<UAquariaSpeciesDefinition> Small = AquariaTest::MakeSpecies(TEXT("species.test_small"), 3.5, 0.5, 0.35, 0.75);
+		TStrongObjectPtr<UAquariaSpeciesDefinition> Large = AquariaTest::MakeSpecies(TEXT("species.test_large"), 8.0, 6.0, 0.4, 0.9);
+		TStrongObjectPtr<UAquariaFilterModelDefinition> Filter = AquariaTest::MakeFilterModel();
+	};
+
+	bool ContainsText(const TArray<FString>& Messages, const TCHAR* Fragment)
+	{
+		return Messages.ContainsByPredicate([Fragment](const FString& Message) { return Message.Contains(Fragment); });
+	}
+
+	bool LinesContain(const TArray<FAquariaDebugLine>& Lines, const FString& Fragment)
+	{
+		return Lines.ContainsByPredicate([&Fragment](const FAquariaDebugLine& Line) { return Line.Text.Contains(Fragment); });
+	}
+
+	UAquariaSimulationSubsystem* GetSimulation(const UWorld* World)
+	{
+		return World ? World->GetSubsystem<UAquariaSimulationSubsystem>() : nullptr;
+	}
+
+	/**
+	 * Spawns a tank with the test content. Play has begun, so the tank starts at once. A valid
+	 * ForcedTankId replaces the generated id before the tank starts (as a copy made outside the
+	 * editor would).
+	 */
+	AAquariaTankActor* SpawnTank(FAutomationTestBase& Test, UWorld* World, const FContent& Content, const FTransform& Transform, bool bWithFilter = true, const FGuid& ForcedTankId = FGuid(),
+		TSubclassOf<AAquariaTankActor> Class = nullptr)
+	{
+		AAquariaTankActor* Tank = World->SpawnActorDeferred<AAquariaTankActor>(Class ? Class.Get() : AAquariaTankActor::StaticClass(), Transform);
+		if (!Test.TestNotNull(TEXT("The tank spawns"), Tank))
+		{
+			return nullptr;
+		}
+		Tank->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get());
+		Tank->GetFilter()->FilterModel = bWithFilter ? Content.Filter.Get() : nullptr;
+		if (ForcedTankId.IsValid())
+		{
+			const FStructProperty* Property = FindFProperty<FStructProperty>(AAquariaTankActor::StaticClass(), TEXT("TankId"));
+			if (Test.TestNotNull(TEXT("The tank has a TankId property"), Property))
+			{
+				*Property->ContainerPtrToValuePtr<FGuid>(Tank) = ForcedTankId;
+			}
+		}
+		Tank->FinishSpawning(Transform);
+		return Tank;
+	}
+
+	/** Sets the saved id directly, as importing pasted actor text does before PostEditImport. */
+	void SetTankIdAsImportWould(FAutomationTestBase& Test, AAquariaTankActor& Tank, const FGuid& Id)
+	{
+		const FStructProperty* Property = FindFProperty<FStructProperty>(AAquariaTankActor::StaticClass(), TEXT("TankId"));
+		if (Test.TestNotNull(TEXT("The tank has a TankId property"), Property))
+		{
+			*Property->ContainerPtrToValuePtr<FGuid>(&Tank) = Id;
+		}
+	}
+
+	TSet<FGuid> FishIdsOf(const AAquariaTankActor& Tank)
+	{
+		TSet<FGuid> Ids;
+		if (const FAquariaTankState* State = Tank.GetSimulationState())
+		{
+			for (const FAquariaFishState& Fish : State->Fish)
+			{
+				Ids.Add(Fish.FishId);
+			}
+		}
+		return Ids;
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Simulation subsystem
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSubsystemWorldTypesTest, "Aquaria.World.SimulationSubsystemWorldTypes", AquariaTest::Flags)
+
+bool FAquariaSubsystemWorldTypesTest::RunTest(const FString& Parameters)
+{
+	TestTrue(TEXT("Game worlds simulate"), UAquariaSimulationSubsystem::SupportsWorldType(EWorldType::Game));
+	TestTrue(TEXT("Play-in-editor worlds simulate"), UAquariaSimulationSubsystem::SupportsWorldType(EWorldType::PIE));
+	for (const EWorldType::Type Other : { EWorldType::None, EWorldType::Editor, EWorldType::EditorPreview, EWorldType::GamePreview, EWorldType::GameRPC, EWorldType::Inactive })
+	{
+		TestFalse(FString::Printf(TEXT("World type %d does not simulate"), static_cast<int32>(Other)), UAquariaSimulationSubsystem::SupportsWorldType(Other));
+	}
+
+	{
+		AquariaTest::FWorld Game;
+		if (Game.Begin(*this))
+		{
+			TestNotNull(TEXT("A game world gets the subsystem"), AquariaWorldTests::GetSimulation(Game.Get()));
+		}
+		Game.End(*this);
+	}
+	{
+		AquariaTest::FWorld Inactive;
+		if (Inactive.Begin(*this, EWorldType::Inactive))
+		{
+			TestNull(TEXT("An inactive world gets no subsystem"), AquariaWorldTests::GetSimulation(Inactive.Get()));
+		}
+		Inactive.End(*this);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSubsystemOwnershipTest, "Aquaria.World.SimulationOwnershipAndClock", AquariaTest::Flags)
+
+bool FAquariaSubsystemOwnershipTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+
+	AddExpectedMessagePlain(TEXT("AcquireTank needs a valid tank id and an owner"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 2);
+	AddExpectedMessagePlain(TEXT("is already used by"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("is not a positive amount"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+	AddExpectedMessagePlain(TEXT("Ignored invalid simulation time scale"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+	AddExpectedMessagePlain(TEXT("is not registered"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	if (!TestNotNull(TEXT("The game world has the simulation subsystem"), Simulation))
+	{
+		World.End(*this);
+		return false;
+	}
+
+	const FContent Content;
+	const FAquariaTankSetup Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get());
+	const FGuid Id(0x10, 0x20, 0x30, 0x40);
+	int32 Built = 0;
+	auto Make = [&]()
+	{
+		++Built;
+		return AquariaTankSetup::BuildInitialState(Id, Setup, *Content.Filter);
+	};
+	TStrongObjectPtr<UObject> OwnerA(NewObject<UAquariaSpeciesDefinition>(GetTransientPackage()));
+	TStrongObjectPtr<UObject> OwnerB(NewObject<UAquariaSpeciesDefinition>(GetTransientPackage()));
+
+	TestNull(TEXT("An invalid tank id is refused"), Simulation->AcquireTank(FGuid(), OwnerA.Get(), Make));
+	TestNull(TEXT("A missing owner is refused"), Simulation->AcquireTank(Id, nullptr, Make));
+	TestNotNull(TEXT("The first owner gets a new state"), Simulation->AcquireTank(Id, OwnerA.Get(), Make));
+	TestNotNull(TEXT("The same owner can acquire again"), Simulation->AcquireTank(Id, OwnerA.Get(), Make));
+	TestEqual(TEXT("The starting state was built once"), Built, 1);
+	TestNull(TEXT("A second owner of the same id is refused"), Simulation->AcquireTank(Id, OwnerB.Get(), Make));
+	TestFalse(TEXT("Only the owner can release a tank"), Simulation->ReleaseTank(Id, OwnerB.Get(), true));
+	TestTrue(TEXT("The owner releases the tank, keeping its state"), Simulation->ReleaseTank(Id, OwnerA.Get(), false));
+	if (TestNotNull(TEXT("A released tank keeps its state"), Simulation->FindTank(Id)))
+	{
+		const double ReleasedAt = Simulation->FindTank(Id)->SimTimeSeconds;
+		Simulation->RunSteps(2);
+		TestEqual(TEXT("A released tank keeps simulating (two 60 s steps)"), Simulation->FindTank(Id)->SimTimeSeconds, ReleasedAt + 120.0, 1e-9);
+	}
+	TestNotNull(TEXT("A new owner takes over the existing state"), Simulation->AcquireTank(Id, OwnerB.Get(), Make));
+	TestEqual(TEXT("Taking over does not rebuild the state"), Built, 1);
+	TestTrue(TEXT("The new owner is recorded"), Simulation->FindTankOwner(Id) == OwnerB.Get());
+
+	// An owner that disappears without releasing (e.g. garbage-collected) does not block the id.
+	OwnerB.Reset();
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	TestNotNull(TEXT("After its owner is gone, another owner can take the tank"), Simulation->AcquireTank(Id, OwnerA.Get(), Make));
+	TestEqual(TEXT("Still the same state"), Built, 1);
+
+	// Feeding.
+	int32 FedEvents = 0;
+	FAquariaFeedResult Broadcast;
+	const FDelegateHandle FedHandle = Simulation->OnTankFed.AddLambda([&FedEvents, &Broadcast](const FGuid&, const FAquariaFeedResult& Result)
+	{
+		++FedEvents;
+		Broadcast = Result;
+	});
+	FAquariaFeedResult Result;
+	TestFalse(TEXT("Feeding nothing is refused"), Simulation->FeedTank(Id, 0.0, Result));
+	TestFalse(TEXT("Feeding a non-number is refused"), Simulation->FeedTank(Id, std::numeric_limits<double>::quiet_NaN(), Result));
+	TestFalse(TEXT("Feeding an unknown tank is refused"), Simulation->FeedTank(FGuid(9, 9, 9, 9), 50.0, Result));
+	TestEqual(TEXT("Refused feedings broadcast nothing"), FedEvents, 0);
+	TestTrue(TEXT("Feeding a registered tank works"), Simulation->FeedTank(Id, 50.0, Result));
+	TestEqual(TEXT("One feeding, one broadcast"), FedEvents, 1);
+	TestEqual(TEXT("The broadcast carries the feeding"), Broadcast.FoodMg, 50.0, 1e-12);
+	TestEqual(TEXT("Food is either eaten or left over"), Result.EatenMg + Result.UneatenMg, 50.0, 1e-9);
+	Simulation->OnTankFed.Remove(FedHandle);
+
+	// Clock: pause and speed belong to the simulation.
+	int32 ClockEvents = 0;
+	const FDelegateHandle ClockHandle = Simulation->OnClockChanged.AddLambda([&ClockEvents]() { ++ClockEvents; });
+	Simulation->SetTimeScale(std::numeric_limits<double>::quiet_NaN());
+	Simulation->SetTimeScale(-5.0);
+	TestEqual(TEXT("Invalid speeds are ignored"), Simulation->GetTimeScale(), 60.0, 0.0);
+	Simulation->SetTimeScale(600.0);
+	Simulation->SetTimeScale(600.0);
+	TestEqual(TEXT("Only real speed changes are broadcast"), ClockEvents, 1);
+	Simulation->SetPaused(true);
+	Simulation->SetPaused(true);
+	TestEqual(TEXT("Pausing is broadcast once"), ClockEvents, 2);
+
+	const double PausedAt = Simulation->FindTank(Id)->SimTimeSeconds;
+	TestEqual(TEXT("No steps run while paused"), Simulation->AdvanceRealTime(1.0), 0);
+	TestEqual(TEXT("Paused time does not pass"), Simulation->FindTank(Id)->SimTimeSeconds, PausedAt, 0.0);
+	Simulation->RunSteps(3);
+	TestEqual(TEXT("Explicit steps run even while paused (debug fast-forward)"), Simulation->FindTank(Id)->SimTimeSeconds, PausedAt + 180.0, 1e-9);
+	Simulation->SetPaused(false);
+	TestEqual(TEXT("Resuming is broadcast"), ClockEvents, 3);
+	TestEqual(TEXT("At 600x, a tenth of a second is one 60 s step"), Simulation->AdvanceRealTime(0.1), 1);
+	Simulation->OnClockChanged.Remove(ClockHandle);
+
+	TestTrue(TEXT("Releasing with removal deletes the state"), Simulation->ReleaseTank(Id, OwnerA.Get(), true) && !Simulation->FindTank(Id));
+	World.End(*this);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tank actor
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaTankLifecycleTest, "Aquaria.World.TankRunsFeedsAndStops", AquariaTest::Flags)
+
+bool FAquariaTankLifecycleTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	const FContent Content;
+	AAquariaTankActor* Tank = Simulation ? SpawnTank(*this, World.Get(), Content, FTransform(FRotator(0.0, 30.0, 0.0), FVector(100.0, 200.0, 81.0))) : nullptr;
+	if (!Tank)
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetTankId();
+
+	TestTrue(TEXT("The tank has an id"), TankId.IsValid());
+	TestTrue(TEXT("The tank runs in the simulation"), Tank->IsRunningInSimulation());
+	TestEqual(TEXT("It runs under its own id"), Tank->GetActiveTankId(), TankId);
+	TestEqual(TEXT("No configuration errors"), Tank->GetConfigurationErrors().Num(), 0);
+	TestEqual(TEXT("No configuration warnings"), Tank->GetConfigurationWarnings().Num(), 0);
+	TestTrue(TEXT("The subsystem records the tank as the owner of its state"), Simulation->FindTankOwner(TankId) == Tank);
+	if (const FAquariaTankState* State = Tank->GetSimulationState())
+	{
+		TestEqual(TEXT("Water volume comes from the geometry"), State->Water.VolumeL, 226.8, 1e-9);
+		TestEqual(TEXT("Every stocked fish is simulated"), State->Fish.Num(), 8);
+		TestEqual(TEXT("The filter is installed"), State->Filters.Num(), 1);
+	}
+	else
+	{
+		AddError(TEXT("The running tank has no simulation state."));
+	}
+
+	UAquariaFishSchoolComponent* School = Tank->GetFishSchool();
+	TestTrue(TEXT("The fish school runs"), School->IsRunning());
+	TestEqual(TEXT("Every simulated fish swims"), School->GetSchool().GetFish().Num(), 8);
+	if (TestEqual(TEXT("Both species are drawn"), School->GetSpeciesCount(), 2))
+	{
+		TestEqual(TEXT("Small fish: 6 bodies"), School->GetBodyInstances(0)->GetInstanceCount(), 6);
+		TestEqual(TEXT("Small fish: 6 tails"), School->GetTailInstances(0)->GetInstanceCount(), 6);
+		TestEqual(TEXT("Large fish: 2 bodies"), School->GetBodyInstances(1)->GetInstanceCount(), 2);
+		TestEqual(TEXT("Large fish: 2 tails"), School->GetTailInstances(1)->GetInstanceCount(), 2);
+	}
+
+	// Every drawn part has a real material: none falls back to the engine's default (world grid).
+	const UMaterial* DefaultMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
+	TArray<UPrimitiveComponent*> Primitives;
+	Tank->GetComponents(Primitives);
+	int32 SlotsChecked = 0;
+	for (const UPrimitiveComponent* Primitive : Primitives)
+	{
+		for (int32 Index = 0; Index < Primitive->GetNumMaterials(); ++Index)
+		{
+			const UMaterialInterface* Material = Primitive->GetMaterial(Index);
+			++SlotsChecked;
+			if (!Material || Material->GetMaterial() == DefaultMaterial)
+			{
+				AddError(FString::Printf(TEXT("%s material slot %d uses %s."), *Primitive->GetName(), Index, *GetNameSafe(Material)));
+			}
+		}
+	}
+	TestTrue(FString::Printf(TEXT("Materials were checked on the tank, filter and fish (%d components, %d slots)"), Primitives.Num(), SlotsChecked), Primitives.Num() >= 14 && SlotsChecked >= 14);
+
+	// Time passes at the clock's rate (60 game seconds per real second by default), and fish move.
+	TArray<FVector> StartPositions;
+	for (const FAquariaFishSchoolSim::FFish& Fish : School->GetSchool().GetFish())
+	{
+		StartPositions.Add(Fish.Position);
+	}
+	World.Tick(3.0);
+	if (const FAquariaTankState* State = Tank->GetSimulationState())
+	{
+		TestTrue(FString::Printf(TEXT("Three real seconds simulate about three game minutes (%.0f s)"), State->SimTimeSeconds), State->SimTimeSeconds >= 120.0 && State->SimTimeSeconds <= 240.0);
+	}
+	int32 Moved = 0;
+	for (int32 Index = 0; Index < StartPositions.Num() && Index < School->GetSchool().GetFish().Num(); ++Index)
+	{
+		Moved += FVector::Dist(StartPositions[Index], School->GetSchool().GetFish()[Index].Position) > 1.0 ? 1 : 0;
+	}
+	TestEqual(TEXT("Every fish swims"), Moved, 8);
+	TestEqual(TEXT("With no food, the pellet instances are never rewritten"), School->GetPelletInstanceUpdates(), int64(0));
+
+	// Feeding: the simulation decides, the school shows it.
+	int32 FedEvents = 0;
+	FAquariaFeedResult Feeding;
+	const FDelegateHandle FedHandle = Simulation->OnTankFed.AddLambda([&FedEvents, &Feeding](const FGuid&, const FAquariaFeedResult& Result)
+	{
+		++FedEvents;
+		Feeding = Result;
+	});
+	const double Portion = Tank->GetFeedPortionMg();
+	TestEqual(TEXT("A portion is a quarter of the fish's daily ration (at least 10 mg)"), Portion, FMath::Max(0.25 * Simulation->GetDailyRationMg(TankId), 10.0), 1e-9);
+	TestTrue(TEXT("Feeding a running tank works"), Tank->Feed());
+	TestEqual(TEXT("The feeding is broadcast once"), FedEvents, 1);
+	TestEqual(TEXT("The whole portion is added"), Feeding.FoodMg, Portion, 1e-9);
+	const int32 Pellets = School->GetSchool().GetPellets().Num();
+	const int32 ExpectedPellets = FMath::Clamp(FMath::CeilToInt32(Portion / School->FoodMgPerPellet), 1, School->GetSchool().GetSettings().MaxPellets);
+	TestEqual(TEXT("The portion is shown as pellets (5 mg each)"), Pellets, ExpectedPellets);
+	TestEqual(TEXT("No pellet waits in the queue"), School->GetSchool().GetQueuedPelletCount(), 0);
+	Simulation->OnTankFed.Remove(FedHandle);
+
+	// The eaten share (rounded) is shown as meal pellets and the rest as waste. Each fish owns
+	// (chases) the pellets of its own meal: its share of the eaten pellets, rounded down or up
+	// (the tank's first feeding, so no rounding is carried over yet). Worked out here from the
+	// feeding, not with MakeFeedingPellets.
+	const int32 EatenPellets = FMath::Clamp(FMath::RoundToInt32(ExpectedPellets * Feeding.EatenMg / Feeding.FoodMg), 0, ExpectedPellets);
+	double MealsMg = 0.0;
+	for (const FAquariaFishMeal& Meal : Feeding.Meals)
+	{
+		MealsMg += Meal.EatenMg;
+	}
+	TestTrue(TEXT("Hungry fish eat part of the first feeding"), EatenPellets > 0 && MealsMg > 0.0);
+	int32 MealPelletsInTank = 0;
+	for (const FAquariaFishSchoolSim::FPellet& Pellet : School->GetSchool().GetPellets())
+	{
+		MealPelletsInTank += Pellet.bMeal ? 1 : 0;
+	}
+	TestEqual(TEXT("The eaten share is shown as meal pellets"), MealPelletsInTank, EatenPellets);
+	int32 OwnedPellets = 0;
+	for (const FAquariaFishSchoolSim::FFish& Fish : School->GetSchool().GetFish())
+	{
+		OwnedPellets += Fish.OwnedPellets;
+	}
+	TestEqual(TEXT("Every meal pellet has an owner"), OwnedPellets, EatenPellets);
+	for (const FAquariaFishMeal& Meal : Feeding.Meals)
+	{
+		const int32 FishIndex = School->GetSchool().FindFishIndex(Meal.FishId);
+		if (TestTrue(TEXT("Every fish that ate swims in the school"), FishIndex != INDEX_NONE) && MealsMg > 0.0)
+		{
+			const double Exact = EatenPellets * Meal.EatenMg / MealsMg;
+			const int32 Floor = FMath::FloorToInt32(Exact + 1e-9);
+			const int32 Owned = School->GetSchool().GetFish()[FishIndex].OwnedPellets;
+			TestTrue(FString::Printf(TEXT("A fish that ate %.2f mg owns its share of the pellets (%d for a share of %.3f)"), Meal.EatenMg, Owned, Exact), Owned >= Floor && Owned <= Floor + 1);
+		}
+	}
+
+	World.Tick(60.0);
+	const FAquariaFishSchoolSim::FStats& Stats = School->GetSchool().GetStats();
+	TestTrue(FString::Printf(TEXT("Hungry fish eat pellets (%lld eaten, %lld eaten unseen, %lld expired)"), Stats.PelletsEaten, Stats.PelletsEatenUnseen, Stats.PelletsExpired),
+		Stats.PelletsEaten > 0);
+	TestEqual(TEXT("A minute later every pellet is eaten or gone"), School->GetSchool().GetPellets().Num(), 0);
+	TestEqual(TEXT("Fish never needed recovery from invalid values"), Stats.InvalidStateRecoveries, static_cast<int64>(0));
+	const int64 InstanceUpdates = School->GetPelletInstanceUpdates();
+	World.Tick(1.0);
+	TestEqual(TEXT("Once the food is gone, the pellet instances are left alone"), School->GetPelletInstanceUpdates(), InstanceUpdates);
+
+	// Feedings in one frame until there are more pellets than the tank shows at once (MaxPellets):
+	// the rest wait in the queue and drop as room frees up. Every pellet is still shown and
+	// accounted for: meal pellets are eaten (by their fish, or unseen), waste pellets fade. The
+	// expected counts follow the documented rule (ceil(food / pellet size) pellets, at most
+	// MaxPellets; the eaten share rounded, with the rounding carried from each feeding to the
+	// next, starting with the first feeding above), not MakeFeedingPellets.
+	const int32 MaxPellets = School->GetSchool().GetSettings().MaxPellets;
+	const int32 FeedingsInOneFrame = MaxPellets / FMath::Max(ExpectedPellets, 1) + 1;
+	TArray<FAquariaFeedResult> Feedings;
+	const FDelegateHandle BurstHandle = Simulation->OnTankFed.AddLambda([&Feedings, TankId](const FGuid& FedTankId, const FAquariaFeedResult& Result)
+	{
+		if (FedTankId == TankId)
+		{
+			Feedings.Add(Result);
+		}
+	});
+	const FAquariaFishSchoolSim::FStats Before = School->GetSchool().GetStats();
+	for (int32 Index = 0; Index < FeedingsInOneFrame; ++Index)
+	{
+		TestTrue(TEXT("Feeding again in the same frame works"), Tank->Feed());
+	}
+	Simulation->OnTankFed.Remove(BurstHandle);
+	int64 MealPellets = 0;
+	int64 WastePellets = 0;
+	// What the first feeding's rounding left owed (fish ate it, so its eaten pellets were all shown).
+	double EatenCredit = ExpectedPellets * FMath::Clamp(Feeding.EatenMg / Feeding.FoodMg, 0.0, 1.0) - EatenPellets;
+	for (const FAquariaFeedResult& Result : Feedings)
+	{
+		const int32 Total = FMath::Clamp(FMath::CeilToInt32(Result.FoodMg / School->FoodMgPerPellet), 1, MaxPellets);
+		double ResultMealsMg = 0.0;
+		for (const FAquariaFishMeal& Meal : Result.Meals)
+		{
+			ResultMealsMg += Meal.EatenMg;
+		}
+		// Eaten food is shown as meal pellets only if some fish ate; otherwise the carry stays.
+		const double Owed = Total * FMath::Clamp(Result.EatenMg / Result.FoodMg, 0.0, 1.0) + EatenCredit;
+		const int32 Rounded = FMath::Clamp(FMath::RoundToInt32(Owed), 0, Total);
+		const bool bAnyoneAte = ResultMealsMg > 0.0;
+		const int32 Eaten = bAnyoneAte ? Rounded : 0;
+		EatenCredit = bAnyoneAte ? Owed - Rounded : EatenCredit;
+		MealPellets += Eaten;
+		WastePellets += Total - Eaten;
+	}
+	TestEqual(TEXT("Each feeding is broadcast"), Feedings.Num(), FeedingsInOneFrame);
+	TestTrue(FString::Printf(TEXT("The feedings are more pellets than the tank shows at once (%lld of %d)"), MealPellets + WastePellets, MaxPellets), MealPellets + WastePellets > MaxPellets);
+	TestTrue(TEXT("The pellets beyond the tank's limit wait in the queue"), School->GetSchool().GetQueuedPelletCount() > 0);
+	int32 MostInTank = School->GetSchool().GetPellets().Num();
+	for (int32 Second = 0; Second < 240 && (School->GetSchool().GetPellets().Num() > 0 || School->GetSchool().GetQueuedPelletCount() > 0); ++Second)
+	{
+		World.Tick(1.0);
+		MostInTank = FMath::Max(MostInTank, School->GetSchool().GetPellets().Num());
+	}
+	TestTrue(FString::Printf(TEXT("The tank never holds more than MaxPellets pellets (most %d)"), MostInTank), MostInTank <= MaxPellets);
+	const FAquariaFishSchoolSim::FStats& After = School->GetSchool().GetStats();
+	TestEqual(TEXT("Every pellet of the feedings entered the tank"), After.PelletsDropped - Before.PelletsDropped, MealPellets + WastePellets);
+	TestEqual(TEXT("Every meal pellet was eaten"), (After.PelletsEaten + After.PelletsEatenUnseen) - (Before.PelletsEaten + Before.PelletsEatenUnseen), MealPellets);
+	TestEqual(TEXT("Every waste pellet faded"), (After.PelletsExpired + After.PelletsRecycled) - (Before.PelletsExpired + Before.PelletsRecycled), WastePellets);
+	TestEqual(TEXT("No pellet was skipped"), After.PelletsSkipped - Before.PelletsSkipped, int64(0));
+	TestEqual(TEXT("All the food is gone in the end"), School->GetSchool().GetPellets().Num() + School->GetSchool().GetQueuedPelletCount(), 0);
+	AddInfo(FString::Printf(TEXT("%d feedings in one frame: %lld meal and %lld waste pellets (at most %d in the tank at once); %lld eaten in view, %lld eaten unseen, %lld waste pushed out by meal pellets"),
+		FeedingsInOneFrame, MealPellets, WastePellets, MostInTank, After.PelletsEaten - Before.PelletsEaten, After.PelletsEatenUnseen - Before.PelletsEatenUnseen, After.PelletsRecycled - Before.PelletsRecycled));
+
+	Tank->Destroy();
+	TestNull(TEXT("Destroying the tank removes its state"), Simulation->FindTank(TankId));
+	TestEqual(TEXT("No tanks remain"), Simulation->GetTankCount(), 0);
+	World.End(*this);
+	return true;
+}
+
+// A running school carries each fish's pellet rounding from one feeding to the next, and the
+// rounding of how many pellets were eaten; a restart forgets both. Eight equally fed fish share
+// 4 meal pellets a feeding: half a pellet each.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSchoolRoundingTest, "Aquaria.World.SchoolCarriesPelletRounding", AquariaTest::Flags)
+
+bool FAquariaSchoolRoundingTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	const FContent Content;
+	AActor* Holder = World.Get()->SpawnActor<AActor>();
+	if (!TestNotNull(TEXT("The holder actor spawns"), Holder))
+	{
+		return false;
+	}
+	UAquariaFishSchoolComponent* School = NewObject<UAquariaFishSchoolComponent>(Holder, TEXT("School"));
+	Holder->SetRootComponent(School);
+	School->RegisterComponent();
+
+	FAquariaFishSchoolSetup Setup;
+	Setup.SwimBounds = FBox(FVector(-20.0, -50.0, 5.0), FVector(20.0, 50.0, 45.0));
+	Setup.FoodArea = Setup.SwimBounds;
+	Setup.Species.Add(Content.Small.Get());
+	Setup.Seed = 11;
+	TArray<FGuid> FishIds;
+	for (int32 Index = 0; Index < 8; ++Index)
+	{
+		FishIds.Add(FGuid(Index + 1, 0, 0, 12));
+		Setup.Fish.Emplace(FishIds.Last(), 0);
+	}
+	// 40 mg is 8 pellets; half of it is eaten, so 4 meal pellets for 8 equal meals.
+	FAquariaFeedResult Feeding;
+	Feeding.FoodMg = 40.0;
+	Feeding.EatenMg = 20.0;
+	Feeding.UneatenMg = 20.0;
+	for (const FGuid& FishId : FishIds)
+	{
+		FAquariaFishMeal& Meal = Feeding.Meals.AddDefaulted_GetRef();
+		Meal.FishId = FishId;
+		Meal.EatenMg = 2.5;
+	}
+	// The meal pellets each fish owns; nothing is eaten because the world does not tick.
+	auto OwnedAre = [&School, &FishIds](std::initializer_list<int32> Expected, FString& OutOwned)
+	{
+		TArray<int32> Counts;
+		for (const FGuid& FishId : FishIds)
+		{
+			const int32 FishIndex = School->GetSchool().FindFishIndex(FishId);
+			Counts.Add(FishIndex != INDEX_NONE ? School->GetSchool().GetFish()[FishIndex].OwnedPellets : -1);
+		}
+		OutOwned = FString::JoinBy(Counts, TEXT(" "), [](int32 Count) { return FString::FromInt(Count); });
+		return Counts == TArray<int32>(Expected);
+	};
+	const FVector DropPoint(0.0, 0.0, 44.0);
+	FString Owned;
+
+	School->StartSchool(Setup);
+	TestEqual(TEXT("All eight fish swim"), School->GetSchool().GetFish().Num(), 8);
+	School->ShowFeeding(Feeding, DropPoint);
+	bool bAsExpected = OwnedAre({ 1, 1, 1, 1, 0, 0, 0, 0 }, Owned);
+	TestTrue(FString::Printf(TEXT("A fresh school breaks the ties by order: the first four fish get a pellet (%s)"), *Owned), bAsExpected);
+
+	// A restart forgets the rounding, so the first four fish win the ties again.
+	School->StopSchool();
+	School->StartSchool(Setup);
+	School->ShowFeeding(Feeding, DropPoint);
+	bAsExpected = OwnedAre({ 1, 1, 1, 1, 0, 0, 0, 0 }, Owned);
+	TestTrue(FString::Printf(TEXT("After a restart the first four fish get a pellet again (%s)"), *Owned), bAsExpected);
+
+	// The next feeding goes to the other four, so each fish has had one pellet.
+	School->ShowFeeding(Feeding, DropPoint);
+	bAsExpected = OwnedAre({ 1, 1, 1, 1, 1, 1, 1, 1 }, Owned);
+	TestTrue(FString::Printf(TEXT("The second feeding goes to the other four fish (%s)"), *Owned), bAsExpected);
+
+	// The eaten count's rounding carries over too. The fish eat a third of a pellet's worth of
+	// each 8-pellet feeding: the first shows no meal pellet, the second shows one (so fish that
+	// eat a little at every feeding are still seen eating). A restart forgets the carry.
+	FAquariaFeedResult Nibble;
+	Nibble.FoodMg = 40.0;
+	Nibble.EatenMg = 5.0 / 3.0;
+	Nibble.UneatenMg = Nibble.FoodMg - Nibble.EatenMg;
+	for (const FGuid& FishId : FishIds)
+	{
+		FAquariaFishMeal& Meal = Nibble.Meals.AddDefaulted_GetRef();
+		Meal.FishId = FishId;
+		Meal.EatenMg = Nibble.EatenMg / FishIds.Num();
+	}
+	auto MealPelletsOwned = [&School]()
+	{
+		int32 Total = 0;
+		for (const FAquariaFishSchoolSim::FFish& Fish : School->GetSchool().GetFish())
+		{
+			Total += Fish.OwnedPellets;
+		}
+		return Total;
+	};
+	for (int32 Start = 0; Start < 2; ++Start)
+	{
+		School->StopSchool();
+		School->StartSchool(Setup);
+		School->ShowFeeding(Nibble, DropPoint);
+		TestEqual(FString::Printf(TEXT("Start %d: a third of a pellet eaten shows no meal pellet yet"), Start + 1), MealPelletsOwned(), 0);
+		School->ShowFeeding(Nibble, DropPoint);
+		TestEqual(FString::Printf(TEXT("Start %d: two thirds eaten over two feedings show one meal pellet"), Start + 1), MealPelletsOwned(), 1);
+	}
+
+	School->StopSchool();
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaTankWithoutFilterTest, "Aquaria.World.TankWithoutFilterDoesNotRun", AquariaTest::Flags)
+
+bool FAquariaTankWithoutFilterTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+
+	AddExpectedMessagePlain(TEXT("No filter model is assigned; every tank needs a filter."), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("does not run in the simulation until these problems are fixed."), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("cannot be fed: it is not running in the simulation."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	const FContent Content;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)), /*bWithFilter*/ false);
+	if (Tank && Simulation)
+	{
+		TestFalse(TEXT("A tank without a filter does not run (filtration is mandatory)"), Tank->IsRunningInSimulation());
+		TestTrue(TEXT("The missing filter is reported to the player"), ContainsText(Tank->GetConfigurationErrors(), TEXT("every tank needs a filter")));
+		TestEqual(TEXT("The simulation has no tank"), Simulation->GetTankCount(), 0);
+		TestNull(TEXT("The tank has no state"), Tank->GetSimulationState());
+		TestFalse(TEXT("No fish are shown"), Tank->GetFishSchool()->IsRunning());
+		TestFalse(TEXT("Feeding is refused"), Tank->Feed());
+		World.Tick(0.5);
+		TestEqual(TEXT("Ticking changes nothing"), Simulation->GetTankCount(), 0);
+	}
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaDuplicateTankIdTest, "Aquaria.World.DuplicateTankIdRunsUnderTemporaryId", AquariaTest::Flags)
+
+bool FAquariaDuplicateTankIdTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+
+	AddExpectedMessagePlain(TEXT("is already used by"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("runs under a temporary id this session and will not be saved"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	const FContent Content;
+	AAquariaTankActor* First = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	AAquariaTankActor* Copy = First ? SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 400.0, 81.0)), true, First->GetTankId()) : nullptr;
+	if (First && Copy && Simulation)
+	{
+		const FGuid SharedId = First->GetTankId();
+		TestEqual(TEXT("The copy carries the duplicated id"), Copy->GetTankId(), SharedId);
+		TestTrue(TEXT("The first tank keeps its id and state"), First->GetActiveTankId() == SharedId && Simulation->FindTankOwner(SharedId) == First);
+		TestTrue(TEXT("The copy still runs"), Copy->IsRunningInSimulation());
+		TestTrue(TEXT("The copy runs under a temporary id"), Copy->GetActiveTankId().IsValid() && Copy->GetActiveTankId() != SharedId);
+		TestTrue(TEXT("The player is told"), ContainsText(Copy->GetConfigurationWarnings(), TEXT("temporary id")));
+		TestEqual(TEXT("Both tanks are simulated"), Simulation->GetTankCount(), 2);
+		TestEqual(TEXT("The two tanks share no fish ids"), FishIdsOf(*First).Intersect(FishIdsOf(*Copy)).Num(), 0);
+
+		const FGuid TemporaryId = Copy->GetActiveTankId();
+		Copy->Destroy();
+		TestNull(TEXT("The temporary state goes with the copy"), Simulation->FindTank(TemporaryId));
+		TestTrue(TEXT("The first tank is unaffected"), Simulation->FindTankOwner(SharedId) == First);
+		First->Destroy();
+		TestEqual(TEXT("No tanks remain"), Simulation->GetTankCount(), 0);
+	}
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaTankIdentityTest, "Aquaria.World.TankIdentity", AquariaTest::Flags)
+
+bool FAquariaTankIdentityTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+
+#if WITH_EDITOR
+	AddExpectedMessagePlain(TEXT("AssignTankIdFromData needs a valid id and a tank placed in an editor world."), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+#endif
+	AddExpectedMessagePlain(TEXT("spawned by a Child Actor Component"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
+	TestFalse(TEXT("The class default object has no tank id"), GetDefault<AAquariaTankActor>()->GetTankId().IsValid());
+
+	// The id is saved and travels with the actor's data everywhere (duplication, copy-paste
+	// text); PostDuplicate and PostEditImport decide whether the result is the same tank.
+	const FProperty* Property = FindFProperty<FProperty>(AAquariaTankActor::StaticClass(), TEXT("TankId"));
+	if (TestNotNull(TEXT("TankId is a reflected property"), Property))
+	{
+		TestFalse(TEXT("TankId is saved (not transient)"), Property->HasAnyPropertyFlags(CPF_Transient | CPF_DuplicateTransient));
+		TestFalse(TEXT("Duplication copies the id (PostDuplicate decides)"), Property->HasAnyPropertyFlags(CPF_NonPIEDuplicateTransient));
+		TestFalse(TEXT("Copy-paste text carries the id, so a cut-paste can keep it (PostEditImport decides)"), Property->HasAnyPropertyFlags(CPF_TextExportTransient));
+		TestTrue(TEXT("Undo/redo does not change the id"), Property->HasAnyPropertyFlags(CPF_NonTransactional));
+		TestFalse(TEXT("The id is not an editable property (editor commands that copy editable properties, such as Reset to Blueprint Default, would overwrite it)"),
+			Property->HasAnyPropertyFlags(CPF_Edit));
+	}
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	const FContent Content;
+	AAquariaTankActor* A = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	AAquariaTankActor* B = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 400.0, 81.0)));
+	if (A && B)
+	{
+		TestTrue(TEXT("Spawned tanks get ids"), A->GetTankId().IsValid() && B->GetTankId().IsValid());
+		TestTrue(TEXT("Every tank gets its own id"), A->GetTankId() != B->GetTankId());
+		TestTrue(TEXT("Each fish id derives from its tank's id"),
+			FishIdsOf(*A).Contains(AquariaTankSetup::MakeFishId(A->GetTankId(), TEXT("species.test_small"), 0)));
+
+		// Each tank shows only its own feedings.
+		TestTrue(TEXT("Feeding tank A works"), A->Feed());
+		TestTrue(TEXT("Tank A shows the food"), A->GetFishSchool()->GetSchool().GetPellets().Num() > 0);
+		TestEqual(TEXT("Tank B shows none of tank A's food"), B->GetFishSchool()->GetSchool().GetPellets().Num(), 0);
+#if WITH_EDITOR
+		const FGuid IdBefore = A->GetTankId();
+		TestFalse(TEXT("Outside the editor the id cannot be assigned from data"), A->AssignTankIdFromData(FGuid(0xDA7A, 0, 0, 1)));
+		TestEqual(TEXT("A refused assignment changes nothing"), A->GetTankId(), IdBefore);
+#endif
+
+		// Templates never carry an id: one made from a placed tank (as a Child Actor Component's
+		// template harvested from it is), a duplicated one, or one imported from text.
+		const FGuid TemplateId(0x7E, 1, 2, 3);
+		AAquariaTankActor* Template = NewObject<AAquariaTankActor>(GetTransientPackage(), NAME_None, RF_ArchetypeObject | RF_Transient, A);
+		TestFalse(TEXT("A template made from a tank has no id"), Template->GetTankId().IsValid());
+		SetTankIdAsImportWould(*this, *Template, TemplateId);
+		Template->PostDuplicate(EDuplicateMode::Normal);
+		TestFalse(TEXT("A duplicated template has no id"), Template->GetTankId().IsValid());
+#if WITH_EDITOR
+		SetTankIdAsImportWould(*this, *Template, TemplateId);
+		Template->PostEditImport();
+		TestFalse(TEXT("A template imported from text has no id"), Template->GetTankId().IsValid());
+#endif
+
+		// A child actor (spawned by a Child Actor Component from its template, again whenever its
+		// parent is rebuilt, loaded or played) gets a new id each time, even from a template that
+		// carries one (copying properties into a template can bring one in), and is warned about.
+		SetTankIdAsImportWould(*this, *Template, TemplateId);
+		AActor* Parent = World.Get()->SpawnActor<AActor>();
+		UChildActorComponent* ChildComponent = Parent ? NewObject<UChildActorComponent>(Parent) : nullptr;
+		FActorSpawnParameters ChildParams;
+		ChildParams.Template = Template;
+		ChildParams.OverrideParentComponent = ChildComponent;
+		const AAquariaTankActor* Child = ChildComponent ? World.Get()->SpawnActor<AAquariaTankActor>(AAquariaTankActor::StaticClass(), FTransform(FVector(0.0, 800.0, 81.0)), ChildParams) : nullptr;
+		if (TestNotNull(TEXT("A tank spawns as a child actor"), Child))
+		{
+			TestTrue(TEXT("The tank is a child actor"), Child->IsChildActor());
+			TestTrue(TEXT("A child actor tank gets its own id, not its template's"), Child->GetTankId().IsValid() && Child->GetTankId() != TemplateId && Child->GetTankId() != A->GetTankId());
+			TestTrue(TEXT("A child actor tank is warned about"), ContainsText(Child->GetConfigurationWarnings(), TEXT("spawned by a Child Actor Component")));
+		}
+		Template->MarkAsGarbage();
+
+		// A tank spawned with a live tank as its template copies that tank's properties, id
+		// included: it is still a new tank.
+		FActorSpawnParameters CloneParams;
+		CloneParams.Template = A;
+		const AAquariaTankActor* Clone = World.Get()->SpawnActor<AAquariaTankActor>(AAquariaTankActor::StaticClass(), FTransform(FVector(0.0, 1200.0, 81.0)), CloneParams);
+		if (TestNotNull(TEXT("A tank spawns with a live tank as its template"), Clone))
+		{
+			TestTrue(TEXT("A tank spawned from a live tank gets its own id"), Clone->GetTankId().IsValid() && Clone->GetTankId() != A->GetTankId());
+			TestTrue(TEXT("A tank spawned from a live tank runs under its own id"), Clone->IsRunningInSimulation() && Clone->GetActiveTankId() == Clone->GetTankId());
+		}
+	}
+	World.End(*this);
+	return true;
+}
+
+#if WITH_EDITOR
+// Editor only: it drives the editor's own copy, cut, paste, undo and saves, and its Levels panel operations.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEditorTankIdentityTest, "Aquaria.World.TankIdentityInTheEditor", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAquariaEditorTankIdentityTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+
+	// The test clears the editor's undo history (see ClearUndoHistory), so it runs only headless
+	// (Scripts/RunTests.ps1 runs unattended), never from an editor someone is working in.
+	if (!FApp::IsUnattended())
+	{
+		AddWarning(TEXT("Skipped: this test clears the editor's undo history, so it runs only in unattended test runs (Scripts/RunTests.ps1)."));
+		return true;
+	}
+
+	AddExpectedMessagePlain(TEXT("AssignTankIdFromData needs a valid id and a tank placed in an editor world."), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 2);
+	AddExpectedMessagePlain(TEXT("is already used by another tank in this world."), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+
+	if (!TestNotNull(TEXT("The editor engine runs"), GUnrealEd) || !TestNotNull(TEXT("The editor has an undo buffer"), GEditor->Trans.Get()))
+	{
+		return false;
+	}
+
+	// Two editor worlds, as when placing tanks in two levels (no play, so nothing simulates).
+	AquariaTest::FWorld World;
+	AquariaTest::FWorld OtherWorld;
+	// The undo buffer keeps what the transactions below touched alive; it is cleared before the
+	// worlds go, since the test worlds check that nothing references them. (This also clears the
+	// editor's undo history, so the test runs only unattended, above.)
+	auto ClearUndoHistory = []() { GEditor->ResetTransaction(FText::FromString(TEXT("Aquaria tank identity test"))); };
+	ON_SCOPE_EXIT { ClearUndoHistory(); };
+	if (!World.Begin(*this, EWorldType::Editor) || !OtherWorld.Begin(*this, EWorldType::Editor))
+	{
+		return false;
+	}
+	UWorld* Level = World.Get();
+	UWorld* OtherLevel = OtherWorld.Get();
+	const FContent Content;
+	auto Place = [&](UWorld* Into, double Y) { return SpawnTank(*this, Into, Content, FTransform(FVector(0.0, Y, 81.0))); };
+
+	// The editor's own operations, as the level editor runs them. Copy (Ctrl+C) writes the
+	// actors' text; paste (Ctrl+V) imports it (spawn, apply the text, PostEditImport) and then
+	// calls PostDuplicate on each pasted actor; Ctrl+D and Alt-drag copy and paste in one go.
+	auto CopyText = [](UWorld* From, AAquariaTankActor* Tank)
+	{
+		FString Text;
+		GUnrealEd->CopyActors(TArray<AActor*>{ Tank }, From, &Text);
+		return Text;
+	};
+	auto Paste = [this](UWorld* Into, const FString& Text) -> AAquariaTankActor*
+	{
+		TArray<AActor*> Pasted;
+		GUnrealEd->PasteActors(Pasted, Into, FVector::ZeroVector, /*bDuplicate*/ false, /*bWarnIfHidden*/ false, &Text);
+		AAquariaTankActor* Tank = Pasted.Num() == 1 ? Cast<AAquariaTankActor>(Pasted[0]) : nullptr;
+		TestNotNull(TEXT("The editor pastes one tank"), Tank);
+		return Tank;
+	};
+	// Deletes, as the level editor's Delete and the second half of Cut do.
+	auto Delete = [](UWorld* From, AAquariaTankActor* Tank) { return Tank && From->EditorDestroyActor(Tank, /*bShouldModifyLevel*/ true); };
+	// Runs an action as one undoable transaction, as the level editor wraps each command.
+	auto Transact = [](const TCHAR* Name, TFunctionRef<void()> Action)
+	{
+		GEditor->BeginTransaction(FText::FromString(Name));
+		Action();
+		GEditor->EndTransaction();
+	};
+	auto IsNewId = [](const AAquariaTankActor* Tank, const FGuid& OldId) { return Tank && Tank->GetTankId().IsValid() && Tank->GetTankId() != OldId; };
+
+	AAquariaTankActor* Original = Place(Level, 0.0);
+	if (!Original)
+	{
+		return false;
+	}
+	const FGuid OriginalId = Original->GetTankId();
+	TestTrue(TEXT("A tank placed in the editor gets an id"), OriginalId.IsValid());
+	TestFalse(TEXT("Nothing simulates in an editor world"), Original->IsRunningInSimulation());
+
+	// Play-in-editor copies the level: the copy is the same tank. Any other duplication (for
+	// example a duplicated level) makes a different tank.
+	auto Duplicate = [this, Original](EDuplicateMode::Type Mode)
+	{
+		FObjectDuplicationParameters Duplication(Original, Original->GetOuter());
+		Duplication.DuplicateMode = Mode;
+		AAquariaTankActor* Copy = Cast<AAquariaTankActor>(StaticDuplicateObjectEx(Duplication));
+		const FGuid CopyId = Copy ? Copy->GetTankId() : FGuid();
+		if (Copy)
+		{
+			Copy->MarkAsGarbage(); // Never registered with the level; only its id matters here.
+		}
+		TestNotNull(TEXT("The tank duplicates"), Copy);
+		return CopyId;
+	};
+	TestEqual(TEXT("A play-in-editor copy keeps the id (the same tank)"), Duplicate(EDuplicateMode::PIE), OriginalId);
+	const FGuid PlainCopyId = Duplicate(EDuplicateMode::Normal);
+	TestTrue(TEXT("A plain duplicate gets a new id"), PlainCopyId.IsValid() && PlainCopyId != OriginalId);
+	const FGuid WorldCopyId = Duplicate(EDuplicateMode::World);
+	TestTrue(TEXT("A tank in a duplicated level gets a new id"), WorldCopyId.IsValid() && WorldCopyId != OriginalId);
+
+	// Reset Instance Changes to Blueprint Default copies the class default's editable properties
+	// onto a tank (EditorUtilities::CopyActorProperties): the id is not one of them.
+	if (AAquariaTankActor* Reset = Place(Level, -300.0))
+	{
+		const FGuid ResetId = Reset->GetTankId();
+		EditorUtilities::CopyActorProperties(GetMutableDefault<AAquariaTankActor>(), Reset, EditorUtilities::FCopyOptions(EditorUtilities::ECopyOptions::OnlyCopyEditOrInterpProperties));
+		TestTrue(TEXT("Resetting a tank to its class defaults keeps its id"), ResetId.IsValid() && Reset->GetTankId() == ResetId);
+		Delete(Level, Reset);
+	}
+
+	// Copy-paste, Ctrl+D and Alt-drag make a copy while the original exists: a new tank.
+	const FString OriginalText = CopyText(Level, Original);
+	AAquariaTankActor* PastedCopy = Paste(Level, OriginalText);
+	TestTrue(TEXT("A pasted copy of a tank that still exists gets a new id"), IsNewId(PastedCopy, OriginalId));
+	TArray<AActor*> Duplicates;
+	GUnrealEd->DuplicateActors(TArray<AActor*>{ Original }, Duplicates, Level->GetCurrentLevel(), FVector(0.0, 50.0, 0.0));
+	TestTrue(TEXT("Ctrl+D (and Alt-drag) gives the duplicate a new id"), Duplicates.Num() == 1 && IsNewId(Cast<AAquariaTankActor>(Duplicates[0]), OriginalId));
+	TestEqual(TEXT("The original keeps its id"), Original->GetTankId(), OriginalId);
+
+	// Cut-paste and Move to Level copy the tank's text, delete the tank, then paste the text:
+	// the same tank, moved. A second paste of the same text is a copy.
+	AAquariaTankActor* Cut = Place(Level, 300.0);
+	const FGuid CutId = Cut ? Cut->GetTankId() : FGuid();
+	const FString CutText = Cut ? CopyText(Level, Cut) : FString();
+	if (TestTrue(TEXT("A tank can be cut"), Delete(Level, Cut)))
+	{
+		const AAquariaTankActor* Moved = Paste(Level, CutText);
+		TestTrue(TEXT("A tank pasted after a cut keeps its id (the same tank, moved)"), Moved && Moved->GetTankId() == CutId);
+		TestTrue(TEXT("A second paste of a cut tank gets a new id"), IsNewId(Paste(Level, CutText), CutId));
+	}
+
+	// Cut from one level and pasted into another: moved too.
+	AAquariaTankActor* Traveller = Place(Level, 600.0);
+	const FGuid TravellerId = Traveller ? Traveller->GetTankId() : FGuid();
+	const FString TravellerText = Traveller ? CopyText(Level, Traveller) : FString();
+	if (TestTrue(TEXT("A tank can be cut from one level"), Delete(Level, Traveller)))
+	{
+		const AAquariaTankActor* Arrived = Paste(OtherLevel, TravellerText);
+		TestTrue(TEXT("A tank cut from one level and pasted into another keeps its id"), Arrived && Arrived->GetTankId() == TravellerId);
+	}
+
+	// Undo brings a deleted tank back with its id. It exists again, so pasting a copy of it,
+	// even into another level, makes a new tank.
+	AAquariaTankActor* Restored = Place(Level, 900.0);
+	const FGuid RestoredId = Restored ? Restored->GetTankId() : FGuid();
+	const FString RestoredText = Restored ? CopyText(Level, Restored) : FString();
+	Transact(TEXT("Delete tank"), [&] { Delete(Level, Restored); });
+	TestFalse(TEXT("Delete removes the tank"), IsValid(Restored));
+	TestTrue(TEXT("Undo of the delete works"), GEditor->UndoTransaction());
+	if (TestTrue(TEXT("Undo brings the deleted tank back"), IsValid(Restored)))
+	{
+		TestEqual(TEXT("The tank undo brought back keeps its id"), Restored->GetTankId(), RestoredId);
+		TestTrue(TEXT("A copy of a tank undo brought back gets a new id, even in another level"), IsNewId(Paste(OtherLevel, RestoredText), RestoredId));
+	}
+
+	// Undoing the paste of a cut tank removes it again: pasting it once more still moves it.
+	AAquariaTankActor* Hesitant = Place(Level, 1200.0);
+	const FGuid HesitantId = Hesitant ? Hesitant->GetTankId() : FGuid();
+	const FString HesitantText = Hesitant ? CopyText(Level, Hesitant) : FString();
+	if (TestTrue(TEXT("A tank can be cut"), Delete(Level, Hesitant)))
+	{
+		AAquariaTankActor* FirstPaste = nullptr;
+		Transact(TEXT("Paste tank"), [&] { FirstPaste = Paste(Level, HesitantText); });
+		TestTrue(TEXT("The cut tank is pasted with its id"), FirstPaste && FirstPaste->GetTankId() == HesitantId);
+		TestTrue(TEXT("Undo of the paste works"), GEditor->UndoTransaction());
+		TestFalse(TEXT("Undo removes the pasted tank"), IsValid(FirstPaste));
+		const AAquariaTankActor* SecondPaste = Paste(Level, HesitantText);
+		TestTrue(TEXT("Pasting the cut tank again after the undo still moves it (keeps its id)"), SecondPaste && SecondPaste->GetTankId() == HesitantId);
+	}
+
+	// A released id that a live tank in the target level still uses makes a copy. Here the other
+	// level held a tank with the original's id (as a duplicated level file could) and it is
+	// deleted there, which releases the id.
+	AAquariaTankActor* Twin = Place(OtherLevel, 300.0);
+	if (Twin)
+	{
+		SetTankIdAsImportWould(*this, *Twin, OriginalId);
+		TestTrue(TEXT("The other level's tank with the same id can be deleted"), Delete(OtherLevel, Twin));
+		TestTrue(TEXT("A copy pasted where a live tank uses its (released) id gets a new id"), IsNewId(Paste(Level, OriginalText), OriginalId));
+		TestEqual(TEXT("The live tank keeps its id"), Original->GetTankId(), OriginalId);
+	}
+
+	// Reinstancing (a Blueprint compile, Live Coding) replaces a tank with a copy of itself and
+	// then deletes the old one: the id lives on in the replacement, so it is not released.
+	AAquariaTankActor* Old = Place(Level, 1500.0);
+	AAquariaTankActor* Replacement = Place(Level, 1500.0);
+	if (Old && Replacement)
+	{
+		const FGuid LivingId = Old->GetTankId();
+		const FString OldText = CopyText(Level, Old);
+		SetTankIdAsImportWould(*this, *Replacement, LivingId);
+		TestTrue(TEXT("The replaced tank can be deleted"), Delete(Level, Old));
+		TestTrue(TEXT("After reinstancing, a copy of the tank pasted into another level gets a new id"), IsNewId(Paste(OtherLevel, OldText), LivingId));
+		TestEqual(TEXT("The replacement keeps the id"), Replacement->GetTankId(), LivingId);
+	}
+
+	// A Blueprint tank with a component added in the Blueprint (a construction-script component)
+	// is restored by undo and redo through the other PostEditUndo overload (the one with a
+	// transaction annotation). The same steps as above: undo of a delete, and undo then redo of the
+	// paste of a cut tank, each followed by a paste into another level.
+	const TStrongObjectPtr<UBlueprint> TankBlueprint(FKismetEditorUtilities::CreateBlueprint(AAquariaTankActor::StaticClass(), GetTransientPackage(),
+		MakeUniqueObjectName(GetTransientPackage(), UBlueprint::StaticClass(), TEXT("BP_AquariaTestTank")), BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass()));
+	if (TestTrue(TEXT("A Blueprint tank class can be made"), TankBlueprint.IsValid() && TankBlueprint->SimpleConstructionScript != nullptr))
+	{
+		USimpleConstructionScript* Script = TankBlueprint->SimpleConstructionScript;
+		Script->AddNode(Script->CreateNode(USceneComponent::StaticClass(), TEXT("Decoration")));
+		FKismetEditorUtilities::CompileBlueprint(TankBlueprint.Get());
+	}
+	UClass* BlueprintClass = TankBlueprint.IsValid() ? TankBlueprint->GeneratedClass.Get() : nullptr;
+	auto PlaceBlueprintTank = [&](UWorld* Into, double Y) { return SpawnTank(*this, Into, Content, FTransform(FVector(0.0, Y, 81.0)), true, FGuid(), BlueprintClass); };
+	if (TestTrue(TEXT("The Blueprint tank class compiles"), BlueprintClass && BlueprintClass->IsChildOf(AAquariaTankActor::StaticClass())))
+	{
+		AAquariaTankActor* BlueprintRestored = PlaceBlueprintTank(Level, 2400.0);
+		if (BlueprintRestored)
+		{
+			const FGuid Id = BlueprintRestored->GetTankId();
+			const FString Text = CopyText(Level, BlueprintRestored);
+			TestTrue(TEXT("Undo of a Blueprint tank reaches the annotated PostEditUndo (it has an undo annotation)"), BlueprintRestored->FindOrCreateTransactionAnnotation().IsValid());
+			Transact(TEXT("Delete Blueprint tank"), [&] { Delete(Level, BlueprintRestored); });
+			TestTrue(TEXT("Undo of the Blueprint tank's delete works"), GEditor->UndoTransaction());
+			if (TestTrue(TEXT("Undo brings the deleted Blueprint tank back"), IsValid(BlueprintRestored)))
+			{
+				TestTrue(TEXT("The Blueprint tank undo brought back keeps its id and is not released"), BlueprintRestored->GetTankId() == Id && !AquariaTankIdentity::IsReleased(Id));
+				TestTrue(TEXT("A copy of a Blueprint tank undo brought back gets a new id, even in another level"), IsNewId(Paste(OtherLevel, Text), Id));
+			}
+		}
+
+		AAquariaTankActor* BlueprintHesitant = PlaceBlueprintTank(Level, 2700.0);
+		const FGuid HesitantBlueprintId = BlueprintHesitant ? BlueprintHesitant->GetTankId() : FGuid();
+		const FString HesitantBlueprintText = BlueprintHesitant ? CopyText(Level, BlueprintHesitant) : FString();
+		if (TestTrue(TEXT("A Blueprint tank can be cut"), Delete(Level, BlueprintHesitant)))
+		{
+			AAquariaTankActor* Pasted = nullptr;
+			Transact(TEXT("Paste Blueprint tank"), [&] { Pasted = Paste(Level, HesitantBlueprintText); });
+			TestTrue(TEXT("The cut Blueprint tank is pasted with its id"), Pasted && Pasted->GetTankId() == HesitantBlueprintId);
+			TestTrue(TEXT("Undo of the Blueprint tank's paste works"), GEditor->UndoTransaction());
+			TestTrue(TEXT("Undo removes the pasted Blueprint tank and releases its id"), !IsValid(Pasted) && AquariaTankIdentity::IsReleased(HesitantBlueprintId));
+			TestTrue(TEXT("Redo of the Blueprint tank's paste works"), GEditor->RedoTransaction());
+			if (TestTrue(TEXT("Redo brings the pasted Blueprint tank back"), IsValid(Pasted)))
+			{
+				TestTrue(TEXT("The Blueprint tank redo brought back keeps its id and is not released"), Pasted->GetTankId() == HesitantBlueprintId && !AquariaTankIdentity::IsReleased(HesitantBlueprintId));
+				TestTrue(TEXT("Once redo brought the Blueprint tank back, a paste into another level is a copy"), IsNewId(Paste(OtherLevel, HesitantBlueprintText), HesitantBlueprintId));
+			}
+		}
+	}
+
+	// The import script pins the startup tank's id from Data/tank_setup.json.
+	if (PastedCopy)
+	{
+		TestFalse(TEXT("AssignTankIdFromData refuses an invalid id"), Original->AssignTankIdFromData(FGuid()));
+		TestFalse(TEXT("AssignTankIdFromData refuses an id another tank uses"), PastedCopy->AssignTankIdFromData(OriginalId));
+		TestNotEqual(TEXT("A refused assignment changes nothing"), PastedCopy->GetTankId(), OriginalId);
+		const FGuid FromData(0xDA7A, 1, 2, 3);
+		TestTrue(TEXT("AssignTankIdFromData sets a free id"), Original->AssignTankIdFromData(FromData) && Original->GetTankId() == FromData);
+		TestTrue(TEXT("Assigning the id a tank already has succeeds"), Original->AssignTankIdFromData(FromData));
+		TestFalse(TEXT("The class default object takes no id"), GetMutableDefault<AAquariaTankActor>()->AssignTankIdFromData(FGuid(1, 2, 3, 4)));
+
+		// Data validation (the editor's Validate Data, and the import script) catches a shared id.
+		FDataValidationContext Valid;
+		TestEqual(TEXT("A tank with its own id and a valid setup passes data validation"), Original->IsDataValid(Valid), EDataValidationResult::Valid);
+		SetTankIdAsImportWould(*this, *PastedCopy, FromData);
+		FDataValidationContext Shared;
+		TestEqual(TEXT("Two tanks with one id fail data validation"), PastedCopy->IsDataValid(Shared), EDataValidationResult::Invalid);
+		TestTrue(TEXT("Data validation names the shared id"), Shared.GetIssues().ContainsByPredicate([](const FDataValidationContext::FIssue& Issue)
+		{
+			return Issue.Message.ToString().Contains(TEXT("Another tank in this world uses TankId"));
+		}));
+	}
+
+	// A child actor (spawned by a Child Actor Component) is never pasted and gets a new id each time
+	// it is spawned, so destroying it (when its parent is rebuilt or deleted) releases nothing.
+	{
+		AActor* ChildParent = Level->SpawnActor<AActor>();
+		UChildActorComponent* ChildComponent = ChildParent ? NewObject<UChildActorComponent>(ChildParent) : nullptr;
+		FActorSpawnParameters ChildParams;
+		ChildParams.OverrideParentComponent = ChildComponent;
+		AAquariaTankActor* ChildTank = ChildComponent ? Level->SpawnActor<AAquariaTankActor>(AAquariaTankActor::StaticClass(), FTransform(FVector(0.0, 4500.0, 81.0)), ChildParams) : nullptr;
+		if (TestTrue(TEXT("A tank spawns as a child actor in an editor world"), ChildTank && ChildTank->IsChildActor()))
+		{
+			const FGuid ChildId = ChildTank->GetTankId();
+			Level->DestroyActor(ChildTank);
+			TestFalse(TEXT("Destroying a child actor tank does not release its id"), AquariaTankIdentity::IsReleased(ChildId));
+		}
+		if (ChildParent)
+		{
+			Level->EditorDestroyActor(ChildParent, /*bShouldModifyLevel*/ true);
+		}
+	}
+
+	// Saves a level as the editor does (File > Save, Save Current Level): FEditorFileUtils runs the
+	// editor's SavePackage command. The levels here are new, in packages under /Temp/, whose files
+	// go in the project's Saved folder; the test deletes them at the end. Saving writes a package's
+	// standalone objects, and the editor makes every map's world one (RF_Public | RF_Standalone: a
+	// new map or level is created so, a loaded one made so by UWorld::PostLoad); the test worlds are
+	// not created so, so Save sets the flags first.
+	TArray<FString> SavedFiles;
+	ON_SCOPE_EXIT
+	{
+		// Also removes the folders the files were saved in once empty (a tank's own package is
+		// saved a few folders deep), up to the Saved folder.
+		const FString SavedDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir());
+		for (const FString& File : SavedFiles)
+		{
+			IFileManager::Get().Delete(*File, /*RequireExists*/ false, /*EvenReadOnly*/ true, /*Quiet*/ true);
+			for (FString Folder = FPaths::GetPath(FPaths::ConvertRelativePathToFull(File));
+				Folder.Len() > SavedDir.Len() && Folder.StartsWith(SavedDir) && IFileManager::Get().DeleteDirectory(*Folder, /*RequireExists*/ true, /*Tree*/ false);
+				Folder = FPaths::GetPath(Folder))
+			{
+			}
+		}
+	};
+	auto FileOf = [](const ULevel* OfLevel) { return FPackageName::LongPackageNameToFilename(OfLevel->GetPackage()->GetName(), FPackageName::GetMapPackageExtension()); };
+	// Saves a level's package into File with the SavePackage command's options (AUTOSAVING=,
+	// KEEPDIRTY=). A file this run has not written yet is deleted first: a run that stopped early
+	// can leave one behind, and a new package whose file exists counts as only partly loaded, which
+	// the engine refuses to save.
+	auto SaveInto = [&SavedFiles](ULevel* SavedLevel, const FString& IntoFile, const TCHAR* Options)
+	{
+		if (!SavedFiles.Contains(IntoFile))
+		{
+			IFileManager::Get().Delete(*IntoFile, /*RequireExists*/ false, /*EvenReadOnly*/ true, /*Quiet*/ true);
+		}
+		SavedFiles.AddUnique(IntoFile);
+		CastChecked<UWorld>(SavedLevel->GetOuter())->SetFlags(RF_Public | RF_Standalone);
+		return GEditor->Exec(nullptr, *FString::Printf(TEXT("OBJ SAVEPACKAGE PACKAGE=\"%s\" FILE=\"%s\" SILENT=true %s"), *SavedLevel->GetPackage()->GetName(), *IntoFile, Options))
+			&& IFileManager::Get().FileExists(*IntoFile);
+	};
+	auto Save = [&SaveInto, &FileOf](ULevel* SavedLevel)
+	{
+		return SaveInto(SavedLevel, FileOf(SavedLevel), TEXT("AUTOSAVING=false KEEPDIRTY=false")) && !SavedLevel->GetPackage()->IsDirty();
+	};
+
+	// A cut whose level leaves the editor (its map is closed) before the cut was saved is
+	// discarded: the level's file still holds the tank, so its id is not free any more and a later
+	// paste of its text makes a copy. So is one whose level was marked unchanged without being saved
+	// (as reverting or reloading a level does): only a save counts. If the level was saved after the
+	// cut, the cut stands: a paste into another map still moves the tank, even after other worlds
+	// close.
+	enum class EEnding { Unsaved, Saved, MarkedUnchanged };
+	for (const EEnding Ending : { EEnding::Unsaved, EEnding::Saved, EEnding::MarkedUnchanged })
+	{
+		AquariaTest::FWorld Closing;
+		if (!Closing.Begin(*this, EWorldType::Editor))
+		{
+			break;
+		}
+		AAquariaTankActor* Leaving = Place(Closing.Get(), 0.0);
+		const FGuid LeavingId = Leaving ? Leaving->GetTankId() : FGuid();
+		const FString LeavingText = Leaving ? CopyText(Closing.Get(), Leaving) : FString();
+		TestTrue(TEXT("A tank can be cut from a level that is then closed"), Delete(Closing.Get(), Leaving) && AquariaTankIdentity::IsReleased(LeavingId));
+		ULevel* ClosingLevel = Closing.Get()->PersistentLevel;
+		if (Ending == EEnding::Saved)
+		{
+			TestTrue(TEXT("The level saves after the cut"), Save(ClosingLevel));
+		}
+		else if (Ending == EEnding::MarkedUnchanged)
+		{
+			ClosingLevel->GetPackage()->SetDirtyFlag(false);
+		}
+		Closing.End(*this);
+		{
+			AquariaTest::FWorld Unrelated;
+			if (Unrelated.Begin(*this, EWorldType::Editor))
+			{
+				Unrelated.End(*this);
+			}
+		}
+		const AAquariaTankActor* Arrived = Paste(OtherLevel, LeavingText);
+		if (Ending == EEnding::Saved)
+		{
+			TestTrue(TEXT("A tank cut from a level that was then saved and closed keeps its id when pasted into another map (moved)"), Arrived && Arrived->GetTankId() == LeavingId);
+		}
+		else
+		{
+			TestTrue(FString::Printf(TEXT("A tank cut from a level closed %s gets a new id when pasted (the cut was discarded)"),
+				Ending == EEnding::Unsaved ? TEXT("without saving") : TEXT("after it was marked unchanged without a save")), IsNewId(Arrived, LeavingId));
+		}
+	}
+
+	// Streaming sublevels, as the Levels panel adds them (Create New): a world of its own in an
+	// unsaved package under /Temp/, never initialized as a world, added to the level as a streaming
+	// level that is always loaded. Adding one makes it the current level, so tanks placed next go
+	// into it. Removing one is the Levels panel's Remove Level; the undo history is cleared first,
+	// since what it holds would keep the level loaded. Pasting the editor's Cut of tanks from two
+	// levels pastes them all.
+	auto AddSublevel = [&]() -> ULevel*
+	{
+		UWorld* SubWorld = UWorld::CreateWorld(EWorldType::Inactive, /*bInformEngineOfWorld*/ false, NAME_None, /*InWorldPackage*/ nullptr,
+			/*bAddToRoot*/ false, ERHIFeatureLevel::Num, /*InIVS*/ nullptr, /*bInSkipInitWorld*/ true);
+		const ULevelStreaming* Streaming = SubWorld ? UEditorLevelUtils::AddLevelToWorld(Level, *SubWorld->GetPackage()->GetName(), ULevelStreamingAlwaysLoaded::StaticClass()) : nullptr;
+		ULevel* Added = Streaming ? Streaming->GetLoadedLevel() : nullptr;
+		return TestTrue(TEXT("A sublevel can be added to the level (it becomes the current level)"), Added && Level->GetCurrentLevel() == Added) ? Added : nullptr;
+	};
+	auto RemoveSublevel = [&](ULevel* RemovedLevel)
+	{
+		const TWeakObjectPtr<ULevel> RemovedAlive(RemovedLevel);
+		Level->SetCurrentLevel(Level->PersistentLevel);
+		ClearUndoHistory();
+		TestTrue(TEXT("The sublevel can be removed from its world"), UEditorLevelUtils::RemoveLevelFromWorld(RemovedLevel, /*bClearSelection*/ false, /*bResetTransBuffer*/ false));
+		TestFalse(TEXT("The removed sublevel is gone"), RemovedAlive.IsValid());
+	};
+	// The live tank with an id in a level, if any.
+	auto TankIn = [](const ULevel* InLevel, const FGuid& Id) -> AAquariaTankActor*
+	{
+		if (InLevel)
+		{
+			for (AActor* Actor : InLevel->Actors)
+			{
+				AAquariaTankActor* Tank = Cast<AAquariaTankActor>(Actor);
+				if (IsValid(Tank) && Tank->GetTankId() == Id)
+				{
+					return Tank;
+				}
+			}
+		}
+		return nullptr;
+	};
+	auto PasteTanks = [](UWorld* Into, const FString& Text)
+	{
+		TArray<AActor*> Pasted;
+		GUnrealEd->PasteActors(Pasted, Into, FVector::ZeroVector, /*bDuplicate*/ false, /*bWarnIfHidden*/ false, &Text);
+		TArray<AAquariaTankActor*> Tanks;
+		for (AActor* Actor : Pasted)
+		{
+			if (AAquariaTankActor* Tank = Cast<AAquariaTankActor>(Actor))
+			{
+				Tanks.Add(Tank);
+			}
+		}
+		return Tanks;
+	};
+
+	// A cut from a sublevel. Hiding the level does not end the cut (the level is still in the
+	// editor), and neither does another world closing. Removing the level from its world does, as
+	// closing a map does: saved after the cut, the cut stands (a paste into another map moves the
+	// tank); not saved, the level's file still holds the tank, so the cut is discarded and a paste
+	// makes a copy. Each cut is made three ways: directly; with the editor's own Cut of a selection
+	// that spans two levels (with a second tank in the persistent level), which passes the tanks
+	// through the editor's move buffer (it deletes them, pastes them into a transient level, copies
+	// them from there and deletes them again); and pasted into the persistent level with the paste
+	// then undone, which releases the tank with both levels, so the sublevel still decides.
+	UPackage* LevelPackage = Level->PersistentLevel->GetPackage();
+	const bool bWasDirty = LevelPackage->IsDirty();
+	enum class ERoute { Directly, ThroughBuffer, PasteUndone };
+	for (const ERoute Route : { ERoute::Directly, ERoute::ThroughBuffer, ERoute::PasteUndone })
+	{
+		for (const bool bSaved : { false, true })
+		{
+			const TCHAR* How = Route == ERoute::Directly ? TEXT("cut directly")
+				: Route == ERoute::ThroughBuffer ? TEXT("cut with a tank from another level (through the move buffer)")
+				: TEXT("cut, pasted into the persistent level and the paste undone,");
+			ULevel* Sub = AddSublevel();
+			if (!Sub)
+			{
+				break;
+			}
+			AAquariaTankActor* Leaver = Place(Level, 3000.0);
+			const FGuid LeaverId = Leaver ? Leaver->GetTankId() : FGuid();
+			TestTrue(TEXT("A tank is placed in the sublevel"), Leaver && Leaver->GetLevel() == Sub);
+			FString LeaverText;
+			FGuid CompanionId;
+			bool bCut = false;
+			if (Leaver && Route == ERoute::ThroughBuffer)
+			{
+				Level->SetCurrentLevel(Level->PersistentLevel);
+				AAquariaTankActor* Companion = Place(Level, 3300.0);
+				CompanionId = Companion ? Companion->GetTankId() : FGuid();
+				GEditor->SelectNone(/*bNoteSelectionChange*/ false, /*bDeselectBSPSurfs*/ true);
+				GEditor->SelectActor(Leaver, /*bInSelected*/ true, /*bNotify*/ false);
+				GEditor->SelectActor(Companion, /*bInSelected*/ true, /*bNotify*/ false);
+				GEditor->CopySelectedActorsToClipboard(Level, /*bShouldCut*/ true, /*bIsMove*/ false, /*bWarnAboutReferences*/ false, &LeaverText);
+				GEditor->SelectNone(/*bNoteSelectionChange*/ false, /*bDeselectBSPSurfs*/ true);
+				bCut = Companion && !IsValid(Leaver) && !IsValid(Companion) && !LeaverText.IsEmpty();
+				TestTrue(TEXT("The editor's Cut of tanks in two levels deletes both"), bCut);
+				TestTrue(TEXT("The tank cut with it from the persistent level is released"), AquariaTankIdentity::IsReleased(CompanionId));
+			}
+			else if (Leaver)
+			{
+				LeaverText = CopyText(Level, Leaver);
+				bCut = Delete(Level, Leaver);
+				Level->SetCurrentLevel(Level->PersistentLevel);
+				if (bCut && Route == ERoute::PasteUndone)
+				{
+					AAquariaTankActor* Pasted = nullptr;
+					Transact(TEXT("Paste tank"), [&] { Pasted = Paste(Level, LeaverText); });
+					TestTrue(TEXT("The tank cut from the sublevel is pasted into the persistent level with its id (moved)"),
+						Pasted && Pasted->GetLevel() == Level->PersistentLevel && Pasted->GetTankId() == LeaverId);
+					TestTrue(TEXT("Undo of the paste works"), GEditor->UndoTransaction());
+					TestFalse(TEXT("Undo removes the pasted tank"), IsValid(Pasted));
+				}
+			}
+			TestTrue(FString::Printf(TEXT("A tank %s is released"), How), bCut && AquariaTankIdentity::IsReleased(LeaverId));
+
+			// Hidden, then shown again: the level never left the editor.
+			UEditorLevelUtils::SetLevelVisibility(Sub, /*bShouldBeVisible*/ false, /*bForceLayersVisible*/ false);
+			TestTrue(TEXT("The hidden sublevel stays in its world"), !Sub->bIsVisible && Level->ContainsLevel(Sub));
+			TestTrue(FString::Printf(TEXT("Hiding the sublevel keeps a tank %s released"), How), AquariaTankIdentity::IsReleased(LeaverId));
+			UEditorLevelUtils::SetLevelVisibility(Sub, /*bShouldBeVisible*/ true, /*bForceLayersVisible*/ false);
+			{
+				AquariaTest::FWorld Unrelated;
+				if (Unrelated.Begin(*this, EWorldType::Editor))
+				{
+					Unrelated.End(*this);
+				}
+			}
+			TestTrue(FString::Printf(TEXT("Another world closing keeps a tank %s released"), How), AquariaTankIdentity::IsReleased(LeaverId));
+
+			// Saved after the cut or not, then removed from its world.
+			if (bSaved)
+			{
+				TestTrue(TEXT("The sublevel saves after the cut"), Save(Sub));
+			}
+			RemoveSublevel(Sub);
+			TArray<AAquariaTankActor*> Arrivals = PasteTanks(OtherLevel, LeaverText);
+			if (Route == ERoute::ThroughBuffer)
+			{
+				const int32 CompanionIndex = Arrivals.IndexOfByPredicate([&CompanionId](const AAquariaTankActor* Tank) { return Tank->GetTankId() == CompanionId; });
+				TestTrue(TEXT("The tank cut with it from the persistent level keeps its id when pasted (moved)"), CompanionId.IsValid() && CompanionIndex != INDEX_NONE);
+				if (CompanionIndex != INDEX_NONE)
+				{
+					Arrivals.RemoveAt(CompanionIndex);
+				}
+			}
+			const AAquariaTankActor* Arrived = Arrivals.Num() == 1 ? Arrivals[0] : nullptr;
+			if (bSaved)
+			{
+				TestTrue(FString::Printf(TEXT("A tank %s from a sublevel that was saved and removed keeps its id when pasted (moved)"), How), Arrived && Arrived->GetTankId() == LeaverId);
+			}
+			else
+			{
+				TestTrue(FString::Printf(TEXT("A tank %s from a sublevel removed without saving gets a new id when pasted (the cut was discarded)"), How), IsNewId(Arrived, LeaverId));
+			}
+		}
+	}
+
+	// A tank moved out of a sublevel (cut there and pasted into the persistent level) and then cut
+	// again: the sublevel's file may still hold it until the sublevel is saved. If it was saved, the
+	// second cut releases the id as any cut does; if the sublevel was removed unsaved, its file
+	// still holds the tank, so the second cut releases nothing and a paste makes a copy.
+	for (const bool bSaved : { false, true })
+	{
+		ULevel* Sub = AddSublevel();
+		if (!Sub)
+		{
+			break;
+		}
+		AAquariaTankActor* Mover = Place(Level, 3600.0);
+		const FGuid MoverId = Mover ? Mover->GetTankId() : FGuid();
+		const FString MoverText = Mover ? CopyText(Level, Mover) : FString();
+		const bool bCutFromSub = Mover && Mover->GetLevel() == Sub && Delete(Level, Mover);
+		TestTrue(TEXT("A tank placed in the sublevel can be cut"), bCutFromSub);
+		Level->SetCurrentLevel(Level->PersistentLevel);
+		AAquariaTankActor* MovedOut = bCutFromSub ? Paste(Level, MoverText) : nullptr;
+		TestTrue(TEXT("The tank cut from the sublevel is pasted into the persistent level with its id (moved)"),
+			MovedOut && MovedOut->GetLevel() == Level->PersistentLevel && MovedOut->GetTankId() == MoverId);
+		if (bSaved)
+		{
+			TestTrue(TEXT("The sublevel saves after the move"), Save(Sub));
+		}
+		RemoveSublevel(Sub);
+		const FString MovedOutText = MovedOut ? CopyText(Level, MovedOut) : FString();
+		TestTrue(TEXT("The moved tank can be cut again"), Delete(Level, MovedOut));
+		const bool bReleasedAgain = AquariaTankIdentity::IsReleased(MoverId);
+		const AAquariaTankActor* Arrived = Paste(OtherLevel, MovedOutText);
+		if (bSaved)
+		{
+			TestTrue(TEXT("A tank moved out of a sublevel that was then saved is released when cut again, and a paste moves it"), bReleasedAgain && Arrived && Arrived->GetTankId() == MoverId);
+		}
+		else
+		{
+			TestTrue(TEXT("A tank moved out of a sublevel removed unsaved is not released when cut again, and a paste makes a copy"), !bReleasedAgain && IsNewId(Arrived, MoverId));
+		}
+	}
+
+	// A level can leave the editor and stay in memory for a while (a level instance or World
+	// Partition unloads a level and collects it later): its leaving alone settles the cuts from it.
+	// Here the leave is reported while the sublevel still exists (taken out of its world's levels, as
+	// those do), for a tank cut from it and for one moved out of it.
+	if (ULevel* Sub = AddSublevel())
+	{
+		AAquariaTankActor* CutTank = Place(Level, 4800.0);
+		AAquariaTankActor* MovedTank = Place(Level, 5100.0);
+		const FGuid CutTankId = CutTank ? CutTank->GetTankId() : FGuid();
+		const FGuid MovedTankGuid = MovedTank ? MovedTank->GetTankId() : FGuid();
+		const FString MovedTankText = MovedTank ? CopyText(Level, MovedTank) : FString();
+		const bool bBothCut = CutTank && MovedTank && CutTank->GetLevel() == Sub && MovedTank->GetLevel() == Sub && Delete(Level, CutTank) && Delete(Level, MovedTank);
+		Level->SetCurrentLevel(Level->PersistentLevel);
+		AAquariaTankActor* MovedOut = bBothCut ? Paste(Level, MovedTankText) : nullptr;
+		TestTrue(TEXT("Two tanks are cut from the sublevel, and one is pasted into the persistent level with its id (moved)"),
+			MovedOut && MovedOut->GetTankId() == MovedTankGuid && AquariaTankIdentity::IsReleased(CutTankId));
+		const TWeakObjectPtr<ULevel> SubAlive(Sub);
+		Level->RemoveLevel(Sub);
+		FWorldDelegates::LevelRemovedFromWorld.Broadcast(Sub, Level);
+		TestTrue(TEXT("The sublevel that left its world is still in memory"), SubAlive.IsValid());
+		TestFalse(TEXT("A level leaving unsaved forgets the id of a tank cut from it, even while the level is still in memory"), AquariaTankIdentity::IsReleased(CutTankId));
+		const FString MovedOutText = MovedOut ? CopyText(Level, MovedOut) : FString();
+		TestTrue(TEXT("The tank moved out of it can be cut again"), Delete(Level, MovedOut));
+		TestFalse(TEXT("A tank moved out of a level that left unsaved is not released when cut again, even while the level is still in memory"), AquariaTankIdentity::IsReleased(MovedTankGuid));
+		Level->AddLevel(Sub);
+		RemoveSublevel(Sub);
+	}
+
+	// Reinstancing (here a real Blueprint compile) replaces a moved tank with a copy of itself: the
+	// levels it was cut from follow its id to the replacement. Here the sublevel it came from is
+	// removed unsaved, so cutting the replacement releases nothing and a paste makes a copy.
+	if (BlueprintClass && TankBlueprint.IsValid())
+	{
+		if (ULevel* Sub = AddSublevel())
+		{
+			AAquariaTankActor* BlueprintMover = PlaceBlueprintTank(Level, 3900.0);
+			const FGuid BlueprintMoverId = BlueprintMover ? BlueprintMover->GetTankId() : FGuid();
+			const FString BlueprintMoverText = BlueprintMover ? CopyText(Level, BlueprintMover) : FString();
+			const bool bCutFromSub = BlueprintMover && BlueprintMover->GetLevel() == Sub && Delete(Level, BlueprintMover);
+			TestTrue(TEXT("A Blueprint tank placed in the sublevel can be cut"), bCutFromSub);
+			Level->SetCurrentLevel(Level->PersistentLevel);
+			AAquariaTankActor* MovedOut = bCutFromSub ? Paste(Level, BlueprintMoverText) : nullptr;
+			TestTrue(TEXT("The Blueprint tank is pasted into the persistent level with its id (moved)"), MovedOut && MovedOut->GetTankId() == BlueprintMoverId);
+
+			// Changing the Blueprint and compiling it replaces every tank made from it.
+			const TWeakObjectPtr<AAquariaTankActor> MovedOutAlive(MovedOut);
+			USimpleConstructionScript* Script = TankBlueprint->SimpleConstructionScript;
+			Script->AddNode(Script->CreateNode(USceneComponent::StaticClass(), TEXT("MoreDecoration")));
+			FKismetEditorUtilities::CompileBlueprint(TankBlueprint.Get());
+			AAquariaTankActor* Reinstanced = nullptr;
+			for (TActorIterator<AAquariaTankActor> It(Level); It; ++It)
+			{
+				if (*It != MovedOut && It->GetTankId() == BlueprintMoverId)
+				{
+					Reinstanced = *It;
+				}
+			}
+			TestTrue(TEXT("Compiling the Blueprint replaces the moved tank with a copy that keeps its id"), MovedOut && !MovedOutAlive.IsValid() && Reinstanced);
+			TestFalse(TEXT("Replacing a tank does not release its id"), AquariaTankIdentity::IsReleased(BlueprintMoverId));
+
+			RemoveSublevel(Sub);
+			const FString ReinstancedText = Reinstanced ? CopyText(Level, Reinstanced) : FString();
+			TestTrue(TEXT("The replacement can be cut"), Delete(Level, Reinstanced));
+			TestFalse(TEXT("The replacement of a tank moved out of a sublevel removed unsaved is not released when cut"), AquariaTankIdentity::IsReleased(BlueprintMoverId));
+			TestTrue(TEXT("A paste of the replacement makes a copy"), IsNewId(Paste(OtherLevel, ReinstancedText), BlueprintMoverId));
+		}
+	}
+
+	// A level file restored after a cut from it was saved (by a revision-control revert, say) holds
+	// the tank again: once the level is loaded from it, the id is not free to move any more
+	// (AAquariaTankActor::PostLoad), so a paste of the cut tank makes a copy.
+	if (ULevel* Restorable = AddSublevel())
+	{
+		AAquariaTankActor* Kept = Place(Level, 4200.0);
+		const FGuid KeptId = Kept ? Kept->GetTankId() : FGuid();
+		const FString RestorablePackageName = Restorable->GetPackage()->GetName();
+		const FString RestorableFile = FileOf(Restorable);
+		const FString BackupFile = RestorableFile + TEXT(".backup");
+		SavedFiles.Add(BackupFile);
+		TestTrue(TEXT("The sublevel saves with its tank, and a copy of its file is kept"),
+			Kept && Kept->GetLevel() == Restorable && Save(Restorable) && IFileManager::Get().Copy(*BackupFile, *RestorableFile) == COPY_OK);
+		const FString KeptText = Kept ? CopyText(Level, Kept) : FString();
+		TestTrue(TEXT("The tank can be cut, and the sublevel saved after the cut"), Delete(Level, Kept) && Save(Restorable));
+		RemoveSublevel(Restorable);
+		TestTrue(TEXT("A tank cut from a sublevel that was saved and removed is released"), AquariaTankIdentity::IsReleased(KeptId));
+
+		TestTrue(TEXT("The sublevel's file can be restored from the copy"), IFileManager::Get().Copy(*RestorableFile, *BackupFile) == COPY_OK);
+		const ULevelStreaming* Reloaded = UEditorLevelUtils::AddLevelToWorld(Level, *RestorablePackageName, ULevelStreamingAlwaysLoaded::StaticClass());
+		ULevel* ReloadedLevel = Reloaded ? Reloaded->GetLoadedLevel() : nullptr;
+		const bool bHoldsTank = ReloadedLevel && ReloadedLevel->Actors.ContainsByPredicate([&KeptId](const AActor* Actor)
+		{
+			const AAquariaTankActor* Tank = Cast<AAquariaTankActor>(Actor);
+			return Tank && Tank->GetTankId() == KeptId;
+		});
+		TestTrue(TEXT("The sublevel loads again from its restored file, with the tank"), bHoldsTank);
+		TestFalse(TEXT("Loading a level file that holds a cut tank takes its id back (not released)"), AquariaTankIdentity::IsReleased(KeptId));
+		TestTrue(TEXT("Then a paste of the cut tank, even into another map, makes a copy"), IsNewId(Paste(OtherLevel, KeptText), KeptId));
+		if (ReloadedLevel)
+		{
+			RemoveSublevel(ReloadedLevel);
+		}
+	}
+
+	// A move discarded on its source's side: a tank cut from a saved sublevel and pasted into
+	// another level, with the sublevel then removed unsaved, so its file still holds the tank.
+	// Deleting the moved tank releases nothing. Loaded again from its file, the sublevel brings the
+	// tank back; cut there, with the sublevel saved after the cut, it moves as any cut tank does.
+	// Unless the level the moved tank was deleted from leaves unsaved first: it was saved with the
+	// tank, so its file holds the tank too, and a paste makes a copy.
+	for (const bool bDestinationLeaves : { false, true })
+	{
+		ULevel* DiscardSource = AddSublevel();
+		if (!DiscardSource)
+		{
+			break;
+		}
+		AAquariaTankActor* Discarded = Place(Level, 5400.0);
+		const FGuid DiscardedId = Discarded ? Discarded->GetTankId() : FGuid();
+		const FString DiscardPackageName = DiscardSource->GetPackage()->GetName();
+		TestTrue(TEXT("A tank is placed in a sublevel, which saves with it"), Discarded && Discarded->GetLevel() == DiscardSource && Save(DiscardSource));
+		// The editor copies only actors in the current level, so the cut comes before the second
+		// sublevel is added (adding one makes it the current level).
+		const FString DiscardedText = Discarded ? CopyText(Level, Discarded) : FString();
+		const bool bDiscardCut = Delete(Level, Discarded);
+		ULevel* Destination = bDestinationLeaves ? AddSublevel() : Level->PersistentLevel.Get();
+		Level->SetCurrentLevel(Destination ? Destination : Level->PersistentLevel.Get());
+		AAquariaTankActor* MovedIn = bDiscardCut && Destination ? Paste(Level, DiscardedText) : nullptr;
+		TestTrue(TEXT("The tank is cut from the sublevel and pasted into another level with its id (moved)"),
+			MovedIn && MovedIn->GetLevel() == Destination && MovedIn->GetTankId() == DiscardedId);
+		if (bDestinationLeaves && Destination)
+		{
+			TestTrue(TEXT("The sublevel the tank was moved into saves with it"), Save(Destination));
+		}
+		RemoveSublevel(DiscardSource);
+		TestTrue(TEXT("The moved tank can be deleted"), Delete(Level, MovedIn));
+		TestFalse(TEXT("Deleting a tank moved out of a sublevel that was then removed unsaved releases nothing"), AquariaTankIdentity::IsReleased(DiscardedId));
+
+		const ULevelStreaming* DiscardStreaming = UEditorLevelUtils::AddLevelToWorld(Level, *DiscardPackageName, ULevelStreamingAlwaysLoaded::StaticClass());
+		ULevel* DiscardReloaded = DiscardStreaming ? DiscardStreaming->GetLoadedLevel() : nullptr;
+		AAquariaTankActor* Back = TankIn(DiscardReloaded, DiscardedId);
+		TestTrue(TEXT("The sublevel loads again from its file, with the tank"), Back != nullptr);
+		const FString BackText = Back ? CopyText(Level, Back) : FString();
+		TestTrue(TEXT("The tank that came back can be cut, and the sublevel saved after the cut"), Back && Delete(Level, Back) && Save(DiscardReloaded));
+		if (bDestinationLeaves)
+		{
+			TestTrue(TEXT("The tank that came back is released while the sublevel it had been moved into is still in the editor"), AquariaTankIdentity::IsReleased(DiscardedId));
+			if (Destination)
+			{
+				RemoveSublevel(Destination);
+			}
+			TestTrue(TEXT("Once the sublevel the tank had been moved into (saved with it, not after its deletion) is removed, a paste of the tank makes a copy"),
+				IsNewId(Paste(OtherLevel, BackText), DiscardedId));
+		}
+		else
+		{
+			const AAquariaTankActor* MovedAgain = Paste(OtherLevel, BackText);
+			TestTrue(TEXT("A tank whose move was discarded (its sublevel removed unsaved) moves again once the sublevel is loaded again, the tank cut there and the sublevel saved"),
+				MovedAgain && MovedAgain->GetTankId() == DiscardedId);
+		}
+		if (DiscardReloaded)
+		{
+			RemoveSublevel(DiscardReloaded);
+		}
+	}
+
+	// The same discarded move, with the sublevel loaded again while the moved tank is still in the
+	// persistent level: the sublevel's file brings back a second tank with the same id. Saved with
+	// that tank in it, the sublevel's file still holds it, so once the sublevel is removed, a cut
+	// and paste of the moved tank makes a copy.
+	if (ULevel* EchoSource = AddSublevel())
+	{
+		AAquariaTankActor* Echoed = Place(Level, 5700.0);
+		const FGuid EchoId = Echoed ? Echoed->GetTankId() : FGuid();
+		const FString EchoPackageName = EchoSource->GetPackage()->GetName();
+		TestTrue(TEXT("A tank is placed in a sublevel, which saves with it"), Echoed && Echoed->GetLevel() == EchoSource && Save(EchoSource));
+		const FString EchoText = Echoed ? CopyText(Level, Echoed) : FString();
+		const bool bEchoCut = Delete(Level, Echoed);
+		Level->SetCurrentLevel(Level->PersistentLevel);
+		AAquariaTankActor* EchoMoved = bEchoCut ? Paste(Level, EchoText) : nullptr;
+		TestTrue(TEXT("The tank is cut from the sublevel and pasted into the persistent level with its id (moved)"), EchoMoved && EchoMoved->GetTankId() == EchoId);
+		RemoveSublevel(EchoSource);
+		const ULevelStreaming* EchoStreaming = UEditorLevelUtils::AddLevelToWorld(Level, *EchoPackageName, ULevelStreamingAlwaysLoaded::StaticClass());
+		ULevel* EchoReloaded = EchoStreaming ? EchoStreaming->GetLoadedLevel() : nullptr;
+		TestTrue(TEXT("The sublevel loads again with the tank its file holds, while the moved tank with the same id is in the persistent level"),
+			TankIn(EchoReloaded, EchoId) && IsValid(EchoMoved));
+		TestTrue(TEXT("The sublevel saves with that tank in it"), EchoReloaded && Save(EchoReloaded));
+		if (EchoReloaded)
+		{
+			RemoveSublevel(EchoReloaded);
+		}
+		const FString EchoMovedText = EchoMoved ? CopyText(Level, EchoMoved) : FString();
+		TestTrue(TEXT("The moved tank can be cut"), Delete(Level, EchoMoved));
+		TestFalse(TEXT("A tank whose source sublevel was saved again holding a tank with its id is not released when cut"), AquariaTankIdentity::IsReleased(EchoId));
+		TestTrue(TEXT("A paste of it makes a copy"), IsNewId(Paste(OtherLevel, EchoMovedText), EchoId));
+	}
+
+	// A revision-control diff loads an old revision of a level into a package of its own (flagged
+	// for diffing), not the level's file. The revision may still hold a tank whose cut was saved
+	// since: loading it changes nothing, so a paste of the cut tank still moves it.
+	if (ULevel* Diffed = AddSublevel())
+	{
+		AAquariaTankActor* DiffTank = Place(Level, 6000.0);
+		const FGuid DiffTankId = DiffTank ? DiffTank->GetTankId() : FGuid();
+		const FString DiffedFile = FPaths::ConvertRelativePathToFull(FileOf(Diffed));
+		const FString RevisionFile = FPaths::ConvertRelativePathToFull(FPaths::DiffDir() / FPaths::GetBaseFilename(DiffedFile) + TEXT("_Revision") + FPackageName::GetMapPackageExtension());
+		SavedFiles.Add(RevisionFile);
+		TestTrue(TEXT("The sublevel saves with its tank, and a copy of its file is kept as an old revision"),
+			DiffTank && DiffTank->GetLevel() == Diffed && Save(Diffed) && IFileManager::Get().Copy(*RevisionFile, *DiffedFile) == COPY_OK);
+		const FString DiffTankText = DiffTank ? CopyText(Level, DiffTank) : FString();
+		TestTrue(TEXT("The tank can be cut, and the sublevel saved after the cut"), Delete(Level, DiffTank) && Save(Diffed));
+		UPackage* RevisionPackage = DiffUtils::LoadPackageForDiff(FPackagePath::FromLocalPath(RevisionFile), FPackagePath::FromLocalPath(DiffedFile));
+		const UWorld* RevisionWorld = RevisionPackage ? UWorld::FindWorldInPackage(RevisionPackage) : nullptr;
+		TestTrue(TEXT("The old revision loads as a diff loads it, with the tank"),
+			RevisionPackage && RevisionPackage->HasAnyPackageFlags(PKG_ForDiffing) && RevisionWorld && TankIn(RevisionWorld->PersistentLevel, DiffTankId));
+		TestTrue(TEXT("Loading an old revision of a level for a diff keeps a saved cut from it"), AquariaTankIdentity::IsReleased(DiffTankId));
+		if (RevisionPackage)
+		{
+			UPackageTools::UnloadPackages(TArray<UPackage*>{ RevisionPackage });
+		}
+		RemoveSublevel(Diffed);
+		const AAquariaTankActor* DiffArrived = Paste(OtherLevel, DiffTankText);
+		TestTrue(TEXT("Then a paste of the cut tank, even into another map, moves it"), DiffArrived && DiffArrived->GetTankId() == DiffTankId);
+	}
+
+	// Only the user's saves of a level into its own file count for a cut from it. An autosave does
+	// not (the editor writes its autosaves elsewhere; this one is written into the level's own
+	// file, so only the autosave flag tells it apart), and neither does a save of the level into
+	// another file. Removed after either, the level leaves unsaved: a paste of the cut tank makes a
+	// copy.
+	for (const bool bAutosave : { true, false })
+	{
+		ULevel* Filtered = AddSublevel();
+		if (!Filtered)
+		{
+			break;
+		}
+		AAquariaTankActor* FilteredTank = Place(Level, bAutosave ? 6300.0 : 6600.0);
+		const FGuid FilteredId = FilteredTank ? FilteredTank->GetTankId() : FGuid();
+		const FString FilteredText = FilteredTank ? CopyText(Level, FilteredTank) : FString();
+		TestTrue(TEXT("A tank placed in a sublevel can be cut"), FilteredTank && FilteredTank->GetLevel() == Filtered && Delete(Level, FilteredTank));
+		const FString OwnFile = FileOf(Filtered);
+		const bool bWritten = bAutosave
+			? SaveInto(Filtered, OwnFile, TEXT("AUTOSAVING=true KEEPDIRTY=true"))
+			: SaveInto(Filtered, FPaths::GetPath(OwnFile) / FPaths::GetBaseFilename(OwnFile) + TEXT("_Elsewhere") + FPackageName::GetMapPackageExtension(), TEXT("AUTOSAVING=false KEEPDIRTY=false"));
+		TestTrue(bAutosave ? TEXT("The sublevel autosaves into its own file after the cut") : TEXT("The sublevel saves into another file after the cut"), bWritten);
+		TestTrue(TEXT("The cut tank stays released"), AquariaTankIdentity::IsReleased(FilteredId));
+		RemoveSublevel(Filtered);
+		TestTrue(bAutosave ? TEXT("An autosave does not save a cut: the sublevel removed after it leaves unsaved, and a paste of the tank makes a copy")
+			: TEXT("A save of a level into another file does not save a cut: the sublevel removed after it leaves unsaved, and a paste of the tank makes a copy"),
+			IsNewId(Paste(OtherLevel, FilteredText), FilteredId));
+	}
+
+	// A revision-control revert, or the Content Browser's Reload, reloads a level in place: the
+	// editor takes the level out of its world, loads its package again from its file (the old
+	// package is renamed and marked replaced first) and puts the new level in its place.
+	// UPackageTools::ReloadPackages does that only for the editor's own world, so the test runs the
+	// same steps on its world. A reload finds each object again by name, and a level the editor
+	// saves is named after its file (UWorld::PostLoad names a loaded one so too), so the test names
+	// this one so before saving it. Here the reload discards an unsaved cut, so the tank is back;
+	// cut there again, with the level saved after the cut, it moves as any cut tank does.
+	if (ULevel* Reverted = AddSublevel())
+	{
+		UWorld* RevertWorld = CastChecked<UWorld>(Reverted->GetOuter());
+		TestTrue(TEXT("The sublevel is named after its file"), RevertWorld->Rename(*FPackageName::GetLongPackageAssetName(Reverted->GetPackage()->GetName()),
+			nullptr, REN_NonTransactional | REN_DontCreateRedirectors));
+		AAquariaTankActor* RevertTank = Place(Level, 6900.0);
+		const FGuid RevertId = RevertTank ? RevertTank->GetTankId() : FGuid();
+		TestTrue(TEXT("A tank is placed in a sublevel, which saves with it"), RevertTank && RevertTank->GetLevel() == Reverted && Save(Reverted));
+		TestTrue(TEXT("The tank can be cut (the cut not saved)"), Delete(Level, RevertTank) && AquariaTankIdentity::IsReleased(RevertId));
+		ULevelStreaming* RevertStreaming = nullptr;
+		for (ULevelStreaming* Candidate : Level->GetStreamingLevels())
+		{
+			RevertStreaming = Candidate && Candidate->GetLoadedLevel() == Reverted ? Candidate : RevertStreaming;
+		}
+		ULevel* RevertedAgain = nullptr;
+		if (TestNotNull(TEXT("The sublevel has a streaming level"), RevertStreaming))
+		{
+			const TWeakObjectPtr<ULevel> RevertedAlive(Reverted);
+			Level->SetCurrentLevel(Level->PersistentLevel);
+			ClearUndoHistory();
+			TArray<UPackage*> ReloadedPackages;
+			{
+				TGuardValueAccessors<bool> EditorLoadingGuard(UE::GetIsEditorLoadingPackage, UE::SetIsEditorLoadingPackage, true);
+				Reverted->ReleaseRenderingResources();
+				Level->RemoveFromWorld(Reverted);
+				RevertStreaming->RemoveLevelFromCollectionForReload();
+				ULevelStreaming::RemoveLevelAnnotation(Reverted);
+				{
+					GEditor->ResetAllSelectionSets();
+					FGlobalComponentReregisterContext ReregisterContext;
+					TArray<FReloadPackageData> ToReload{ FReloadPackageData(Reverted->GetPackage(), LOAD_None) };
+					::ReloadPackages(ToReload, ReloadedPackages, 500);
+				}
+				RevertedAgain = ReloadedPackages.Num() == 1 && ReloadedPackages[0] ? RevertStreaming->GetLoadedLevel() : nullptr;
+				if (RevertedAgain && RevertedAgain->GetPackage() == ReloadedPackages[0])
+				{
+					ULevelStreaming::LevelAnnotations.AddAnnotation(RevertedAgain, ULevelStreaming::FLevelAnnotation(RevertStreaming));
+					Level->AddToWorld(RevertedAgain, RevertStreaming->LevelTransform, false);
+					RevertStreaming->AddLevelToCollectionAfterReload();
+				}
+				else
+				{
+					RevertedAgain = nullptr;
+				}
+			}
+			if (!TestNotNull(TEXT("The sublevel's package reloads in place"), RevertedAgain))
+			{
+				// Leave no streaming level without its level (the world's teardown would trip on it).
+				const TWeakObjectPtr<ULevelStreaming> RevertStreamingAlive(RevertStreaming);
+				if (RevertedAlive.IsValid())
+				{
+					RemoveSublevel(RevertedAlive.Get());
+				}
+				if (RevertStreamingAlive.IsValid() && !RevertStreamingAlive->GetLoadedLevel())
+				{
+					Level->RemoveStreamingLevel(RevertStreamingAlive.Get());
+				}
+			}
+		}
+		AAquariaTankActor* RevertBack = TankIn(RevertedAgain, RevertId);
+		TestTrue(TEXT("The sublevel reloaded in place holds the tank again"), RevertBack != nullptr);
+		TestFalse(TEXT("Reloading the sublevel takes the cut tank's id back (not released)"), AquariaTankIdentity::IsReleased(RevertId));
+		if (RevertedAgain)
+		{
+			Level->SetCurrentLevel(RevertedAgain);
+		}
+		const FString RevertText = RevertBack ? CopyText(Level, RevertBack) : FString();
+		TestTrue(TEXT("The tank that came back can be cut, and the sublevel saved after the cut"), RevertBack && Delete(Level, RevertBack) && Save(RevertedAgain));
+		TestTrue(TEXT("A tank cut again from a sublevel reloaded in place is released"), AquariaTankIdentity::IsReleased(RevertId));
+		if (RevertedAgain)
+		{
+			RemoveSublevel(RevertedAgain);
+		}
+		const AAquariaTankActor* RevertArrived = Paste(OtherLevel, RevertText);
+		TestTrue(TEXT("Then a paste of it, even into another map, moves it"), RevertArrived && RevertArrived->GetTankId() == RevertId);
+	}
+
+	// A level can be loaded only as an asset, outside any editor world (the local side of a
+	// revision-control diff, changelist validation, a script). Its file may hold a tank whose move
+	// was discarded, and the editor would not see that level leave, so it does not take the place
+	// of the lost level: a cut and paste of the moved tank still makes a copy.
+	if (ULevel* AssetSource = AddSublevel())
+	{
+		AAquariaTankActor* AssetTank = Place(Level, 7200.0);
+		const FGuid AssetTankId = AssetTank ? AssetTank->GetTankId() : FGuid();
+		const FString AssetPackageName = AssetSource->GetPackage()->GetName();
+		TestTrue(TEXT("A tank is placed in a sublevel, which saves with it"), AssetTank && AssetTank->GetLevel() == AssetSource && Save(AssetSource));
+		const FString AssetTankText = AssetTank ? CopyText(Level, AssetTank) : FString();
+		const bool bAssetCut = Delete(Level, AssetTank);
+		Level->SetCurrentLevel(Level->PersistentLevel);
+		AAquariaTankActor* AssetMoved = bAssetCut ? Paste(Level, AssetTankText) : nullptr;
+		TestTrue(TEXT("The tank is cut from the sublevel and pasted into the persistent level with its id (moved)"), AssetMoved && AssetMoved->GetTankId() == AssetTankId);
+		RemoveSublevel(AssetSource);
+		UPackage* AssetPackage = LoadPackage(nullptr, *AssetPackageName, LOAD_None);
+		const UWorld* AssetWorld = AssetPackage ? UWorld::FindWorldInPackage(AssetPackage) : nullptr;
+		TestTrue(TEXT("The sublevel's package loads as an asset, outside any editor world, with the tank"),
+			AssetWorld && AssetWorld->WorldType != EWorldType::Editor && TankIn(AssetWorld->PersistentLevel, AssetTankId));
+		const FString AssetMovedText = AssetMoved ? CopyText(Level, AssetMoved) : FString();
+		TestTrue(TEXT("The moved tank can be cut"), Delete(Level, AssetMoved));
+		TestFalse(TEXT("A level loaded only as an asset does not take the lost sublevel's place: the moved tank is not released when cut"), AquariaTankIdentity::IsReleased(AssetTankId));
+		TestTrue(TEXT("A paste of it makes a copy"), IsNewId(Paste(OtherLevel, AssetMovedText), AssetTankId));
+		if (AssetPackage)
+		{
+			UPackageTools::UnloadPackages(TArray<UPackage*>{ AssetPackage });
+		}
+	}
+
+	// A tank moved twice, from one sublevel into a second (saved with it) and on into the
+	// persistent level, with both sublevels then removed unsaved: both files still hold the tank.
+	// Loading the first again and cutting the tank there settles only the first; the second's file
+	// still holds it, so a paste makes a copy.
+	if (ULevel* FirstSource = AddSublevel())
+	{
+		AAquariaTankActor* Wanderer = Place(Level, 7500.0);
+		const FGuid WandererId = Wanderer ? Wanderer->GetTankId() : FGuid();
+		const FString FirstSourcePackageName = FirstSource->GetPackage()->GetName();
+		TestTrue(TEXT("A tank is placed in a sublevel, which saves with it"), Wanderer && Wanderer->GetLevel() == FirstSource && Save(FirstSource));
+		const FString WandererText = Wanderer ? CopyText(Level, Wanderer) : FString();
+		const bool bFirstCut = Delete(Level, Wanderer);
+		ULevel* SecondSource = AddSublevel();
+		AAquariaTankActor* InSecond = bFirstCut && SecondSource ? Paste(Level, WandererText) : nullptr;
+		TestTrue(TEXT("The tank is moved into a second sublevel with its id, which saves with it"),
+			InSecond && InSecond->GetLevel() == SecondSource && InSecond->GetTankId() == WandererId && Save(SecondSource));
+		const FString SecondText = InSecond ? CopyText(Level, InSecond) : FString();
+		const bool bSecondCut = Delete(Level, InSecond);
+		Level->SetCurrentLevel(Level->PersistentLevel);
+		AAquariaTankActor* InPersistent = bSecondCut ? Paste(Level, SecondText) : nullptr;
+		TestTrue(TEXT("Then into the persistent level, with its id"), InPersistent && InPersistent->GetTankId() == WandererId);
+		RemoveSublevel(FirstSource);
+		if (SecondSource)
+		{
+			RemoveSublevel(SecondSource);
+		}
+		TestTrue(TEXT("The tank moved out of two sublevels removed unsaved can be deleted"), Delete(Level, InPersistent));
+		const ULevelStreaming* FirstAgainStreaming = UEditorLevelUtils::AddLevelToWorld(Level, *FirstSourcePackageName, ULevelStreamingAlwaysLoaded::StaticClass());
+		ULevel* FirstAgain = FirstAgainStreaming ? FirstAgainStreaming->GetLoadedLevel() : nullptr;
+		AAquariaTankActor* WandererBack = TankIn(FirstAgain, WandererId);
+		TestTrue(TEXT("The first sublevel loads again from its file, with the tank"), WandererBack != nullptr);
+		if (FirstAgain)
+		{
+			Level->SetCurrentLevel(FirstAgain);
+		}
+		const FString WandererBackText = WandererBack ? CopyText(Level, WandererBack) : FString();
+		TestTrue(TEXT("The tank that came back can be cut, and the first sublevel saved after the cut"), WandererBack && Delete(Level, WandererBack) && Save(FirstAgain));
+		TestFalse(TEXT("Loading the first sublevel again does not settle the second: the tank is not released"), AquariaTankIdentity::IsReleased(WandererId));
+		if (FirstAgain)
+		{
+			RemoveSublevel(FirstAgain);
+		}
+		TestTrue(TEXT("A paste of it makes a copy, since the second sublevel's file still holds the tank"), IsNewId(Paste(OtherLevel, WandererBackText), WandererId));
+	}
+
+	// With one file per actor (World Partition), a tank has a package of its own. Saving its level
+	// writes the files of new and changed tanks, and deletes the file of a tank deleted from it,
+	// reporting the deletion first (FEditorDelegates::OnPackageDeleted); a package that was never
+	// written is dropped without either. A tank pasted into such a level gets a new package. The
+	// test levels keep one file per level, so the test gives each tank a package of its own and
+	// does what such a save does: it writes a tank's package into its own file with the editor's
+	// SavePackage command, and broadcasts the deletion event and deletes the file. First a tank is
+	// cut and pasted back into its level, the level is saved, and the pasted tank is cut and the
+	// level saved again: the pasted tank does not keep the deleted tank's file. Then a tank is cut,
+	// pasted back and cut again before the level is saved: the package it was pasted into was never
+	// written, so no file holds it there.
+	auto OwnFileOf = [](const UPackage* Package) { return Package ? FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension()) : FString(); };
+	auto WriteOwnFile = [&SavedFiles](UPackage* Package, const FString& File)
+	{
+		if (!Package || File.IsEmpty())
+		{
+			return false;
+		}
+		if (!SavedFiles.Contains(File))
+		{
+			IFileManager::Get().Delete(*File, /*RequireExists*/ false, /*EvenReadOnly*/ true, /*Quiet*/ true);
+		}
+		SavedFiles.AddUnique(File);
+		return GEditor->Exec(nullptr, *FString::Printf(TEXT("OBJ SAVEPACKAGE PACKAGE=\"%s\" FILE=\"%s\" SILENT=true AUTOSAVING=false KEEPDIRTY=false"), *Package->GetName(), *File))
+			&& IFileManager::Get().FileExists(*File);
+	};
+	auto DeleteOwnFile = [](UPackage* Package, const FString& File)
+	{
+		if (!Package || !IFileManager::Get().FileExists(*File))
+		{
+			return false;
+		}
+		FEditorDelegates::OnPackageDeleted.Broadcast(Package);
+		return IFileManager::Get().Delete(*File, /*RequireExists*/ true, /*EvenReadOnly*/ true, /*Quiet*/ true);
+	};
+	auto PasteIntoOwnPackage = [&](const FString& Text) -> AAquariaTankActor*
+	{
+		AAquariaTankActor* PastedOwn = Paste(Level, Text);
+		if (PastedOwn)
+		{
+			PastedOwn->SetPackageExternal(true);
+		}
+		return PastedOwn;
+	};
+	if (ULevel* OwnFiles = AddSublevel())
+	{
+		AAquariaTankActor* Packaged = Place(Level, 7800.0);
+		const FGuid PackagedId = Packaged ? Packaged->GetTankId() : FGuid();
+		if (Packaged)
+		{
+			Packaged->SetPackageExternal(true);
+		}
+		TStrongObjectPtr<UPackage> TankPackage(Packaged ? Packaged->GetPackage() : nullptr);
+		const FString TankFile = OwnFileOf(TankPackage.Get());
+		TestTrue(TEXT("A tank in a sublevel is given a package of its own, saved into its own file"),
+			Packaged && Packaged->GetLevel() == OwnFiles && Packaged->IsPackageExternal() && TankPackage.IsValid() && TankPackage.Get() != OwnFiles->GetPackage()
+			&& WriteOwnFile(TankPackage.Get(), TankFile));
+		const FString PackagedText = Packaged ? CopyText(Level, Packaged) : FString();
+		const bool bPackagedCut = Delete(Level, Packaged);
+		AAquariaTankActor* PastedBack = bPackagedCut ? PasteIntoOwnPackage(PackagedText) : nullptr;
+		TStrongObjectPtr<UPackage> PastedPackage(PastedBack ? PastedBack->GetPackage() : nullptr);
+		const FString PastedFile = OwnFileOf(PastedPackage.Get());
+		TestTrue(TEXT("The tank is cut and pasted back into the same level with its id, in another package of its own"),
+			PastedBack && PastedBack->GetLevel() == OwnFiles && PastedBack->GetTankId() == PackagedId && PastedBack->IsPackageExternal()
+			&& PastedPackage.IsValid() && PastedPackage.Get() != TankPackage.Get() && PastedPackage.Get() != OwnFiles->GetPackage());
+		TestTrue(TEXT("Saving the level deletes the cut tank's own file and writes the pasted tank's"),
+			DeleteOwnFile(TankPackage.Get(), TankFile) && WriteOwnFile(PastedPackage.Get(), PastedFile) && Save(OwnFiles));
+		TankPackage.Reset();
+		const FString PastedBackText = PastedBack ? CopyText(Level, PastedBack) : FString();
+		TestTrue(TEXT("The pasted tank can be cut, and the level saved after the cut (deleting its own file)"),
+			PastedBack && Delete(Level, PastedBack) && DeleteOwnFile(PastedPackage.Get(), PastedFile) && Save(OwnFiles));
+		PastedPackage.Reset();
+
+		AAquariaTankActor* Unwritten = Place(Level, 8100.0);
+		const FGuid UnwrittenId = Unwritten ? Unwritten->GetTankId() : FGuid();
+		if (Unwritten)
+		{
+			Unwritten->SetPackageExternal(true);
+		}
+		TStrongObjectPtr<UPackage> UnwrittenPackage(Unwritten ? Unwritten->GetPackage() : nullptr);
+		const FString UnwrittenFile = OwnFileOf(UnwrittenPackage.Get());
+		TestTrue(TEXT("Another tank is given a package of its own, saved into its own file"),
+			Unwritten && Unwritten->GetLevel() == OwnFiles && UnwrittenPackage.IsValid() && UnwrittenPackage.Get() != OwnFiles->GetPackage()
+			&& WriteOwnFile(UnwrittenPackage.Get(), UnwrittenFile));
+		const FString UnwrittenText = Unwritten ? CopyText(Level, Unwritten) : FString();
+		const bool bUnwrittenCut = Delete(Level, Unwritten);
+		AAquariaTankActor* UnwrittenBack = bUnwrittenCut ? PasteIntoOwnPackage(UnwrittenText) : nullptr;
+		const FString UnwrittenBackText = UnwrittenBack ? CopyText(Level, UnwrittenBack) : FString();
+		const FString UnwrittenBackFile = UnwrittenBack ? OwnFileOf(UnwrittenBack->GetPackage()) : FString();
+		TestTrue(TEXT("It is cut, pasted back into a new package of its own and cut again before the level is saved"),
+			UnwrittenBack && UnwrittenBack->GetTankId() == UnwrittenId && UnwrittenBack->IsPackageExternal() && UnwrittenBack->GetPackage() != UnwrittenPackage.Get()
+			&& Delete(Level, UnwrittenBack));
+		TestTrue(TEXT("Then saving the level deletes the first tank's own file; the package it was pasted into was never written"),
+			DeleteOwnFile(UnwrittenPackage.Get(), UnwrittenFile) && Save(OwnFiles) && !UnwrittenBackFile.IsEmpty() && !IFileManager::Get().FileExists(*UnwrittenBackFile));
+		UnwrittenPackage.Reset();
+		RemoveSublevel(OwnFiles);
+		const AAquariaTankActor* PackagedArrived = Paste(OtherLevel, PastedBackText);
+		TestTrue(TEXT("Once saving the level has deleted the cut tank's own file, the tank pasted back into its level is not counted as holding it: after a saved cut, a paste moves it"),
+			PackagedArrived && PackagedArrived->GetTankId() == PackagedId);
+		const AAquariaTankActor* UnwrittenArrived = Paste(OtherLevel, UnwrittenBackText);
+		TestTrue(TEXT("A tank cut from a package of its own that was never written leaves no file holding it: after the level is saved, a paste moves it"),
+			UnwrittenArrived && UnwrittenArrived->GetTankId() == UnwrittenId);
+	}
+	LevelPackage->SetDirtyFlag(bWasDirty);
+
+	ClearUndoHistory();
+	OtherWorld.End(*this);
+	World.End(*this);
+	return true;
+}
+#endif
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaTankStandTest, "Aquaria.World.TankStandReachesTheFloor", AquariaTest::Flags)
+
+bool FAquariaTankStandTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+
+	// An editor world: a placed tank draws its layout, and nothing simulates (so a stand too low
+	// for the canister is still drawn, without the simulation refusing to start).
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this, EWorldType::Editor))
+	{
+		return false;
+	}
+	const FContent Content;
+	// Places a tank with the slice geometry (or Geometry) and the test filter (or Model).
+	auto PlaceWith = [&](double Y, const FAquariaTankGeometry* Geometry, UAquariaFilterModelDefinition* Model) -> AAquariaTankActor*
+	{
+		const FTransform Transform(FVector(0.0, Y, 0.0));
+		AAquariaTankActor* Tank = World.Get()->SpawnActorDeferred<AAquariaTankActor>(AAquariaTankActor::StaticClass(), Transform);
+		if (!TestNotNull(TEXT("The tank spawns"), Tank))
+		{
+			return nullptr;
+		}
+		Tank->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get());
+		if (Geometry)
+		{
+			Tank->Setup.Geometry = *Geometry;
+		}
+		Tank->GetFilter()->FilterModel = Model ? Model : Content.Filter.Get();
+		Tank->FinishSpawning(Transform);
+		return Tank;
+	};
+	auto Place = [&](double StandCm, double Y)
+	{
+		FAquariaTankGeometry Geometry;
+		Geometry.StandHeightCm = StandCm;
+		return PlaceWith(Y, &Geometry, nullptr);
+	};
+	// The stand's cubes, tank-local (the stand's instances are in the tank's frame).
+	auto StandBoxes = [](const AAquariaTankActor& Tank)
+	{
+		TArray<FBox> Boxes;
+		TInlineComponentArray<UInstancedStaticMeshComponent*> Instanced(&Tank);
+		for (const UInstancedStaticMeshComponent* Component : Instanced)
+		{
+			if (Component->GetFName() != FName(TEXT("Stand")))
+			{
+				continue;
+			}
+			for (int32 Index = 0; Index < Component->GetInstanceCount(); ++Index)
+			{
+				FTransform Transform;
+				Component->GetInstanceTransform(Index, Transform, /*bWorldSpace*/ false);
+				Boxes.Add(FBox::BuildAABB(Transform.GetLocation(), 0.5 * 100.0 * Transform.GetScale3D()));
+			}
+		}
+		return Boxes;
+	};
+	// How the canister and pump head (upright cylinders, as the filter layout draws them) sit in the
+	// drawn cabinet: how many cabinet parts cut into them, how many are upright, and whether the
+	// canister stands on a drawn part (the shelf).
+	struct FCanisterInCabinet
+	{
+		int32 Cuts = 0;
+		int32 Upright = 0;
+		bool bOnShelf = false;
+	};
+	auto CanisterInCabinet = [&StandBoxes](const AAquariaTankActor& Tank)
+	{
+		const TArray<FBox> Boxes = StandBoxes(Tank);
+		const FAquariaFilterLayout Layout = UAquariaFilterComponent::ComputeLayout(Tank.Setup.Geometry, Tank.GetFilter()->FilterModel.Get());
+		FCanisterInCabinet Result;
+		double CanisterBottom = TNumericLimits<double>::Max();
+		FVector CanisterAxis = FVector::ZeroVector;
+		for (const FAquariaFilterPart& Part : Layout.Parts)
+		{
+			if (Part.Group != EAquariaFilterPartGroup::Canister)
+			{
+				continue;
+			}
+			Result.Upright += Part.Start.X == Part.End.X && Part.Start.Y == Part.End.Y ? 1 : 0;
+			const double Bottom = FMath::Min(Part.Start.Z, Part.End.Z);
+			const double Top = FMath::Max(Part.Start.Z, Part.End.Z);
+			if (Bottom < CanisterBottom)
+			{
+				CanisterBottom = Bottom;
+				CanisterAxis = Part.Start;
+			}
+			for (const FBox& Box : Boxes)
+			{
+				// An upright cylinder cuts into a box when their heights overlap and its disc reaches
+				// into the box's footprint (the axis's distance to the footprint is under the radius).
+				const double OverlapZ = FMath::Min(Top, Box.Max.Z) - FMath::Max(Bottom, Box.Min.Z);
+				const double OffX = FMath::Max3(Box.Min.X - Part.Start.X, 0.0, Part.Start.X - Box.Max.X);
+				const double OffY = FMath::Max3(Box.Min.Y - Part.Start.Y, 0.0, Part.Start.Y - Box.Max.Y);
+				Result.Cuts += OverlapZ > 1e-6 && FMath::Sqrt(FMath::Square(OffX) + FMath::Square(OffY)) < Part.RadiusCm - 1e-6 ? 1 : 0;
+			}
+		}
+		Result.bOnShelf = Boxes.ContainsByPredicate([CanisterBottom, &CanisterAxis](const FBox& Box)
+		{
+			return FMath::IsNearlyEqual(Box.Max.Z, CanisterBottom, 1e-6) && Box.Min.X <= CanisterAxis.X && CanisterAxis.X <= Box.Max.X && Box.Min.Y <= CanisterAxis.Y && CanisterAxis.Y <= Box.Max.Y;
+		});
+		return Result;
+	};
+
+	// No stand: the tank stands on the floor, and nothing is drawn under it.
+	double Y = 0.0;
+	if (const AAquariaTankActor* Tank = Place(0.0, Y))
+	{
+		TestTrue(TEXT("Without a stand nothing is drawn under the tank"), StandBoxes(*Tank).Num() == 0);
+		TestEqual(TEXT("Without a stand the floor is under the bottom glass"), Tank->Setup.Geometry.GetFloorZ(), -Tank->Setup.Geometry.GlassThicknessCm, 1e-9);
+	}
+	Y += 400.0;
+
+	// Too low for a cabinet (shelf 6 cm + top board 3 cm): one solid plinth from the floor to the
+	// tank's bottom glass, so the tank never floats.
+	for (const double StandCm : { 6.0, 9.0 })
+	{
+		const AAquariaTankActor* Tank = Place(StandCm, Y);
+		Y += 400.0;
+		if (!Tank)
+		{
+			continue;
+		}
+		const FAquariaTankGeometry& Geometry = Tank->Setup.Geometry;
+		const FBox Outer = Geometry.GetOuterBox();
+		const FBox Plinth(FVector(Outer.Min.X, Outer.Min.Y, Geometry.GetFloorZ()), FVector(Outer.Max.X, Outer.Max.Y, -Geometry.GlassThicknessCm));
+		const TArray<FBox> Boxes = StandBoxes(*Tank);
+		TestTrue(FString::Printf(TEXT("A %g cm stand is one plinth from the floor to the bottom glass"), StandCm),
+			Boxes.Num() == 1 && Boxes[0].Min.Equals(Plinth.Min, 1e-6) && Boxes[0].Max.Equals(Plinth.Max, 1e-6));
+	}
+
+	// Taller: the open-front cabinet (top board, shelf, two sides, back), from the floor up to the
+	// bottom glass.
+	for (const double StandCm : { 9.5, 80.0 })
+	{
+		const AAquariaTankActor* Tank = Place(StandCm, Y);
+		Y += 400.0;
+		if (!Tank)
+		{
+			continue;
+		}
+		const FAquariaTankGeometry& Geometry = Tank->Setup.Geometry;
+		const FBox Outer = Geometry.GetOuterBox();
+		const TArray<FBox> Boxes = StandBoxes(*Tank);
+		FBox Extent(ForceInit);
+		bool bPartsInPlace = true;
+		for (const FBox& Box : Boxes)
+		{
+			Extent += Box;
+			const FVector Size = Box.GetSize();
+			bPartsInPlace &= Size.X > 0.0 && Size.Y > 0.0 && Size.Z > 0.0
+				&& Box.Min.X >= Outer.Min.X - 1e-6 && Box.Max.X <= Outer.Max.X + 1e-6 && Box.Min.Y >= Outer.Min.Y - 1e-6 && Box.Max.Y <= Outer.Max.Y + 1e-6
+				&& Box.Min.Z >= Geometry.GetFloorZ() - 1e-6 && Box.Max.Z <= -Geometry.GlassThicknessCm + 1e-6;
+		}
+		TestTrue(FString::Printf(TEXT("A %g cm stand is a cabinet of five parts from the floor to the bottom glass"), StandCm),
+			Boxes.Num() == 5 && FMath::IsNearlyEqual(Extent.Min.Z, Geometry.GetFloorZ(), 1e-6) && FMath::IsNearlyEqual(Extent.Max.Z, -Geometry.GlassThicknessCm, 1e-6));
+		TestTrue(FString::Printf(TEXT("Each part of the %g cm cabinet has a size and lies under the tank, above the floor"), StandCm), bPartsInPlace);
+
+		// Where the canister fits (CheckFitsStand), the drawn canister and pump head (upright
+		// cylinders) stand on a drawn part (the shelf) and cut into none.
+		TArray<FString> Errors;
+		if (!UAquariaFilterComponent::CheckFitsStand(Geometry, *Content.Filter, Errors))
+		{
+			continue;
+		}
+		const FCanisterInCabinet Fit = CanisterInCabinet(*Tank);
+		TestEqual(FString::Printf(TEXT("The %g cm cabinet's canister and pump head are drawn upright"), StandCm), Fit.Upright, 2);
+		TestTrue(FString::Printf(TEXT("The canister stands on the %g cm cabinet's drawn shelf"), StandCm), Fit.bOnShelf);
+		TestEqual(FString::Printf(TEXT("No part of the %g cm cabinet cuts into the canister or its pump head"), StandCm), Fit.Cuts, 0);
+	}
+
+	// At each limit of CheckFitsStand (the widest canister for the tank's depth, the widest for its
+	// width, the tallest for the stand), with thin and thick glass, the drawn cabinet just holds the
+	// canister; 0.01 cm past the limit the check rejects it and a drawn part cuts into it.
+	enum class ELimit { Depth, Width, Height };
+	for (const double GlassCm : { 1.0, 3.0 })
+	{
+		for (const ELimit Limit : { ELimit::Depth, ELimit::Width, ELimit::Height })
+		{
+			for (const double PastCm : { 0.0, 0.01 })
+			{
+				using namespace AquariaStandLayout;
+				// Tank sizes where only the limit tested binds: a shallow wide tank, a narrow deep one,
+				// and the slice tank on a lower stand.
+				FAquariaTankGeometry Geometry;
+				Geometry.GlassThicknessCm = GlassCm;
+				Geometry.InteriorWidthCm = Limit == ELimit::Width ? 40.0 : 120.0;
+				Geometry.InteriorDepthCm = Limit == ELimit::Depth ? 30.0 : 45.0;
+				Geometry.StandHeightCm = Limit == ELimit::Height ? 60.0 : 80.0;
+				const double DepthLimit = Geometry.InteriorDepthCm + 2.0 * GlassCm - 2.0 * BackPanelCm;
+				const double WidthLimit = Geometry.InteriorWidthCm + GlassCm - CanisterInsetFromRightCm - SidePanelCm;
+				const double TallLimit = Geometry.StandHeightCm - ShelfCm - PumpHeadCm - TopBoardCm;
+				const double Across = Limit == ELimit::Depth ? DepthLimit + PastCm : Limit == ELimit::Width ? WidthLimit + PastCm : 20.0;
+				const double Tall = Limit == ELimit::Height ? TallLimit + PastCm : 30.0;
+				const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+				Model->FootprintCm = FVector(Across, Across, Tall);
+				TArray<FString> Errors;
+				const bool bFits = UAquariaFilterComponent::CheckFitsStand(Geometry, *Model, Errors);
+				const AAquariaTankActor* Tank = PlaceWith(Y, &Geometry, Model.Get());
+				Y += 400.0;
+				if (!Tank)
+				{
+					continue;
+				}
+				const FCanisterInCabinet Fit = CanisterInCabinet(*Tank);
+				const TCHAR* LimitName = Limit == ELimit::Depth ? TEXT("depth") : Limit == ELimit::Width ? TEXT("width") : TEXT("stand height");
+				const FString Case = FString::Printf(TEXT("A %g x %g cm canister in a %g x %g cm tank (glass %g cm) on a %g cm stand"),
+					Across, Tall, Geometry.InteriorWidthCm, Geometry.InteriorDepthCm, GlassCm, Geometry.StandHeightCm);
+				if (PastCm == 0.0)
+				{
+					TestTrue(FString::Printf(TEXT("%s, at the %s limit, fits and is drawn on the shelf with no cabinet part cutting into it [%s]"), *Case, LimitName, *FString::Join(Errors, TEXT(" | "))),
+						bFits && Fit.Cuts == 0 && Fit.Upright == 2 && Fit.bOnShelf);
+				}
+				else
+				{
+					TestTrue(FString::Printf(TEXT("%s, 0.01 cm past the %s limit, is rejected and a drawn cabinet part cuts into it"), *Case, LimitName), !bFits && Fit.Cuts > 0);
+				}
+			}
+		}
+	}
+	World.End(*this);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Camera, controller and HUD
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaCameraPawnTest, "Aquaria.World.CameraPawnFramesTank", AquariaTest::Flags)
+
+bool FAquariaCameraPawnTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+
+	AddExpectedMessagePlain(TEXT("no aquarium in the level to look at."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+
+	// Without a tank the camera warns and stays usable.
+	AAquariaCameraPawn* Lonely = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, 0.0, 170.0), FRotator::ZeroRotator);
+	if (TestNotNull(TEXT("A camera pawn spawns"), Lonely))
+	{
+		TestNull(TEXT("With no tank, nothing is focused"), Lonely->GetFocusedTank());
+		Lonely->Orbit(20.0, -5.0);
+		Lonely->Zoom(2.0);
+		Lonely->ResetView();
+		World.Tick(0.2);
+		TestFalse(TEXT("With no tank the camera stays finite"), Lonely->GetCamera()->GetComponentLocation().ContainsNaN());
+		Lonely->Destroy();
+	}
+
+	// A tank turned 35 degrees, away from the world origin.
+	const FContent Content;
+	const double TankYaw = 35.0;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FRotator(0.0, TankYaw, 0.0), FVector(300.0, -200.0, 81.0)));
+	AAquariaCameraPawn* Pawn = Tank ? World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, 0.0, 170.0), FRotator::ZeroRotator) : nullptr;
+	if (!Tank || !TestNotNull(TEXT("A camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestTrue(TEXT("At BeginPlay the camera focuses the nearest tank"), Pawn->GetFocusedTank() == Tank);
+	World.Tick(0.1);
+
+	const UCameraComponent* Camera = Pawn->GetCamera();
+	const FVector CameraLocation = Camera->GetComponentLocation();
+	const FVector Local = Tank->GetActorTransform().InverseTransformPosition(CameraLocation);
+	const FBox Outer = Tank->Setup.Geometry.GetOuterBox();
+	TestTrue(FString::Printf(TEXT("The camera starts in front of the tank (tank-local %s)"), *Local.ToString()), Local.X < Outer.Min.X - 10.0);
+	TestTrue(TEXT("The camera starts within the tank's width"), FMath::Abs(Local.Y) < Outer.Max.Y);
+	TestEqual(TEXT("The camera faces the tank's front"), FMath::FindDeltaAngleDegrees(Camera->GetComponentRotation().Yaw, TankYaw), 0.0, 1e-3);
+	const FVector ToTank = (Tank->GetOuterBoxWorld().GetCenter() - CameraLocation).GetSafeNormal();
+	TestTrue(TEXT("The tank is in the middle of the view"), FVector::DotProduct(ToTank, Camera->GetForwardVector()) > FMath::Cos(FMath::DegreesToRadians(10.0)));
+	TestTrue(TEXT("The camera is above the room floor"), CameraLocation.Z > Tank->GetFloorZWorld() + 19.9);
+
+	FMinimalViewInfo View;
+	Pawn->GetCamera()->GetCameraView(0.0f, View);
+	TestEqual(TEXT("Horizontal field of view is 55 degrees"), View.FOV, 55.0f, 1e-4f);
+	TestTrue(TEXT("The horizontal field of view is kept for every window shape"), View.AspectRatioAxisConstraint.IsSet() && View.AspectRatioAxisConstraint.GetValue() == AspectRatio_MaintainXFOV);
+
+	// Moving the view keeps the camera outside the glass and the drawn camera on the orbit state.
+	Pawn->Orbit(60.0, -25.0);
+	Pawn->Zoom(30.0);
+	World.Tick(2.0);
+	const FAquariaOrbitCamera& Orbit = Pawn->GetOrbitCamera();
+	TestTrue(TEXT("After orbiting and zooming in, the view still satisfies the limits"), Orbit.SatisfiesLimits(Orbit.GetCurrent()));
+	TestTrue(TEXT("The camera component follows the orbit state"), Camera->GetComponentLocation().Equals(Orbit.GetCurrent().GetCameraLocation(), 1e-3));
+	const FVector LocalNow = Tank->GetActorTransform().InverseTransformPosition(Camera->GetComponentLocation());
+	TestFalse(FString::Printf(TEXT("The camera stays 10 cm outside the glass (tank-local %s)"), *LocalNow.ToString()), Outer.ExpandBy(9.9).IsInside(LocalNow));
+
+	Pawn->ResetView();
+	World.Tick(0.1);
+	TestEqual(TEXT("Reset returns to the front view"), FMath::FindDeltaAngleDegrees(Camera->GetComponentRotation().Yaw, TankYaw), 0.0, 1e-3);
+
+	// Drags move the scene the way the mouse moves (X right, Y up, as Enhanced Input reports it),
+	// so the focus moves the other way. Positive zoom steps move closer.
+	const FVector RightAxis = FRotator(0.0, Orbit.GetGoal().YawDeg, 0.0).RotateVector(FVector::RightVector);
+	FVector Focus = Orbit.GetGoal().Focus;
+	Pawn->PanByPixels(FVector2D(20.0, 0.0), 1000.0);
+	TestTrue(TEXT("Dragging right moves the focus left"), FVector::DotProduct(Orbit.GetGoal().Focus - Focus, RightAxis) < -1e-3);
+	Focus = Orbit.GetGoal().Focus;
+	Pawn->PanByPixels(FVector2D(0.0, 20.0), 1000.0);
+	TestTrue(TEXT("Dragging up moves the focus down"), Orbit.GetGoal().Focus.Z < Focus.Z - 1e-3);
+	Focus = Orbit.GetGoal().Focus;
+	Pawn->PanByViewFraction(0.02, 0.0);
+	TestTrue(TEXT("Panning right (keys) moves the focus right"), FVector::DotProduct(Orbit.GetGoal().Focus - Focus, RightAxis) > 1e-3);
+	const double Arm = Orbit.GetGoal().ArmCm;
+	Pawn->Zoom(1.0);
+	TestTrue(TEXT("Zooming in moves the camera closer"), Orbit.GetGoal().ArmCm < Arm);
+	const double CloseArm = Orbit.GetGoal().ArmCm;
+	Pawn->Zoom(-1.0);
+	TestTrue(TEXT("Zooming out moves the camera back"), Orbit.GetGoal().ArmCm > CloseArm);
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaControllerAndHudTest, "Aquaria.World.ControllerCommandsAndHud", AquariaTest::Flags)
+
+bool FAquariaControllerAndHudTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+
+	const AAquariaGameMode* GameMode = GetDefault<AAquariaGameMode>();
+	TestTrue(TEXT("The game mode uses the camera pawn"), GameMode->DefaultPawnClass == AAquariaCameraPawn::StaticClass());
+	TestTrue(TEXT("The game mode uses the Aquaria player controller"), GameMode->PlayerControllerClass == AAquariaPlayerController::StaticClass());
+	TestTrue(TEXT("The game mode uses the debug HUD"), GameMode->HUDClass == AAquariaDebugHUD::StaticClass());
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	const FContent Content;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	if (!Tank || !Simulation || !TestNotNull(TEXT("The player controller spawns"), Controller))
+	{
+		World.End(*this);
+		return false;
+	}
+	// In UE 5.8 a controller in a world without a net driver is local only when it has a
+	// ULocalPlayer. A test world has none, so BeginPlay skips the input mappings; the commands
+	// below are called directly. (In the game the local player is set before BeginPlay.)
+	TestFalse(TEXT("A controller without a local player is not local (no input mappings in tests)"), Controller->IsLocalController());
+
+	Controller->ClientSetHUD(AAquariaDebugHUD::StaticClass());
+	AAquariaDebugHUD* Hud = Cast<AAquariaDebugHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the debug HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestTrue(TEXT("With no camera, the HUD says there is no aquarium in view"), LinesContain(Hud->GetLines(), TEXT("No aquarium in view.")));
+	TestFalse(TEXT("With no camera, feeding does nothing"), Controller->FeedFocusedTank());
+
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	TestTrue(TEXT("The controller sees the camera's tank"), Controller->GetFocusedTank() == Tank);
+	TestTrue(TEXT("The HUD shows the viewed tank"), LinesContain(Hud->GetLines(), Tank->GetActorNameOrLabel()));
+	TestTrue(TEXT("The HUD shows the fish"), LinesContain(Hud->GetLines(), TEXT("Fish 8")));
+	TestTrue(TEXT("The HUD shows the filter"), LinesContain(Hud->GetLines(), TEXT("Filter filter.test_canister")));
+
+	TestTrue(TEXT("Feeding through the controller works"), Controller->FeedFocusedTank());
+	TestTrue(TEXT("The HUD shows the last feeding (rebuilt from the feeding event)"), LinesContain(Hud->GetLines(), TEXT("Last feeding")));
+
+	Controller->TogglePause();
+	TestTrue(TEXT("The controller pauses the simulation"), Simulation->IsPaused());
+	TestTrue(TEXT("The HUD shows the pause (rebuilt from the clock event)"), LinesContain(Hud->GetLines(), TEXT("PAUSED")));
+	Controller->TogglePause();
+	TestFalse(TEXT("... and resumes it"), Simulation->IsPaused());
+
+	for (int32 Index = 0; Index < FAquariaInputSet::NumTimeScalePresets; ++Index)
+	{
+		TestTrue(TEXT("Each speed key works"), Controller->SetTimeScalePreset(Index));
+		TestEqual(TEXT("Each speed key sets its speed"), Simulation->GetTimeScale(), AAquariaPlayerController::TimeScalePresets[Index], 0.0);
+	}
+	TestFalse(TEXT("Speeds outside 1-4 are refused"), Controller->SetTimeScalePreset(FAquariaInputSet::NumTimeScalePresets) || Controller->SetTimeScalePreset(-1));
+	TestTrue(TEXT("The HUD shows the speed"), LinesContain(Hud->GetLines(), TEXT("Speed 6 game h/s")));
+
+	const bool bVisible = Hud->IsOverlayVisible();
+	Controller->ToggleDebugOverlay();
+	TestEqual(TEXT("F3 toggles the overlay"), Hud->IsOverlayVisible(), !bVisible);
+
+	// The key bindings themselves: set up input as the game does for a local player, then fire
+	// each action's Triggered binding.
+	Controller->InitInputSystem();
+	const UEnhancedInputComponent* Input = Cast<UEnhancedInputComponent>(Controller->InputComponent);
+	const FAquariaInputSet& Keys = Controller->GetInputSet();
+	if (TestNotNull(TEXT("The controller binds its actions on an Enhanced Input component"), Input)
+		&& TestTrue(TEXT("The controller's input set is complete"), Keys.IsComplete()))
+	{
+		// Fires an action's Triggered binding as Enhanced Input does: the instance reports the
+		// action's value and the Triggered event (Enhanced Input fills these protected members).
+		struct FTriggeredInstance : FInputActionInstance
+		{
+			FTriggeredInstance(const UInputAction* InAction, const FVector& InValue)
+				: FInputActionInstance(InAction)
+			{
+				Value = FInputActionValue(InAction->ValueType, InValue);
+				TriggerEvent = ETriggerEvent::Triggered;
+			}
+		};
+		auto Fire = [Input](const UInputAction* Action, const FVector& Value = FVector::ZeroVector)
+		{
+			int32 Fired = 0;
+			if (!Action)
+			{
+				return Fired;
+			}
+			const FTriggeredInstance Instance(Action, Value);
+			for (const TUniquePtr<FEnhancedInputActionEventBinding>& Binding : Input->GetActionEventBindings())
+			{
+				if (Binding->GetAction() == Action && Binding->GetTriggerEvent() == ETriggerEvent::Triggered)
+				{
+					Binding->Execute(Instance);
+					++Fired;
+				}
+			}
+			return Fired;
+		};
+		for (const UInputAction* Action : { Keys.OrbitDrag.Get(), Keys.PanDrag.Get(), Keys.Zoom.Get(), Keys.PanKeys.Get(), Keys.OrbitKeys.Get() })
+		{
+			int32 Bindings = 0;
+			for (const TUniquePtr<FEnhancedInputActionEventBinding>& Binding : Input->GetActionEventBindings())
+			{
+				Bindings += (Binding->GetAction() == Action && Binding->GetTriggerEvent() == ETriggerEvent::Triggered) ? 1 : 0;
+			}
+			TestEqual(FString::Printf(TEXT("%s has one binding"), *GetNameSafe(Action)), Bindings, 1);
+		}
+
+		int32 Fed = 0;
+		const FDelegateHandle FedHandle = Simulation->OnTankFed.AddLambda([&Fed](const FGuid&, const FAquariaFeedResult&) { ++Fed; });
+		TestTrue(TEXT("The feed key feeds the viewed tank"), Fire(Keys.Feed) == 1 && Fed == 1);
+		Simulation->OnTankFed.Remove(FedHandle);
+
+		TestTrue(TEXT("The pause key pauses"), Fire(Keys.TogglePause) == 1 && Simulation->IsPaused());
+		TestTrue(TEXT("The pause key resumes"), Fire(Keys.TogglePause) == 1 && !Simulation->IsPaused());
+		// From speed 1, so every key (4 down to 1) changes the speed.
+		Controller->SetTimeScalePreset(0);
+		for (int32 Index = FAquariaInputSet::NumTimeScalePresets - 1; Index >= 0; --Index)
+		{
+			const double SpeedBefore = Simulation->GetTimeScale();
+			TestTrue(FString::Printf(TEXT("Speed key %d sets its speed"), Index + 1),
+				Fire(Keys.TimeScalePresets[Index]) == 1 && Simulation->GetTimeScale() == AAquariaPlayerController::TimeScalePresets[Index] && SpeedBefore != Simulation->GetTimeScale());
+		}
+		const bool bOverlay = Hud->IsOverlayVisible();
+		TestTrue(TEXT("The overlay key toggles the overlay"), Fire(Keys.ToggleOverlay) == 1 && Hud->IsOverlayVisible() != bOverlay);
+
+		Pawn->Orbit(40.0, -10.0);
+		const double FrontYaw = Pawn->GetOrbitCamera().GetScene().FrontYawDeg;
+		TestTrue(TEXT("The view was turned away from the front"), FMath::Abs(FMath::FindDeltaAngleDegrees(Pawn->GetOrbitCamera().GetGoal().YawDeg, FrontYaw)) > 1.0);
+		TestTrue(TEXT("The reset key returns to the front view"),
+			Fire(Keys.ResetView) == 1 && FMath::IsNearlyEqual(FMath::FindDeltaAngleDegrees(Pawn->GetOrbitCamera().GetGoal().YawDeg, FrontYaw), 0.0, 1e-6));
+
+		// The camera actions move the view by the value Enhanced Input reports: drags by pixels
+		// (X right, Y up), the wheel by notches, held keys by their rate times the frame time.
+		const FAquariaOrbitCamera& Orbit = Pawn->GetOrbitCamera();
+		auto VisibleWidth = [&Orbit]() { return 2.0 * Orbit.GetGoal().ArmCm * FMath::Tan(FMath::DegreesToRadians(0.5 * Orbit.GetSettings().HorizontalFovDeg)); };
+		auto RightAxis = [&Orbit]() { return FRotator(0.0, Orbit.GetGoal().YawDeg, 0.0).RotateVector(FVector::RightVector); };
+		// A test world has no game viewport, so drags are measured against the 1920 px fallback.
+		// The viewport branch passes the viewport's size to WidthForViewportSize (checked here); that
+		// the game's own viewport reaches it is checked by hand.
+		const double ViewportWidth = Pawn->GetViewportWidthPixels();
+		TestEqual(TEXT("Without a game viewport, drags are measured against 1920 px"), ViewportWidth, 1920.0);
+		TestEqual(TEXT("A 1280 x 720 viewport measures drags against its width"), AAquariaCameraPawn::WidthForViewportSize(FVector2D(1280.0, 720.0)), 1280.0);
+		TestEqual(TEXT("A viewport with no size falls back to 1920 px"), AAquariaCameraPawn::WidthForViewportSize(FVector2D(0.0, 720.0)), 1920.0);
+
+		Pawn->ResetView();
+		FAquariaOrbitCameraState Before = Orbit.GetGoal();
+		TestEqual(TEXT("The orbit drag binding fires"), Fire(Keys.OrbitDrag, FVector(10.0, 5.0, 0.0)), 1);
+		TestEqual(TEXT("A 10 px sideways drag turns the view 10 x OrbitDegreesPerPixel"), FMath::FindDeltaAngleDegrees(Before.YawDeg, Orbit.GetGoal().YawDeg), 10.0 * Controller->OrbitDegreesPerPixel, 1e-9);
+		TestEqual(TEXT("A 5 px upward drag tilts the view 5 x OrbitDegreesPerPixel"), Orbit.GetGoal().PitchDeg - Before.PitchDeg, (Controller->bInvertOrbitPitch ? -5.0 : 5.0) * Controller->OrbitDegreesPerPixel, 1e-9);
+		TestTrue(TEXT("Orbiting keeps the focus"), Orbit.GetGoal().Focus.Equals(Before.Focus, 1e-6));
+		// The invert setting flips the tilt (this controller only; restored after).
+		const bool bInvertedBefore = Controller->bInvertOrbitPitch;
+		Controller->bInvertOrbitPitch = !bInvertedBefore;
+		Pawn->ResetView();
+		Before = Orbit.GetGoal();
+		TestEqual(TEXT("The orbit drag binding fires with the tilt inverted"), Fire(Keys.OrbitDrag, FVector(0.0, 5.0, 0.0)), 1);
+		TestEqual(TEXT("With the tilt inverted, the same drag tilts the view the other way"), Orbit.GetGoal().PitchDeg - Before.PitchDeg, (bInvertedBefore ? 5.0 : -5.0) * Controller->OrbitDegreesPerPixel, 1e-9);
+		Controller->bInvertOrbitPitch = bInvertedBefore;
+
+		Pawn->ResetView();
+		Before = Orbit.GetGoal();
+		const double WidthBefore = VisibleWidth();
+		TestEqual(TEXT("The pan drag binding fires"), Fire(Keys.PanDrag, FVector(20.0, 0.0, 0.0)), 1);
+		FVector Moved = Orbit.GetGoal().Focus - Before.Focus;
+		TestEqual(TEXT("A 20 px drag to the right moves the focus left by 20 px of the view's width"), FVector::DotProduct(Moved, RightAxis()), -20.0 / ViewportWidth * WidthBefore, 1e-6);
+		TestEqual(TEXT("A sideways drag does not move the focus up or down"), Moved.Z, 0.0, 1e-6);
+		TestEqual(TEXT("Panning keeps the view's direction"), FMath::FindDeltaAngleDegrees(Before.YawDeg, Orbit.GetGoal().YawDeg), 0.0, 1e-9);
+		Before = Orbit.GetGoal();
+		TestEqual(TEXT("The pan drag binding fires again"), Fire(Keys.PanDrag, FVector(0.0, 20.0, 0.0)), 1);
+		Moved = Orbit.GetGoal().Focus - Before.Focus;
+		TestEqual(TEXT("A 20 px upward drag moves the focus down by 20 px of the view's width"), Moved.Z, -20.0 / ViewportWidth * VisibleWidth(), 1e-6);
+		TestEqual(TEXT("An upward drag does not move the focus sideways"), FVector::DotProduct(Moved, RightAxis()), 0.0, 1e-6);
+
+		// Two steps per notch (this controller only; restored after), so a notch that ignored the
+		// setting would show.
+		const double StepsBefore = Controller->ZoomStepsPerNotch;
+		Controller->ZoomStepsPerNotch = 2.0;
+		Before = Orbit.GetGoal();
+		TestEqual(TEXT("The zoom binding fires"), Fire(Keys.Zoom, FVector(1.0, 0.0, 0.0)), 1);
+		TestEqual(TEXT("One wheel notch zooms ZoomStepsPerNotch steps (2: the arm shrinks by the step factor squared)"), Orbit.GetGoal().ArmCm, Before.ArmCm * FMath::Square(Orbit.GetSettings().ZoomStepFactor), 1e-6);
+		Controller->ZoomStepsPerNotch = StepsBefore;
+
+		// Held keys use the frame time (a tick sets it).
+		World.Tick(1.0 / 60.0);
+		const double FrameSeconds = World.Get()->GetDeltaSeconds();
+		TestTrue(TEXT("The world reports a frame time"), FrameSeconds > 0.0 && FrameSeconds <= 0.25);
+		const double KeyStep = Controller->KeyPanViewWidthsPerSec * FrameSeconds;
+		Before = Orbit.GetGoal();
+		TestEqual(TEXT("The pan keys binding fires"), Fire(Keys.PanKeys, FVector(1.0, 0.0, 0.0)), 1);
+		Moved = Orbit.GetGoal().Focus - Before.Focus;
+		TestEqual(TEXT("Holding pan-right for a frame moves the focus right KeyPanViewWidthsPerSec x frame time view widths"), FVector::DotProduct(Moved, RightAxis()), KeyStep * VisibleWidth(), 1e-6);
+		TestEqual(TEXT("Pan-right does not move the focus up or down"), Moved.Z, 0.0, 1e-6);
+		Before = Orbit.GetGoal();
+		TestEqual(TEXT("The pan keys binding fires for pan-up"), Fire(Keys.PanKeys, FVector(0.0, 1.0, 0.0)), 1);
+		Moved = Orbit.GetGoal().Focus - Before.Focus;
+		TestEqual(TEXT("Holding pan-up for a frame moves the focus up by the same step"), Moved.Z, KeyStep * VisibleWidth(), 1e-6);
+		TestEqual(TEXT("Pan-up does not move the focus sideways"), FVector::DotProduct(Moved, RightAxis()), 0.0, 1e-6);
+		Before = Orbit.GetGoal();
+		TestEqual(TEXT("The pan keys binding fires for a diagonal"), Fire(Keys.PanKeys, FVector(1.0, 1.0, 0.0)), 1);
+		Moved = Orbit.GetGoal().Focus - Before.Focus;
+		TestTrue(FString::Printf(TEXT("Holding right and up together pans no faster than one key (each way 1 / sqrt(2) of the step; moved %s)"), *Moved.ToString()),
+			FMath::IsNearlyEqual(FVector::DotProduct(Moved, RightAxis()), UE_DOUBLE_INV_SQRT_2 * KeyStep * VisibleWidth(), 1e-6) && FMath::IsNearlyEqual(Moved.Z, UE_DOUBLE_INV_SQRT_2 * KeyStep * VisibleWidth(), 1e-6));
+		Before = Orbit.GetGoal();
+		TestEqual(TEXT("The orbit keys binding fires"), Fire(Keys.OrbitKeys, FVector(1.0, 0.0, 0.0)), 1);
+		TestEqual(TEXT("Holding orbit for a frame turns the view KeyOrbitDegreesPerSec x frame time"), FMath::FindDeltaAngleDegrees(Before.YawDeg, Orbit.GetGoal().YawDeg), Controller->KeyOrbitDegreesPerSec * FrameSeconds, 1e-9);
+	}
+	World.End(*this);
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS

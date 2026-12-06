@@ -1,0 +1,152 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/SceneComponent.h"
+#include "Fish/AquariaFishSchoolSim.h"
+#include "AquariaFishSchoolComponent.generated.h"
+
+class UAquariaSpeciesDefinition;
+class UInstancedStaticMeshComponent;
+class UMaterialInterface;
+class UStaticMesh;
+struct FAquariaFeedResult;
+
+/** What a fish school starts from. Bounds, obstacles and positions are in the component's space (tank-local cm). */
+struct AQUARIA_API FAquariaFishSchoolSetup
+{
+	FBox SwimBounds = FBox(ForceInit);
+	FBox FoodArea = FBox(ForceInit);
+	/** One entry per swim profile. */
+	TArray<const UAquariaSpeciesDefinition*> Species;
+	TArray<FAquariaSwimObstacle> Obstacles;
+	/** (FishId, index into Species) for every fish. */
+	TArray<TPair<FGuid, int32>> Fish;
+	uint32 Seed = 0;
+};
+
+/**
+ * Shows a tank's fish and visual food: runs FAquariaFishSchoolSim every frame and draws each
+ * species as placeholder instanced meshes (a sphere body and a cone tail fin per fish, see
+ * AquariaFishBodyPlan). Presentation only; fish keep swimming while the simulation is paused.
+ */
+UCLASS(ClassGroup = (Aquaria), meta = (BlueprintSpawnableComponent))
+class AQUARIA_API UAquariaFishSchoolComponent : public USceneComponent
+{
+	GENERATED_BODY()
+
+public:
+	UAquariaFishSchoolComponent();
+
+	/** Food mass shown as one visual pellet, mg. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Feeding", meta = (ClampMin = "0.5", ClampMax = "100"))
+	double FoodMgPerPellet = 5.0;
+
+	/** How widely a feeding is scattered on the surface, cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Feeding", meta = (ClampMin = "0", ClampMax = "40"))
+	double FoodSpreadCm = 6.0;
+
+	/** Starts (or restarts) the school. Species entries that are null get no fish. */
+	void StartSchool(const FAquariaFishSchoolSetup& Setup);
+
+	/** Removes all fish, pellets and their meshes. */
+	void StopSchool();
+
+	bool IsRunning() const { return bRunning; }
+
+	/**
+	 * Shows a feeding decided by the simulation (see MakeFeedingPellets): each fish chases and
+	 * eats the pellets of its own meal; the uneaten share sinks, settles and fades as waste.
+	 * Pellets that do not fit in the tank yet drop as room frees up.
+	 * Returns the number of pellets the feeding is shown as (dropped now or queued).
+	 */
+	int32 ShowFeeding(const FAquariaFeedResult& Result, const FVector& DropPointLocal);
+
+	/**
+	 * A feeding as pellets: ceil(FoodMg / MgPerPellet) pellets (at most MaxPellets; beyond that
+	 * each pellet stands for more food), of which the eaten share (rounded to whole pellets) is
+	 * split between the fish in proportion to their meals; the rest is waste.
+	 * InOutRoundingCredits carries the split's rounding from one feeding to the next, per fish
+	 * (see FAquariaFishSchoolSim::AllocatePellets). InOutEatenCredit carries the rounding of the
+	 * eaten count, in pellets: what was eaten so far minus the meal pellets shown, always within
+	 * half a pellet, so the meal pellets shown over many feedings follow the food the simulation
+	 * says was eaten (small feedings show a meal pellet every few feedings instead of never). A
+	 * feeding in which no fish ate (no finite meal above 0 mg) shows no meal pellets and leaves
+	 * it unchanged, whatever eaten amount it reports; a value that is not a number counts as
+	 * nothing. Pure apart from the credits, so tests can check it.
+	 */
+	static FAquariaFishSchoolSim::FFeedingPellets MakeFeedingPellets(const FAquariaFeedResult& Result, double MgPerPellet, int32 MaxPellets,
+		TMap<FGuid, double>* InOutRoundingCredits = nullptr, double* InOutEatenCredit = nullptr);
+
+	const FAquariaFishSchoolSim& GetSchool() const { return School; }
+
+	/** Direct access for tests and debugging tools. */
+	FAquariaFishSchoolSim& GetMutableSchool() { return School; }
+
+	int32 GetSpeciesCount() const { return Species.Num(); }
+	const UAquariaSpeciesDefinition* GetSpecies(int32 SpeciesIndex) const;
+	const UInstancedStaticMeshComponent* GetBodyInstances(int32 SpeciesIndex) const;
+	const UInstancedStaticMeshComponent* GetTailInstances(int32 SpeciesIndex) const;
+	const UInstancedStaticMeshComponent* GetPelletInstances() const { return PelletInstances; }
+
+	/** Pellet instances visible after the last update. */
+	int32 GetShownPelletCount() const { return ShownPellets; }
+
+	/** How often the pellet instances were rewritten (diagnostics: zero while there is no food). */
+	int64 GetPelletInstanceUpdates() const { return PelletInstanceUpdates; }
+
+	/** Moves the meshes to the school's current state. Returns false if an instance update failed. */
+	bool UpdateInstanceTransforms();
+
+	// UActorComponent
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+	/** Placeholder meshes and material; hard references keep them cooked. */
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> BodyMesh;
+
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> TailMesh;
+
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> PelletMesh;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> ShapeMaterial;
+
+private:
+	UInstancedStaticMeshComponent* CreateInstances(const TCHAR* BaseName, int32 Index, UStaticMesh* Mesh, const FLinearColor& Color, int32 Count);
+	void DestroyInstances();
+
+	FAquariaFishSchoolSim School;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<const UAquariaSpeciesDefinition>> Species;
+
+	/** Fish indices (into School.GetFish()) of each species, in instance order. */
+	TArray<TArray<int32>> FishBySpecies;
+
+	/** Pellet rounding carried between feedings, per fish id (see MakeFeedingPellets). */
+	TMap<FGuid, double> PelletRoundingCredits;
+
+	/** The eaten count's rounding carried between feedings, pellets (see MakeFeedingPellets). */
+	double EatenPelletCredit = 0.0;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> BodyInstances;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> TailInstances;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInstancedStaticMeshComponent> PelletInstances;
+
+	TArray<FTransform> BodyTransforms;
+	TArray<FTransform> TailTransforms;
+	TArray<FTransform> PelletTransforms;
+	/** Pellet instances shown by the last update; only those and the current pellets are rewritten. */
+	int32 ShownPellets = 0;
+	int64 PelletInstanceUpdates = 0;
+	bool bRunning = false;
+	bool bReportedUpdateFailure = false;
+};

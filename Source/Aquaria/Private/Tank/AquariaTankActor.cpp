@@ -1,0 +1,1015 @@
+#include "Tank/AquariaTankActor.h"
+
+#include "Aquaria.h"
+#include "AquariaTankState.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Data/AquariaFilterModelDefinition.h"
+#include "Data/AquariaSpeciesDefinition.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "Fish/AquariaFishSchoolComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "Simulation/AquariaSimulationSubsystem.h"
+#include "Tank/AquariaFilterComponent.h"
+#include "Tank/AquariaTankIdentity.h"
+#include "UObject/ConstructorHelpers.h"
+
+#if WITH_EDITOR
+#include "Editor.h"
+#include "Engine/Level.h"
+#include "Misc/DataValidation.h"
+#include "Misc/PackageName.h"
+#include "UObject/ObjectSaveContext.h"
+#include "UObject/Package.h"
+#include "UObject/UObjectIterator.h"
+#endif
+
+namespace AquariaTankActorImpl
+{
+	constexpr double MeshSizeCm = 100.0;
+	constexpr double RimHeightCm = 2.0;
+	constexpr double RimOverhangCm = 0.3;
+	constexpr double WaterSurfaceThicknessCm = 0.3;
+	/** Rocks are drawn slightly flattened, inside the sphere fish avoid. */
+	constexpr double RockHeightShare = 0.85;
+
+	// Placeholder palette (linear colour).
+	const FLinearColor FrameColor(0.02f, 0.02f, 0.022f);
+	const FLinearColor SubstrateColor(0.62f, 0.52f, 0.36f);
+	const FLinearColor BackPanelColor(0.006f, 0.02f, 0.04f);
+	const FLinearColor StandColor(0.09f, 0.055f, 0.03f);
+	const FLinearColor RockColor(0.30f, 0.29f, 0.27f);
+	const FLinearColor GlassColor(0.80f, 0.95f, 1.0f);
+	const FLinearColor WaterSurfaceColor(0.45f, 0.75f, 0.85f);
+
+	FTransform BoxTransform(const FBox& Box)
+	{
+		return FTransform(FQuat::Identity, Box.GetCenter(), Box.GetSize() / MeshSizeCm);
+	}
+
+	void ConfigurePrimitive(UPrimitiveComponent* Component)
+	{
+		Component->SetMobility(EComponentMobility::Movable);
+		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Component->SetCollisionResponseToAllChannels(ECR_Ignore);
+		Component->SetGenerateOverlapEvents(false);
+		Component->SetCanEverAffectNavigation(false);
+	}
+
+	UStaticMeshComponent* CreateMesh(AActor* Owner, USceneComponent* Parent, const TCHAR* Name, UStaticMesh* Mesh, UMaterialInterface* Material)
+	{
+		UStaticMeshComponent* Component = Owner->CreateDefaultSubobject<UStaticMeshComponent>(Name);
+		Component->SetupAttachment(Parent);
+		Component->SetStaticMesh(Mesh);
+		Component->SetMaterial(0, Material);
+		ConfigurePrimitive(Component);
+		return Component;
+	}
+
+	UInstancedStaticMeshComponent* CreateInstancedMesh(AActor* Owner, USceneComponent* Parent, const TCHAR* Name, UStaticMesh* Mesh, UMaterialInterface* Material)
+	{
+		UInstancedStaticMeshComponent* Component = Owner->CreateDefaultSubobject<UInstancedStaticMeshComponent>(Name);
+		Component->SetupAttachment(Parent);
+		Component->SetStaticMesh(Mesh);
+		Component->SetMaterial(0, Material);
+		ConfigurePrimitive(Component);
+		return Component;
+	}
+
+	void SetInstances(UInstancedStaticMeshComponent* Component, const TArray<FTransform>& Transforms)
+	{
+		Component->ClearInstances();
+		if (Transforms.Num() > 0)
+		{
+			Component->AddInstances(Transforms, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ false, /*bUpdateNavigation*/ false);
+		}
+	}
+
+	void SetColor(UPrimitiveComponent* Component, UMaterialInterface* Material, const FLinearColor& Color)
+	{
+		if (Component && Material)
+		{
+			if (UMaterialInstanceDynamic* Instance = Component->CreateDynamicMaterialInstance(0, Material))
+			{
+				Instance->SetVectorParameterValue(TEXT("Color"), Color);
+			}
+		}
+	}
+
+	/**
+	 * Mixes all 128 bits of an id into a seed. HashCombine is documented as fixed for backward
+	 * compatibility (HashCombineFast and GetTypeHash may change between engine versions).
+	 */
+	uint32 SeedFromId(const FGuid& Id)
+	{
+		return HashCombine(HashCombine(Id.A, Id.B), HashCombine(Id.C, Id.D));
+	}
+
+#if WITH_EDITOR
+	/**
+	 * A level whose file may still hold a tank that was deleted from it (cut, or moved away), with
+	 * the name of the package that holds the tank there (the level's, or the tank's own with one
+	 * file per actor). While its level is loaded, it stops being a source once that package is
+	 * saved without the tank, or its file is about to be deleted (see PackageFileUpdated); one
+	 * whose level is gone stays until that file is loaded again with the tank.
+	 *
+	 * A source is lost while its level is not in the editor's view: the level is gone (it left the
+	 * editor before the deletion was saved, or went without being seen leaving; reloading or
+	 * reverting the open map closes it first), a reload of its package is replacing it (a
+	 * revision-control revert or the Content Browser's Reload of a sublevel: the old level is
+	 * marked replaced before the new one loads), or it is not in an editor world (a level
+	 * loaded only as an asset, by the local side of a diff, changelist validation or a script,
+	 * which the editor would not see leave). Its file may still hold the tank. Loading that file
+	 * again finds the source again (see AAquariaTankActor::PostLoad); the level found counts once
+	 * it is in an editor world.
+	 */
+	struct FCutSource
+	{
+		TWeakObjectPtr<const ULevel> Level;
+		FName PackageName;
+
+		bool IsLost() const
+		{
+			const ULevel* SourceLevel = Level.Get();
+			const UWorld* SourceWorld = SourceLevel ? SourceLevel->OwningWorld.Get() : nullptr;
+			return !SourceWorld || SourceWorld->WorldType != EWorldType::Editor || SourceLevel->HasAnyFlags(RF_NewerVersionExists);
+		}
+		bool IsSameAs(const FCutSource& Other) const { return Level == Other.Level && PackageName == Other.PackageName; }
+	};
+
+	void AddSource(TArray<FCutSource>& Sources, const FCutSource& Source)
+	{
+		if (!Sources.ContainsByPredicate([&Source](const FCutSource& Known) { return Known.IsSameAs(Source); }))
+		{
+			Sources.Add(Source);
+		}
+	}
+
+	bool HasLostSource(const TArray<FCutSource>& Sources)
+	{
+		return Sources.ContainsByPredicate([](const FCutSource& Source) { return Source.IsLost(); });
+	}
+
+	/**
+	 * For each tank id, the levels whose files may still hold a tank with the id that was deleted
+	 * from them in an editor world this session: the level a tank was cut from, and, for a tank a
+	 * paste moved, the levels it was cut from before. A tank deleted again (cut again, or its
+	 * paste undone) adds its level. Keyed by id, so the list follows the tank when reinstancing (a
+	 * Blueprint compile, Live Coding) replaces it with a copy of itself, and is found again by the
+	 * tank loaded from a file that held it. While a source is lost, a paste of the id makes a copy.
+	 */
+	TMap<FGuid, TArray<FCutSource>>& TankSources()
+	{
+		static TMap<FGuid, TArray<FCutSource>> Sources;
+		return Sources;
+	}
+
+	/**
+	 * Ids of tanks deleted in an editor world this session (and not brought back by undo) that a
+	 * paste takes back. Cut-paste and Move to Level delete the tank before pasting it back, so a
+	 * pasted tank whose id is here is the same tank moved and keeps its id (once). An id is not
+	 * released while one of its sources is lost, and is forgotten when one is lost later (see
+	 * LevelsLeaving) or a level file holding a tank with the id is loaded (see
+	 * AAquariaTankActor::PostLoad).
+	 */
+	TSet<FGuid>& ReleasedEditorTankIds()
+	{
+		static TSet<FGuid> Ids;
+		return Ids;
+	}
+
+	bool HasLostSource(const FGuid& Id)
+	{
+		const TArray<FCutSource>* Sources = TankSources().Find(Id);
+		return Sources && HasLostSource(*Sources);
+	}
+
+	/**
+	 * Whether Level holds a live tank with Id in the package PackageName (the level's, or with one
+	 * file per actor the tank's own). With one file per actor, a tank pasted back into the same
+	 * level gets a package of its own, so it does not keep a deleted tank's file.
+	 */
+	bool LevelHoldsTank(const ULevel& Level, const FGuid& Id, FName PackageName)
+	{
+		return Level.Actors.ContainsByPredicate([&Id, PackageName](const AActor* Actor)
+		{
+			const AAquariaTankActor* Tank = Cast<AAquariaTankActor>(Actor);
+			return IsValid(Tank) && Tank->GetTankId() == Id && Tank->GetPackage()->GetFName() == PackageName;
+		});
+	}
+
+	FDelegateHandle LevelRemovedHandle;
+	FDelegateHandle WorldCleanupHandle;
+	FDelegateHandle PackageSavedHandle;
+	FDelegateHandle PackageDeletedHandle;
+
+	/**
+	 * Releases a deleted tank's id. The level it was deleted from joins the id's sources, next to
+	 * any it was cut from before a paste moved it here. The editor's move buffer (a transient
+	 * level that a cut or Move to Level passes tanks through when the selection spans several
+	 * levels) is never saved, so it is never a source. Nor is a level whose tank was in a package
+	 * of its own (one file per actor) that was never written: no file holds the tank there, and
+	 * saving the level discards such a package without a save or deletion event, so nothing would
+	 * ever settle it. (A level's own package counts even before its first save.) If one of the id's sources was lost (its
+	 * level left the editor before the deletion was saved), the id is not released: a paste of the
+	 * tank makes a copy. The sources stay listed either way, for when the file of a lost one is
+	 * loaded again (see AAquariaTankActor::PostLoad).
+	 */
+	void ReleaseTankId(const AAquariaTankActor& Tank)
+	{
+		const FGuid Id = Tank.GetTankId();
+		const UPackage* Package = Tank.GetPackage();
+		const ULevel* Level = Tank.GetLevel();
+		const bool bUnwrittenOwnPackage = Package && Level && Package != Level->GetPackage() && !FPackageName::DoesPackageExist(Package->GetName());
+		if (Package && Package != GetTransientPackage() && !bUnwrittenOwnPackage)
+		{
+			AddSource(TankSources().FindOrAdd(Id), { Level, Package->GetFName() });
+		}
+		if (HasLostSource(Id))
+		{
+			ReleasedEditorTankIds().Remove(Id);
+		}
+		else
+		{
+			ReleasedEditorTankIds().Add(Id);
+		}
+	}
+
+	/**
+	 * A package was saved into its own file, or its file is about to be deleted (with one file per
+	 * actor, saving a level deletes the files of the actors deleted from it): a level of that
+	 * package that no longer holds a tank with an id in it stops being a source of the id, since
+	 * the file no longer holds the tank. One that does (a tank loaded again with its file, see
+	 * AAquariaTankActor::PostLoad) stays: the file still holds that tank. A source whose level is
+	 * gone stays as well: it is found again only when its file loads with the tank, so a save
+	 * under its name without that is not taken as the tank leaving the file (a paste stays a copy).
+	 */
+	void PackageFileUpdated(FName PackageName)
+	{
+		for (auto It = TankSources().CreateIterator(); It; ++It)
+		{
+			const FGuid& Id = It.Key();
+			It.Value().RemoveAll([PackageName, &Id](const FCutSource& Source)
+			{
+				const ULevel* SourceLevel = Source.Level.Get();
+				return SourceLevel && Source.PackageName == PackageName && !LevelHoldsTank(*SourceLevel, Id, PackageName);
+			});
+			if (It.Value().IsEmpty())
+			{
+				It.RemoveCurrent();
+			}
+		}
+	}
+
+	/**
+	 * UPackage::PackageSavedWithContextEvent (sent only for a save that succeeded). Counts the
+	 * saves a user makes: not autosaves (written elsewhere, with the package left dirty), cooking
+	 * or other procedural saves, nor a copy saved into another package's file.
+	 */
+	void HandlePackageSaved(const FString& Filename, UPackage* Package, FObjectPostSaveContext SaveContext)
+	{
+		if (!Package || SaveContext.IsFromAutoSave() || SaveContext.IsProceduralSave() || SaveContext.IsCooking())
+		{
+			return;
+		}
+		FString SavedPackageName;
+		if (FPackageName::TryConvertFilenameToLongPackageName(Filename, SavedPackageName) && FName(*SavedPackageName) == Package->GetFName())
+		{
+			PackageFileUpdated(Package->GetFName());
+		}
+	}
+
+	/**
+	 * FEditorDelegates::OnPackageDeleted: a package's file is about to be deleted. The editor
+	 * broadcasts this before it deletes the file, and the deletion can still fail (see the
+	 * one-file-per-actor limitation in Docs/TECHNICAL_ARCHITECTURE.md).
+	 */
+	void HandlePackageDeleted(UPackage* Package)
+	{
+		if (Package)
+		{
+			PackageFileUpdated(Package->GetFName());
+		}
+	}
+
+	/**
+	 * A level (Level), or every level of World (Level null), leaves the editor: its file keeps what
+	 * was last saved. A source of it still listed was not saved without the tank since the
+	 * deletion (that removes it, see PackageFileUpdated), so its file may still hold the tank: it
+	 * becomes lost, and stays listed. A released id with a lost source (also one that went without
+	 * being seen leaving) is forgotten: a later paste of its text makes a copy.
+	 */
+	void LevelsLeaving(const UWorld* World, const ULevel* Level)
+	{
+		for (TPair<FGuid, TArray<FCutSource>>& Entry : TankSources())
+		{
+			for (FCutSource& Source : Entry.Value)
+			{
+				const ULevel* SourceLevel = Source.Level.Get();
+				if (SourceLevel && (Level ? SourceLevel == Level : SourceLevel->OwningWorld.Get() == World))
+				{
+					Source.Level.Reset();
+				}
+			}
+		}
+		for (auto It = ReleasedEditorTankIds().CreateIterator(); It; ++It)
+		{
+			if (HasLostSource(*It))
+			{
+				It.RemoveCurrent();
+			}
+		}
+	}
+
+	/** FWorldDelegates::OnWorldCleanup: every level of the world leaves the editor (a map closes). */
+	void HandleWorldCleanup(UWorld* World, bool /*bSessionEnded*/, bool /*bCleanupResources*/)
+	{
+		LevelsLeaving(World, nullptr);
+	}
+
+	/**
+	 * FWorldDelegates::LevelRemovedFromWorld. Hiding a sublevel in the editor reports it removed
+	 * too, but an editor world keeps a hidden level in its levels (UWorld::RemoveFromWorld): it has
+	 * not left, and a cut from it stands. UEditorLevelUtils::RemoveLevelFromWorld (the Levels
+	 * panel's Remove Level) takes the level out of the world's levels before it reports the
+	 * removal. Closing a map unloads its sublevels as hiding does; the world's cleanup
+	 * (HandleWorldCleanup) then settles them with the rest of the world.
+	 */
+	void HandleLevelRemoved(ULevel* Level, UWorld* World)
+	{
+		if (Level && World && !World->IsGameWorld() && World->ContainsLevel(Level))
+		{
+			return;
+		}
+		LevelsLeaving(World, Level);
+	}
+
+	/** Whether another live tank in Tank's world uses Id. */
+	bool IsTankIdUsedByAnotherTank(const AAquariaTankActor& Tank, const FGuid& Id)
+	{
+		const UWorld* World = Tank.GetWorld();
+		for (TObjectIterator<AAquariaTankActor> It; It; ++It)
+		{
+			const AAquariaTankActor* Other = *It;
+			if (Other != &Tank && IsValid(Other) && !Other->IsTemplate() && Other->GetWorld() == World && Other->GetTankId() == Id)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Whether Tank is placed in an editor world (where ids are released and reclaimed). */
+	bool IsInEditorWorld(const AAquariaTankActor& Tank)
+	{
+		const UWorld* World = Tank.GetWorld();
+		return !Tank.IsTemplate() && World && World->WorldType == EWorldType::Editor;
+	}
+
+	/**
+	 * Undo and redo delete a tank or bring it back without Destroyed() or PostEditImport, so the
+	 * released ids follow the tank here: a tank that exists again is not released (pasting its
+	 * text makes a copy), and one that undo removed is (pasting it back moves it). Undoing the
+	 * paste of a moved tank releases it with the levels it was cut from as well as this one.
+	 */
+	void SyncReleasedTankId(const AAquariaTankActor& Tank)
+	{
+		const FGuid Id = Tank.GetTankId();
+		if (!Id.IsValid() || !IsInEditorWorld(Tank))
+		{
+			return;
+		}
+		if (IsValid(&Tank))
+		{
+			ReleasedEditorTankIds().Remove(Id);
+		}
+		else if (!IsTankIdUsedByAnotherTank(Tank, Id))
+		{
+			ReleaseTankId(Tank);
+		}
+	}
+#endif
+}
+
+void AquariaTankIdentity::StartupEditorHooks()
+{
+#if WITH_EDITOR
+	using namespace AquariaTankActorImpl;
+	if (!LevelRemovedHandle.IsValid())
+	{
+		LevelRemovedHandle = FWorldDelegates::LevelRemovedFromWorld.AddStatic(&HandleLevelRemoved);
+		WorldCleanupHandle = FWorldDelegates::OnWorldCleanup.AddStatic(&HandleWorldCleanup);
+		PackageSavedHandle = UPackage::PackageSavedWithContextEvent.AddStatic(&HandlePackageSaved);
+		PackageDeletedHandle = FEditorDelegates::OnPackageDeleted.AddStatic(&HandlePackageDeleted);
+	}
+#endif
+}
+
+void AquariaTankIdentity::ShutdownEditorHooks()
+{
+#if WITH_EDITOR
+	using namespace AquariaTankActorImpl;
+	FWorldDelegates::LevelRemovedFromWorld.Remove(LevelRemovedHandle);
+	FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
+	UPackage::PackageSavedWithContextEvent.Remove(PackageSavedHandle);
+	FEditorDelegates::OnPackageDeleted.Remove(PackageDeletedHandle);
+	LevelRemovedHandle.Reset();
+	WorldCleanupHandle.Reset();
+	PackageSavedHandle.Reset();
+	PackageDeletedHandle.Reset();
+#endif
+}
+
+#if WITH_EDITOR
+bool AquariaTankIdentity::IsReleased(const FGuid& TankId)
+{
+	using namespace AquariaTankActorImpl;
+	return ReleasedEditorTankIds().Contains(TankId) && !HasLostSource(TankId);
+}
+#endif
+
+AAquariaTankActor::AAquariaTankActor()
+{
+	using namespace AquariaTankActorImpl;
+
+	PrimaryActorTick.bCanEverTick = false;
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> ShapeMaterialFinder(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> GlassMaterialFinder(TEXT("/Engine/EngineDebugMaterials/M_SimpleTranslucent.M_SimpleTranslucent"));
+	CubeMesh = CubeFinder.Object;
+	SphereMesh = SphereFinder.Object;
+	CylinderMesh = CylinderFinder.Object;
+	ShapeMaterial = ShapeMaterialFinder.Object;
+	GlassMaterial = GlassMaterialFinder.Object;
+
+	TankRoot = CreateDefaultSubobject<USceneComponent>(TEXT("TankRoot"));
+	TankRoot->SetMobility(EComponentMobility::Movable);
+	SetRootComponent(TankRoot);
+
+	FrameMesh = CreateInstancedMesh(this, TankRoot, TEXT("Frame"), CubeMesh, ShapeMaterial);
+	SubstrateMesh = CreateMesh(this, TankRoot, TEXT("Substrate"), CubeMesh, ShapeMaterial);
+	BackPanelMesh = CreateMesh(this, TankRoot, TEXT("BackPanel"), CubeMesh, ShapeMaterial);
+	StandMesh = CreateInstancedMesh(this, TankRoot, TEXT("Stand"), CubeMesh, ShapeMaterial);
+	RockMesh = CreateInstancedMesh(this, TankRoot, TEXT("Rocks"), SphereMesh, ShapeMaterial);
+
+	// Translucent material is not used with instanced meshes, so glass parts are single meshes.
+	// The front glass is left out of the placeholder so it cannot haze the main view.
+	LeftGlassMesh = CreateMesh(this, TankRoot, TEXT("LeftGlass"), CubeMesh, GlassMaterial);
+	RightGlassMesh = CreateMesh(this, TankRoot, TEXT("RightGlass"), CubeMesh, GlassMaterial);
+	WaterSurfaceMesh = CreateMesh(this, TankRoot, TEXT("WaterSurface"), CubeMesh, GlassMaterial);
+	for (UStaticMeshComponent* Translucent : { LeftGlassMesh.Get(), RightGlassMesh.Get(), WaterSurfaceMesh.Get() })
+	{
+		Translucent->SetCastShadow(false);
+	}
+
+	Filter = CreateDefaultSubobject<UAquariaFilterComponent>(TEXT("Filter"));
+	Filter->SetupAttachment(TankRoot);
+	FilterPartsMesh = CreateInstancedMesh(this, Filter, TEXT("FilterParts"), CylinderMesh, ShapeMaterial);
+
+	FishSchool = CreateDefaultSubobject<UAquariaFishSchoolComponent>(TEXT("FishSchool"));
+	FishSchool->SetupAttachment(TankRoot);
+
+	// Placeholder aquascape (tank-local cm): rocks resting in the substrate toward the back.
+	Setup.Rocks = {
+		{ FVector(8.0, -32.0, 10.0), 10.0 },
+		{ FVector(10.0, 30.0, 8.0), 8.0 },
+		{ FVector(-6.0, 8.0, 6.0), 5.0 },
+	};
+}
+
+// ---------------------------------------------------------------------------------------------
+// Identity
+
+void AAquariaTankActor::PostInitProperties()
+{
+	Super::PostInitProperties();
+	// Templates (the class default, Blueprint and child-actor archetypes) never carry an id: a
+	// template made from a placed tank (a Child Actor Component's template harvested from one)
+	// would otherwise hand that tank's id to every tank spawned from it.
+	if (IsTemplate())
+	{
+		TankId.Invalidate();
+	}
+}
+
+void AAquariaTankActor::PostActorCreated()
+{
+	Super::PostActorCreated();
+	// Every spawned tank is a new tank: editor placement, scripted and runtime spawns, and a tank
+	// spawned with a live tank as its template (FActorSpawnParameters::Template), which copies that
+	// tank's id along with its other properties. Templates that are archetypes carry no id.
+	// Whoever spawns a tank to stand for an existing one sets the id afterwards: a paste imports
+	// it from text (then PostEditImport decides), Blueprint reinstancing copies it from the old
+	// tank, a deferred spawn sets it before FinishSpawning. A child actor (spawned by a Child
+	// Actor Component) is spawned again whenever its parent is built, loaded or played, so it gets
+	// a new id each time (validation warns about such tanks).
+	TankId = FGuid::NewGuid();
+}
+
+void AAquariaTankActor::PostLoad()
+{
+	Super::PostLoad();
+	if (IsTemplate())
+	{
+		TankId.Invalidate();
+	}
+	else if (!TankId.IsValid())
+	{
+		// A level saved before the id existed: derive an id from the actor's path, so it is the
+		// same on every load until the level is saved with it.
+		TankId = FGuid::NewDeterministicGuid(GetPathName());
+		UE_LOG(LogAquaria, Warning, TEXT("%s was loaded without a TankId; using %s, derived from its path. Save the level to keep it."), *GetPathName(), *TankId.ToString());
+	}
+#if WITH_EDITOR
+	// A level file that holds this tank was loaded in the editor. A deleted tank with the same id
+	// is not free to move any more (its file may have been restored after its cut was saved, by a
+	// revision-control revert for example), so a later paste of it makes a copy. And a source of
+	// the id that was lost (its level left the editor before the tank's deletion was saved, or a
+	// reload of this package is replacing it) is this file: it is found again, as this level, so
+	// a save of the level without the tank drops it and the level leaving again loses it again.
+	// The level counts only once it is in an editor world (see FCutSource): one loaded only as an
+	// asset stays lost, since nothing would tell when it leaves. Not for a play-in-editor copy
+	// (the same tank as the one in the editor), nor for a revision-control diff, which loads an
+	// old revision of the level into a package of its own.
+	using namespace AquariaTankActorImpl;
+	const UWorld* World = GetWorld();
+	const UPackage* Package = GetPackage();
+	if (!IsTemplate() && TankId.IsValid() && !Package->HasAnyPackageFlags(PKG_PlayInEditor | PKG_ForDiffing) && !(World && World->IsGameWorld()))
+	{
+		ReleasedEditorTankIds().Remove(TankId);
+		if (TArray<FCutSource>* Sources = TankSources().Find(TankId))
+		{
+			for (FCutSource& Source : *Sources)
+			{
+				if (Source.IsLost() && Source.PackageName == Package->GetFName())
+				{
+					Source.Level = GetLevel();
+				}
+			}
+		}
+	}
+#endif
+}
+
+void AAquariaTankActor::PostDuplicate(EDuplicateMode::Type DuplicateMode)
+{
+	Super::PostDuplicate(DuplicateMode);
+	// A PIE copy is the same tank. So is a pasted tank PostEditImport found to be moved: the
+	// editor's paste (UUnrealEdEngine::PasteActors) calls this after PostEditImport (see
+	// MovedTankId). Any other copy is a different tank.
+	bool bSameTank = DuplicateMode == EDuplicateMode::PIE;
+#if WITH_EDITOR
+	bSameTank = bSameTank || (MovedTankId.IsValid() && TankId == MovedTankId);
+	MovedTankId.Invalidate();
+#endif
+	if (IsTemplate())
+	{
+		TankId.Invalidate();
+	}
+	else if (!bSameTank)
+	{
+		TankId = FGuid::NewGuid();
+	}
+}
+
+void AAquariaTankActor::Destroyed()
+{
+#if WITH_EDITOR
+	using namespace AquariaTankActorImpl;
+
+	// Remember the id of a tank deleted in the editor: if it is pasted back (cut-paste, Move to
+	// Level), it is the same tank (see PostEditImport). Not while another tank in the world
+	// carries the id on: reinstancing (a Blueprint compile, Live Coding) replaces a tank with a
+	// copy of itself and then destroys the old one. Not for a child actor either: it is never
+	// pasted (its text is not exported) and gets a new id each time it is spawned.
+	if (TankId.IsValid() && !IsChildActor() && IsInEditorWorld(*this) && !IsTankIdUsedByAnotherTank(*this, TankId))
+	{
+		ReleaseTankId(*this);
+	}
+#endif
+	Super::Destroyed();
+}
+
+#if WITH_EDITOR
+void AAquariaTankActor::PostEditImport()
+{
+	using namespace AquariaTankActorImpl;
+
+	Super::PostEditImport();
+	// A template imported from text (the template of a pasted Child Actor Component) gets no id.
+	if (IsTemplate())
+	{
+		TankId.Invalidate();
+		MovedTankId.Invalidate();
+		return;
+	}
+	// The editor's paste calls this twice for each pasted actor: the first call decides, and the
+	// second (and the PostDuplicate that follows) keep the decision (see MovedTankId).
+	if (MovedTankId.IsValid() && TankId == MovedTankId)
+	{
+		return;
+	}
+	// Copy-paste, Ctrl+D and Alt-drag import a copy while the original still exists: a new tank.
+	// Cut-paste and Move to Level delete the original first, so its id was released: the same
+	// tank, moved. A second paste of the same text is a copy again. A released id that a live
+	// tank in this world uses is a copy too, and so is one whose source level was lost since (it
+	// went without being seen leaving, so its file may still hold the tank). A moved tank keeps
+	// the id's sources: they stay its sources if it is deleted again.
+	const bool bReleased = TankId.IsValid() && ReleasedEditorTankIds().Remove(TankId) > 0;
+	const bool bMoved = bReleased && !HasLostSource(TankId) && !IsTankIdUsedByAnotherTank(*this, TankId);
+	MovedTankId = bMoved ? TankId : FGuid();
+	if (!bMoved)
+	{
+		// The old id stays with the tank it was copied from (and its sources with it).
+		TankId = FGuid::NewGuid();
+	}
+}
+
+void AAquariaTankActor::PostEditUndo()
+{
+	Super::PostEditUndo();
+	AquariaTankActorImpl::SyncReleasedTankId(*this);
+}
+
+void AAquariaTankActor::PostEditUndo(TSharedPtr<ITransactionObjectAnnotation> TransactionAnnotation)
+{
+	// The transaction calls one of the two overloads, never both.
+	Super::PostEditUndo(TransactionAnnotation);
+	AquariaTankActorImpl::SyncReleasedTankId(*this);
+}
+
+bool AAquariaTankActor::AssignTankIdFromData(const FGuid& NewTankId)
+{
+	const UWorld* World = GetWorld();
+	if (!NewTankId.IsValid() || IsTemplate() || !World || World->WorldType != EWorldType::Editor)
+	{
+		UE_LOG(LogAquaria, Error, TEXT("%s: AssignTankIdFromData needs a valid id and a tank placed in an editor world."), *GetPathName());
+		return false;
+	}
+	if (AquariaTankActorImpl::IsTankIdUsedByAnotherTank(*this, NewTankId))
+	{
+		UE_LOG(LogAquaria, Error, TEXT("%s: tank id %s is already used by another tank in this world."), *GetPathName(), *NewTankId.ToString());
+		return false;
+	}
+	// A live tank's id is never released (a later paste of a deleted tank's text is a copy).
+	AquariaTankActorImpl::ReleasedEditorTankIds().Remove(NewTankId);
+	if (TankId != NewTankId)
+	{
+		// TankId is non-transactional (undo never brings back an old id), so no Modify(). Where
+		// the tank was moved from stays listed under its old id: files that may hold the tank
+		// hold it with that id.
+		TankId = NewTankId;
+		MarkPackageDirty();
+	}
+	return true;
+}
+
+EDataValidationResult AAquariaTankActor::IsDataValid(FDataValidationContext& Context) const
+{
+	EDataValidationResult Result = CombineDataValidationResults(Super::IsDataValid(Context), EDataValidationResult::Valid);
+	if (IsTemplate())
+	{
+		return Result;
+	}
+	TArray<FString> Errors;
+	TArray<FString> Warnings;
+	ValidateConfiguration(Errors, Warnings);
+	if (!TankId.IsValid())
+	{
+		Errors.Add(TEXT("The tank has no TankId."));
+	}
+	else if (AquariaTankActorImpl::IsTankIdUsedByAnotherTank(*this, TankId))
+	{
+		Errors.Add(FString::Printf(TEXT("Another tank in this world uses TankId %s."), *TankId.ToString()));
+	}
+	for (const FString& Warning : Warnings)
+	{
+		Context.AddWarning(FText::FromString(Warning));
+	}
+	for (const FString& Error : Errors)
+	{
+		Context.AddError(FText::FromString(Error));
+	}
+	if (Errors.Num() > 0)
+	{
+		Result = EDataValidationResult::Invalid;
+	}
+	return Result;
+}
+#endif
+
+// ---------------------------------------------------------------------------------------------
+// Lifecycle
+
+void AAquariaTankActor::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	UpdateLayout();
+}
+
+void AAquariaTankActor::BeginPlay()
+{
+	Super::BeginPlay();
+	UpdateLayout();
+	ApplyRuntimeMaterials();
+	StartSimulation();
+}
+
+void AAquariaTankActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	StopSimulation(EndPlayReason == EEndPlayReason::Destroyed);
+	Super::EndPlay(EndPlayReason);
+}
+
+bool AAquariaTankActor::ValidateConfiguration(TArray<FString>& OutErrors, TArray<FString>& OutWarnings) const
+{
+	const bool bValid = AquariaTankSetup::Validate(Setup, Filter ? Filter->FilterModel.Get() : nullptr, OutErrors, OutWarnings);
+	if (!GetActorScale3D().Equals(FVector::OneVector, 1e-3))
+	{
+		OutWarnings.Add(FString::Printf(TEXT("The tank actor is scaled (%s). Size tanks with Setup.Geometry and keep the scale at 1: the camera limits ignore the scale."), *GetActorScale3D().ToString()));
+	}
+	if (IsChildActor())
+	{
+		OutWarnings.Add(TEXT("The tank is spawned by a Child Actor Component, so it gets a new id each time it is spawned (when its parent is built, loaded or played) and its state cannot be kept from one session to the next. Place tanks in the level directly."));
+	}
+	return bValid;
+}
+
+void AAquariaTankActor::StartSimulation()
+{
+	ConfigurationErrors.Reset();
+	ConfigurationWarnings.Reset();
+	ValidateConfiguration(ConfigurationErrors, ConfigurationWarnings);
+
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	if (!Simulation)
+	{
+		ConfigurationErrors.Add(TEXT("This world has no simulation subsystem."));
+	}
+	if (!TankId.IsValid())
+	{
+		ConfigurationErrors.Add(TEXT("The tank has no id."));
+	}
+	for (const FString& Warning : ConfigurationWarnings)
+	{
+		UE_LOG(LogAquaria, Warning, TEXT("%s: %s"), *GetName(), *Warning);
+	}
+	if (ConfigurationErrors.Num() > 0)
+	{
+		for (const FString& Error : ConfigurationErrors)
+		{
+			UE_LOG(LogAquaria, Error, TEXT("%s: %s"), *GetName(), *Error);
+		}
+		UE_LOG(LogAquaria, Error, TEXT("%s does not run in the simulation until these problems are fixed."), *GetName());
+		return;
+	}
+
+	const UAquariaFilterModelDefinition& Model = *Filter->FilterModel;
+	FGuid Id = TankId;
+	const FAquariaTankState* State = Simulation->AcquireTank(Id, this, [this, &Id, &Model]() { return AquariaTankSetup::BuildInitialState(Id, Setup, Model); });
+	if (!State)
+	{
+		// Another tank in this world already uses the id (e.g. a copy made outside the editor).
+		Id = FGuid::NewGuid();
+		const FString Message = FString::Printf(TEXT("Tank id %s is already in use; this tank runs under a temporary id this session and will not be saved."), *TankId.ToString());
+		UE_LOG(LogAquaria, Error, TEXT("%s: %s"), *GetName(), *Message);
+		ConfigurationWarnings.Add(Message);
+		State = Simulation->AcquireTank(Id, this, [this, &Id, &Model]() { return AquariaTankSetup::BuildInitialState(Id, Setup, Model); });
+		bUsingSessionId = State != nullptr;
+	}
+	if (!State)
+	{
+		ConfigurationErrors.Add(TEXT("The simulation refused the tank."));
+		UE_LOG(LogAquaria, Error, TEXT("%s: the simulation refused the tank."), *GetName());
+		return;
+	}
+	ActiveTankId = Id;
+
+	// The fish come from the live state (which a save may provide later), not from Setup.
+	FAquariaFishSchoolSetup SchoolSetup;
+	SchoolSetup.SwimBounds = Setup.Geometry.GetWaterBox();
+	SchoolSetup.FoodArea = Setup.Geometry.GetWaterBox();
+	SchoolSetup.Obstacles = BuildSwimObstacles();
+	SchoolSetup.Seed = AquariaTankActorImpl::SeedFromId(ActiveTankId);
+	TMap<FName, int32> SpeciesIndex;
+	for (const FAquariaStockingEntry& Entry : Setup.Stocking)
+	{
+		if (Entry.Species && !SpeciesIndex.Contains(Entry.Species->SpeciesId))
+		{
+			SpeciesIndex.Add(Entry.Species->SpeciesId, SchoolSetup.Species.Add(Entry.Species));
+		}
+	}
+	int32 UnknownSpecies = 0;
+	for (const FAquariaFishState& Fish : State->Fish)
+	{
+		if (const int32* Index = SpeciesIndex.Find(Fish.SpeciesId))
+		{
+			SchoolSetup.Fish.Emplace(Fish.FishId, *Index);
+		}
+		else
+		{
+			++UnknownSpecies;
+		}
+	}
+	if (UnknownSpecies > 0)
+	{
+		const FString Message = FString::Printf(TEXT("%d fish belong to species this tank has no definition for; they are simulated but not shown."), UnknownSpecies);
+		UE_LOG(LogAquaria, Warning, TEXT("%s: %s"), *GetName(), *Message);
+		ConfigurationWarnings.Add(Message);
+	}
+	FishSchool->StartSchool(SchoolSetup);
+	TankFedHandle = Simulation->OnTankFed.AddUObject(this, &AAquariaTankActor::HandleTankFed);
+}
+
+void AAquariaTankActor::StopSimulation(bool bRemoveState)
+{
+	if (UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem())
+	{
+		Simulation->OnTankFed.Remove(TankFedHandle);
+		if (ActiveTankId.IsValid())
+		{
+			// A temporary id is never reused, so its state goes with the tank.
+			Simulation->ReleaseTank(ActiveTankId, this, bRemoveState || bUsingSessionId);
+		}
+	}
+	TankFedHandle.Reset();
+	ActiveTankId.Invalidate();
+	bUsingSessionId = false;
+	if (FishSchool)
+	{
+		FishSchool->StopSchool();
+	}
+}
+
+void AAquariaTankActor::HandleTankFed(const FGuid& FedTankId, const FAquariaFeedResult& Result)
+{
+	if (FedTankId == ActiveTankId && FishSchool)
+	{
+		FishSchool->ShowFeeding(Result, GetFeedingPointLocal());
+	}
+}
+
+UAquariaSimulationSubsystem* AAquariaTankActor::GetSimulationSubsystem() const
+{
+	const UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UAquariaSimulationSubsystem>() : nullptr;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Simulation access
+
+const FAquariaTankState* AAquariaTankActor::GetSimulationState() const
+{
+	const UAquariaSimulationSubsystem* Simulation = ActiveTankId.IsValid() ? GetSimulationSubsystem() : nullptr;
+	return Simulation ? Simulation->FindTank(ActiveTankId) : nullptr;
+}
+
+bool AAquariaTankActor::Feed()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	if (!Simulation || !ActiveTankId.IsValid())
+	{
+		UE_LOG(LogAquaria, Warning, TEXT("%s cannot be fed: it is not running in the simulation."), *GetName());
+		return false;
+	}
+	FAquariaFeedResult Result;
+	return Simulation->FeedTank(ActiveTankId, GetFeedPortionMg(), Result);
+}
+
+double AAquariaTankActor::GetFeedPortionMg() const
+{
+	const UAquariaSimulationSubsystem* Simulation = ActiveTankId.IsValid() ? GetSimulationSubsystem() : nullptr;
+	const double RationMg = Simulation ? Simulation->GetDailyRationMg(ActiveTankId) : 0.0;
+	return FMath::Max(FeedPortionFractionOfDailyRation * RationMg, MinFeedPortionMg);
+}
+
+TArray<FAquariaSwimObstacle> AAquariaTankActor::BuildSwimObstacles() const
+{
+	TArray<FAquariaSwimObstacle> Obstacles;
+	for (const FAquariaRockPlacement& Rock : Setup.Rocks)
+	{
+		Obstacles.Add({ Rock.CenterCm, Rock.CenterCm, Rock.RadiusCm });
+	}
+	Obstacles.Append(UAquariaFilterComponent::ComputeLayout(Setup.Geometry, Filter ? Filter->FilterModel.Get() : nullptr).Obstacles);
+	return Obstacles;
+}
+
+FVector AAquariaTankActor::GetFeedingPointLocal() const
+{
+	// Front half of the surface, a little left of centre (the return pipe stirs the back left).
+	const FBox Water = Setup.Geometry.GetWaterBox();
+	const FVector Size = Water.GetSize();
+	return FVector(Water.Min.X + 0.3 * Size.X, Water.GetCenter().Y - 0.1 * Size.Y, Water.Max.Z);
+}
+
+FBox AAquariaTankActor::GetOuterBoxWorld() const
+{
+	return Setup.Geometry.GetOuterBox().TransformBy(GetActorTransform());
+}
+
+FBox AAquariaTankActor::GetWaterBoxWorld() const
+{
+	return Setup.Geometry.GetWaterBox().TransformBy(GetActorTransform());
+}
+
+double AAquariaTankActor::GetFloorZWorld() const
+{
+	return GetActorTransform().TransformPosition(FVector(0.0, 0.0, Setup.Geometry.GetFloorZ())).Z;
+}
+
+double AAquariaTankActor::GetFrontYawDeg() const
+{
+	// The viewer looks along the tank's +X.
+	return GetActorRotation().Yaw;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Placeholder visuals
+
+void AAquariaTankActor::UpdateLayout()
+{
+	using namespace AquariaTankActorImpl;
+	using namespace AquariaStandLayout;
+
+	const FAquariaTankGeometry& Geometry = Setup.Geometry;
+	const double HalfDepth = 0.5 * Geometry.InteriorDepthCm;
+	const double HalfWidth = 0.5 * Geometry.InteriorWidthCm;
+	const double Glass = Geometry.GlassThicknessCm;
+	const double Height = Geometry.InteriorHeightCm;
+	const FBox Outer = Geometry.GetOuterBox();
+
+	SubstrateMesh->SetRelativeTransform(BoxTransform(Geometry.GetSubstrateBox()));
+	BackPanelMesh->SetRelativeTransform(BoxTransform(FBox(FVector(HalfDepth, Outer.Min.Y, Outer.Min.Z), FVector(HalfDepth + Glass, Outer.Max.Y, Height))));
+	LeftGlassMesh->SetRelativeTransform(BoxTransform(FBox(FVector(-HalfDepth, -HalfWidth - Glass, 0.0), FVector(HalfDepth, -HalfWidth, Height))));
+	RightGlassMesh->SetRelativeTransform(BoxTransform(FBox(FVector(-HalfDepth, HalfWidth, 0.0), FVector(HalfDepth, HalfWidth + Glass, Height))));
+	const double WaterTop = FMath::Min(Geometry.WaterLevelCm, Height);
+	WaterSurfaceMesh->SetRelativeTransform(BoxTransform(FBox(FVector(-HalfDepth, -HalfWidth, WaterTop - WaterSurfaceThicknessCm), FVector(HalfDepth, HalfWidth, WaterTop))));
+
+	// Frame: bottom glass plus rims around the top and bottom edges.
+	TArray<FTransform> FrameParts;
+	FrameParts.Add(BoxTransform(FBox(FVector(Outer.Min.X, Outer.Min.Y, -Glass), FVector(Outer.Max.X, Outer.Max.Y, 0.0))));
+	for (const double RimBottom : { -Glass, Height - RimHeightCm })
+	{
+		const double RimTop = RimBottom + RimHeightCm;
+		const double O = RimOverhangCm;
+		FrameParts.Add(BoxTransform(FBox(FVector(Outer.Min.X - O, Outer.Min.Y - O, RimBottom), FVector(-HalfDepth + O, Outer.Max.Y + O, RimTop))));
+		FrameParts.Add(BoxTransform(FBox(FVector(HalfDepth - O, Outer.Min.Y - O, RimBottom), FVector(Outer.Max.X + O, Outer.Max.Y + O, RimTop))));
+		FrameParts.Add(BoxTransform(FBox(FVector(-HalfDepth, Outer.Min.Y - O, RimBottom), FVector(HalfDepth, -HalfWidth + O, RimTop))));
+		FrameParts.Add(BoxTransform(FBox(FVector(-HalfDepth, HalfWidth - O, RimBottom), FVector(HalfDepth, Outer.Max.Y + O, RimTop))));
+	}
+	SetInstances(FrameMesh, FrameParts);
+
+	// Stand: open-front cabinet from the floor to the bottom glass; one too low for a cabinet
+	// (shelf and top board) is a solid plinth, so the tank never floats above the floor.
+	const double FloorZ = Geometry.GetFloorZ();
+	TArray<FTransform> StandParts;
+	if (Geometry.StandHeightCm > 0.0 && Geometry.StandHeightCm <= TopBoardCm + ShelfCm)
+	{
+		StandParts.Add(BoxTransform(FBox(FVector(Outer.Min.X, Outer.Min.Y, FloorZ), FVector(Outer.Max.X, Outer.Max.Y, -Glass))));
+	}
+	else if (Geometry.StandHeightCm > TopBoardCm + ShelfCm)
+	{
+		const double TopBottom = -Glass - TopBoardCm;
+		StandParts.Add(BoxTransform(FBox(FVector(Outer.Min.X, Outer.Min.Y, TopBottom), FVector(Outer.Max.X, Outer.Max.Y, -Glass))));
+		StandParts.Add(BoxTransform(FBox(FVector(Outer.Min.X, Outer.Min.Y, FloorZ), FVector(Outer.Max.X, Outer.Max.Y, FloorZ + ShelfCm))));
+		StandParts.Add(BoxTransform(FBox(FVector(Outer.Min.X, Outer.Min.Y, FloorZ), FVector(Outer.Max.X, Outer.Min.Y + SidePanelCm, TopBottom))));
+		StandParts.Add(BoxTransform(FBox(FVector(Outer.Min.X, Outer.Max.Y - SidePanelCm, FloorZ), FVector(Outer.Max.X, Outer.Max.Y, TopBottom))));
+		StandParts.Add(BoxTransform(FBox(FVector(Outer.Max.X - BackPanelCm, Outer.Min.Y, FloorZ + ShelfCm), FVector(Outer.Max.X, Outer.Max.Y, TopBottom))));
+	}
+	SetInstances(StandMesh, StandParts);
+
+	TArray<FTransform> RockParts;
+	for (const FAquariaRockPlacement& Rock : Setup.Rocks)
+	{
+		const double Diameter = 2.0 * Rock.RadiusCm;
+		RockParts.Add(FTransform(FQuat::Identity, Rock.CenterCm, FVector(Diameter, Diameter, RockHeightShare * Diameter) / MeshSizeCm));
+	}
+	SetInstances(RockMesh, RockParts);
+
+	TArray<FTransform> FilterParts;
+	for (const FAquariaFilterPart& Part : UAquariaFilterComponent::ComputeLayout(Geometry, Filter->FilterModel).Parts)
+	{
+		FilterParts.Add(Part.ToCylinderTransform());
+	}
+	SetInstances(FilterPartsMesh, FilterParts);
+}
+
+void AAquariaTankActor::ApplyRuntimeMaterials()
+{
+	using namespace AquariaTankActorImpl;
+
+	SetColor(FrameMesh, ShapeMaterial, FrameColor);
+	SetColor(SubstrateMesh, ShapeMaterial, SubstrateColor);
+	SetColor(BackPanelMesh, ShapeMaterial, BackPanelColor);
+	SetColor(StandMesh, ShapeMaterial, StandColor);
+	SetColor(RockMesh, ShapeMaterial, RockColor);
+	SetColor(FilterPartsMesh, ShapeMaterial, Filter->FilterModel ? Filter->FilterModel->BodyColor : FrameColor);
+	SetColor(LeftGlassMesh, GlassMaterial, GlassColor);
+	SetColor(RightGlassMesh, GlassMaterial, GlassColor);
+	SetColor(WaterSurfaceMesh, GlassMaterial, WaterSurfaceColor);
+}

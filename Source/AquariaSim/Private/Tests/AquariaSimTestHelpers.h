@@ -23,7 +23,10 @@ namespace AquariaSimTest
 	inline constexpr int32 RingsSlot = 1;
 	inline constexpr int32 CarbonSlot = 2;
 
-	/** Mirrors Data/filter_models.example.json. Values are balancing placeholders. */
+	/**
+	 * A compact canister for tests, in simulation units. Kept independent of the content data
+	 * (Data/filter_models.json) so tests do not change when content is tuned. Values are placeholders.
+	 */
 	inline FAquariaFilterModelSpec MakeCompactCanisterSpec(bool bWithBiology = true)
 	{
 		FAquariaFilterModelSpec Spec;
@@ -76,14 +79,7 @@ namespace AquariaSimTest
 	{
 		for (FAquariaFilterState& Filter : Tank.Filters)
 		{
-			for (FAquariaMediaSlotState& Slot : Filter.MediaSlots)
-			{
-				if (Slot.BioCapacityMgNPerDay > 0.0)
-				{
-					Slot.AobMaturity = Aob;
-					Slot.NobMaturity = Nob;
-				}
-			}
+			FAquariaTankSimulator::SetBacterialMaturity(Filter, Aob, Nob);
 		}
 	}
 

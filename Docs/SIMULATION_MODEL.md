@@ -114,6 +114,9 @@ Factors: T-factor = `NitrificationTemperatureCoefficient`^(T − 25 °C), clampe
   - 55% becomes pending ammonia excretion.
 
   Uneaten food becomes particulates.
+
+  `Feed()` returns the food eaten (mg) and, through an optional out-parameter, reports an `FAquariaFeedResult`: what each fish ate and what was left over. Presentation shows this outcome in whole pellets (M2; see §6.1).
+  The game's Feed command adds one portion: `FeedPortionFractionOfDailyRation` (25%) of the fish's daily ration, at least `MinFeedPortionMg` (10 mg). Both are set on the tank actor.
 - **ApplyWaterChange(fraction).**
   - Dilutes every dissolved and suspended pool by the fraction.
   - Replacement water is at tank temperature, oxygen-saturated, and carries `SourceWaterNitrateMgNPerL` of nitrate.
@@ -126,6 +129,35 @@ Factors: T-factor = `NitrificationTemperatureCoefficient`^(T − 25 °C), clampe
 | Replace | 100% | 100% |
 
 Discarded debris nitrogen is recorded as removed. Cleaning a sponge harms only the bacteria living on that sponge.
+
+### 6.1 How a feeding is shown (presentation only, M2)
+`Feed()` decides everything when it runs. The visible food only shows that result and never changes the simulation. The code is `UAquariaFishSchoolComponent::MakeFeedingPellets` and `FAquariaFishSchoolSim::DropFeeding`.
+- **Pellet count:** `ceil(food mg / 5 mg)`, at least 1 and at most 120. Above 120, each pellet stands for more food.
+- **Meal and waste pellets:**
+  - The eaten share of the pellets is rounded to whole pellets, with the rounding carried from one feeding to the next: what was eaten so far minus the meal pellets shown, always within half a pellet. So over many feedings the meal pellets shown follow the food eaten, and fish that eat a little at every feeding are still seen eating every few feedings (rounded afresh each time, 16.67 eaten pellets would show as 17 every time, and a third of a pellet never). A feeding in which no fish ate (no finite meal of more than 0 mg) shows no meal pellets and leaves the carry as it was, whatever eaten amount it reports.
+  - These meal pellets are split between the fish in proportion to what each ate in the simulation. Each fish first gets its whole share. A share less than 1e-9 below a whole number counts as that number: meals in whole proportions, computed in floating point, can give a share an ulp short of it.
+  - The pellets left over go one each to the fish with the largest rounding remainder plus **rounding credit**.
+    - A fish's credit is everything it is still owed: its shares so far minus the pellets it was shown. It is carried from one feeding to the next and never clamped, so nothing owed is dropped.
+    - So fish with equal meals take turns at the odd pellet. In the slice, the 12 neons are each owed half a pellet per feeding, and each gets one every other feeding.
+    - In M2 every fish is equally hungry, so the meal proportions are fixed (to the last bit or so: the species' hungers drift apart by about 1e-16, which the 1e-9 tolerance absorbs). For the slice's stocking, each fish is then shown its share of the meal pellets to within 4/3 of a pellet, the worst case an exhaustive search found (`Aquaria.Fish.School.PelletRoundingTakesTurns` replays it), and to within half a pellet when all 60 pellets of every slice feeding are eaten (other fixed sizes eaten in full reach up to 1.25 pellets; 59 pellets reach 0.99 and 50 reach 0.75). That holds while a feeding shows at most 115 meal pellets; the slice's portion is 60 (300 mg at 5 mg a pellet). A portion of more than 575 mg (a portion fraction above about 0.479 for the slice) or smaller pellets can show more: a 576 mg portion eaten in full shows 116 meal pellets, and with the eaten count's carry about 570 mg eaten can. Such feedings can reach 1.4 pellets with 116 meal pellets and 1.5 with 119 or 120, the pellet cap. The same test measures about 1.2 pellets for 4 fish with changing meals (1.15 over 200 feedings) and 1.009 over 3,218 random feedings.
+    - Against the food a fish actually ate, the eaten count's rounding adds at most half a pellet times the fish's share of the meals: at most 4/3 + 1/8 of a pellet for a gourami, whose share is the largest (a quarter), for feedings of at most 115 meal pellets. `Aquaria.Fish.School.SliceFeedingsThroughTheSimulation` feeds the slice through the simulation itself and shows it as the school does. On its feedings, found by a search during review, a gourami ended 1.5 pellets from its share before the tolerance existed (shown without the eaten count's carry, as the school showed feedings then; with the carry it would have been 1.25); now the worst is 1.0, and 1.033 against the food eaten.
+    - No fixed bound holds once meals change between feedings (M3, when each fish eats by its own hunger). A fish gets at most one leftover pellet per feeding, so meal sequences chosen to be as bad as possible can push one fish's running error to nearly (n - 1) / 2 pellets for n fish that eat: 1.5 for 4, 2.5 for 6, 9.5 for 20. The worst case grows linearly with the number of fish that eat; a rule that can give a fish owed more than a pellet more than one leftover would bound it. This is a simplification for presentation: the simulation's food and waste are not rounded.
+    - Credits, and the eaten count's carry, are presentation state. They start at zero each play session and are not saved.
+  - The remaining pellets are waste.
+- **Meal pellets** belong to the fish that ate that food, and only that fish chases them.
+  - A fish can reach a pellet only from a valid swim position in the tank.
+  - Mid-water fish don't eat food that has settled, or food that has sunk more than 35% of the swim height below their height band. Bottom feeders also take food from the substrate and from rocks.
+  - If the owner can't reach a pellet, or gives up after chasing it for 8 s, the pellet goes to the nearest other fish that can reach it. This happens at most twice.
+  - After that, or if no fish can reach it, the pellet is removed and counted as **eaten unseen**. The same happens to a meal pellet still uneaten at 120 s.
+  - A meal pellet never fades as waste: the simulation counted that food as eaten.
+- **Waste pellets** stand for food the simulation left uneaten, which it has already added to the particulates. No fish eats them. They sink, settle on the substrate or rocks, and fade 30 s after settling, or at 120 s if they never settle.
+- **Too much food at once:**
+  - At most 120 pellets are in the tank at once (the instance pool). When the tank is full, meal pellets push out the oldest waste pellets.
+  - Other pellets wait in a queue of up to 480 and drop as room frees up, meal pellets first. Waste pellets drop only into free room.
+  - When the queue is also full, a meal pellet replaces the newest queued waste pellet.
+  - Pellets that still find no room aren't shown, and the game logs a warning.
+- **Unknown fish:** a meal pellet of a fish that isn't shown goes to the nearest fish that can reach it.
+- All of this is deterministic for the same fish ids and frame times.
 
 ## 7. Reference behaviour (from `Aquaria.Sim.Scenario.NewTankCycle`, default tuning)
 The setup is a new 250 L tank with a new compact canister filter and 10 × 2 g fish fed 400 mg daily, with no water changes and no maintenance.
@@ -140,10 +172,54 @@ The setup is a new 250 L tank with a new compact canister filter and 10 × 2 g f
 
 The clogging is intended. Inert waste builds up without maintenance, giving a diagnosable "clogged filter" situation after about 7 weeks.
 
+### 7.1 The M2 slice tank (from the `Aquaria.Scenario.*` tests, default tuning)
+The setup is the startup map's tank as the game builds it:
+- 226.8 L at 25 °C and pH 6.8 (pH 6.8 slows nitrification to 82%).
+- 20 fish, 60 g in total.
+- An established compact canister: sponge 40 and rings 400 mg N/day of bacteria, sponge debris capacity 4000 mg.
+- The Feed command four times a day (08, 12, 16 and 20 h), 300 mg each, which is the full daily ration. Fish eat all of it.
+- No other maintenance.
+
+Design intent for this tank: when kept properly it reads "zero" ammonia and nitrite, meaning below 0.25 mg/L (the first step above zero on typical hobby test kits). Oxygen stays above 5 mg/L. Mistakes show up as numbers on that same scale.
+
+| Situation | Result |
+|---|---|
+| Kept for 30 days | Ammonia peaks at 0.065 mg/L (as NH3) and nitrite at 0.16 mg/L (as NO2); the lowest oxygen is 6.1 mg/L. Nitrate reaches 34 mg/L (as NO3) by day 30 and keeps rising. |
+| Kept for 30 days: the sponge | 50% clogged on day 11, full on day 27; flow falls from 700 to 70 L/h. The full sponge stops capturing particulates, so clarity drops to 64% on day 30 while ammonia and nitrite stay safe. |
+| Filter unpowered for 3 days | Ammonia reaches 0.78 mg/L as NH3, 15× the powered tank's peak. No nitrification and no capture: clarity falls to 51%. Oxygen is lower without surface agitation. Bacteria fade slowly (97% left). |
+| Power back on | Ammonia is safe again within a day. Nitrite peaks at 0.64 mg/L half a day later and is safe again within two days. |
+| Gentle sponge rinse on day 30 | Flow goes back to 644 L/h and bacteria stay at 84% (was 85%). No ammonia or nitrite spike, and the water is clear within a day. |
+| Tap-water rinse of the rings on day 30 | Filter bacteria drop to 39%. Nitrite rises to 0.40 mg/L, visible on a test kit, and ammonia to 0.16 mg/L (2.4× the untouched tank's). |
+
+**Balancing note (M2).** The first slice content had 15 + 120 mg N/day of bacteria and 2000 mg of sponge capacity.
+- With that content, the established slice tank settled at 0.32 mg/L ammonia and 0.83 mg/L nitrite, which reads like a tank that is still cycling.
+- The sponge also clogged completely in 11 days.
+- A sweep over the bacteria capacity chose 40 + 400:
+
+| Bacteria (sponge + rings) | Peak NH3 / NO2 when kept | NH3 / NO2 after a tap-water rinse |
+|---|---|---|
+| 15 + 120 | 0.32 / 0.83 | 0.71 / 1.08 |
+| 25 + 250 | 0.11 / 0.26 | 0.29 / 0.64 |
+| 40 + 400 (chosen) | 0.065 / 0.16 | 0.16 / 0.40 |
+| 50 + 550 | 0.058 / 0.15 | 0.11 / 0.28 |
+
+- At 40 + 400, the kept tank reads zero with margin, and mishandling the media still shows.
+- Above about 550, the kept readings are limited by the low flow through a clogged sponge rather than by the bacteria, and a tap-water rinse barely shows.
+- A second sweep over the sponge's debris capacity chose 4000 mg:
+
+| Sponge debris capacity | 50% clogged | Full | Clarity on day 30 |
+|---|---|---|---|
+| 2000 mg | day 5 | day 11 | 11% |
+| 3000 mg | day 7 | day 19 | 26% |
+| 4000 mg (chosen) | day 11 | day 27 | 64% |
+| 5000 mg | day 14 | day 35 | 96% |
+
+- 4000 mg gives a rinse rhythm of about 2–3 weeks.
+
 ## 8. Simplifications (intentional, gameplay-first)
 - The tank is well mixed, and there is no settling of particulates onto the substrate.
-- Food is eaten instantly when offered. Fish movement and visible eating are presentation (M2).
-- Fish physiology uses shared tuning values. Species-specific values arrive with species data.
+- Food is eaten instantly when offered: the simulation decides at the moment of feeding which fish eat how much. The visible pellets and the fish chasing them (M2) only show that outcome and never change the simulation.
+- Fish physiology uses shared tuning values. Species data supplies each fish's body mass, which scales its ration, waste and respiration.
 - Temperature and pH are inputs: no heater, ambient drift, or acidification by nitrification yet.
 - Toxicity of free ammonia (NH3, which depends on pH and temperature) and fish health and stress effects are not modelled yet.
 - Nitrogen is removed only by water changes, cleaning, and retention in fish tissue. There's no plant uptake or denitrification yet.

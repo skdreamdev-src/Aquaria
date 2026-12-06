@@ -4,6 +4,306 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-05 — M2: The slice in the world (tank, filter, fish, feeding, camera)
+
+### Decisions
+- **Presentation shows the simulation and never drives it.**
+  - The tank actor is a view of one tank's state, which lives in `UAquariaSimulationSubsystem`.
+  - The simulation decides who eats what (`FAquariaFeedResult`). The visible pellets show that outcome in whole 5 mg pellets, with the rounding carried between feedings; see `Docs/SIMULATION_MODEL.md` §6.1.
+  - Fish keep swimming while the simulation is paused.
+- **Placeholder visuals** use engine basic shapes and the engine's translucent debug material. Real art comes later through the Blender pipeline. The front glass is left out of the placeholder, so it can't haze the main view.
+- **Fish movement** is a plain C++ class, `FAquariaFishSchoolSim`, working in tank-local cm.
+  - It is deterministic for the same fish ids and frame times, and tested without a world.
+  - Soft avoidance keeps each fish's whole drawn body clear of the glass, substrate, surface, rocks and pipes. Hard corrections are a counted fallback.
+- **Filter:**
+  - The slice uses one compact canister on the stand's shelf, with thin pipes at the back of the tank.
+  - Hang-on-back and internal filters are simulated but not drawn yet, and setup validation warns about them.
+  - The stand-fit check uses the same layout constants that draw the cabinet.
+  - Setup validation rejects what the placeholder can't draw. Sizes within 1e-6 cm of a limit pass, since sums of decimal sizes carry floating-point error. Each size rejection names the size needed, rounded up to 0.01 cm from 0.4 of that tolerance below the need, so the size as read always passes and a rejected size never prints as the size named; it prints the current size to the nearest 0.000001 cm (a rejected size within half a millionth of passing can print as a size that passes, never as the size named). The stand message also lists the parts of the height it names; for a canister height 0.4 to 0.5 millionth above a hundredth, which prints rounded down, those parts add up to the hundredth below the one named. The slice passes every check by a wide margin. The checks reject:
+    - a canister narrower than 2 × (3 × 0.8 + 0.5) / 0.75 = about 7.733 cm (the message rounds this up to 7.74), whose pump head can't take the two hoses side by side;
+    - a canister that doesn't fit the stand: too tall for the shelf, or too wide or deep for the cabinet;
+    - a tank too narrow for the intake and return pipes to stay 0.5 cm apart. This is a simplified rule that can ask for up to about 2 cm more than a particular water level needs. The slice canister needs 19.46 cm, below the 20 cm minimum tank width;
+    - a tank with less than 20 cm of water above the substrate, which the intake strainer needs to stay covered.
+
+    Setup validation also rejects a rock in the way of the intake pipe or the return pipe; that message names the rock (centre and radius), not a size.
+- **Stand:** stands taller than 9 cm are drawn as a cabinet with a shelf. Lower stands are drawn as a solid plinth, so the tank always stands on the floor.
+- **Feeding pellets** carry each fish's rounding from one feeding to the next, so fish with equal meals take turns at the odd pellet. They also carry the rounding of how many pellets were eaten, so the meal pellets shown stay within half a pellet of the food eaten. In M2 every fish is equally hungry, so meal proportions are fixed (a share that floating point puts an ulp short of a whole number counts as whole), and each slice fish is shown its share of the meal pellets to within 4/3 of a pellet for feedings of at most 115 meal pellets, which covers the slice's portion of 60 (half a pellet when all 60 pellets of every feeding are eaten). Once meals change between feedings (M3), no fixed bound holds; see *Known issues* and `SIMULATION_MODEL.md` §6.1.
+- **Content is data-driven.**
+  - `Data/species.json`, `Data/filter_models.json` and `Data/tank_setup.json` become data assets and the startup map's tank through `Scripts/Editor/ImportContent.py`.
+  - The JSON's `tank_id` is the startup tank's identity.
+  - The import writes nothing unless every check passes, and a repeat run changes nothing. Value ranges are checked only by the C++ `Validate()` functions.
+- **Tank identity rules:** see `Docs/TECHNICAL_ARCHITECTURE.md` §11. A copy is a new tank, a moved tank keeps its id, and PIE keeps the id.
+- **Input** uses Enhanced Input actions and a mapping context created in code, with no input assets.
+- **Speed presets:** ×60 (one game minute per second), ×600, ×3600 and ×21600.
+- **Feed command:** one portion is 25% of the tank's daily ration, at least 10 mg.
+- **Slice balance:** filter bacteria 40 + 400 mg N/day, sponge capacity 4000 mg. The sweeps are in `SIMULATION_MODEL.md` §7.1. A kept tank reads zero ammonia and nitrite, while neglect and mistakes show up as readings.
+- **Debug overlay (F3):** text only, standing in until the M3 panels. It is rebuilt on simulation events, not every frame.
+
+### Completed
+- **`AquariaSim`:**
+  - `FAquariaSimulation` holds every tank of a world by id, stepped by one clock.
+  - `Feed` reports an `FAquariaFeedResult` through an optional out-parameter; it still returns the food eaten, mg.
+  - `AquariaIds` derives stable child ids. `FAquariaSpeciesSimSpec` is what the simulation needs from a species.
+- **`Aquaria`:**
+  - The simulation subsystem.
+  - The tank actor: glass, water, substrate, stand and rocks, with bounds and volume from its geometry.
+  - The filter component, the fish school, the orbit camera pawn, the player controller and input set, and the debug HUD.
+  - Species and filter-model data assets, each with validation.
+- **Content:**
+  - Three placeholder species as data assets: neon tetra ×12, bronze corydoras ×6 and pearl gourami ×2 (20 fish, 60 g).
+  - The compact canister filter model.
+  - The startup map's tank: 120 × 45 × 50 cm inside, holding 226.8 L.
+- **57 new automation tests, 83 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Camera | 7 |
+  | Content | 10 |
+  | Fish | 14 |
+  | Simulation host, ids and species | 8 |
+  | Slice scenarios | 3 |
+  | Input and overlay | 4 |
+  | World | 11 |
+- **Docs:** `TECHNICAL_ARCHITECTURE.md` §11, `SIMULATION_MODEL.md` §6.1 and §7.1, and the editor-script contract in `CLAUDE.md`.
+
+### Review
+- An adversarial review of M2 raised 24 findings: 19 were confirmed and fixed, and 5 were refuted. The main fixes:
+  - Cut-paste and Move to Level gave a tank a new id.
+  - A failed import reported success and could leave content half-written.
+  - The tank setup wasn't validated on import.
+  - A feeding shown while earlier food was still in the tank could show the wrong fish eating.
+  - The camera limits were wrong for a turned tank.
+  - The filter-fit rule didn't match the drawn cabinet.
+  - Several tests couldn't fail when the behaviour they named was broken.
+- A second review checked those fixes. It raised 10 findings; all 10 were confirmed and fixed:
+  - **Cut-paste still gave a new id.**
+    - The editor's paste calls `PostDuplicate` after `PostEditImport`, which replaced the id the import had kept.
+    - It also calls `PostEditImport` twice for each actor. That was found only once the test drove the editor's own copy, cut, paste and undo; a hand-written call sequence had hidden it.
+  - **The list of released ids fell out of step with undo and Blueprint reinstancing.**
+  - **Equal fish always lost the same rounding ties.** In the slice, 6 of the 12 neons never got a meal pellet. Rounding now carries over between feedings.
+  - **In narrow tanks the intake and return pipes were drawn through each other.** The hoses are rerouted, and validation rejects tanks that are too narrow or too shallow for the pipes.
+  - **Stands of 9 cm or less weren't drawn**, so the tank floated above the floor.
+  - **Five tests couldn't fail for the regression they named.**
+    - The camera bindings were counted, never run.
+    - Two feeding checks took their expected values from the function under test, and no test checked that function on its own.
+    - The live-tank guard on a pasted id never decided a result.
+    - The speed-key check started at the speed it expected.
+- A third, read-only review checked the second round's fixes. It raised 23 findings; all 23 were confirmed and fixed:
+  - **Feeding (5).**
+    - Rounding credits were clamped to ±1, which threw owed pellets away, so a fish's running error could grow without bound. Credits are no longer clamped.
+    - The rounding test couldn't detect lost credit. No test checked that a running school carries its credits between feedings (`Aquaria.World.SchoolCarriesPelletRounding` now does).
+    - The pellet-rule test inputs couldn't tell the documented rules (round the total up, round the eaten share) from plausible wrong ones.
+    - Very large meals overflowed the meal total, and every eaten pellet became waste. Meals are now compared relative to the largest.
+  - **Filter (5).**
+    - Canisters under about 7.733 cm across were accepted, although the return hose then stopped outside the pump head. They are now rejected.
+    - The stand messages didn't name the tank size needed, and the pipe-width message overstated what the rule guarantees. Both are reworded.
+    - Rocks weren't checked against the intake and return pipes.
+    - The sweeps couldn't catch a strainer or nozzle regression. They now check both, and vary the glass thickness.
+  - **Identity (5).**
+    - Tanks spawned by a Child Actor Component had no stable id, and a template could give every spawned tank the same id. Templates now carry no id, and a child-actor tank gets a new id each time it is spawned, with a validation warning.
+    - "Reset to Blueprint Default" wiped a Blueprint tank's id. `TankId` is no longer an editable property, so the reset skips it.
+    - A released id outlived a discarded cut. It is now forgotten when its level leaves the editor unsaved.
+    - No test reached a Blueprint tank's undo path, or the transient level that a cut or Move to Level uses when the selection spans several levels. Both were then tested, the transient level with a stand-in world (since the fifth review, through the editor's own multi-level cut).
+  - **Tests (8).**
+    - Zoom steps, inverted orbit pitch and the pan keys' second axis weren't tested.
+    - A viewport-width check couldn't fail.
+    - No test caught a drawn cabinet cutting through the canister.
+    - The editor identity test cleared the undo history of any open editor. It now runs only unattended, in the editor context.
+    - The other three overlap the feeding findings above.
+- A fourth, read-only review checked the third round's fixes. It raised 19 findings; all 19 were confirmed and fixed:
+  - **Identity (4).**
+    - Hiding a sublevel counted as the level leaving the editor, so a cut from it was forgotten even when saved. The editor keeps a hidden level in its world; only a level that actually leaves is settled now.
+    - The next unrelated world cleanup (a PIE session ending, say) forgot a saved cut from a map closed earlier. Each level is now settled once, when it leaves: a saved one stops counting and an unsaved one forgets the cut.
+    - Undoing the paste of a moved tank released its id against the destination level only, so discarding the level it was cut from no longer forgot it. A moved tank now keeps the levels it was cut from, and a release lists all of them.
+    - The test called the level-removal handler directly. It now adds, hides and removes real streaming sublevels with the editor's own level operations, and a mutation check (the hidden-level guard disabled) fails 15 of its assertions.
+  - **Filter (4).**
+    - Messages could name a size that was still rejected: 23.7 + 6 + 2.5 − 1 is 31.200000000000003, so a tank set to the 31.2 cm named failed again. Fit checks now pass within 1e-6 cm, messages round the size up to 0.01 cm, and the tests set each named size and expect it to pass.
+    - Exactly 20 cm of water was rejected for many decimal depths (32.3 − 12.3 is 19.999999999999996); the 10 cm swim-height check had the same flaw. Both use the tolerance.
+    - No test checked the drawn cabinet against the fit check at its limits. The stand test now places canisters exactly at each limit (no cut) and 0.01 cm past it (rejected, and a drawn part cuts into it), with 1 and 3 cm glass.
+    - Some doc figures were rounded (7.74 and 19.5 cm). The docs now give the code's values.
+  - **Feeding and camera (4).**
+    - The docs said the worst pellet rounding error grows slowly with the number of fish that eat. It can approach (n − 1)/2 pellets with changing meals. The docs now say so, and keep "within 4/3" for M2's fixed proportions.
+    - The slice's stated worst case (1.31) wasn't the worst: six feedings reach exactly 4/3. The test now replays that sequence and checks it still reaches 4/3.
+    - The "a half rounds up" test case couldn't tell half-up from half-to-even; a 4.5-pellet case now does.
+    - The pan comments claimed the scene follows the cursor vertically. A vertical drag moves along world Z; the comments now say so.
+  - **Docs (7).** The `CLAUDE.md` editor-script contract, media-slot ids (now derived from the medium, not the slot's position), the per-tank `OnTankStepped` delegate, a tank spawned from a live tank as its template (now always a new id), the 1.31 figure's source, two verification rows that claimed more coverage than the tests had (the containment test now checks every frame), and the module table's editor-only dependencies.
+- A fifth, read-only review checked the fourth round's fixes. It raised 20 findings; all 20 were confirmed and fixed:
+  - **Identity (8).**
+    - Reloading or reverting the open map settled an unsaved cut as saved: the reload marks the map unchanged before closing it, and the level's modified flag was taken as the sign of a save. A later paste kept an id the reloaded map still held. A cut now stands only once the user saves its level after it (the editor's save event), and loading a level file that holds a tank with a remembered id forgets the id.
+    - The modified flag also failed the other way: a saved deletion could settle as unsaved once its one-file-per-actor package was collected after an undo reset. The save event fixes both.
+    - Blueprint reinstancing of a moved tank dropped the levels it had been cut from, which were kept by object. They are now kept by id.
+    - Destroying a child-actor tank added a released id that nothing could use. Child-actor tanks no longer release ids.
+    - A moved tank whose source was lost counted as released, although a paste makes a copy. It no longer does.
+    - The test never went through the editor's own move buffer, and settling a moved tank's levels never decided a result. The test now cuts a selection that spans two levels with the editor's own Cut, saves with the editor's own save, restores a level file and loads it again, reinstances a moved Blueprint tank by compiling it, and takes a level out of its world while it stays in memory. A mutation run that disabled five parts of the identity code, one at a time, failed 11 assertions, at least one for each part.
+    - The docs said every Move to Level passes through the buffer level; only a selection that spans several levels does.
+  - **Filter (4).**
+    - A need just above a hundredth by about the tolerance could name a size that was still rejected: a need of 31.150001 cm named 31.15. Messages now round up from half the tolerance below the need (0.4 of it since the sixth review). The stand check now compares in the same form as the others (stand ≥ need − tolerance), for consistency: the old form (need ≤ stand + tolerance) gave the same result except within about 1e-14 cm, where a power of two lies between the stand and the need.
+    - No test pinned the rounding of the stand and pipe messages. Decimal cases now check that each named size is a whole hundredth, passes once set, and is the smallest that does.
+    - The log said canisters under 7.74 cm are rejected; the limit is about 7.733 cm.
+    - Messages printed sizes with `%g`, so a 44.99999 cm stand read as 45 cm. The fit messages now print sizes to the nearest 0.000001 cm.
+  - **Feeding and camera (5).**
+    - On the real path the slice's 4/3 bound failed. The species' hungers differ in the last bit, so a share that should be 2 came out as 1.9999999999999996, and a gourami ended 1.5 pellets off. Shares are now floored with a 1e-9 tolerance.
+    - The slice test built its meals at a fixed hunger, so it couldn't see that. A new test feeds the slice through the simulation itself; it reads 1.5 without the tolerance (a mutation run fails it) and 1.0 with it.
+    - The eaten count was rounded afresh at each feeding, so the meal pellets shown drifted from the food eaten without bound: 16.67 eaten pellets showed as 17 every time, and a third of a pellet never showed. The rounding now carries over, which keeps them within half a pellet. A world test checks that a running school carries it and a restart forgets it, and a mutation run (the school not passing it) fails that test.
+    - The slice test's errors alone couldn't catch credits clamped to one pellet. It now also checks each credit against what the fish is owed.
+    - The pan doc said a drag moves the scene by the cursor's pixels. During a drag the cursor is hidden and the units are raw mouse counts.
+  - **Ids and docs (3).**
+    - The fish tests' slice fixture had the filter intake at y = 44 cm; the game draws it at 52. The fixture now takes the water and the pipes from the game's own geometry and filter layout. The containment, roaming and cost rows below come from the corrected fixture.
+    - The docs said `Feed` returns an `FAquariaFeedResult`. It returns the food eaten and fills an optional result.
+    - The "What ticks" list left out the player controller and the debug HUD. The HUD no longer ticks, and the list names the controller.
+- A sixth, read-only review checked the fifth round's fixes. It raised 18 findings: 15 were confirmed and 3 partly confirmed. All 18 were addressed (two pairs were the same finding):
+  - **Identity (4).**
+    - A level lost before its cut was saved stayed lost for good. Loading its file again and cutting the tank there still made a copy, because nothing cleared the lost entry; and a release refused because of a lost level didn't record the level the tank had just been deleted from. Each id now keeps the levels whose files may still hold it, refusals included, and loading a lost level's file again makes the loaded level its place, so a save there settles it.
+    - Loading an old revision of a level for a revision-control diff forgot the id, as an ordinary load does. Diff loads are now ignored.
+    - No test made an autosave or saved a level into another file, so dropping either check passed every test. The test now does both, and expects a copy after each.
+    - With one file per actor, the event taken as a saved deletion comes before the file is deleted, and the deletion can still fail. The docs now say so and list the failed deletion as a limitation; the code is unchanged.
+    - Found while fixing these: a level saved again while it holds a tank with the id (its file loaded again while the moved tank lives) no longer counts as saved without the tank.
+    - A mutation run that disabled six parts one at a time (the re-pointing at load, the diff exclusion, the autosave check, the file check, the holder check, and the refused release keeping its level) failed 9 assertions, at least one for each part.
+  - **Filter (5).**
+    - Two sweep checks of "the smallest hundredth that passes" were too loose to catch a message that skips a hundredth. They now require the hundredth below the named size to fail the fit check itself.
+    - Dropping the rounding tolerance from the stand message, using the whole tolerance in the depth message, or printing current sizes with `%g` again would each pass every test. New cases pin each: a 16.06 cm stand (float error that survives ×100), a 41.67 cm depth (a millionth over a hundredth), and current sizes just short of a need printed to the nearest 0.000001 cm (31.149998, 34.399998, 19.459998 cm wide or deep, 19.999998 cm of water).
+    - "A rejected size never reads as the size named" was false: a 14.2199995 cm stand, rejected by 1.8e-15 cm beyond the tolerance, printed as 14.22 in a message that named 14.22. Messages now round up from 0.4 of the tolerance below the need, which leaves at least 0.6 of it between a rejected size and the size named; that stand now names 14.23.
+    - The note on the stand check's old form overstated the difference. It now gives the cases (within about 1e-14 cm, across a power of two).
+    - A test helper's comment sat above the wrong function.
+  - **Feeding, camera and docs (9).**
+    - The no-meals check passed with the eaten count's carry dropped, because 150 mg is a whole number of pellets. It now eats 151 mg and 1 mg.
+    - With no meals, a small eaten amount replaced the carry and a larger one left it. A feeding in which no fish ate now always leaves it unchanged, as the docs say.
+    - The slice's 4/3 bound holds for feedings of at most 115 meal pellets; 116 can reach 1.4, and 119 or 120 (the cap) 1.5. The docs now give the condition.
+    - The pan doc's units hold for a local mouse only. Over Remote Desktop or with a pen tablet, Unreal derives them from the cursor position, so they are cursor pixels.
+    - The fish tests' slice fixture gave the rocks and pipe sizes by hand, so a data change wouldn't reach it. The fixture is now shared, and the startup-map test checks that its water, rocks and pipes equal what the startup tank builds.
+    - The cost row left out a run at 0.138 ms. The probe's 4 ms limit is about 29× that run's cost and 38× the final run's (0.105 ms).
+    - The 1.500 reading was attributed to the wrong replay.
+  - A second mutation run, on the feeding, filter and fixture fixes, made seven changes one at a time; each failed at least one test, 32 assertions in all:
+    - the carry replaced when no fish ate: 2 (the 151 mg and 1 mg cases);
+    - rounding from half the tolerance: 1 (the 14.2199995 cm stand reads as the 14.22 named);
+    - rounding without the tolerance: 13, among them the 31.2, 34.4 and 16.06 rows and both sweeps;
+    - rounding from the whole tolerance: 9, among them the 41.67 row and the cases a millionth over a hundredth;
+    - sizes printed with `%g`: 5, every current-size case;
+    - the fixture with a rock's radius changed, or without the filter pipes: 1 each (the startup-map check).
+- A seventh, read-only review checked the sixth round's fixes. It raised 18 findings, 14 of them distinct (four were raised twice): 11 confirmed and 3 partly confirmed. All were addressed:
+  - **Identity (4).**
+    - A sublevel reloaded in place (a revision-control revert, or the Content Browser's Reload) wasn't found again. The load re-points only a lost level, and while the new level loads the old one is still alive; it is collected right after, unseen. A cut and paste of the reloaded tank then made a copy, until that file was loaded again some other way. (Partly confirmed: the review said for the rest of the session.) A level that a reload replaces now counts as lost from when the reload starts, since the engine marks it replaced before it loads the new one.
+    - A level file loaded only as an asset (the local side of a diff, changelist validation, a script) took a lost level's place, although the editor never sees such a level leave, so a moved tank kept its id while its old file held it. A level now counts only while it is in an editor world.
+    - With one file per actor, the holder check looked at the whole level. A tank cut and pasted back into the same level gets a package of its own, yet it kept the deleted tank's file listed for good, so later moves made copies. The check now looks only at the listed package.
+    - No test covered the re-point's package condition.
+    - New test cases drive each fix:
+      - a sublevel reloaded in place, with the steps the editor's revert and Reload take, run on the test's world (`UPackageTools::ReloadPackages` takes them only for the editor's own world);
+      - a level file loaded as an asset;
+      - two lost levels, one of them loaded again;
+      - a tank given its own package, with the editor's deletion event broadcast for its old package.
+  - **Filter (3).**
+    - The swim-depth message's current depth wasn't pinned: printed with `%g` again, a rejected 9.999997 cm would read as the 10 cm named. A case now pins it, and another pins the canister's current size (7.733332 against 7.74 cm).
+    - Since the 0.4 change, the stand message's list of parts can add up to the hundredth below the height it names (for a canister height 0.4 to 0.5 millionth above a hundredth). Partly confirmed: the named height is right and passes; this is the documented cost of the rounding margin, made visible by the list. The rounding's comment and the docs now say so. The suggested fix, naming the height from the printed canister height, was not taken: it gives up the margin that keeps a rejected stand from reading as the size named.
+    - The docs and test comments said current sizes print "in full". They print to the nearest 0.000001 cm, so a rejected size within half a millionth of passing can print as a size that passes, though never as the size named. The wording is corrected.
+  - **Feeding (3).**
+    - The simulation model said a feeding must eat at least 580 mg to show more than the 115 meal pellets the 4/3 bound holds for. A 576 mg portion eaten in full already shows 116, and with the eaten count's carry about 570 mg eaten can.
+    - "Within half a pellet when every feeding is eaten in full" read as holding up to 115 pellets. It holds for the slice's 60; other fixed sizes eaten in full reach up to 1.25.
+    - The rule that a feeding with no meal above 0 mg keeps the eaten count's carry was tested only with an empty meal list. The test now also feeds a list with only a 0 mg meal and one with only an infinite meal, and the docs say "no finite meal above 0 mg".
+  - **Docs (4).**
+    - The architecture doc and a code comment still described the tank's file as already deleted when a level stops counting; it is about to be deleted.
+    - The probe's margin is 29–42× the measured cost, and the log said "about 30×, not 40×". (Partly confirmed: 30× fits the slowest run.)
+    - The identity row cited the fifth round's mutation run, on bookkeeping that the sixth round replaced. It now gives a run on the current code.
+    - The world test's burst model still copied the no-meals carry rule from before round 6. It now follows the current rule.
+  - Writing the reload test turned up a test-only trap: a reload finds each object again by name. A level the editor saves is named after its file, so the test names its sublevel that way. A run left a file behind once, and the next run's save of that package was refused, so the test now deletes such a stale file before it first saves into it.
+  - A mutation run on the current code made 21 changes one at a time; each failed at least one test, 57 assertions in all:
+    - the three round-7 identity fixes undone (a level a reload replaces not lost, a level loaded only as an asset counted, the holder check ignoring the package), and the re-point's package filter (round-6 code that round 7 first tested) dropped: 2, 2, 1 and 1;
+    - the six round-6 identity parts disabled (the re-pointing at load, the diff exclusion, the autosave check, the file check, the holder check, the refused release keeping its level): 4, 2, 1, 1, 2 and 1;
+    - six earlier identity parts disabled (a load forgetting the id, the child-actor check, a moved tank keeping its levels, a leaving level becoming lost, saves settling levels, file deletions settling levels): 3, 1, 14, 2, 9 and 1;
+    - the no-meals rule loosened (any meal entry counting as eating, a 0 mg meal counting, an infinite meal counting): 4, 2 and 2;
+    - the swim-depth and canister current sizes printed with `%g`: 1 each.
+- An eighth, read-only review checked the seventh round's fixes. It raised 11 findings, 9 of them distinct: 8 confirmed (one by one verifier and refuted by the other) and 1 refuted. All 8 were addressed:
+  - **Identity (1).** With one file per actor, a tank cut, pasted back into its level and cut again before the level was saved stayed listed under the new package it had been pasted into. The editor's save drops a package that was never written without a save or deletion event, so nothing settled it, and once the level left, a paste made a copy. A tank deleted from a package of its own that was never written is no longer listed; a level's own package still is, even before its first save. The one-file-per-actor test case now saves each tank's package into its own file with the editor's SavePackage command, gives the pasted tank a new package of its own, deletes files as the level's save does, and adds the case with no save in between.
+  - **Docs and comments (7).**
+    - The FCutSource comment said any save of the package drops a source; one whose level is gone stays.
+    - The reload docs gave "marked replaced" as the reason for every reload; reloading or reverting the open map closes it instead.
+    - The `%g` range messages' window was given as 5e-5; it grows with the limit.
+    - The no-meals test comment named the wrong quantity.
+    - The identity row said the editor's package reloads are driven; the test runs their steps on its own world, and *Known issues* now says so.
+    - The filter decision's wording covered the rock check, which names no size.
+    - The mutation history credited round 7 with the re-point's package filter, which it only first tested.
+  - Refuted: the one-file-per-actor assertion's wording, which describes the state after the file is deleted.
+  - A mutation run on the new check and the two checks its test section exercises: listing a never-written package fails 1 assertion, the holder check ignoring the package 1, file deletions ignored 2.
+
+### Verification (all actually executed)
+| Check | Result |
+|---|---|
+| `AquariaEditor` build | Succeeded, no compiler warnings |
+| `Aquaria` game build | Succeeded, no compiler warnings |
+| Headless automation tests | 83 of 83 passed (`RunTests.ps1` exit 0). The project logs no warnings or errors; expected errors are logged as Verbose. In one run the engine's own HTTP connectivity check (a request to google.com/generate_204) timed out and logged a warning during a world test, which still passed; it is the engine's, not the project's |
+| Content import, real data | OK, re-run with the final code. A repeat run changes no asset, map or data file: the content hashes are identical. The startup tank id is `0100F3504B9ECB3F79CAB1BD3ED21805`. The only warnings are the four intended ones, which mark every species and the filter as development placeholders to research before release |
+| Import failure paths, on a copy of the data | Wrong value types (a mass of `"4 g"`, a malformed `tank_id`): both problems listed, nothing written, the runner exited 1. A count of -1: rejected by the C++ validation and nothing saved, exit 1. Content hashes unchanged in both cases |
+| `CreateStartupMap.py` run again | Leaves the existing map unchanged, exit 0 |
+| Fish containment (20 fish, 2 minutes at 60 Hz, two feedings; in the slice fixture, which the startup-map test checks against the startup tank's water, rocks and pipes) | No drawn fish point outside the water or inside a rock or pipe, checked on all 7,200 frames. 150 hard corrections in 144,000 fish-steps (0.10%). All 72 meal pellets eaten in view; 20 handed to another fish; all 8 waste pellets faded |
+| Fish roaming, 3 seeds × 3 species, 2 minutes | In the 120 cm tank, the typical fish crosses 41–104 cm and the least active 41 cm |
+| Feeding in the world (9 feedings in one frame, past the 120-pellet cap) | 18 meal and 117 waste pellets (the eaten count's rounding carried from the first feeding through all nine), at most 120 in the tank at once. All 135 entered the tank: the 18 meal pellets were eaten in view and the waste faded, with none skipped and no waste pushed out early. Before that, right after the first feeding, each fish owned its share of the pellets, rounded down or up |
+| Pellet rounding over feedings | 12 equal fish, 6 meal pellets a feeding: every fish has one after two feedings. Worst running error (pellets shown versus exact share): 1.333 (4/3) for the slice's stocking after the six feedings an exhaustive search found worst (searching feedings of up to 115 meal pellets; 116 can reach 1.4 and 119–120 reach 1.5); 1.220 after 10 changing feedings for 4 fish, and 1.152 after 50 and after 200; 1.009 over 3,218 random feedings. Fed through the simulation itself (the slice's stocking, 17 feedings from a review search, shown as the school shows them): 1.000 against each fish's share of the meal pellets, with or without the eaten count's carry (without the floor's tolerance, the replay without the carry reads 1.500 and a mutation run fails the test on it; shown with the carry it reads 1.250, within 4/3), and 1.033 against the food the fish ate, with the meal pellets within 0.500 of the food eaten. 30 feedings of 16.67 eaten pellets show 510 meal pellets rounded afresh and 500 with the carry; a third of a pellet shows none afresh and one every third feeding with it. A running school carries its credits and the eaten count's rounding from one feeding to the next, and a restart forgets both. A feeding in which no fish ate (151 mg or 1 mg eaten, with no meals, only a 0 mg meal or only an infinite one) shows all 60 pellets as waste and keeps the eaten count's carry. Half pellets round up (5.5 → 6 and 4.5 → 5). Outside the tests: when all 60 pellets of every slice feeding are eaten, the corydoras and gouramis get their exact shares and the neons' half pellets alternate, so no fish is ever more than 0.5 off (a Python copy of the rule agrees over 500 feedings). The fourth review's copy built changing-meal sequences approaching (n − 1)/2 pellets: 2.4997 with 6 fish (limit 2.5) and 9.499 with 20 (limit 9.5) |
+| Filter pipes, 32,000 combinations (tank width and water depth; five pipe radii spanning the valid range, 0.3, 1.2, 2.0, 3.5 and 5.0 cm; four canister sizes; glass 1 and 3 cm) | 10,908 accepted, 21,092 rejected, each rejection naming the width or water depth needed, which passes once set. Pipes of 0.6 and 3.7 cm name 20.06 cm (the sum is 20.060000000000002), which passes; 0.6 and 4.1666666 cm name 20.44 (rounded up, not to the nearest), and 0.48 and 4.50000125 cm, which need 20.580001, name 20.59; each is the smallest hundredth that passes; exactly 20 cm of water over 12.3 cm of substrate passes. Sizes just short of a need print to the nearest 0.000001 cm: a 19.459998 cm tank is reported as such against 19.46, 19.999998 cm of water against 20, 9.999997 cm of water above the substrate against the 10 cm swim height, and a 7.733332 cm canister against 7.74. In every accepted tank the intake and return runs are at least 0.500 cm apart, the required gap. The strainer stands upright and stays under water, the nozzle is level and in the water, every in-tank part is inside the glass, the hoses behind the tank clear the glass and stand, and both hoses end inside the pump head |
+| Stand | No stand: nothing drawn, the tank on the floor. 6 and 9 cm stands: one plinth from the floor to the tank. 9.5 and 80 cm stands: a five-part cabinet that reaches the floor. On the 80 cm stand the canister stands on the drawn shelf and no cabinet part cuts into it or the pump head. At each fit limit (tank depth, tank width, stand height; glass 1 and 3 cm) the canister fits, stands on the drawn shelf and no drawn part cuts into it; 0.01 cm past each limit it is rejected and a drawn part cuts into it |
+| Engine shapes | Cube, sphere, cylinder and cone span −50..50 cm, and the cylinder's vertices lie within 50 cm of its axis. The cone (144 vertices) ends in a ring of radius 0.1 cm, not a point; on the largest valid tail fin that is 0.03 cm, inside the 0.25 cm swim clearance |
+| Tank identity, driving the editor's own copy, cut, paste, duplicate, undo and saves and its level operations, and running the steps of its in-place package reload on the test's world, in editor worlds | A copy, a second paste and Ctrl+D get new ids. Cut-paste keeps the id, also into another world. A delete that is undone keeps it, and so does a paste repeated after an undone paste. A released id that a live tank uses is treated as a copy. A Blueprint tank's undo and redo of a pasted move keep the list in step. Reset to Blueprint Default keeps the id. Levels are saved with the editor's own save (`OBJ SAVEPACKAGE`). A cut whose map is closed unsaved, or only marked unchanged, is forgotten, so a later paste makes a copy; after a saved cut the paste still moves the tank, even after another world closes. Streaming sublevels added, hidden, removed and loaded again with the editor's own level operations: hiding the sublevel or closing another world keeps a cut; removing it unsaved forgets the cut, and removing it saved keeps it. That holds for a direct cut, a cut through the editor's own move buffer (a Cut of a selection that spans two levels), and a cut pasted into the persistent level with the paste undone. A tank moved out of a sublevel and cut again: with the sublevel removed saved, the paste moves it; unsaved, a copy. A level taken out of its world while it stays in memory (as World Partition streaming can do) counts as leaving: a cut from it that wasn't saved is forgotten, and so is the id of a tank moved out of it when that tank is cut again. A moved Blueprint tank reinstanced by a compile keeps the levels it was cut from. A level file restored after a saved cut and loaded again takes the id back, so the paste makes a copy. A move discarded by removing its source level unsaved: once that level is loaded again and the tank cut there and saved, the paste moves it; if the level it had been moved into was saved holding it and then leaves unsaved, a copy. A level loaded again while the moved tank lives and saved holding the twin still counts, so the moved tank's paste makes a copy. An old revision loaded for a diff (the editor's own diff loader) keeps a saved cut. An autosave, or a save into another file, doesn't save a cut: the paste after the level leaves makes a copy. A sublevel reloaded in place after an unsaved cut (the steps the editor's revert and Reload take) holds the tank again and takes its id back; cut there again and saved, the tank moves. A level file loaded only as an asset doesn't take a lost level's place: the moved tank, cut, still pastes as a copy. With two lost levels, loading one of them again, cutting the tank there and saving still makes a copy. Tanks in packages of their own (one file per actor), saved into their own files: a tank cut and pasted back into its level, the level saved (deleting the cut tank's file and writing the pasted one's), and the pasted tank cut and saved, moves; a tank cut, pasted back into a new package and cut again before the level is saved also moves, since the package it was pasted into was never written. Destroying a child-actor tank releases nothing. Templates carry no id, a child-actor tank gets its own id and a validation warning, and a tank spawned with a live tank as its template gets its own id. Mutation run on the final code: disabling 16 parts of the identity code one at a time (the three seventh-round fixes, the re-point's package filter that round 7 first tested, the six other sixth-round parts and six earlier ones) failed 47 assertions, at least one for each part (see the seventh review); after the eighth review, the new check for a never-written package and the two checks its test section exercises failed 1, 1 and 2 |
+| Stand fit against the cabinet layout, 4,752 combinations (glass, tank width and depth, stand height, canister size, height and shape) | The check accepts a canister exactly when the drawn canister fits inside the cabinet as laid out from the shared stand constants (the drawn instances are checked at the limits, in the Stand row). Each rejection names every size needed, rounded up to 0.01 cm, and each named size passes once set. A 23.7 cm canister with 1 cm glass, a 32.2 cm one with 0.4 cm glass and a 15.06 cm tall one, whose sums carry floating-point error, name 31.2, 34.4 and 28.06 cm, which pass. Needs between hundredths name the next one up (30.8333 → 30.84 cm wide, 30.123444 → 30.13 tall), and needs 1e-6 above a hundredth name the next one, which passes (31.150001 → 31.16, 40.980001 → 40.99). A 44.99999 cm stand under a canister that needs 45 is reported as 44.99999 cm, and 31.149998 and 34.399998 cm tanks as such against 31.15 and 34.4. A 3.06 cm tall canister needs a 16.06 cm stand, and a 39.460001 cm canister with 0.4 cm glass a 41.67 cm deep tank; the messages name exactly those. A 14.2199995 cm stand under a canister that needs 14.2200005 is rejected (by 1.8e-15 cm beyond the tolerance) and names 14.23, not the 14.22 the stand prints as; a 14.22 cm stand passes |
+| Derived ids | The same filter id gives the same slot ids. Reordering a filter model's slots keeps each medium's slot id; two slots with the same medium get different ids, and adding one keeps the other media's ids |
+| Camera framing, from the engine's projection | The front glass covers 61% of a 16:9 view (92% × 66%), 76% at 21:9, 55% at 16:10 and 46% at 4:3 |
+| Turned-tank camera | The same input gives the same view in the tank's frame to within 4.3e-6 cm |
+| Fish movement cost | 64 fish and 60 pellets: 0.10–0.14 ms per frame across runs, 0.105 ms in the final run (development build, this machine's CPU) |
+
+**Not verified:** anything visual. The editor UI, PIE and a rendered frame were not checked, because this machine's GPU driver is deny-listed and it is used over Remote Desktop. Framing is computed, not seen.
+
+### Manual checks on a machine with a supported GPU
+1. Build `AquariaEditor` (`Scripts\Build.ps1`), open `Aquaria.uproject` (the editor opens `L_Aquarium`) and press Play. For a standalone window with uncooked content, run `"C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "<repo>\Aquaria.uproject" -game -windowed -ResX=1920 -ResY=1080`. `Binaries\Win64\Aquaria.exe` needs cooked content, and packaging isn't set up yet.
+2. Try the controls:
+
+   | Input | Action |
+   |---|---|
+   | Right mouse drag | Orbit |
+   | Middle mouse drag, or WASD | Pan |
+   | Mouse wheel | Zoom |
+   | Q / E | Orbit |
+   | R | Reset the view |
+   | F | Feed |
+   | P or Space | Pause |
+   | 1–4 | Speed |
+   | F3 | Debug overlay |
+3. Check that:
+   - the tank is the main subject;
+   - the camera can't pass through the glass or below the floor;
+   - fish stay inside the glass and don't pass through rocks or pipes;
+   - after F, each pellet is chased by one fish, and leftovers settle and fade;
+   - the canister is small and on the stand's shelf;
+   - the overlay's readings move when you feed at speed 3–4.
+4. At 1920×1080, run `stat fps` and `stat unit`. Record the GPU, driver and frame times in this log.
+
+### Known issues / notes
+- **Visual check pending.** See *Not verified* above. The GPU and Remote Desktop issues from M0 still apply.
+- **Framing versus the 75% target:** the slice tank's front is 2.4:1 (120 × 50 cm). A 16:9 view can't show the whole tank at 75% of its area, so the camera fills 90% of the width, which gives 61%. Two ways to reach about 75%:
+  - crop the sides by framing on height;
+  - use a less elongated tank.
+  This decision is open.
+- **Not drawn:** hang-on-back and internal filters are simulated but not shown.
+- **Pellet rounding has no fixed bound once meals change between feedings.** In M2 the proportions are fixed and the slice's worst case is 4/3 of a pellet against a fish's share of the meal pellets (at most 4/3 + 1/8 against the food a gourami ate), for feedings of at most 115 meal pellets; the slice's portion makes 60, but a portion of 116 or more (up to the 120-pellet cap) can reach 1.4 or 1.5. With per-fish hunger (M3), meal sequences chosen to be as bad as possible can push one fish's running error to nearly (n − 1)/2 pellets for n fish that eat: 2.5 for 6, 9.5 for 20. A rule that can give a fish owed more than a pellet more than one leftover would bound it; revisit when per-fish hunger arrives. This affects only what is shown; the simulation's food and waste are not rounded.
+- **Pellet rounding in a shipped build isn't tested.** The `Aquaria` game target compiles with `/fp:fast`, while the tests run in the editor build with `/fp:precise`. The 1e-9 floor tolerance covers shares a few ulps short of whole, but an exact rounding tie could still break the other way. Pellets are presentation only.
+- **Range messages print values with `%g`.** The setup and data range checks (interior sizes, glass, stand height, flow and so on) show six significant digits, so a rejected value close enough to a range limit reads as the limit: within about 5e-5 at the two-digit limits (14 to 60), 5e-4 at 150 to 400, 5e-3 at 1000 and 0.05 at 10000 and 20000, and less at small limits (5e-6 above 3 cm of glass, 5e-7 below 0.4 cm); a value below a 0 limit prints as itself. The fit messages print sizes to the nearest 0.000001 cm.
+- **The pipe-width rule is simplified.** It can ask for up to about 2 cm more tank width than a particular water level needs, and its message says it is a simple rule.
+- **Identity, for M4:** Level Instances, World Partition cooking and child-actor tanks need a save identity beyond `TankId` (see the architecture doc). A child-actor tank gets a new id each time it is spawned, and validation warns about it. Editor edges that remain:
+  - A tank cut from one map and pasted into another keeps its id. If the first map is then closed without saving, both maps' files hold that id. (Closing the first map unsaved before the paste is handled: the paste makes a copy.)
+  - Move to Level itself isn't driven by the tests. The editor's own Cut of a selection that spans two levels is, and it uses the same move buffer. Sublevels are driven through the editor's own add, hide, remove and load operations.
+  - With one file per actor (World Partition), a saved deletion is seen when the tank's own file is about to be deleted. If the deletion then fails (a read-only file, a revision-control error, a declined prompt), the file still holds the tank, yet the cut counts as saved and a paste moves it. The tests cover that path by giving tanks packages of their own, saving those into their own files, and broadcasting the deletion event and deleting the file as the save does; the editor's own save of a one-file-per-actor level, and a failed deletion, aren't driven.
+  - A map file reverted while the map is closed isn't seen until the map is loaded again. A paste made before that still moves the tank, and the reverted file holds it too.
+  - The typed-elements paste path is off by default and isn't tested.
+  - `UPackageTools::ReloadPackages` itself isn't driven: it takes its streaming-level steps only for the editor's own world. The test runs those steps on its own world (`PackageTools.cpp`, about lines 906–1041), so a change to that branch in a later engine wouldn't be caught.
+- **Known test limits:**
+  - `RunTests.ps1` fails when no test matches, but it can't tell that a single test disappeared. Check the count (83) when tests change.
+  - `Aquaria.World.TankIdentityInTheEditor` runs only unattended, as `RunTests.ps1` runs it. In an open editor it is skipped with a warning, because it clears the undo history.
+  - The fish performance probe asserts a wall-clock limit of under 4 ms per frame, 29–42× the measured cost (29× the slowest run). A badly overloaded machine could still trip it.
+- **Not yet built:** there are no UI panels (M3) and no save/load (M4). Each play session starts the tank from its data-defined starting state.
+- **Path length:** carried over from M0.
+
+### Next
+- **M3 — UI:** the water-status and filtration panels from Roadmap Phase 1, with clear explanations of the filter's effect. They replace the debug overlay.
+- **M4 — Save/load:** versioned save data for tanks, fish and filters, keyed by stable ids, with migration.
+
+---
+
 ## 2026-12-05 — M1: Simulation core (no visuals)
 
 ### Decisions

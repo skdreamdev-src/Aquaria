@@ -19,6 +19,7 @@ namespace AquariaUnits
 	inline constexpr double SecondsPerHour = 3600.0;
 	inline constexpr double SecondsPerDay = 86400.0;
 	inline constexpr double MilligramsPerGram = 1000.0;
+	inline constexpr double CubicCentimetresPerLitre = 1000.0;
 
 	// Molar masses in g/mol. Factual.
 	inline constexpr double MolarMassN = 14.007;

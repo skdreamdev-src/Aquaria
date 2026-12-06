@@ -5,9 +5,9 @@
 #include "AquariaGameMode.generated.h"
 
 /**
- * Game mode for the aquarium view.
- * M0 foundation: engine defaults only. The aquarium camera pawn, player controller and HUD
- * are added with the first vertical slice (M2/M3).
+ * Game mode for the aquarium view: the orbit camera pawn (which frames the nearest tank), the
+ * player controller with the game's input, and the debug overlay HUD (replaced by the UI panels
+ * in M3).
  */
 UCLASS()
 class AQUARIA_API AAquariaGameMode : public AGameModeBase
