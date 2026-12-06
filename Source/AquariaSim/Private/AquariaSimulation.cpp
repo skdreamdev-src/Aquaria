@@ -110,6 +110,34 @@ bool FAquariaSimulation::FeedTank(const FGuid& TankId, double FoodMg, FAquariaFe
 	return true;
 }
 
+bool FAquariaSimulation::ChangeTankWater(const FGuid& TankId, double Fraction)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("ChangeTankWater: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	if (!FMath::IsFinite(Fraction) || Fraction <= 0.0 || Fraction > 1.0)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("ChangeTankWater: %g is not a fraction within (0, 1]."), Fraction);
+		return false;
+	}
+	FAquariaTankSimulator::ApplyWaterChange(*Tank, Tuning, Fraction);
+	return true;
+}
+
+bool FAquariaSimulation::CleanTankMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("CleanTankMedia: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	return FAquariaTankSimulator::CleanMedia(*Tank, Tuning, FilterId, SlotId, Method);
+}
+
 const FAquariaStepReport* FAquariaSimulation::FindLastReport(const FGuid& TankId) const
 {
 	return LastReports.Find(TankId);

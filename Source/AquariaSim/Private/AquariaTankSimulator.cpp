@@ -244,6 +244,9 @@ FAquariaFilterState& FAquariaTankSimulator::InstallFilter(FAquariaTankState& Tan
 		Slot.ChemicalCapacity = FMath::Max(SlotSpec.ChemicalCapacity, 0.0);
 		Slot.InstalledAtSimSeconds = Tank.SimTimeSeconds;
 	}
+	// Report the flow from the start, not only after the first step: new media are clean, so the
+	// clogging terms (the only tuning the flow uses) are zero and default tuning gives the same flow.
+	Filter.CurrentFlowLph = FAquariaFiltration::ComputeEffectiveFlowLph(Filter, FAquariaSimTuning());
 	return Filter;
 }
 

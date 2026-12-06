@@ -24,6 +24,12 @@ struct AQUARIASIM_API FAquariaFiltration
 	/** Capacity-weighted bacterial maturity for display, 0..1 (the weaker of the two bacteria groups). */
 	static double GetBiologicalMaturity(const FAquariaFilterState& Filter);
 
+	/**
+	 * Capacity-weighted maturity of each bacteria group for display, 0..1: ammonia oxidizers
+	 * (ammonia -> nitrite) and nitrite oxidizers (nitrite -> nitrate). Both 0 without bio capacity.
+	 */
+	static void GetBacterialMaturity(const FAquariaFilterState& Filter, double& OutAob, double& OutNob);
+
 	/** Nitrification rate multiplier for water temperature. */
 	static double TemperatureFactor(double TemperatureC, const FAquariaSimTuning& Tuning);
 

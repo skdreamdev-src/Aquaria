@@ -44,6 +44,14 @@ double FAquariaFiltration::GetBioCapacityMgNPerDay(const FAquariaFilterState& Fi
 
 double FAquariaFiltration::GetBiologicalMaturity(const FAquariaFilterState& Filter)
 {
+	double Aob = 0.0;
+	double Nob = 0.0;
+	GetBacterialMaturity(Filter, Aob, Nob);
+	return FMath::Min(Aob, Nob);
+}
+
+void FAquariaFiltration::GetBacterialMaturity(const FAquariaFilterState& Filter, double& OutAob, double& OutNob)
+{
 	double Capacity = 0.0;
 	double Aob = 0.0;
 	double Nob = 0.0;
@@ -54,7 +62,8 @@ double FAquariaFiltration::GetBiologicalMaturity(const FAquariaFilterState& Filt
 		Aob += SlotCapacity * Slot.AobMaturity;
 		Nob += SlotCapacity * Slot.NobMaturity;
 	}
-	return Capacity > 0.0 ? FMath::Clamp(FMath::Min(Aob, Nob) / Capacity, 0.0, 1.0) : 0.0;
+	OutAob = Capacity > 0.0 ? FMath::Clamp(Aob / Capacity, 0.0, 1.0) : 0.0;
+	OutNob = Capacity > 0.0 ? FMath::Clamp(Nob / Capacity, 0.0, 1.0) : 0.0;
 }
 
 double FAquariaFiltration::TemperatureFactor(double TemperatureC, const FAquariaSimTuning& Tuning)

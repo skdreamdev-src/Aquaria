@@ -25,6 +25,14 @@ void UAquariaSimulationSubsystem::Initialize(FSubsystemCollectionBase& Collectio
 			UE_LOG(LogAquaria, Error, TEXT("Simulation tuning: %s"), *Error);
 		}
 	}
+	Errors.Reset();
+	if (!Simulation.Guidance.Validate(Errors))
+	{
+		for (const FString& Error : Errors)
+		{
+			UE_LOG(LogAquaria, Error, TEXT("Water guidance: %s"), *Error);
+		}
+	}
 }
 
 void UAquariaSimulationSubsystem::Deinitialize()
@@ -146,6 +154,26 @@ double UAquariaSimulationSubsystem::GetDailyRationMg(const FGuid& TankId) const
 	return Tank ? FAquariaTankSimulator::GetDailyRationMg(*Tank, Simulation.Tuning) : 0.0;
 }
 
+bool UAquariaSimulationSubsystem::ChangeWater(const FGuid& TankId, double Fraction)
+{
+	if (!Simulation.ChangeTankWater(TankId, Fraction))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::CleanFilterMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
+{
+	if (!Simulation.CleanTankMedia(TankId, FilterId, SlotId, Method))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
 int32 UAquariaSimulationSubsystem::AdvanceRealTime(double RealDeltaSeconds)
 {
 	const int32 Steps = Simulation.AdvanceRealTime(RealDeltaSeconds);
@@ -224,4 +252,9 @@ const FAquariaSimClock& UAquariaSimulationSubsystem::GetClock() const
 const FAquariaSimTuning& UAquariaSimulationSubsystem::GetTuning() const
 {
 	return Simulation.Tuning;
+}
+
+const FAquariaWaterGuidance& UAquariaSimulationSubsystem::GetWaterGuidance() const
+{
+	return Simulation.Guidance;
 }

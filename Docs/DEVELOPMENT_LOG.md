@@ -4,6 +4,81 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-05 — M3: Water, filtration and fish panels
+
+### Decisions
+- **The UI is Slate, built in C++** (`SAquariaHud`), with no widget assets. It builds and is tested headless, and it can be restyled later or wrapped in UMG for designers. A UMG/Blueprint skin stays possible because the widget only shows a pushed state.
+- **Event-driven refresh.** Simulation events mark the UI out of date; a 0.25 s real-time timer refreshes it only then. New values are written into the widgets already shown. A part is rebuilt only when its structure changes (layout, colours, a button's action, highlight or tooltip), and never while a mouse button is held on the HUD, so hover, tooltips, scrolling and clicks survive refreshes.
+- **View builders are pure functions** (`FAquariaWaterView`, `FAquariaFiltrationView`, `FAquariaFishView`) over simulation state, tested without a world. Widgets hold no simulation rules.
+- **The aquarium stays dominant.** One compact status strip (top left) and a toolbar (bottom). One detail panel at a time on the right, 400 px wide, closed by default. H hides everything (showcase mode).
+- **Water bands are gameplay thresholds** in one struct, `FAquariaWaterGuidance` (`SIMULATION_MODEL.md` §8.1). Temperature and pH are judged against the least tolerant species present. Clarity is rated separately and never counts toward the water band: clear water can still be toxic.
+- **Every warning gives a cause and an action.** The cause depends on the tank: no filter, filter off, bacteria still maturing (each stage's maturity shown), low flow. The nitrate text says the filter does not remove it and water changes do.
+- **Filtration panel** shows each filter's status, flow against its rating, turnover, power and energy used, each medium's condition, and per day what the filter does to the water: particles caught, ammonia turned into nitrite, nitrite into nitrate. Chemical media say plainly that they are not simulated yet and offer no actions.
+- **Destructive maintenance asks first.** A tap-water rinse (kills about 60% of the bacteria) and replacing media arm on the first click and need a second click 0.4 to 5 s later, so a double-click never confirms. A gentle rinse in tank water and water changes don't ask.
+- **Readings are rounded toward their own band**, so a value just under a threshold never prints as the threshold (0.246 mg/L of ammonia shows 0.24, Good; not 0.25, Good).
+- **Fish inspection.** Left click picks the fish nearest the cursor's ray. The fish panel lists the fish (named per species, "Tetra 2") with their status, and shows the selected fish's identity, needs (hunger, size, temperature, pH, group size, water quality), profile and care notes, with suggestions. Health and stress aren't simulated yet, and the panel says so.
+- **Keyboard:** Tab cycles the panels and H hides the UI, besides the M2 keys. Buttons don't take keyboard focus, so Space, Tab and F always reach the game. That means the panels' buttons can't be reached by keyboard yet (see *Known issues*).
+- **Water history** is sampled every 10 game minutes and keeps 24 hours, for trends and sparklines. It is presentation only and isn't saved.
+
+### Completed
+- **`AquariaSim`:**
+  - `FAquariaWaterGuidance` and `FAquariaWaterAssessment` (with validation at startup).
+  - `FAquariaSimulation::ChangeTankWater` and `CleanTankMedia`, which refuse unknown ids and bad fractions.
+  - `FAquariaFiltration::GetBacterialMaturity` for each bacterial stage.
+- **`Aquaria`:**
+  - `AAquariaHUD`, `SAquariaHud`, the three view builders, `AquariaUIFormat`, `FAquariaWaterHistory` and `FAquariaConfirmGate`.
+  - The subsystem's `ChangeWater` and `CleanFilterMedia`, which broadcast `OnTankChanged`.
+  - Fish picking (`FindFishAlongWorldRay`) and the Select, CyclePanel and ToggleUI inputs. The game mode uses the new HUD; the debug overlay stays behind F3.
+- **11 new automation tests, 94 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Water guidance and maintenance actions (`Aquaria.Sim.*`) | 3 |
+  | View builders, formatting, history, confirmation (`Aquaria.UI.Panels.*`) | 6 |
+  | HUD widget (`Aquaria.UI.Hud.*`) | 1 |
+  | HUD in a world: panels, actions, picking, history (`Aquaria.World.HudPanelsAndPicking`) | 1 |
+
+  The ownership and input tests gained maintenance and key checks.
+- **Docs:** `SIMULATION_MODEL.md` §6 and §8.1, `TECHNICAL_ARCHITECTURE.md` §9 and §11.
+
+### Review
+An independent review read the M3 changes. It raised 8 findings; all were confirmed in the code and fixed:
+- **Stale buttons.** The widget compared only texts, so toolbar and chip highlights, and the action each button had captured, could go stale. After Tab opened the water panel, the Water button opened it again instead of closing it. A part's structure signature now includes each button's action, highlight and tooltip.
+- **Swallowed clicks.** Refreshes rebuilt every part whose values changed (the clock changes every step), and a button rebuilt between press and release loses the click. Values are now written in place, and a needed rebuild waits while a mouse button is held on the HUD.
+- **Double-click confirmed destructive actions.** The second click must now come at least 0.4 s after the first. A "Confirm" label now reverts within 0.1 s of expiring (it was up to 1 s).
+- **False alarm on a new tank.** The filter showed "Danger, flow 0%" until the first step, because flow was only computed by steps. `InstallFilter` now computes it.
+- **Rounding against the band** at thresholds; fixed as described above.
+- **A test could crash** instead of failing if picking regressed; it now checks the index.
+- **Wording:**
+  - A filter with no biological media no longer says its bacteria are "establishing".
+  - The water-change texts account for nitrate in the source water (0 by default).
+  - Chemical media that host bacteria say so.
+- **Clicks on the clock and alert chips** fell through to fish picking.
+
+The review found no problems in the threshold boundaries, unit conversions, the maturity refactor, scroll restore, delegate and timer lifetimes, or the expected-log counts.
+
+### Verification (executed on this machine)
+- Editor target: built with no warnings or errors, both with and without the M4 work in progress in the tree.
+- Game target (`-Target Aquaria`): built with no warnings or errors.
+- Full automation suite: **94 of 94 passed**, with no warnings (`succeededWithWarnings` 0). One earlier run failed my new confirmation test, because 400.4 − 400.0 falls just under 0.4 in floating point; the test now uses a clearly later time.
+- Not verified: anything on screen. The HUD's texts, actions, in-place updates and confirmation are tested headless; its look is not (see below).
+
+### Known issues
+- **Nothing rendered has been seen.** The layout, colours, contrast and readability over the aquarium are unverified. This machine's GPU (Intel UHD 630, deny-listed driver, over RDP) can't run the game's view. The widget's content and actions are tested headless, but how it looks needs a GPU machine.
+- **Keyboard navigation of the panels' buttons** isn't possible yet: the buttons don't take focus, so that the game's keys keep working. Every action has a mouse path, and the main ones have hotkeys. Full keyboard and gamepad navigation belongs with the accessibility work in Phase 6.
+- Fish health and stress aren't simulated, so a fish's status comes from its needs and the water bands. Chemical media aren't simulated. Temperature and pH are fixed per tank. Media are named from their ids ("Coarse sponge").
+- Chemical media offer no cleaning actions. That is right while their chemistry isn't simulated, but a chemical medium that also hosts bacteria couldn't be rinsed. No current data has such a medium.
+- While values change (the simulation running), a panel's texts update in place; the panel itself is rebuilt only for structural changes. Hover and tooltips on those rebuilds still reset, which matters only when a band or action changes.
+- **Open from earlier milestones:**
+  - Move the repository to a short path such as `D:\Dev\Aquaria`; the longest path is 217 of Windows' 260 characters.
+  - The 75% framing goal meets the 2.4:1 slice tank at 61% of a 16:9 view.
+  - The M2 bound on how many pellets each fish is shown holds only while every fish is equally hungry, as they still are. Once hunger differs between fish (Phase 3), no fixed bound holds; the total stays within half a pellet of the food eaten.
+
+### Next
+- M4: save and load: a versioned save keyed by stable ids, with migration, completing Phase 1.
+
+---
+
 ## 2026-12-05 — M2: The slice in the world (tank, filter, fish, feeding, camera)
 
 ### Decisions

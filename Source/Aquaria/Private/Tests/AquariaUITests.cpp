@@ -259,6 +259,9 @@ bool FAquariaInputBindingsTest::RunTest(const FString& Parameters)
 		{ Set.TogglePause, EKeys::SpaceBar, TEXT("Space pauses") },
 		{ Set.ResetView, EKeys::R, TEXT("R resets the view") },
 		{ Set.ToggleOverlay, EKeys::F3, TEXT("F3 toggles the overlay") },
+		{ Set.Select, EKeys::LeftMouseButton, TEXT("Left click inspects a fish") },
+		{ Set.CyclePanel, EKeys::Tab, TEXT("Tab cycles the panels") },
+		{ Set.ToggleUI, EKeys::H, TEXT("H hides the UI") },
 		{ Set.TimeScalePresets[0], EKeys::One, TEXT("1 sets speed 1") },
 		{ Set.TimeScalePresets[1], EKeys::Two, TEXT("2 sets speed 2") },
 		{ Set.TimeScalePresets[2], EKeys::Three, TEXT("3 sets speed 3") },
@@ -269,7 +272,7 @@ bool FAquariaInputBindingsTest::RunTest(const FString& Parameters)
 		const int32 Index = IndexOf(Command.Action, Command.Key);
 		TestTrue(FString::Printf(TEXT("%s, once per press"), Command.What), Index != INDEX_NONE && IsPressedOnly(Index));
 	}
-	TestEqual(TEXT("No other mappings exist"), Mappings.Num(), 20);
+	TestEqual(TEXT("No other mappings exist"), Mappings.Num(), 23);
 
 	// Apart from the two chorded mouse drags, no key does two things.
 	TSet<FKey> Keys;

@@ -10,6 +10,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AquariaTankState.h"
+#include "AquariaTankSimulator.h"
 #include "Camera/AquariaCameraPawn.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/CameraTypes.h"
@@ -26,7 +27,7 @@
 #include "Simulation/AquariaSimulationSubsystem.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankActor.h"
-#include "UI/AquariaDebugHUD.h"
+#include "UI/AquariaHUD.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/UnrealType.h"
 #include <limits>
@@ -179,7 +180,10 @@ bool FAquariaSubsystemOwnershipTest::RunTest(const FString& Parameters)
 	AddExpectedMessagePlain(TEXT("is already used by"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
 	AddExpectedMessagePlain(TEXT("is not a positive amount"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
 	AddExpectedMessagePlain(TEXT("Ignored invalid simulation time scale"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
-	AddExpectedMessagePlain(TEXT("is not registered"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	// Feeding, a water change and a media cleaning of an unknown tank.
+	AddExpectedMessagePlain(TEXT("is not registered"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 3);
+	AddExpectedMessagePlain(TEXT("is not a fraction within"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+	AddExpectedMessagePlain(TEXT("not found in tank"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
 
 	AquariaTest::FWorld World;
 	if (!World.Begin(*this))
@@ -247,6 +251,33 @@ bool FAquariaSubsystemOwnershipTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The broadcast carries the feeding"), Broadcast.FoodMg, 50.0, 1e-12);
 	TestEqual(TEXT("Food is either eaten or left over"), Result.EatenMg + Result.UneatenMg, 50.0, 1e-9);
 	Simulation->OnTankFed.Remove(FedHandle);
+
+	// Maintenance: water changes and media cleaning change the tank now and broadcast OnTankChanged.
+	{
+		int32 ChangedEvents = 0;
+		const FDelegateHandle ChangedHandle = Simulation->OnTankChanged.AddLambda([&ChangedEvents, Id](const FGuid& ChangedId) { ChangedEvents += ChangedId == Id ? 1 : 0; });
+		const double SolidsBefore = Simulation->FindTank(Id)->Water.GetSuspendedSolidsMg();
+		TestTrue(TEXT("The leftover food clouds the water"), SolidsBefore > 0.0);
+		TestFalse(TEXT("A water change of nothing is refused"), Simulation->ChangeWater(Id, 0.0));
+		TestFalse(TEXT("A water change of more than everything is refused"), Simulation->ChangeWater(Id, 1.5));
+		TestFalse(TEXT("A water change of an unknown tank is refused"), Simulation->ChangeWater(FGuid(9, 9, 9, 9), 0.5));
+		TestEqual(TEXT("Refused water changes broadcast nothing"), ChangedEvents, 0);
+		TestTrue(TEXT("A half water change works"), Simulation->ChangeWater(Id, 0.5));
+		TestEqual(TEXT("...and broadcasts once"), ChangedEvents, 1);
+		TestEqual(TEXT("...removing half of the particles"), Simulation->FindTank(Id)->Water.GetSuspendedSolidsMg(), 0.5 * SolidsBefore, 1e-9);
+
+		const FAquariaFilterState& WorldFilter = Simulation->FindTank(Id)->Filters[0];
+		const FGuid WorldFilterId = WorldFilter.FilterId;
+		const FGuid WorldSlotId = WorldFilter.MediaSlots[0].SlotId;
+		TestFalse(TEXT("Cleaning media of an unknown tank is refused"), Simulation->CleanFilterMedia(FGuid(9, 9, 9, 9), WorldFilterId, WorldSlotId, EAquariaMediaCleaning::Replace));
+		TestFalse(TEXT("Cleaning an unknown medium is refused"), Simulation->CleanFilterMedia(Id, WorldFilterId, FGuid(9, 9, 9, 9), EAquariaMediaCleaning::Replace));
+		TestEqual(TEXT("Refused cleanings broadcast nothing"), ChangedEvents, 1);
+		TestTrue(TEXT("Replacing a medium works"), Simulation->CleanFilterMedia(Id, WorldFilterId, WorldSlotId, EAquariaMediaCleaning::Replace));
+		TestEqual(TEXT("...and broadcasts once"), ChangedEvents, 2);
+		const FAquariaMediaSlotState& Replaced = Simulation->FindTank(Id)->Filters[0].MediaSlots[0];
+		TestTrue(TEXT("New media hold no debris and no bacteria"), Replaced.GetDebrisMg() == 0.0 && Replaced.AobMaturity == 0.0 && Replaced.NobMaturity == 0.0);
+		Simulation->OnTankChanged.Remove(ChangedHandle);
+	}
 
 	// Clock: pause and speed belong to the simulation.
 	int32 ClockEvents = 0;
@@ -2211,7 +2242,7 @@ bool FAquariaControllerAndHudTest::RunTest(const FString& Parameters)
 	const AAquariaGameMode* GameMode = GetDefault<AAquariaGameMode>();
 	TestTrue(TEXT("The game mode uses the camera pawn"), GameMode->DefaultPawnClass == AAquariaCameraPawn::StaticClass());
 	TestTrue(TEXT("The game mode uses the Aquaria player controller"), GameMode->PlayerControllerClass == AAquariaPlayerController::StaticClass());
-	TestTrue(TEXT("The game mode uses the debug HUD"), GameMode->HUDClass == AAquariaDebugHUD::StaticClass());
+	TestTrue(TEXT("The game mode uses the Aquaria HUD (panels, with the debug overlay behind F3)"), GameMode->HUDClass == AAquariaHUD::StaticClass());
 
 	AquariaTest::FWorld World;
 	if (!World.Begin(*this))
@@ -2421,6 +2452,122 @@ bool FAquariaControllerAndHudTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("The orbit keys binding fires"), Fire(Keys.OrbitKeys, FVector(1.0, 0.0, 0.0)), 1);
 		TestEqual(TEXT("Holding orbit for a frame turns the view KeyOrbitDegreesPerSec x frame time"), FMath::FindDeltaAngleDegrees(Before.YawDeg, Orbit.GetGoal().YawDeg), Controller->KeyOrbitDegreesPerSec * FrameSeconds, 1e-9);
 	}
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHudPanelsTest, "Aquaria.World.HudPanelsAndPicking", AquariaTest::Flags)
+
+bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AddExpectedMessagePlain(TEXT("is not a fraction within"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	const FContent Content;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!Tank || !Simulation || !TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestFalse(TEXT("The debug overlay is hidden behind F3"), Hud->IsOverlayVisible());
+	TestTrue(TEXT("The Slate UI exists"), Hud->GetHudWidget().IsValid());
+	TestFalse(TEXT("A test world has no game viewport to show it in"), Hud->IsWidgetInViewport());
+
+	Hud->RefreshNow();
+	TestFalse(TEXT("With no camera, there is no tank to show"), Hud->GetHudState().bHasTank);
+	Controller->Possess(Pawn);
+	Hud->RefreshNow();
+	const FAquariaHudState* State = &Hud->GetHudState();
+	TestTrue(TEXT("The viewed tank is shown"), State->bHasTank && State->TankName.ToString() == Tank->GetActorNameOrLabel());
+	TestEqual(TEXT("Every fish is listed"), State->FishList.Num(), 8);
+	TestEqual(TEXT("The filter is shown"), State->Filtration.Filters.Num(), 1);
+	TestTrue(TEXT("The filter card uses the model's name"), State->Filtration.Filters.Num() == 1 && State->Filtration.Filters[0].Title.ToString() == TEXT("Test canister"));
+	TestEqual(TEXT("One speed label per speed key"), State->SpeedLabels.Num(), FAquariaInputSet::NumTimeScalePresets);
+	TestTrue(TEXT("The widget shows the same state"), Hud->GetHudWidget().IsValid() && Hud->GetHudWidget()->GetState().FishList.Num() == 8);
+
+	// Panels: Tab cycles water, filtration, fish, none; H hides everything.
+	TestTrue(TEXT("No panel is open at first"), Hud->GetPanel() == EAquariaHudPanel::None);
+	Controller->CyclePanel();
+	TestTrue(TEXT("Tab opens the water panel"), Hud->GetPanel() == EAquariaHudPanel::Water && Hud->GetHudState().Panel == EAquariaHudPanel::Water);
+	Controller->CyclePanel();
+	TestTrue(TEXT("...then filtration"), Hud->GetPanel() == EAquariaHudPanel::Filtration);
+	Controller->CyclePanel();
+	TestTrue(TEXT("...then fish"), Hud->GetPanel() == EAquariaHudPanel::Fish);
+	Controller->CyclePanel();
+	TestTrue(TEXT("...then none"), Hud->GetPanel() == EAquariaHudPanel::None);
+	Controller->ToggleUI();
+	TestTrue(TEXT("H hides the UI"), Hud->IsUIHidden() && Hud->GetHudState().bHidden);
+	Controller->ToggleUI();
+	TestFalse(TEXT("H shows it again"), Hud->IsUIHidden());
+
+	// Water changes and media cleaning from the panels reach the simulation and report back.
+	const FGuid TankId = Tank->GetActiveTankId();
+	FAquariaFeedResult Feeding;
+	Simulation->FeedTank(TankId, 200.0, Feeding);
+	const double SolidsBefore = Simulation->FindTank(TankId)->Water.GetSuspendedSolidsMg();
+	Hud->RefreshNow();
+	TestTrue(TEXT("The feeding is reported"), Hud->GetHudState().Feedback.ToString().StartsWith(TEXT("Fed 200 mg")));
+	TestTrue(TEXT("A half water change works"), Hud->ChangeWater(0.5));
+	TestEqual(TEXT("...on the viewed tank"), Simulation->FindTank(TankId)->Water.GetSuspendedSolidsMg(), 0.5 * SolidsBefore, 1e-9);
+	TestTrue(TEXT("...and says what it did"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("Changed 50% of the water")));
+	TestFalse(TEXT("A water change of nothing is refused"), Hud->ChangeWater(0.0));
+
+	const FAquariaFilterState& FilterState = Simulation->FindTank(TankId)->Filters[0];
+	const FGuid FilterId = FilterState.FilterId;
+	const FGuid SpongeId = FilterState.MediaSlots[0].SlotId;
+	// The subsystem gives no write access to a tank's state; this test sets the bacteria directly so
+	// the rinse's bacteria loss is visible (a new filter has almost none).
+	FAquariaTankSimulator::SetBacterialMaturity(const_cast<FAquariaFilterState&>(FilterState), 0.8, 0.8);
+	TestTrue(TEXT("Rinsing the sponge in tank water works"), Hud->CleanMedia(FilterId, SpongeId, EAquariaMediaCleaning::GentleRinseInTankWater));
+	TestTrue(TEXT("...and explains its consequence"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("Rinse in tank water")) && Hud->GetHudState().Feedback.ToString().Contains(TEXT("10%")));
+	TestEqual(TEXT("...with the tuned bacteria loss"), Simulation->FindTank(TankId)->Filters[0].MediaSlots[0].AobMaturity, 0.8 * (1.0 - Simulation->GetTuning().GentleRinseBacteriaLoss), 1e-9);
+	TestFalse(TEXT("An unknown medium is refused"), Hud->CleanMedia(FilterId, FGuid(9, 9, 9, 9), EAquariaMediaCleaning::Replace));
+	Hud->RefreshNow();
+	TestTrue(TEXT("...with a message"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("not in the aquarium in view")));
+
+	// Picking: a ray through a fish selects it and opens the fish panel.
+	const UAquariaFishSchoolComponent* School = Tank->GetFishSchool();
+	if (TestTrue(TEXT("The school is swimming"), School && School->IsRunning() && School->GetSchool().GetFish().Num() > 0))
+	{
+		const FAquariaFishSchoolSim::FFish& Fish = School->GetSchool().GetFish()[0];
+		const FVector FishWorld = School->GetComponentTransform().TransformPosition(Fish.Position);
+		const FVector Direction = FVector(0.3, 1.0, -0.2).GetSafeNormal();
+		TestFalse(TEXT("A ray that misses selects nothing"), Controller->SelectFishAlongRay(FishWorld + FVector(0.0, 0.0, 500.0), Direction));
+		TestTrue(TEXT("A ray through the fish selects it"), Controller->SelectFishAlongRay(FishWorld - Direction * 150.0, Direction));
+		const FGuid Picked = Hud->GetSelectedFish();
+		TestTrue(TEXT("The picked fish is a fish of the tank (the nearest along the ray)"), Picked.IsValid() && School->GetSchool().FindFishIndex(Picked) != INDEX_NONE);
+		TestTrue(TEXT("Picking opens the fish panel with its details"), Hud->GetPanel() == EAquariaHudPanel::Fish && Hud->GetHudState().FishDetail.bFound && Hud->GetHudState().FishDetail.FishId == Picked);
+		const int32 LocalPick = School->GetSchool().FindFishAlongRay(
+			School->GetComponentTransform().InverseTransformPosition(FishWorld - Direction * 150.0), School->GetComponentTransform().InverseTransformVector(Direction), 5000.0);
+		if (TestTrue(TEXT("The school's own ray finds a fish"), School->GetSchool().GetFish().IsValidIndex(LocalPick)))
+		{
+			TestEqual(TEXT("The world ray matches the school's own ray"), Picked, School->GetSchool().GetFish()[LocalPick].FishId);
+		}
+	}
+
+	// Trends: the HUD records the water as the simulation steps (one sample per 10 game minutes).
+	Simulation->SetTimeScale(3600.0);
+	const FText ClockBefore = Hud->GetHudState().Clock;
+	World.Tick(2.0);
+	const FAquariaWaterHistory* History = Hud->FindWaterHistory(TankId);
+	TestTrue(TEXT("Two game hours give about 12 samples"), History && History->GetSamples().Num() >= 10 && History->GetSamples().Num() <= 14);
+	TestFalse(TEXT("The refresh timer brought the clock up to date"), Hud->GetHudState().Clock.EqualTo(ClockBefore));
+
 	World.End(*this);
 	return true;
 }

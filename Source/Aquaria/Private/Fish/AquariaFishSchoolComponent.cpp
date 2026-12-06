@@ -161,6 +161,23 @@ FAquariaFishSchoolSim::FFeedingPellets UAquariaFishSchoolComponent::MakeFeedingP
 	return Feeding;
 }
 
+FGuid UAquariaFishSchoolComponent::FindFishAlongWorldRay(const FVector& WorldOrigin, const FVector& WorldDirection, double MaxDistanceCm) const
+{
+	const FVector Direction = WorldDirection.GetSafeNormal();
+	if (!bRunning || Direction.IsZero() || !FMath::IsFinite(MaxDistanceCm) || MaxDistanceCm <= 0.0)
+	{
+		return FGuid();
+	}
+	// The school simulates in this component's space (the fish instances are attached with no
+	// offset), so the ray moves there; its far end moves too, which keeps the length right under scale.
+	const FTransform& ToWorld = GetComponentTransform();
+	const FVector LocalOrigin = ToWorld.InverseTransformPosition(WorldOrigin);
+	const FVector LocalEnd = ToWorld.InverseTransformPosition(WorldOrigin + Direction * MaxDistanceCm);
+	const FVector LocalRay = LocalEnd - LocalOrigin;
+	const int32 Index = School.FindFishAlongRay(LocalOrigin, LocalRay, LocalRay.Size());
+	return School.GetFish().IsValidIndex(Index) ? School.GetFish()[Index].FishId : FGuid();
+}
+
 const UAquariaSpeciesDefinition* UAquariaFishSchoolComponent::GetSpecies(int32 SpeciesIndex) const
 {
 	return Species.IsValidIndex(SpeciesIndex) ? Species[SpeciesIndex].Get() : nullptr;

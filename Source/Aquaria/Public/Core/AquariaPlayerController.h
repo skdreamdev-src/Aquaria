@@ -12,8 +12,8 @@ struct FInputActionValue;
 
 /**
  * Turns player input into camera moves and game commands: feeding the focused tank, pausing,
- * and the simulation speed. The mouse cursor stays visible; drags capture it while a button is
- * held. Key bindings are listed on FAquariaInputSet.
+ * the simulation speed, inspecting fish and the UI panels. The mouse cursor stays visible; drags
+ * capture it while a button is held. Key bindings are listed on FAquariaInputSet.
  */
 UCLASS(Config = Game)
 class AQUARIA_API AAquariaPlayerController : public APlayerController
@@ -63,6 +63,22 @@ public:
 	/** Shows or hides the debug overlay. */
 	void ToggleDebugOverlay();
 
+	/** How far a click reaches into the scene to find a fish, cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "UI", meta = (ClampMin = "100"))
+	double MaxPickDistanceCm = 5000.0;
+
+	/** Inspects the fish under the mouse cursor in the fish panel. Returns false if there is none. */
+	bool SelectFishUnderCursor();
+
+	/** Inspects the first fish of the focused tank along a world-space ray. Returns false if there is none. */
+	bool SelectFishAlongRay(const FVector& WorldOrigin, const FVector& WorldDirection);
+
+	/** Opens the next detail panel (water, filtration, fish, none). */
+	void CyclePanel();
+
+	/** Hides or shows the whole UI. */
+	void ToggleUI();
+
 	const FAquariaInputSet& GetInputSet() const { return InputSet; }
 
 protected:
@@ -81,6 +97,9 @@ private:
 	void HandleTogglePause();
 	void HandleResetView();
 	void HandleToggleOverlay();
+	void HandleSelect();
+	void HandleCyclePanel();
+	void HandleToggleUI();
 	void HandleTimeScalePreset(int32 Index);
 
 	/** Real seconds since the last frame, for key-held camera moves (independent of simulation speed). */

@@ -1,0 +1,1062 @@
+#include "UI/SAquariaHud.h"
+
+#include "Brushes/SlateRoundedBoxBrush.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Application/SlateUser.h"
+#include "HAL/PlatformTime.h"
+#include "Rendering/DrawElements.h"
+#include "Styling/CoreStyle.h"
+#include "Styling/SlateTypes.h"
+#include "UI/AquariaUIFormat.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Layout/SSpacer.h"
+#include "Widgets/Layout/SWrapBox.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/SLeafWidget.h"
+#include "Widgets/SNullWidget.h"
+#include "Widgets/SOverlay.h"
+#include "Widgets/Text/STextBlock.h"
+
+#define LOCTEXT_NAMESPACE "SAquariaHud"
+
+namespace AquariaHudStyle
+{
+	// Deep navy surfaces, restrained teal accents, warm colours only for alerts (UI spec section 1).
+	const FLinearColor Surface(0.012f, 0.035f, 0.065f, 0.84f);
+	const FLinearColor Card(0.035f, 0.075f, 0.115f, 0.92f);
+	const FLinearColor Accent(0.32f, 0.82f, 0.86f, 1.0f);
+	const FLinearColor Text(0.88f, 0.94f, 0.96f, 1.0f);
+	const FLinearColor DimText(0.6f, 0.71f, 0.77f, 1.0f);
+	const FLinearColor Advice(1.0f, 0.82f, 0.48f, 1.0f);
+	const FLinearColor ButtonNormal(0.05f, 0.12f, 0.17f, 0.92f);
+	const FLinearColor ButtonHovered(0.08f, 0.2f, 0.26f, 0.96f);
+	const FLinearColor ButtonPressed(0.05f, 0.3f, 0.34f, 1.0f);
+	const FLinearColor ButtonActive(0.07f, 0.34f, 0.4f, 0.96f);
+	const FLinearColor ButtonArmed(0.45f, 0.2f, 0.08f, 0.96f);
+
+	constexpr float PanelWidth = 400.0f;
+	constexpr float Margin = 16.0f;
+
+	FLinearColor BandColor(EAquariaWaterBand Band)
+	{
+		switch (Band)
+		{
+		case EAquariaWaterBand::Safe:    return FLinearColor(0.42f, 0.86f, 0.62f);
+		case EAquariaWaterBand::Caution: return FLinearColor(1.0f, 0.76f, 0.32f);
+		case EAquariaWaterBand::Danger:  return FLinearColor(1.0f, 0.45f, 0.38f);
+		default:                         return FLinearColor(0.62f, 0.68f, 0.72f);
+		}
+	}
+
+	FSlateFontInfo Font(int32 Size, bool bBold = false)
+	{
+		return FCoreStyle::GetDefaultFontStyle(bBold ? TEXT("Bold") : TEXT("Regular"), Size);
+	}
+
+	const FSlateBrush* PanelBrush()
+	{
+		static const FSlateRoundedBoxBrush Brush(Surface, 8.0f);
+		return &Brush;
+	}
+
+	const FSlateBrush* CardBrush()
+	{
+		static const FSlateRoundedBoxBrush Brush(Card, 6.0f);
+		return &Brush;
+	}
+
+	/** White, tinted per use with BorderBackgroundColor. */
+	/** Swallows clicks on a panel's background so they do not reach the scene behind it (fish picking). */
+	FReply BlockClick(const FGeometry&, const FPointerEvent&)
+	{
+		return FReply::Handled();
+	}
+
+	const FSlateBrush* BadgeBrush()
+	{
+		static const FSlateRoundedBoxBrush Brush(FLinearColor::White, 4.0f);
+		return &Brush;
+	}
+
+	FButtonStyle MakeButtonStyle(const FLinearColor& Normal)
+	{
+		FButtonStyle Style;
+		Style.SetNormal(FSlateRoundedBoxBrush(Normal, 5.0f));
+		Style.SetHovered(FSlateRoundedBoxBrush(ButtonHovered, 5.0f));
+		Style.SetPressed(FSlateRoundedBoxBrush(ButtonPressed, 5.0f));
+		Style.SetDisabled(FSlateRoundedBoxBrush(FLinearColor(0.04f, 0.06f, 0.08f, 0.6f), 5.0f));
+		Style.SetNormalPadding(FMargin(10.0f, 5.0f));
+		Style.SetPressedPadding(FMargin(10.0f, 6.0f, 10.0f, 4.0f));
+		return Style;
+	}
+
+	const FButtonStyle& Button(bool bHighlighted, bool bArmed = false)
+	{
+		static const FButtonStyle NormalStyle = MakeButtonStyle(ButtonNormal);
+		static const FButtonStyle ActiveStyle = MakeButtonStyle(ButtonActive);
+		static const FButtonStyle ArmedStyle = MakeButtonStyle(ButtonArmed);
+		return bArmed ? ArmedStyle : bHighlighted ? ActiveStyle : NormalStyle;
+	}
+
+	TSharedRef<STextBlock> MakeText(const FText& Content, int32 Size = 10, const FLinearColor& Color = Text, bool bBold = false, bool bWrap = true)
+	{
+		return SNew(STextBlock)
+			.Text(Content)
+			.Font(Font(Size, bBold))
+			.ColorAndOpacity(FSlateColor(Color))
+			.AutoWrapText(bWrap);
+	}
+
+	/** A band shown as symbol and word on a tinted background: never colour alone. */
+	TSharedRef<SWidget> MakeBadge(EAquariaWaterBand Band, const FText& Word)
+	{
+		const FLinearColor Color = BandColor(Band);
+		return SNew(SBorder)
+			.BorderImage(BadgeBrush())
+			.BorderBackgroundColor(FLinearColor(Color.R, Color.G, Color.B, 0.2f))
+			.Padding(FMargin(6.0f, 1.0f))
+			.VAlign(VAlign_Center)
+			[
+				MakeText(FText::Format(LOCTEXT("BadgeFormat", "{0} {1}"), AquariaUIFormat::BandSymbol(Band), Word), 9, Color, true, false)
+			];
+	}
+
+	TSharedRef<SWidget> MakeSectionTitle(const FText& Title)
+	{
+		return SNew(SBox)
+			.Padding(FMargin(0.0f, 10.0f, 0.0f, 4.0f))
+			[
+				MakeText(Title, 10, Accent, true)
+			];
+	}
+
+	/** "Label: value" with an optional band badge. */
+	TSharedRef<SWidget> MakeFact(const FText& Label, const FText& Value, EAquariaWaterBand Band = EAquariaWaterBand::Unknown, bool bJudged = false)
+	{
+		TSharedRef<SHorizontalBox> Row = SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 8.0f, 0.0f))
+			[
+				SNew(SBox).WidthOverride(92.0f)[MakeText(Label, 9, DimText)]
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.0f)
+			[
+				MakeText(Value, 9)
+			];
+		if (bJudged)
+		{
+			Row->AddSlot().AutoWidth().VAlign(VAlign_Top).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+			[
+				MakeBadge(Band, AquariaUIFormat::BandLabel(Band))
+			];
+		}
+		return SNew(SBox).Padding(FMargin(0.0f, 2.0f))[Row];
+	}
+}
+
+/** A small line of recent values (the water panel's trends). */
+class SAquariaSparkline : public SLeafWidget
+{
+public:
+	SLATE_BEGIN_ARGS(SAquariaSparkline) {}
+		SLATE_ARGUMENT(TArray<double>, Values)
+		SLATE_ARGUMENT(FLinearColor, Color)
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs)
+	{
+		Values = InArgs._Values;
+		Color = InArgs._Color;
+	}
+
+	const TArray<double>& GetValues() const { return Values; }
+
+	void SetValues(const TArray<double>& InValues)
+	{
+		Values = InValues;
+		Invalidate(EInvalidateWidgetReason::Paint);
+	}
+
+	virtual FVector2D ComputeDesiredSize(float LayoutScaleMultiplier) const override
+	{
+		return FVector2D(60.0, 14.0);
+	}
+
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override
+	{
+		if (Values.Num() < 2)
+		{
+			return LayerId;
+		}
+		double Min = Values[0];
+		double Max = Values[0];
+		for (double Value : Values)
+		{
+			Min = FMath::Min(Min, Value);
+			Max = FMath::Max(Max, Value);
+		}
+		const FVector2D Size = AllottedGeometry.GetLocalSize();
+		const double Range = Max - Min;
+		TArray<FVector2D> Points;
+		Points.Reserve(Values.Num());
+		for (int32 Index = 0; Index < Values.Num(); ++Index)
+		{
+			const double X = Size.X * Index / (Values.Num() - 1);
+			// A flat series is drawn as a flat line through the middle.
+			const double Y = Range > UE_DOUBLE_SMALL_NUMBER ? Size.Y * (1.0 - (Values[Index] - Min) / Range) : 0.5 * Size.Y;
+			Points.Add(FVector2D(X, FMath::Clamp(Y, 0.0, Size.Y)));
+		}
+		FSlateDrawElement::MakeLines(OutDrawElements, LayerId, AllottedGeometry.ToPaintGeometry(), Points, ESlateDrawEffect::None, Color, true, 1.5f);
+		return LayerId + 1;
+	}
+
+private:
+	TArray<double> Values;
+	FLinearColor Color = FLinearColor::White;
+};
+
+namespace AquariaHudImpl
+{
+	void CollectTextsFrom(const TSharedRef<SWidget>& Widget, TArray<FString>& Out)
+	{
+		if (Widget->GetVisibility() == EVisibility::Collapsed)
+		{
+			return;
+		}
+		const FName Type = Widget->GetType();
+		if (Type == FName(TEXT("STextBlock")))
+		{
+			Out.Add(StaticCastSharedRef<STextBlock>(Widget)->GetText().ToString());
+		}
+		else if (Type == FName(TEXT("SAquariaSparkline")))
+		{
+			// Sparklines show values without text; list them so a change of the line counts as a change.
+			TArray<FString> Parts;
+			for (double Value : StaticCastSharedRef<SAquariaSparkline>(Widget)->GetValues())
+			{
+				Parts.Add(FString::SanitizeFloat(Value));
+			}
+			Out.Add(TEXT("[trend ") + FString::Join(Parts, TEXT(" ")) + TEXT("]"));
+		}
+		if (FChildren* Children = Widget->GetChildren())
+		{
+			for (int32 Index = 0; Index < Children->Num(); ++Index)
+			{
+				CollectTextsFrom(Children->GetChildAt(Index), Out);
+			}
+		}
+	}
+
+	FString Signature(const TSharedRef<SWidget>& Widget)
+	{
+		TArray<FString> Texts;
+		CollectTextsFrom(Widget, Texts);
+		return FString::Join(Texts, TEXT("\n"));
+	}
+
+	FString ColorText(const FSlateColor& Color)
+	{
+		return Color.IsColorSpecified() ? Color.GetSpecifiedColor().ToString() : FString(TEXT("-"));
+	}
+
+	/** The widget tree's shape and colours, without its texts: what in-place updates cannot change. */
+	void StructureOf(const TSharedRef<SWidget>& Widget, FString& Out)
+	{
+		const FName Type = Widget->GetType();
+		Out += Type.ToString();
+		if (Type == FName(TEXT("STextBlock")))
+		{
+			Out += TEXT("#") + ColorText(StaticCastSharedRef<STextBlock>(Widget)->GetColorAndOpacity());
+		}
+		else if (Type == FName(TEXT("SBorder")))
+		{
+			Out += TEXT("#") + ColorText(StaticCastSharedRef<SBorder>(Widget)->GetBorderBackgroundColor());
+		}
+		if (FChildren* Children = Widget->GetChildren())
+		{
+			Out += TEXT("(");
+			for (int32 Index = 0; Index < Children->Num(); ++Index)
+			{
+				StructureOf(Children->GetChildAt(Index), Out);
+				Out += TEXT(",");
+			}
+			Out += TEXT(")");
+		}
+	}
+
+	/** Copies the texts and trend lines of New into Old, two trees of the same structure. */
+	void CopyTexts(const TSharedRef<SWidget>& Old, const TSharedRef<SWidget>& New)
+	{
+		const FName Type = Old->GetType();
+		if (Type != New->GetType())
+		{
+			return;
+		}
+		if (Type == FName(TEXT("STextBlock")))
+		{
+			const TSharedRef<STextBlock> OldText = StaticCastSharedRef<STextBlock>(Old);
+			const FText NewText = StaticCastSharedRef<STextBlock>(New)->GetText();
+			if (!OldText->GetText().ToString().Equals(NewText.ToString(), ESearchCase::CaseSensitive))
+			{
+				OldText->SetText(NewText);
+			}
+		}
+		else if (Type == FName(TEXT("SAquariaSparkline")))
+		{
+			const TSharedRef<SAquariaSparkline> OldLine = StaticCastSharedRef<SAquariaSparkline>(Old);
+			const TArray<double>& NewValues = StaticCastSharedRef<SAquariaSparkline>(New)->GetValues();
+			if (OldLine->GetValues() != NewValues)
+			{
+				OldLine->SetValues(NewValues);
+			}
+		}
+		FChildren* OldChildren = Old->GetChildren();
+		FChildren* NewChildren = New->GetChildren();
+		if (OldChildren && NewChildren)
+		{
+			const int32 Count = FMath::Min(OldChildren->Num(), NewChildren->Num());
+			for (int32 Index = 0; Index < Count; ++Index)
+			{
+				CopyTexts(OldChildren->GetChildAt(Index), NewChildren->GetChildAt(Index));
+			}
+		}
+	}
+
+	bool IsConcern(EAquariaWaterBand Band)
+	{
+		return Band == EAquariaWaterBand::Caution || Band == EAquariaWaterBand::Danger;
+	}
+}
+
+FString FAquariaHudAction::GetKey() const
+{
+	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
+		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction);
+}
+
+FAquariaHudAction FAquariaHudAction::MakeOpenPanel(EAquariaHudPanel InPanel)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::OpenPanel;
+	Action.Panel = InPanel;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeCleanMedia(const FGuid& InFilterId, const FGuid& InSlotId, EAquariaMediaCleaning InMethod, bool bInNeedsConfirmation)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::CleanMedia;
+	Action.FilterId = InFilterId;
+	Action.SlotId = InSlotId;
+	Action.Method = InMethod;
+	Action.bNeedsConfirmation = bInNeedsConfirmation;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeChangeWater(double InFraction)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ChangeWater;
+	Action.Fraction = InFraction;
+	return Action;
+}
+
+void SAquariaHud::Construct(const FArguments& InArgs, FAquariaHudCallbacks InCallbacks)
+{
+	using namespace AquariaHudStyle;
+	Callbacks = MoveTemp(InCallbacks);
+	Confirm.MinDelaySeconds = FMath::Max(InArgs._ConfirmDelaySeconds, 0.0);
+
+	// Only the widgets themselves take clicks; everywhere else they reach the game (camera, fish picking).
+	SetVisibility(EVisibility::SelfHitTestInvisible);
+	ChildSlot
+	[
+		SNew(SOverlay)
+		.Visibility(EVisibility::SelfHitTestInvisible)
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(Margin)
+		[
+			SAssignNew(StatusSlot, SBox).Visibility(EVisibility::SelfHitTestInvisible)
+		]
+		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Fill).Padding(FMargin(Margin, Margin, Margin, 72.0f))
+		[
+			SAssignNew(PanelSlot, SBox).WidthOverride(PanelWidth).Visibility(EVisibility::Collapsed)
+		]
+		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(Margin)
+		[
+			SAssignNew(ToolbarSlot, SBox).Visibility(EVisibility::SelfHitTestInvisible)
+		]
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(FMargin(Margin, Margin, Margin, 64.0f))
+		[
+			SAssignNew(FeedbackSlot, SBox).MaxDesiredWidth(520.0f).Visibility(EVisibility::Collapsed)
+		]
+	];
+	Rebuild();
+}
+
+void SAquariaHud::SetState(const FAquariaHudState& InState)
+{
+	State = InState;
+	Rebuild();
+}
+
+void SAquariaHud::NoteKey(const FString& Key)
+{
+	BuildKeys += Key;
+	BuildKeys += TEXT("\n");
+}
+
+bool SAquariaHud::IsMouseCapturedWithin() const
+{
+	if (!FSlateApplication::IsInitialized())
+	{
+		return false;
+	}
+	const TSharedPtr<FSlateUser> User = FSlateApplication::Get().GetCursorUser();
+	for (TSharedPtr<SWidget> Widget = User ? User->GetCursorCaptor() : nullptr; Widget; Widget = Widget->GetParentWidget())
+	{
+		if (Widget.Get() == this)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+SAquariaHud::EPartUpdate SAquariaHud::UpdatePart(const TSharedPtr<SBox>& Slot, const TSharedRef<SWidget>& Content, FPartSignature& InOut)
+{
+	FPartSignature New;
+	New.Structure = BuildKeys;
+	AquariaHudImpl::StructureOf(Content, New.Structure);
+	New.Texts = AquariaHudImpl::Signature(Content);
+
+	FChildren* Children = Slot->GetChildren();
+	const TSharedPtr<SWidget> Shown = Children && Children->Num() > 0 ? TSharedPtr<SWidget>(Children->GetChildAt(0)) : nullptr;
+	const bool bShowsPart = !InOut.Structure.IsEmpty() && Shown.IsValid() && Shown != SNullWidget::NullWidget;
+	if (bShowsPart && New.Structure == InOut.Structure)
+	{
+		// Same widgets, new values (the clock, readings, rates): update them where they are, so
+		// hover, tooltips, scrolling and a click in progress all survive the refresh.
+		if (New.Texts == InOut.Texts)
+		{
+			return EPartUpdate::Unchanged;
+		}
+		AquariaHudImpl::CopyTexts(Shown.ToSharedRef(), Content);
+		InOut.Texts = MoveTemp(New.Texts);
+		return EPartUpdate::UpdatedInPlace;
+	}
+	if (bShowsPart && IsMouseCapturedWithin())
+	{
+		// A button is held down: replacing it now would lose the click. Try again when it is released.
+		if (!DeferredRebuildTimer.IsValid())
+		{
+			DeferredRebuildTimer = RegisterActiveTimer(0.05f, FWidgetActiveTimerDelegate::CreateSP(this, &SAquariaHud::HandleDeferredRebuild));
+		}
+		return EPartUpdate::Deferred;
+	}
+	InOut = MoveTemp(New);
+	Slot->SetContent(Content);
+	++ReplacementCount;
+	return EPartUpdate::Replaced;
+}
+
+EActiveTimerReturnType SAquariaHud::HandleDeferredRebuild(double InCurrentTime, float InDeltaTime)
+{
+	if (IsMouseCapturedWithin())
+	{
+		return EActiveTimerReturnType::Continue;
+	}
+	DeferredRebuildTimer.Reset();
+	Rebuild();
+	return EActiveTimerReturnType::Stop;
+}
+
+void SAquariaHud::Rebuild()
+{
+	if (!StatusSlot || !ToolbarSlot || !PanelSlot || !FeedbackSlot)
+	{
+		return;
+	}
+	const EVisibility Shown = State.bHidden ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+	StatusSlot->SetVisibility(Shown);
+	ToolbarSlot->SetVisibility(Shown);
+	BuildKeys.Reset();
+	const TSharedRef<SWidget> Status = BuildStatusStrip();
+	UpdatePart(StatusSlot, Status, StatusSignature);
+	BuildKeys.Reset();
+	const TSharedRef<SWidget> Toolbar = BuildToolbar();
+	UpdatePart(ToolbarSlot, Toolbar, ToolbarSignature);
+
+	const bool bPanel = !State.bHidden && State.Panel != EAquariaHudPanel::None;
+	PanelSlot->SetVisibility(bPanel ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed);
+	if (bPanel)
+	{
+		const bool bSamePanel = ShownPanel == State.Panel;
+		const float Offset = PanelScroll && bSamePanel ? PanelScroll->GetScrollOffset() : 0.0f;
+		const TSharedPtr<SScrollBox> PreviousScroll = PanelScroll;
+		BuildKeys.Reset();
+		NoteKey(FString::Printf(TEXT("panel %d"), static_cast<int32>(State.Panel)));
+		const TSharedRef<SWidget> Content = BuildPanel();
+		const EPartUpdate Update = UpdatePart(PanelSlot, Content, PanelSignature);
+		if (Update == EPartUpdate::Replaced)
+		{
+			// A rebuilt panel keeps the scroll position of the one it replaces.
+			if (PanelScroll && bSamePanel)
+			{
+				PanelScroll->SetScrollOffset(Offset);
+			}
+			ShownPanel = State.Panel;
+		}
+		else
+		{
+			// The widgets shown stay, and so does their scroll box.
+			PanelScroll = PreviousScroll;
+		}
+	}
+	else
+	{
+		PanelSlot->SetContent(SNullWidget::NullWidget);
+		PanelSignature = FPartSignature();
+		PanelScroll.Reset();
+		ShownPanel = EAquariaHudPanel::None;
+	}
+
+	const bool bFeedback = !State.bHidden && !State.Feedback.IsEmpty();
+	FeedbackSlot->SetVisibility(bFeedback ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed);
+	FeedbackSlot->SetContent(bFeedback
+		? StaticCastSharedRef<SWidget>(SNew(SBorder)
+			.BorderImage(AquariaHudStyle::CardBrush())
+			.OnMouseButtonDown_Static(&AquariaHudStyle::BlockClick)
+			.Padding(FMargin(10.0f, 6.0f))
+			[
+				AquariaHudStyle::MakeText(State.Feedback, 10)
+			])
+		: SNullWidget::NullWidget);
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildActionButton(const FText& Label, const FText& Tooltip, const FAquariaHudAction& Action, bool bHighlighted)
+{
+	using namespace AquariaHudStyle;
+	const bool bArmed = Action.bNeedsConfirmation && IsArmed(Action);
+	const FText Shown = bArmed ? FText::Format(LOCTEXT("ConfirmLabel", "Confirm: {0}?"), Label) : Label;
+	const FText Tip = bArmed ? FText::Format(LOCTEXT("ConfirmTooltip", "{0}\nClick again to confirm."), Tooltip) : Tooltip;
+	// The action, highlight and tooltip are not texts the panel can update in place.
+	NoteKey(FString::Printf(TEXT("button %s h%d a%d %s"), *Action.GetKey(), bHighlighted ? 1 : 0, bArmed ? 1 : 0, *Tip.ToString()));
+	return SNew(SButton)
+		.IsFocusable(false)
+		.ButtonStyle(&Button(bHighlighted, bArmed))
+		.ToolTipText(Tip)
+		.OnClicked_Lambda([this, Action]()
+		{
+			HandleAction(Action);
+			return FReply::Handled();
+		})
+		[
+			MakeText(Shown, 10, Text, bHighlighted || bArmed, false)
+		];
+}
+
+bool SAquariaHud::IsArmed(const FAquariaHudAction& Action) const
+{
+	return Confirm.IsArmed(Action.GetKey(), FPlatformTime::Seconds());
+}
+
+bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
+{
+	const double Now = FPlatformTime::Seconds();
+	if (Action.bNeedsConfirmation)
+	{
+		if (!Confirm.Request(Action.GetKey(), Now))
+		{
+			// Armed: its button now asks for confirmation; it reverts when the request times out.
+			Rebuild();
+			if (!ArmExpiryTimer.IsValid())
+			{
+				ArmExpiryTimer = RegisterActiveTimer(0.1f, FWidgetActiveTimerDelegate::CreateSP(this, &SAquariaHud::HandleArmExpiry));
+			}
+			return false;
+		}
+	}
+	else if (Confirm.IsAnyArmed(Now))
+	{
+		// Any other action cancels a pending confirmation.
+		Confirm.Reset();
+		Rebuild();
+	}
+
+	using EKind = FAquariaHudAction::EKind;
+	switch (Action.Kind)
+	{
+	case EKind::OpenPanel:
+		if (Callbacks.OpenPanel) { Callbacks.OpenPanel(Action.Panel); }
+		break;
+	case EKind::Feed:
+		if (Callbacks.Feed) { Callbacks.Feed(); }
+		break;
+	case EKind::TogglePause:
+		if (Callbacks.TogglePause) { Callbacks.TogglePause(); }
+		break;
+	case EKind::SetSpeed:
+		if (Callbacks.SetSpeed) { Callbacks.SetSpeed(Action.Speed); }
+		break;
+	case EKind::HideUI:
+		if (Callbacks.HideUI) { Callbacks.HideUI(); }
+		break;
+	case EKind::SelectFish:
+		if (Callbacks.SelectFish) { Callbacks.SelectFish(Action.FishId); }
+		break;
+	case EKind::CleanMedia:
+		if (Callbacks.CleanMedia) { Callbacks.CleanMedia(Action.FilterId, Action.SlotId, Action.Method); }
+		break;
+	case EKind::ChangeWater:
+		if (Callbacks.ChangeWater) { Callbacks.ChangeWater(Action.Fraction); }
+		break;
+	}
+	if (Action.bNeedsConfirmation)
+	{
+		// The confirmed button returns to its normal label.
+		Rebuild();
+	}
+	return true;
+}
+
+EActiveTimerReturnType SAquariaHud::HandleArmExpiry(double InCurrentTime, float InDeltaTime)
+{
+	if (Confirm.IsAnyArmed(FPlatformTime::Seconds()))
+	{
+		return EActiveTimerReturnType::Continue;
+	}
+	ArmExpiryTimer.Reset();
+	Confirm.Reset();
+	Rebuild();
+	return EActiveTimerReturnType::Stop;
+}
+
+TArray<FString> SAquariaHud::CollectTexts() const
+{
+	TArray<FString> Texts;
+	AquariaHudImpl::CollectTextsFrom(ChildSlot.GetWidget(), Texts);
+	return Texts;
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
+{
+	using namespace AquariaHudStyle;
+	using namespace AquariaUIFormat;
+	TSharedRef<SWrapBox> Strip = SNew(SWrapBox).UseAllottedSize(false).PreferredSize(880.0f).InnerSlotPadding(FVector2D(6.0f, 6.0f));
+
+	auto AddChip = [this, &Strip](const FText& Label, EAquariaWaterBand Band, EAquariaHudPanel Panel, const FText& Tooltip)
+	{
+		const FLinearColor Color = BandColor(Band);
+		NoteKey(FString::Printf(TEXT("chip %d h%d %s"), static_cast<int32>(Panel), State.Panel == Panel ? 1 : 0, *Tooltip.ToString()));
+		Strip->AddSlot()
+		[
+			SNew(SButton)
+			.IsFocusable(false)
+			.ButtonStyle(&Button(State.Panel == Panel))
+			.ToolTipText(Tooltip)
+			.OnClicked_Lambda([this, Panel]()
+			{
+				HandleAction(FAquariaHudAction::MakeOpenPanel(State.Panel == Panel ? EAquariaHudPanel::None : Panel));
+				return FReply::Handled();
+			})
+			[
+				MakeText(FText::Format(LOCTEXT("ChipFormat", "{0}  {1}"), BandSymbol(Band), Label), 10, Color, true, false)
+			]
+		];
+	};
+
+	if (!State.bHasTank)
+	{
+		Strip->AddSlot()
+		[
+			SNew(SBorder).BorderImage(CardBrush()).OnMouseButtonDown_Static(&BlockClick).Padding(FMargin(10.0f, 5.0f))
+			[
+				MakeText(LOCTEXT("NoTankChip", "No aquarium in view"), 10, DimText, true, false)
+			]
+		];
+	}
+	else
+	{
+		AddChip(FText::Format(LOCTEXT("WaterChip", "Water: {0}"), BandLabel(State.Water.Overall)), State.Water.Overall, EAquariaHudPanel::Water, State.Water.Summary);
+		AddChip(FText::Format(LOCTEXT("FilterChip", "Filter: {0}"), BandLabel(State.Filtration.Band)), State.Filtration.Band, EAquariaHudPanel::Filtration,
+			State.Filtration.Filters.Num() > 0 ? State.Filtration.Filters[0].Status : State.Filtration.Empty);
+
+		int32 NeedCare = 0;
+		EAquariaWaterBand FishBand = State.FishList.IsEmpty() ? EAquariaWaterBand::Unknown : EAquariaWaterBand::Safe;
+		for (const FAquariaFishListEntry& Entry : State.FishList)
+		{
+			NeedCare += AquariaHudImpl::IsConcern(Entry.Band) ? 1 : 0;
+			FishBand = FAquariaWaterGuidance::Worst(FishBand, Entry.Band);
+		}
+		const FText FishLabel = NeedCare > 0
+			? FText::Format(LOCTEXT("FishChipCare", "Fish {0} · {1} need care"), FText::AsNumber(State.FishList.Num()), FText::AsNumber(NeedCare))
+			: FText::Format(LOCTEXT("FishChip", "Fish {0}"), FText::AsNumber(State.FishList.Num()));
+		AddChip(FishLabel, FishBand, EAquariaHudPanel::Fish, LOCTEXT("FishChipTooltip", "Open the fish list. Click a fish in the tank to inspect it."));
+	}
+
+	Strip->AddSlot()
+	[
+		SNew(SBorder).BorderImage(CardBrush()).OnMouseButtonDown_Static(&BlockClick).Padding(FMargin(10.0f, 5.0f))
+		[
+			MakeText(State.bPaused
+				? FText::Format(LOCTEXT("ClockPaused", "{0} · Paused"), State.Clock)
+				: FText::Format(LOCTEXT("ClockRunning", "{0} · {1}"), State.Clock, State.Speed), 10, State.bPaused ? Advice : Text, false, false)
+		]
+	];
+
+	for (const FText& Problem : State.Problems)
+	{
+		Strip->AddSlot()
+		[
+			SNew(SBorder).BorderImage(CardBrush()).OnMouseButtonDown_Static(&BlockClick).Padding(FMargin(10.0f, 5.0f))
+			[
+				MakeText(FText::Format(LOCTEXT("ProblemChip", "{0}  {1}"), BandSymbol(EAquariaWaterBand::Danger), Problem), 10, BandColor(EAquariaWaterBand::Danger), false, true)
+			]
+		];
+	}
+	return SNew(SBox).Visibility(EVisibility::SelfHitTestInvisible)[Strip];
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildToolbar()
+{
+	using namespace AquariaHudStyle;
+	TSharedRef<SHorizontalBox> Bar = SNew(SHorizontalBox);
+	auto Add = [&Bar](const TSharedRef<SWidget>& Widget, float LeftGap = 4.0f)
+	{
+		Bar->AddSlot().AutoWidth().Padding(FMargin(LeftGap, 0.0f, 0.0f, 0.0f))[Widget];
+	};
+
+	Add(BuildActionButton(LOCTEXT("WaterButton", "Water"), LOCTEXT("WaterButtonTip", "Water quality: readings, trends and what to do (Tab cycles panels)."),
+		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Water ? EAquariaHudPanel::None : EAquariaHudPanel::Water), State.Panel == EAquariaHudPanel::Water), 0.0f);
+	Add(BuildActionButton(LOCTEXT("FiltrationButton", "Filtration"), LOCTEXT("FiltrationButtonTip", "The filter: flow, media condition, bacteria and maintenance."),
+		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Filtration ? EAquariaHudPanel::None : EAquariaHudPanel::Filtration), State.Panel == EAquariaHudPanel::Filtration));
+	Add(BuildActionButton(LOCTEXT("FishButton", "Fish"), LOCTEXT("FishButtonTip", "The fish in this tank and their needs."),
+		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Fish ? EAquariaHudPanel::None : EAquariaHudPanel::Fish), State.Panel == EAquariaHudPanel::Fish));
+
+	FAquariaHudAction Feed;
+	Feed.Kind = FAquariaHudAction::EKind::Feed;
+	Add(BuildActionButton(LOCTEXT("FeedButton", "Feed"), LOCTEXT("FeedButtonTip", "Feed the tank one portion (F). Uneaten food clouds the water and becomes ammonia."), Feed), 16.0f);
+
+	FAquariaHudAction Pause;
+	Pause.Kind = FAquariaHudAction::EKind::TogglePause;
+	Add(BuildActionButton(State.bPaused ? LOCTEXT("ResumeButton", "Resume") : LOCTEXT("PauseButton", "Pause"),
+		LOCTEXT("PauseButtonTip", "Pause or resume the simulation (Space or P). The camera and fish keep moving."), Pause, State.bPaused), 16.0f);
+	for (int32 Index = 0; Index < State.SpeedLabels.Num(); ++Index)
+	{
+		FAquariaHudAction Speed;
+		Speed.Kind = FAquariaHudAction::EKind::SetSpeed;
+		Speed.Speed = Index;
+		Add(BuildActionButton(State.SpeedLabels[Index],
+			FText::Format(LOCTEXT("SpeedButtonTip", "Simulation speed {0} (key {1})."), State.SpeedLabels[Index], FText::AsNumber(Index + 1)),
+			Speed, Index == State.SpeedPreset));
+	}
+
+	FAquariaHudAction Hide;
+	Hide.Kind = FAquariaHudAction::EKind::HideUI;
+	Add(BuildActionButton(LOCTEXT("HideButton", "Hide UI"), LOCTEXT("HideButtonTip", "Hide every panel to enjoy the aquarium (H shows them again)."), Hide), 16.0f);
+	NoteKey(TEXT("keys ") + State.ControlsHint.ToString());
+	Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(8.0f, 5.0f)).ToolTipText(State.ControlsHint)
+		[
+			MakeText(LOCTEXT("KeysChip", "Keys"), 10, DimText, false, false)
+		]);
+
+	return SNew(SBorder)
+		.BorderImage(PanelBrush())
+		.OnMouseButtonDown_Static(&BlockClick)
+		.Padding(FMargin(8.0f))
+		[
+			Bar
+		];
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildPanel()
+{
+	using namespace AquariaHudStyle;
+	FText Title;
+	TSharedRef<SWidget> Body = SNullWidget::NullWidget;
+	switch (State.Panel)
+	{
+	case EAquariaHudPanel::Water:
+		Title = LOCTEXT("WaterTitle", "Water quality");
+		Body = BuildWaterPanel();
+		break;
+	case EAquariaHudPanel::Filtration:
+		Title = LOCTEXT("FiltrationTitle", "Filtration");
+		Body = BuildFiltrationPanel();
+		break;
+	case EAquariaHudPanel::Fish:
+	default:
+		Title = LOCTEXT("FishTitle", "Fish");
+		Body = BuildFishPanel();
+		break;
+	}
+
+	TSharedPtr<SScrollBox> Scroll;
+	TSharedRef<SWidget> Panel = SNew(SBorder)
+		.BorderImage(PanelBrush())
+		.OnMouseButtonDown_Static(&BlockClick)
+		.Padding(FMargin(14.0f, 12.0f))
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+				[
+					MakeText(Title, 13, Text, true, false)
+				]
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					BuildActionButton(LOCTEXT("CloseButton", "Close"), LOCTEXT("CloseButtonTip", "Close this panel (Tab cycles panels)."), FAquariaHudAction::MakeOpenPanel(EAquariaHudPanel::None))
+				]
+			]
+			+ SVerticalBox::Slot().FillHeight(1.0f).Padding(FMargin(0.0f, 8.0f, 0.0f, 0.0f))
+			[
+				SAssignNew(Scroll, SScrollBox)
+				+ SScrollBox::Slot()
+				[
+					Body
+				]
+			]
+		];
+	PanelScroll = Scroll;
+	return Panel;
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildWaterPanel()
+{
+	using namespace AquariaHudStyle;
+	using namespace AquariaUIFormat;
+	const FAquariaWaterView& Water = State.Water;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+
+	if (!Water.bHasTank)
+	{
+		Add(MakeText(Water.Summary, 10, DimText));
+		return Box;
+	}
+
+	Add(SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MakeBadge(Water.Overall, BandLabel(Water.Overall))]
+		+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Water.Summary, 10)], 0.0f);
+	if (!Water.NextAction.IsEmpty())
+	{
+		Add(MakeText(FText::Format(LOCTEXT("NextAction", "Next: {0}"), Water.NextAction), 10, Advice), 6.0f);
+	}
+
+	const FText ChangeTip = LOCTEXT("WaterChangeTip", "Replaces that share of the water with fresh, dechlorinated water at tank temperature. The old water takes the same share of ammonia, nitrite, nitrate and particles with it; the new water is rich in oxygen and carries only the nitrate of its source.");
+	Add(SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth()[BuildActionButton(LOCTEXT("Change25", "Change 25% of the water"), ChangeTip, FAquariaHudAction::MakeChangeWater(0.25))]
+		+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[BuildActionButton(LOCTEXT("Change50", "Change 50%"), ChangeTip, FAquariaHudAction::MakeChangeWater(0.5))], 8.0f);
+
+	auto AddReading = [this, &Add](const FAquariaWaterParameterView& P)
+	{
+		const FText Tooltip = FText::Format(LOCTEXT("ReadingTooltip", "{0}\n{1}\n{2}"), P.Help, P.Target, P.Explanation);
+		NoteKey(TEXT("reading ") + Tooltip.ToString());
+		Add(SNew(SBox).ToolTipText(Tooltip).Padding(FMargin(0.0f, 4.0f, 0.0f, 0.0f))
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(0.42f).VAlign(VAlign_Center)[MakeText(P.Label, 10, Text, true, false)]
+				+ SHorizontalBox::Slot().FillWidth(0.58f).VAlign(VAlign_Center)[MakeText(P.Value, 10, Text, false, true)]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[MakeBadge(P.Band, BandLabel(P.Band))]
+			], 4.0f);
+		Add(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(P.Target, 9, DimText)]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+			[
+				SNew(SAquariaSparkline).Values(P.History).Color(Accent)
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+			[
+				MakeText(FText::Format(LOCTEXT("TrendFormat", "{0} {1}"), TrendSymbol(P.Trend), TrendLabel(P.Trend)), 9, DimText, false, false)
+			]);
+		// Readings that need attention explain themselves inline; the rest keep it in the tooltip.
+		if (AquariaHudImpl::IsConcern(P.Band))
+		{
+			Add(MakeText(P.Explanation, 9, Text));
+			if (!P.Action.IsEmpty())
+			{
+				Add(MakeText(P.Action, 9, Advice));
+			}
+		}
+	};
+
+	Add(MakeSectionTitle(LOCTEXT("ReadingsTitle", "Readings")), 4.0f);
+	for (const FAquariaWaterParameterView& Parameter : Water.Parameters)
+	{
+		AddReading(Parameter);
+	}
+	Add(MakeSectionTitle(LOCTEXT("AppearanceTitle", "Appearance")), 4.0f);
+	AddReading(Water.Clarity);
+	Add(MakeText(Water.ClarityNote, 9, DimText), 4.0f);
+	return Box;
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildFiltrationPanel()
+{
+	using namespace AquariaHudStyle;
+	using namespace AquariaUIFormat;
+	const FAquariaFiltrationView& View = State.Filtration;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+
+	if (View.Filters.IsEmpty())
+	{
+		Add(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top)[MakeBadge(View.Band, BandLabel(View.Band))]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(View.Empty, 10)], 0.0f);
+		return Box;
+	}
+
+	for (const FAquariaFilterView& Filter : View.Filters)
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		auto AddToCard = [&CardBox](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+		};
+		AddToCard(MakeText(Filter.Title, 12, Text, true), 0.0f);
+		AddToCard(MakeText(Filter.Subtitle, 9, DimText));
+		AddToCard(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top)[MakeBadge(Filter.Band, BandLabel(Filter.Band))]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Filter.Status, 10)], 6.0f);
+		AddToCard(MakeFact(LOCTEXT("FlowLabel", "Flow"), Filter.Flow), 6.0f);
+		if (!Filter.Turnover.IsEmpty())
+		{
+			AddToCard(MakeFact(LOCTEXT("TurnoverLabel", "Turnover"), Filter.Turnover));
+		}
+		AddToCard(MakeFact(LOCTEXT("PowerLabel", "Power"), Filter.Power));
+
+		AddToCard(MakeSectionTitle(LOCTEXT("MediaTitle", "Media")));
+		for (const FAquariaMediaView& Media : Filter.Media)
+		{
+			AddToCard(SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.0f)[MakeText(FText::Format(LOCTEXT("MediaName", "{0}  ({1})"), Media.Name, Media.ProcessLabel), 10, Text, true)]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[MakeBadge(Media.Band, BandLabel(Media.Band))], 6.0f);
+			AddToCard(MakeText(Media.Condition, 9, DimText));
+			if (!Media.Actions.IsEmpty())
+			{
+				TSharedRef<SWrapBox> Actions = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+				for (const FAquariaMediaActionView& Action : Media.Actions)
+				{
+					Actions->AddSlot()
+					[
+						BuildActionButton(Action.Label, Action.Consequence,
+							FAquariaHudAction::MakeCleanMedia(Filter.FilterId, Media.SlotId, Action.Method, Action.bNeedsConfirmation))
+					];
+				}
+				AddToCard(Actions, 4.0f);
+			}
+		}
+		AddToCard(MakeSectionTitle(LOCTEXT("MaintenanceTitle", "Maintenance")));
+		AddToCard(MakeText(Filter.Maintenance, 10, Filter.Band == EAquariaWaterBand::Safe ? Text : Advice));
+		if (!Filter.Notes.IsEmpty())
+		{
+			AddToCard(MakeText(Filter.Notes, 9, DimText), 4.0f);
+		}
+
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CardBox], 4.0f);
+	}
+
+	Add(MakeSectionTitle(LOCTEXT("EffectsTitle", "Effect on the water")), 6.0f);
+	for (const FText& Effect : View.Effects)
+	{
+		Add(MakeText(Effect, 9, Text), 3.0f);
+	}
+	return Box;
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildFishPanel()
+{
+	using namespace AquariaHudStyle;
+	using namespace AquariaUIFormat;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+
+	const FAquariaFishDetailView& Detail = State.FishDetail;
+	if (Detail.bFound)
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		auto AddToCard = [&CardBox](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+		};
+		AddToCard(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f)[MakeText(Detail.Name, 13, Text, true)]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MakeBadge(Detail.Band, BandLabel(Detail.Band))], 0.0f);
+		AddToCard(MakeText(Detail.Species, 10, DimText));
+		AddToCard(MakeText(Detail.Identity, 9, DimText));
+		if (!Detail.Suggestions.IsEmpty())
+		{
+			AddToCard(MakeSectionTitle(LOCTEXT("SuggestionsTitle", "What it needs")));
+			for (const FText& Suggestion : Detail.Suggestions)
+			{
+				AddToCard(MakeText(FText::Format(LOCTEXT("Bullet", "- {0}"), Suggestion), 9, Advice));
+			}
+		}
+		AddToCard(MakeSectionTitle(LOCTEXT("NeedsTitle", "Needs")));
+		for (const FAquariaFishFact& Fact : Detail.Needs)
+		{
+			AddToCard(MakeFact(Fact.Label, Fact.Value, Fact.Band, Fact.Band != EAquariaWaterBand::Unknown));
+		}
+		AddToCard(MakeSectionTitle(LOCTEXT("ProfileTitle", "Species")));
+		for (const FAquariaFishFact& Fact : Detail.Profile)
+		{
+			AddToCard(MakeFact(Fact.Label, Fact.Value));
+		}
+		if (!Detail.CareNotes.IsEmpty())
+		{
+			AddToCard(MakeText(Detail.CareNotes, 9, DimText), 6.0f);
+		}
+		AddToCard(MakeText(Detail.HealthNote, 9, DimText), 6.0f);
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CardBox], 0.0f);
+	}
+	else
+	{
+		Add(MakeText(LOCTEXT("SelectHint", "Click a fish in the tank, or one in the list, to see its needs."), 10, DimText), 0.0f);
+	}
+
+	Add(MakeSectionTitle(FText::Format(LOCTEXT("ListTitle", "In this tank ({0})"), FText::AsNumber(State.FishList.Num()))), 6.0f);
+	if (State.FishList.IsEmpty())
+	{
+		Add(MakeText(LOCTEXT("NoFishInTank", "No fish in this tank."), 10, DimText));
+	}
+	for (const FAquariaFishListEntry& Entry : State.FishList)
+	{
+		FAquariaHudAction Select;
+		Select.Kind = FAquariaHudAction::EKind::SelectFish;
+		Select.FishId = Entry.FishId;
+		const bool bSelected = Detail.bFound && Detail.FishId == Entry.FishId;
+		NoteKey(FString::Printf(TEXT("fish %s s%d"), *Select.GetKey(), bSelected ? 1 : 0));
+		Add(SNew(SButton)
+			.IsFocusable(false)
+			.ButtonStyle(&Button(bSelected))
+			.ToolTipText(LOCTEXT("SelectFishTip", "Show this fish's needs."))
+			.OnClicked_Lambda([this, Select]()
+			{
+				HandleAction(Select);
+				return FReply::Handled();
+			})
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Entry.Name, 10, Text, bSelected, false)]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MakeBadge(Entry.Band, Entry.Status)]
+			], 3.0f);
+	}
+	return Box;
+}
+
+#undef LOCTEXT_NAMESPACE

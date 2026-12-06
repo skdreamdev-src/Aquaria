@@ -1,0 +1,359 @@
+#include "UI/AquariaWaterView.h"
+
+#include "AquariaFiltration.h"
+#include "AquariaSimTuning.h"
+#include "AquariaSimUnits.h"
+#include "AquariaTankSimulator.h"
+#include "AquariaTankState.h"
+#include "AquariaWaterGuidance.h"
+#include "Data/AquariaSpeciesDefinition.h"
+
+#define LOCTEXT_NAMESPACE "AquariaWaterView"
+
+namespace AquariaWaterViewImpl
+{
+	using namespace AquariaUIFormat;
+
+	/** The filters' combined condition, for explanations. */
+	struct FFilterContext
+	{
+		bool bHasFilter = false;
+		bool bRunning = false;
+		double FlowFraction = 0.0;
+		double Aob = 0.0;
+		double Nob = 0.0;
+		bool bHasBioCapacity = false;
+	};
+
+	FFilterContext GetFilterContext(const FAquariaTankState& Tank)
+	{
+		FFilterContext Context;
+		double Nominal = 0.0;
+		double Current = 0.0;
+		double BioCapacity = 0.0;
+		double AobWeighted = 0.0;
+		double NobWeighted = 0.0;
+		for (const FAquariaFilterState& Filter : Tank.Filters)
+		{
+			Context.bHasFilter = true;
+			Context.bRunning |= Filter.bPowered && Filter.CurrentFlowLph > 0.0;
+			Nominal += FMath::Max(Filter.NominalFlowLph, 0.0);
+			Current += FMath::Max(Filter.CurrentFlowLph, 0.0);
+			double Aob = 0.0;
+			double Nob = 0.0;
+			FAquariaFiltration::GetBacterialMaturity(Filter, Aob, Nob);
+			const double Capacity = FAquariaFiltration::GetBioCapacityMgNPerDay(Filter);
+			BioCapacity += Capacity;
+			AobWeighted += Capacity * Aob;
+			NobWeighted += Capacity * Nob;
+		}
+		Context.FlowFraction = Nominal > 0.0 ? FMath::Clamp(Current / Nominal, 0.0, 1.0) : 0.0;
+		Context.bHasBioCapacity = BioCapacity > 0.0;
+		Context.Aob = Context.bHasBioCapacity ? AobWeighted / BioCapacity : 0.0;
+		Context.Nob = Context.bHasBioCapacity ? NobWeighted / BioCapacity : 0.0;
+		return Context;
+	}
+
+	/** Below this maturity the explanations say the bacteria are still establishing. */
+	constexpr double EstablishedMaturity = 0.5;
+
+	/** Below this share of nominal flow the explanations call the flow low. */
+	constexpr double LowFlowFraction = 0.5;
+
+	FText Range(const FAquariaToleranceRange& R, int32 Decimals)
+	{
+		return FText::Format(LOCTEXT("RangeFormat", "{0}-{1}"), Compact(R.Min, Decimals), Compact(R.Max, Decimals));
+	}
+
+	/**
+	 * "Target 23-26 °C (suits every fish)", the species that disagree, or the default range when
+	 * there are no fish. Unit is appended to numbers ("" for pH).
+	 */
+	FText RangeTarget(const TArray<const UAquariaSpeciesDefinition*>& Species, const FAquariaToleranceRange& Default,
+		TFunctionRef<const FAquariaToleranceRange&(const FAquariaSpeciesSimSpec&)> GetRange, const FText& Unit, int32 Decimals)
+	{
+		if (Species.IsEmpty())
+		{
+			return FText::Format(LOCTEXT("DefaultRangeTarget", "General range {0}{1} (no fish yet)"), Range(Default, Decimals), Unit);
+		}
+		double Min = -UE_DOUBLE_BIG_NUMBER;
+		double Max = UE_DOUBLE_BIG_NUMBER;
+		for (const UAquariaSpeciesDefinition* Definition : Species)
+		{
+			const FAquariaToleranceRange& R = GetRange(Definition->Sim);
+			Min = FMath::Max(Min, R.Min);
+			Max = FMath::Min(Max, R.Max);
+		}
+		if (Min <= Max)
+		{
+			const FText Shared = FText::Format(LOCTEXT("SharedRange", "{0}-{1}"), Compact(Min, Decimals), Compact(Max, Decimals));
+			return Species.Num() == 1
+				? FText::Format(LOCTEXT("OneSpeciesTarget", "Target {0}{1} ({2})"), Shared, Unit,
+					Species[0]->CommonName.IsEmpty() ? AquariaUIFormat::NameFromId(Species[0]->SpeciesId) : Species[0]->CommonName)
+				: FText::Format(LOCTEXT("SharedTarget", "Target {0}{1} (suits every species here)"), Shared, Unit);
+		}
+		TArray<FText> Parts;
+		for (const UAquariaSpeciesDefinition* Definition : Species)
+		{
+			const FText Name = Definition->CommonName.IsEmpty() ? AquariaUIFormat::NameFromId(Definition->SpeciesId) : Definition->CommonName;
+			Parts.Add(FText::Format(LOCTEXT("SpeciesRange", "{0} {1}{2}"), Name, Range(GetRange(Definition->Sim), Decimals), Unit));
+		}
+		return FText::Format(LOCTEXT("NoSharedRange", "No value suits every species: {0}"), FText::Join(LOCTEXT("ListSeparator", ", "), Parts));
+	}
+
+	/** The action for a reading that has to come down: caution and danger wording differ. */
+	FText LowerAction(EAquariaWaterBand Band, const FText& Caution, const FText& Danger)
+	{
+		return Band == EAquariaWaterBand::Danger ? Danger : Band == EAquariaWaterBand::Caution ? Caution : FText::GetEmpty();
+	}
+
+	FText BacteriaClause(double Maturity, const FText& Group)
+	{
+		return FText::Format(LOCTEXT("BacteriaEstablishing", " The filter's {0} are still establishing ({1} mature)."), Group, Percent(Maturity));
+	}
+}
+
+const FAquariaWaterParameterView* FAquariaWaterView::Find(EAquariaWaterReading Reading) const
+{
+	if (Reading == EAquariaWaterReading::Clarity)
+	{
+		return bHasTank ? &Clarity : nullptr;
+	}
+	return Parameters.FindByPredicate([Reading](const FAquariaWaterParameterView& P) { return P.Reading == Reading; });
+}
+
+FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
+{
+	using namespace AquariaWaterViewImpl;
+
+	FAquariaWaterView View;
+	if (!Input.Tank || !Input.Tuning || !Input.Guidance)
+	{
+		View.OverallLabel = LOCTEXT("NoTankLabel", "Water quality: no aquarium");
+		View.Summary = LOCTEXT("NoTankSummary", "No running aquarium in view.");
+		return View;
+	}
+
+	const FAquariaTankState& Tank = *Input.Tank;
+	const FAquariaWaterState& Water = Tank.Water;
+	const FAquariaSimTuning& Tuning = *Input.Tuning;
+	const FAquariaWaterGuidance& Guidance = *Input.Guidance;
+
+	TArray<const UAquariaSpeciesDefinition*> Species;
+	TArray<const FAquariaSpeciesSimSpec*> Specs;
+	for (const UAquariaSpeciesDefinition* Definition : Input.Species)
+	{
+		if (Definition && !Species.Contains(Definition))
+		{
+			Species.Add(Definition);
+			Specs.Add(&Definition->Sim);
+		}
+	}
+
+	const FAquariaWaterAssessment Assessment = FAquariaWaterAssessment::Assess(Water, Tuning, Guidance, Specs);
+	const FFilterContext Filter = GetFilterContext(Tank);
+	View.bHasTank = true;
+
+	auto MakeParameter = [&Input](EAquariaWaterReading Reading, EAquariaWaterBand Band)
+	{
+		FAquariaWaterParameterView Parameter;
+		Parameter.Reading = Reading;
+		Parameter.Band = Band;
+		if (Input.History)
+		{
+			Parameter.Trend = Input.History->GetTrend(Reading);
+			Parameter.History = Input.History->GetSeries(Reading);
+		}
+		return Parameter;
+	};
+
+	const FText DegreesC = LOCTEXT("UnitDegreesC", " °C");
+	const FText MgPerL = LOCTEXT("UnitMgPerL", " mg/L");
+
+	// Temperature.
+	{
+		FAquariaWaterParameterView P = MakeParameter(EAquariaWaterReading::Temperature, Assessment.Temperature);
+		P.Label = LOCTEXT("TemperatureLabel", "Temperature");
+		P.Help = LOCTEXT("TemperatureHelp", "Water temperature. Each species tolerates a range; outside it fish are stressed.");
+		P.Value = FText::Format(LOCTEXT("TemperatureValue", "{0} °C"), NumberForBand(Water.TemperatureC, 1,
+			[&](double Value) { return FAquariaWaterAssessment::RateTemperature(Value, Guidance, Specs); }));
+		P.Target = RangeTarget(Species, Guidance.DefaultTemperatureC, [](const FAquariaSpeciesSimSpec& S) -> const FAquariaToleranceRange& { return S.TemperatureC; }, DegreesC, 1);
+		P.Explanation = LOCTEXT("TemperatureExplanation", "Each species tolerates a temperature range. The temperature is fixed in this version; heaters arrive with more equipment.");
+		P.Action = LowerAction(P.Band,
+			LOCTEXT("TemperatureCaution", "Keep species that suit this temperature."),
+			LOCTEXT("TemperatureDanger", "This temperature is harmful to some fish here: keep species that suit it."));
+		View.Parameters.Add(MoveTemp(P));
+	}
+
+	// pH.
+	{
+		FAquariaWaterParameterView P = MakeParameter(EAquariaWaterReading::Ph, Assessment.Ph);
+		P.Label = LOCTEXT("PhLabel", "pH");
+		P.Help = LOCTEXT("PhHelp", "How acidic (below 7) or alkaline (above 7) the water is.");
+		P.Value = NumberForBand(Water.Ph, 1, [&](double Value) { return FAquariaWaterAssessment::RatePh(Value, Guidance, Specs); });
+		P.Target = RangeTarget(Species, Guidance.DefaultPh, [](const FAquariaSpeciesSimSpec& S) -> const FAquariaToleranceRange& { return S.Ph; }, FText::GetEmpty(), 1);
+		P.Explanation = LOCTEXT("PhExplanation", "Each species tolerates a pH range, and filter bacteria slow down in acidic water. The pH is fixed in this version.");
+		P.Action = LowerAction(P.Band,
+			LOCTEXT("PhCaution", "Keep species that suit this pH."),
+			LOCTEXT("PhDanger", "This pH is harmful to some fish here: keep species that suit it."));
+		View.Parameters.Add(MoveTemp(P));
+	}
+
+	// Ammonia.
+	{
+		FAquariaWaterParameterView P = MakeParameter(EAquariaWaterReading::Ammonia, Assessment.Ammonia);
+		P.Label = LOCTEXT("AmmoniaLabel", "Ammonia (NH3)");
+		P.Help = LOCTEXT("AmmoniaHelp", "Total ammonia, as an aquarium test kit reads it. Toxic to fish.");
+		P.Value = FText::Format(LOCTEXT("AmmoniaValue", "{0} mg/L"), NumberForBand(FAquariaWaterGuidance::GetAmmoniaMgPerL(Water), 2,
+			[&](double Value) { return FAquariaWaterGuidance::RateAbove(Value, Guidance.AmmoniaCautionMgPerL, Guidance.AmmoniaDangerMgPerL); }));
+		P.Target = FText::Format(LOCTEXT("AmmoniaTarget", "Ideally 0; caution from {0}{2}, danger from {1}{2}"),
+			Compact(Guidance.AmmoniaCautionMgPerL, 2), Compact(Guidance.AmmoniaDangerMgPerL, 2), MgPerL);
+		FText Cause = LOCTEXT("AmmoniaCause", "Fish waste and decaying food release ammonia; bacteria in the filter turn it into nitrite.");
+		if (!Filter.bHasFilter)
+		{
+			Cause = FText::Format(LOCTEXT("AmmoniaNoFilter", "{0} No filter is installed, so nothing converts it."), Cause);
+		}
+		else if (!Filter.bRunning)
+		{
+			Cause = FText::Format(LOCTEXT("AmmoniaFilterOff", "{0} The filter is not running, so its bacteria get no water to treat."), Cause);
+		}
+		else if (!Filter.bHasBioCapacity)
+		{
+			Cause = FText::Format(LOCTEXT("AmmoniaNoBioMedia", "{0} The filter has no media for bacteria to live on, so nothing converts it."), Cause);
+		}
+		else if (Filter.Aob < EstablishedMaturity)
+		{
+			Cause = FText::Format(LOCTEXT("AmmoniaImmature", "{0}{1}"), Cause, BacteriaClause(Filter.Aob, LOCTEXT("AobGroup", "ammonia-converting bacteria")));
+		}
+		P.Explanation = Cause;
+		P.Action = LowerAction(P.Band,
+			LOCTEXT("AmmoniaCaution", "Feed less and change about 25% of the water."),
+			LOCTEXT("AmmoniaDanger", "Change half of the water now and skip feeding until ammonia falls."));
+		View.Parameters.Add(MoveTemp(P));
+	}
+
+	// Nitrite.
+	{
+		FAquariaWaterParameterView P = MakeParameter(EAquariaWaterReading::Nitrite, Assessment.Nitrite);
+		P.Label = LOCTEXT("NitriteLabel", "Nitrite (NO2)");
+		P.Help = LOCTEXT("NitriteHelp", "Nitrite, as a test kit reads it. Toxic to fish; made from ammonia by filter bacteria.");
+		P.Value = FText::Format(LOCTEXT("NitriteValue", "{0} mg/L"), NumberForBand(FAquariaWaterGuidance::GetNitriteMgPerL(Water), 2,
+			[&](double Value) { return FAquariaWaterGuidance::RateAbove(Value, Guidance.NitriteCautionMgPerL, Guidance.NitriteDangerMgPerL); }));
+		P.Target = FText::Format(LOCTEXT("NitriteTarget", "Ideally 0; caution from {0}{2}, danger from {1}{2}"),
+			Compact(Guidance.NitriteCautionMgPerL, 2), Compact(Guidance.NitriteDangerMgPerL, 2), MgPerL);
+		FText Cause = LOCTEXT("NitriteCause", "A second group of filter bacteria turns nitrite into nitrate. They establish more slowly than the ammonia converters.");
+		if (Filter.bHasFilter && Filter.bRunning && Filter.bHasBioCapacity && Filter.Nob < EstablishedMaturity)
+		{
+			Cause = FText::Format(LOCTEXT("NitriteImmature", "{0}{1}"), Cause, BacteriaClause(Filter.Nob, LOCTEXT("NobGroup", "nitrite-converting bacteria")));
+		}
+		P.Explanation = Cause;
+		P.Action = LowerAction(P.Band,
+			LOCTEXT("NitriteCaution", "Change about 25% of the water and leave the biological media alone while bacteria establish."),
+			LOCTEXT("NitriteDanger", "Change half of the water now; do not clean or replace the biological media."));
+		View.Parameters.Add(MoveTemp(P));
+	}
+
+	// Nitrate.
+	{
+		FAquariaWaterParameterView P = MakeParameter(EAquariaWaterReading::Nitrate, Assessment.Nitrate);
+		P.Label = LOCTEXT("NitrateLabel", "Nitrate (NO3)");
+		P.Help = LOCTEXT("NitrateHelp", "Nitrate, as a test kit reads it. Far less toxic than ammonia or nitrite, but it builds up.");
+		P.Value = FText::Format(LOCTEXT("NitrateValue", "{0} mg/L"), NumberForBand(FAquariaWaterGuidance::GetNitrateMgPerL(Water), 1,
+			[&](double Value) { return FAquariaWaterGuidance::RateAbove(Value, Guidance.NitrateCautionMgPerL, Guidance.NitrateDangerMgPerL); }));
+		P.Target = FText::Format(LOCTEXT("NitrateTarget", "Keep below {0}{2}; danger from {1}{2}"),
+			Compact(Guidance.NitrateCautionMgPerL, 1), Compact(Guidance.NitrateDangerMgPerL, 1), MgPerL);
+		P.Explanation = LOCTEXT("NitrateExplanation", "Nitrate is the end product of biological filtration. The filter does not remove it; water changes do.");
+		P.Action = LowerAction(P.Band,
+			LOCTEXT("NitrateCaution", "Change about 25% of the water."),
+			LOCTEXT("NitrateDanger", "Change half of the water now, then make smaller changes regularly."));
+		View.Parameters.Add(MoveTemp(P));
+	}
+
+	// Oxygen.
+	{
+		FAquariaWaterParameterView P = MakeParameter(EAquariaWaterReading::Oxygen, Assessment.Oxygen);
+		const double OxygenMgPerL = Water.GetDissolvedOxygenMgPerL();
+		const double Saturation = AquariaUnits::OxygenSaturationMgPerL(Water.TemperatureC);
+		P.Label = LOCTEXT("OxygenLabel", "Oxygen");
+		P.Help = LOCTEXT("OxygenHelp", "Dissolved oxygen. Fish and filter bacteria both need it.");
+		const FText OxygenShown = NumberForBand(OxygenMgPerL, 1,
+			[&](double Value) { return FAquariaWaterGuidance::RateBelow(Value, Guidance.OxygenCautionMgPerL, Guidance.OxygenDangerMgPerL); });
+		P.Value = Saturation > 0.0
+			? FText::Format(LOCTEXT("OxygenValueSaturation", "{0} mg/L ({1} of saturation)"), OxygenShown, Percent(OxygenMgPerL / Saturation))
+			: FText::Format(LOCTEXT("OxygenValue", "{0} mg/L"), OxygenShown);
+		P.Target = FText::Format(LOCTEXT("OxygenTarget", "Keep above {0}{2}; danger below {1}{2}"),
+			Compact(Guidance.OxygenCautionMgPerL, 1), Compact(Guidance.OxygenDangerMgPerL, 1), MgPerL);
+		FText Cause = LOCTEXT("OxygenCause", "Fish, bacteria and decaying waste use oxygen; surface movement from the filter outflow brings it back.");
+		if (!Filter.bRunning)
+		{
+			Cause = FText::Format(LOCTEXT("OxygenNoFlow", "{0} With no filter flow the surface barely moves."), Cause);
+		}
+		else if (Filter.FlowFraction < LowFlowFraction)
+		{
+			Cause = FText::Format(LOCTEXT("OxygenLowFlow", "{0} Filter flow is down to {1}, so the surface moves less."), Cause, Percent(Filter.FlowFraction));
+		}
+		P.Explanation = Cause;
+		P.Action = LowerAction(P.Band,
+			LOCTEXT("OxygenCaution", "Restore filter flow (rinse clogged mechanical media) and feed less."),
+			LOCTEXT("OxygenDanger", "Change some water now (fresh water carries oxygen) and restore filter flow."));
+		View.Parameters.Add(MoveTemp(P));
+	}
+
+	// Clarity: appearance, kept apart from the chemistry.
+	{
+		FAquariaWaterParameterView P = MakeParameter(EAquariaWaterReading::Clarity, Assessment.Clarity);
+		P.Label = LOCTEXT("ClarityLabel", "Clarity");
+		P.Help = LOCTEXT("ClarityHelp", "How clear the water looks: reduced by suspended particles.");
+		P.Value = FText::Format(LOCTEXT("ClarityValue", "{0}% clear"), NumberForBand(FAquariaTankSimulator::GetClarityPercent(Water, Tuning), 0,
+			[&](double Value) { return FAquariaWaterAssessment::RateClarity(Value, Guidance); }));
+		P.Target = FText::Format(LOCTEXT("ClarityTarget", "Looks clear from {0}%"), Compact(Guidance.ClarityHazyPercent, 1));
+		P.Explanation = LOCTEXT("ClarityExplanation", "Cloudiness comes from suspended particles such as uneaten food and waste. Mechanical media catch them.");
+		P.Action = P.Band == EAquariaWaterBand::Caution
+			? LOCTEXT("ClarityAction", "Feed less; if the mechanical media is clogging, rinse it in tank water.")
+			: FText::GetEmpty();
+		View.Clarity = MoveTemp(P);
+		View.ClarityNote = LOCTEXT("ClarityNote", "Clarity is not water quality: clear water can still hold ammonia or nitrite.");
+	}
+
+	// Overall verdict: the worst chemical reading; the action comes from the most urgent of them.
+	View.Overall = Assessment.Chemistry;
+	View.OverallLabel = FText::Format(LOCTEXT("OverallLabel", "Water quality: {0}"), BandLabel(View.Overall));
+	const EAquariaWaterReading Priority[] = { EAquariaWaterReading::Ammonia, EAquariaWaterReading::Nitrite, EAquariaWaterReading::Oxygen,
+		EAquariaWaterReading::Temperature, EAquariaWaterReading::Ph, EAquariaWaterReading::Nitrate };
+	TArray<FText> Worst;
+	for (EAquariaWaterReading Reading : Priority)
+	{
+		const FAquariaWaterParameterView* P = View.Find(Reading);
+		if (P && P->Band == View.Overall && (View.Overall == EAquariaWaterBand::Caution || View.Overall == EAquariaWaterBand::Danger))
+		{
+			if (View.NextAction.IsEmpty())
+			{
+				View.NextAction = P->Action;
+			}
+			Worst.Add(P->Label);
+		}
+	}
+	const FText Names = FText::Join(LOCTEXT("NameSeparator", ", "), Worst);
+	switch (View.Overall)
+	{
+	case EAquariaWaterBand::Danger:
+		View.Summary = FText::Format(LOCTEXT("SummaryDanger", "Harmful to the fish: {0}."), Names);
+		break;
+	case EAquariaWaterBand::Caution:
+		View.Summary = FText::Format(LOCTEXT("SummaryCaution", "Needs attention: {0}."), Names);
+		break;
+	case EAquariaWaterBand::Safe:
+		View.Summary = LOCTEXT("SummarySafe", "The water suits the fish.");
+		break;
+	default:
+		View.Summary = LOCTEXT("SummaryUnknown", "Some readings could not be judged.");
+		break;
+	}
+	if (View.NextAction.IsEmpty() && View.Clarity.Band == EAquariaWaterBand::Caution)
+	{
+		View.NextAction = View.Clarity.Action;
+	}
+	return View;
+}
+
+#undef LOCTEXT_NAMESPACE

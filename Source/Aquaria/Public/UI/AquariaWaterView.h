@@ -1,0 +1,74 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "UI/AquariaWaterHistory.h"
+
+class UAquariaSpeciesDefinition;
+struct FAquariaSimTuning;
+struct FAquariaTankState;
+struct FAquariaWaterGuidance;
+
+/** One reading on the water-quality panel. */
+struct AQUARIA_API FAquariaWaterParameterView
+{
+	EAquariaWaterReading Reading = EAquariaWaterReading::Temperature;
+	/** "Ammonia (NH3)" */
+	FText Label;
+	/** What the label means, for a tooltip: "Total ammonia, as an aquarium test kit reads it." */
+	FText Help;
+	/** "0.12 mg/L" */
+	FText Value;
+	/** The safe band: "Target 23-26 °C (suits every fish)". */
+	FText Target;
+	EAquariaWaterBand Band = EAquariaWaterBand::Unknown;
+	EAquariaTrend Trend = EAquariaTrend::Unknown;
+	/** Cause and effect in one or two sentences. */
+	FText Explanation;
+	/** What to do next; empty when nothing is needed. */
+	FText Action;
+	/** Recent values, oldest first (may be empty). */
+	TArray<double> History;
+};
+
+/** Everything the water-quality panel shows. */
+struct AQUARIA_API FAquariaWaterView
+{
+	bool bHasTank = false;
+	/** The worst chemical reading (clarity excluded; see FAquariaWaterAssessment::Chemistry). */
+	EAquariaWaterBand Overall = EAquariaWaterBand::Unknown;
+	/** "Water quality: Caution" */
+	FText OverallLabel;
+	/** Which readings need attention: "Nitrite needs attention." */
+	FText Summary;
+	/** The single most useful thing to do now; empty when nothing is needed. */
+	FText NextAction;
+	/** Temperature, pH, ammonia, nitrite, nitrate, oxygen, in that order. */
+	TArray<FAquariaWaterParameterView> Parameters;
+	/** Clarity is appearance, shown apart from the chemistry. */
+	FAquariaWaterParameterView Clarity;
+	/** "Clear water can still hold ammonia or nitrite; cloudy water is not necessarily toxic." */
+	FText ClarityNote;
+
+	const FAquariaWaterParameterView* Find(EAquariaWaterReading Reading) const;
+};
+
+/** What the water view is built from. Pointers are read only during Build and may be null. */
+struct AQUARIA_API FAquariaWaterViewInput
+{
+	const FAquariaTankState* Tank = nullptr;
+	const FAquariaSimTuning* Tuning = nullptr;
+	const FAquariaWaterGuidance* Guidance = nullptr;
+	/** The species living in the tank (null entries are skipped): their temperature and pH ranges set the targets. */
+	TArray<const UAquariaSpeciesDefinition*> Species;
+	const FAquariaWaterHistory* History = nullptr;
+};
+
+/**
+ * Builds the water-quality panel's content from simulation state, with no engine widgets, so it
+ * is unit-tested. Explanations follow the simulation: biological filtration turns ammonia into
+ * nitrite and nitrite into nitrate, and only water changes remove nitrate.
+ */
+namespace AquariaWaterView
+{
+	AQUARIA_API FAquariaWaterView Build(const FAquariaWaterViewInput& Input);
+}

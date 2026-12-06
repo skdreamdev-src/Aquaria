@@ -130,6 +130,8 @@ Factors: T-factor = `NitrificationTemperatureCoefficient`^(T − 25 °C), clampe
 
 Discarded debris nitrogen is recorded as removed. Cleaning a sponge harms only the bacteria living on that sponge.
 
+In the game (M3), the water panel's water-change buttons and the filtration panel's media buttons reach these through `FAquariaSimulation::ChangeTankWater(TankId, fraction)` and `CleanTankMedia(TankId, FilterId, SlotId, method)`. Both refuse an unknown tank, filter or slot, and a fraction outside (0, 1], with a warning, and change nothing. Rinsing under tap water and replacing media ask the player to confirm first.
+
 ### 6.1 How a feeding is shown (presentation only, M2)
 `Feed()` decides everything when it runs. The visible food only shows that result and never changes the simulation. The code is `UAquariaFishSchoolComponent::MakeFeedingPellets` and `FAquariaFishSchoolSim::DropFeeding`.
 - **Pellet count:** `ceil(food mg / 5 mg)`, at least 1 and at most 120. Above 120, each pellet stands for more food.
@@ -226,11 +228,29 @@ Design intent for this tank: when kept properly it reads "zero" ammonia and nitr
 - There's no wear on media or pumps over time. Pump condition and power are set directly, for example by fault events.
 - Decomposition doesn't depend on oxygen.
 
+### 8.1 Water-quality bands (M3, gameplay thresholds)
+The water panel rates each reading Safe ("Good"), Caution or Danger. The thresholds live in one place, `FAquariaWaterGuidance` (held by `FAquariaSimulation::Guidance` and validated when the subsystem starts). They are simplified gameplay values, loosely based on common freshwater husbandry guidance: they are not veterinary limits, and nothing in the simulation reacts to them yet (fish health and stress come in Phase 3).
+
+| Reading (test-kit units) | Caution from | Danger from |
+|---|---|---|
+| Total ammonia, mg/L as NH3 | 0.25 | 1.0 |
+| Nitrite, mg/L as NO2 | 0.25 | 1.0 |
+| Nitrate, mg/L as NO3 | 40 | 80 |
+| Dissolved oxygen, mg/L | below 5 | below 3 |
+| Temperature | outside the tolerated range | more than 2 °C outside it |
+| pH | outside the tolerated range | more than 0.5 outside it |
+
+- The simulation stores nitrogen masses; the panel converts them to the units a test kit shows (`GetAmmoniaMgPerL` and its siblings).
+- Temperature and pH are rated against every species in the tank, and the least tolerant species decides. An empty tank uses a general tropical range: 22–28 °C and pH 6.5–8.0.
+- **Clarity is appearance, not chemistry.** It is Caution ("hazy") below 85% and never Danger, and it is left out of the overall water band: clear water can still be toxic, and cloudy water need not be.
+- A reading that is not a number is Unknown. The overall band is the worst reading; it is Unknown only if some reading is unknown and every other one is Safe.
+- Trends compare the newest sample with one at least 2 game hours older (nitrate: 12 hours), within a small tolerance per reading. The panel records a sample every 10 game minutes and keeps the last 24 hours. The history is presentation only and is not saved.
+
 ## 9. Deferred, and where it lands
 - Chemical media (targets, capacity, saturation, exhaustion warnings): Phase 4.
 - Plants (nutrient uptake, including nitrate), algae, alkalinity and pH drift: Phase 3.
 - Heater, lights, oxygenation, pump and media wear, equipment faults: Phase 4.
-- Fish health, stress, ammonia and nitrite toxicity, compatibility: M3 and Phase 3.
+- Fish health, stress, ammonia and nitrite toxicity, compatibility: Phase 3. M3 shows the readings against the bands in §8.1 and each fish's needs, but the bands don't harm fish yet.
 - Save/load of all of this state (versioned, stable IDs already in place): M4.
 
 ## 10. Test coverage (Filtration spec §12)

@@ -1,0 +1,113 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "UI/AquariaDebugHUD.h"
+#include "UI/AquariaWaterHistory.h"
+#include "UI/SAquariaHud.h"
+#include "AquariaHUD.generated.h"
+
+class UAquariaSimulationSubsystem;
+class UGameViewportClient;
+
+/**
+ * The game's HUD: hosts the Slate UI (SAquariaHud: status strip, toolbar, water-quality,
+ * filtration and fish panels) over the aquarium, and keeps the M2 debug overlay behind F3
+ * (hidden by default).
+ *
+ * The UI is event-driven: simulation events (steps, feeding, maintenance, clock) mark it out of
+ * date, and a timer rebuilds it at most every RefreshIntervalSeconds of real time while it is out
+ * of date, so a fast simulation does not rebuild widgets every frame. The HUD also records each
+ * tank's recent water readings for the trends (presentation only, never saved).
+ *
+ * Player actions from the panels (water changes, media cleaning) go to the simulation subsystem;
+ * feeding, pause and speed go through the player controller, as their keys do.
+ */
+UCLASS()
+class AQUARIA_API AAquariaHUD : public AAquariaDebugHUD
+{
+	GENERATED_BODY()
+
+public:
+	AAquariaHUD();
+
+	/** Real seconds between UI rebuilds while something changed. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "UI", meta = (ClampMin = "0.05", ClampMax = "2"))
+	float RefreshIntervalSeconds = 0.25f;
+
+	/** Real seconds the result of an action stays on screen. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "UI", meta = (ClampMin = "1", ClampMax = "60"))
+	float FeedbackSeconds = 8.0f;
+
+	/** Opens a detail panel (None closes it). */
+	void OpenPanel(EAquariaHudPanel Panel);
+
+	/** Opens the next panel: none, water, filtration, fish, none. */
+	void CyclePanel();
+
+	EAquariaHudPanel GetPanel() const { return Panel; }
+
+	/** Hides or shows the whole UI (showcase mode). */
+	void SetUIHidden(bool bHide);
+	void ToggleUIHidden() { SetUIHidden(!bUIHidden); }
+	bool IsUIHidden() const { return bUIHidden; }
+
+	/** Shows one fish's needs in the fish panel (opening it). An invalid id clears the selection. */
+	void SelectFish(const FGuid& FishId);
+	const FGuid& GetSelectedFish() const { return SelectedFish; }
+
+	/** Cleans or replaces a medium of the viewed tank's filter. Returns false if nothing was done. */
+	bool CleanMedia(const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
+
+	/** Replaces Fraction (0..1] of the viewed tank's water. Returns false if nothing was done. */
+	bool ChangeWater(double Fraction);
+
+	/** Shows the result of an action for FeedbackSeconds. */
+	void ShowFeedback(const FText& Text);
+
+	/** Rebuilds the UI state now and shows it (the timer does this when something changed). */
+	void RefreshNow();
+
+	/** The state the UI showed at the last refresh. */
+	const FAquariaHudState& GetHudState() const { return HudState; }
+
+	/** The Slate UI, or null where Slate is not running. */
+	TSharedPtr<SAquariaHud> GetHudWidget() const { return HudWidget; }
+
+	/** Whether the UI was added to a game viewport (not in headless tests). */
+	bool IsWidgetInViewport() const { return WidgetViewport.IsValid(); }
+
+	/** Recent water readings of a tank, or null if none were recorded. */
+	const FAquariaWaterHistory* FindWaterHistory(const FGuid& TankId) const { return WaterHistories.Find(TankId); }
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+private:
+	UAquariaSimulationSubsystem* GetSimulation() const;
+	FAquariaHudState BuildHudState() const;
+	void MarkUIDirty() { bUIDirty = true; }
+	void HandleRefreshTimer();
+	void HandleUIStepped(const FGuid& TankId, const FAquariaStepReport& Report);
+	void HandleUIChanged(const FGuid& TankId);
+	void HandleUIFed(const FGuid& TankId, const FAquariaFeedResult& Result);
+	void RecordWater(const FGuid& TankId);
+	void CreateHudWidget();
+	void RemoveHudWidget();
+
+	TSharedPtr<SAquariaHud> HudWidget;
+	TWeakObjectPtr<UGameViewportClient> WidgetViewport;
+	FAquariaHudState HudState;
+	EAquariaHudPanel Panel = EAquariaHudPanel::None;
+	bool bUIHidden = false;
+	FGuid SelectedFish;
+	FText Feedback;
+	double FeedbackShownAtSeconds = 0.0;
+	bool bUIDirty = true;
+	TMap<FGuid, FAquariaWaterHistory> WaterHistories;
+	FTimerHandle RefreshTimer;
+	FDelegateHandle UISteppedHandle;
+	FDelegateHandle UIChangedHandle;
+	FDelegateHandle UIFedHandle;
+	FDelegateHandle UIClockHandle;
+};

@@ -48,7 +48,7 @@ namespace AquariaInputSetImpl
 bool FAquariaInputSet::IsComplete() const
 {
 	bool bComplete = Context && OrbitHold && PanHold && OrbitDrag && PanDrag && Zoom && PanKeys && OrbitKeys
-		&& Feed && TogglePause && ResetView && ToggleOverlay && TimeScalePresets.Num() == NumTimeScalePresets;
+		&& Feed && TogglePause && ResetView && ToggleOverlay && Select && CyclePanel && ToggleUI && TimeScalePresets.Num() == NumTimeScalePresets;
 	for (const TObjectPtr<UInputAction>& Action : TimeScalePresets)
 	{
 		bComplete = bComplete && Action;
@@ -80,6 +80,9 @@ FAquariaInputSet FAquariaInputSet::Create(UObject* Outer)
 	Set.TogglePause = MakeAction(Outer, TEXT("IA_TogglePause"), EInputActionValueType::Boolean);
 	Set.ResetView = MakeAction(Outer, TEXT("IA_ResetView"), EInputActionValueType::Boolean);
 	Set.ToggleOverlay = MakeAction(Outer, TEXT("IA_ToggleOverlay"), EInputActionValueType::Boolean);
+	Set.Select = MakeAction(Outer, TEXT("IA_Select"), EInputActionValueType::Boolean);
+	Set.CyclePanel = MakeAction(Outer, TEXT("IA_CyclePanel"), EInputActionValueType::Boolean);
+	Set.ToggleUI = MakeAction(Outer, TEXT("IA_ToggleUI"), EInputActionValueType::Boolean);
 	for (int32 Index = 0; Index < NumTimeScalePresets; ++Index)
 	{
 		Set.TimeScalePresets.Add(MakeAction(Outer, *FString::Printf(TEXT("IA_TimeScale%d"), Index + 1), EInputActionValueType::Boolean));
@@ -111,6 +114,10 @@ FAquariaInputSet FAquariaInputSet::Create(UObject* Outer)
 	MapPressed(Context, Set.TogglePause, EKeys::SpaceBar);
 	MapPressed(Context, Set.ResetView, EKeys::R);
 	MapPressed(Context, Set.ToggleOverlay, EKeys::F3);
+	// Clicks on UI widgets never reach the game, so a left click here is a click into the scene.
+	MapPressed(Context, Set.Select, EKeys::LeftMouseButton);
+	MapPressed(Context, Set.CyclePanel, EKeys::Tab);
+	MapPressed(Context, Set.ToggleUI, EKeys::H);
 
 	const FKey SpeedKeys[NumTimeScalePresets] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four };
 	for (int32 Index = 0; Index < NumTimeScalePresets; ++Index)

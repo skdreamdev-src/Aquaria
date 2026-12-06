@@ -82,6 +82,12 @@ public:
 	/** Direct access for tests and debugging tools. */
 	FAquariaFishSchoolSim& GetMutableSchool() { return School; }
 
+	/**
+	 * The fish a world-space ray hits first (see FAquariaFishSchoolSim::FindFishAlongRay), for
+	 * picking with the mouse; an invalid id if it hits none or the school is not running.
+	 */
+	FGuid FindFishAlongWorldRay(const FVector& WorldOrigin, const FVector& WorldDirection, double MaxDistanceCm) const;
+
 	int32 GetSpeciesCount() const { return Species.Num(); }
 	const UAquariaSpeciesDefinition* GetSpecies(int32 SpeciesIndex) const;
 	const UInstancedStaticMeshComponent* GetBodyInstances(int32 SpeciesIndex) const;

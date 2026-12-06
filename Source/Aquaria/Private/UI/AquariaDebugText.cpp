@@ -52,7 +52,7 @@ FString AquariaDebugText::FormatTimeScale(double TimeScale)
 
 FString AquariaDebugText::GetControlsHelp()
 {
-	return TEXT("Right-drag orbit | Middle-drag pan | Wheel zoom | WASD pan | Q/E rotate | F feed | P/Space pause | 1-4 speed | R reset view | F3 overlay");
+	return TEXT("Click fish inspect | Right-drag orbit | Middle-drag pan | Wheel zoom | WASD pan | Q/E rotate | F feed | P/Space pause | 1-4 speed | Tab panels | H hide UI | R reset view | F3 overlay");
 }
 
 TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextInput& Input)

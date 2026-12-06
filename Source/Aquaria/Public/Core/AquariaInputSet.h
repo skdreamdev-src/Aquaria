@@ -62,6 +62,18 @@ struct AQUARIA_API FAquariaInputSet
 	UPROPERTY()
 	TObjectPtr<UInputAction> ToggleOverlay;
 
+	/** Left mouse button press: inspect the fish under the cursor. */
+	UPROPERTY()
+	TObjectPtr<UInputAction> Select;
+
+	/** Tab: open the next detail panel (water, filtration, fish, none). */
+	UPROPERTY()
+	TObjectPtr<UInputAction> CyclePanel;
+
+	/** H: hide or show the whole UI (showcase mode). */
+	UPROPERTY()
+	TObjectPtr<UInputAction> ToggleUI;
+
 	/** Keys 1-4, one action per entry of AAquariaPlayerController::TimeScalePresets. */
 	UPROPERTY()
 	TArray<TObjectPtr<UInputAction>> TimeScalePresets;

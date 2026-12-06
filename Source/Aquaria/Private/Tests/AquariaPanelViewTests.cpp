@@ -1,0 +1,471 @@
+// M3 panel content tests: the water-quality, filtration and fish panels are built from
+// simulation state by pure functions (no widgets), so their numbers, bands, explanations and
+// actions are checked here headless. The widgets that show them are tested in AquariaHudTests.
+
+#include "AquariaTestHelpers.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "AquariaFiltration.h"
+#include "AquariaSimTuning.h"
+#include "AquariaSimUnits.h"
+#include "AquariaTankSimulator.h"
+#include "AquariaTankState.h"
+#include "AquariaWaterGuidance.h"
+#include "UI/AquariaConfirmGate.h"
+#include "UI/AquariaFilterView.h"
+#include "UI/AquariaFishView.h"
+#include "UI/AquariaUIFormat.h"
+#include "UI/AquariaWaterHistory.h"
+#include "UI/AquariaWaterView.h"
+#include <limits>
+
+namespace AquariaPanelTests
+{
+	/** A 200 L tank at 25 °C, pH 7, with clean water, a mature filter and no fish. */
+	FAquariaTankState MakeCleanTank(const UAquariaFilterModelDefinition& Model)
+	{
+		FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0);
+		FAquariaFilterState& Filter = FAquariaTankSimulator::InstallFilter(Tank, Model.Spec, FGuid(5, 6, 7, 8));
+		FAquariaTankSimulator::SetBacterialMaturity(Filter, 0.9, 0.9);
+		Filter.CurrentFlowLph = 650.0;
+		Tank.Water.DissolvedOxygenMg = 8.0 * 200.0;
+		return Tank;
+	}
+
+	/** Sets the dissolved compounds from test-kit readings (mg/L as NH3, NO2, NO3). */
+	void SetReadings(FAquariaTankState& Tank, double AmmoniaNH3, double NitriteNO2, double NitrateNO3)
+	{
+		FAquariaWaterState& Water = Tank.Water;
+		Water.AmmoniaMgN = AmmoniaNH3 / AquariaUnits::NitrogenToAmmoniaNH3 * Water.VolumeL;
+		Water.NitriteMgN = NitriteNO2 / AquariaUnits::NitrogenToNitriteNO2 * Water.VolumeL;
+		Water.NitrateMgN = NitrateNO3 / AquariaUnits::NitrogenToNitrateNO3 * Water.VolumeL;
+	}
+
+	bool Contains(const FText& Text, const TCHAR* Fragment)
+	{
+		return Text.ToString().Contains(Fragment);
+	}
+
+	FAquariaWaterSample MakeSample(double Hours, double Ammonia, double Nitrate = 0.0)
+	{
+		FAquariaWaterSample Sample;
+		Sample.SimSeconds = Hours * AquariaUnits::SecondsPerHour;
+		Sample.Values[static_cast<int32>(EAquariaWaterReading::Ammonia)] = Ammonia;
+		Sample.Values[static_cast<int32>(EAquariaWaterReading::Nitrate)] = Nitrate;
+		return Sample;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaUIFormatTest, "Aquaria.UI.Panels.Formatting", AquariaTest::Flags)
+
+bool FAquariaUIFormatTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaUIFormat;
+	TestEqual(TEXT("Fixed decimals"), Number(1.5, 2).ToString(), FString(TEXT("1.50")));
+	TestEqual(TEXT("Rounding half away from zero"), Number(0.125, 2).ToString(), FString(TEXT("0.13")));
+	TestEqual(TEXT("Tiny negatives print as zero"), Number(-0.001, 2).ToString(), FString(TEXT("0.00")));
+	TestEqual(TEXT("No digit grouping"), Number(12345.0, 0).ToString(), FString(TEXT("12345")));
+	TestEqual(TEXT("Non-numbers print as dashes"), Number(std::numeric_limits<double>::quiet_NaN(), 1).ToString(), FString(TEXT("--")));
+	TestEqual(TEXT("Compact drops trailing zeros"), Compact(1.50, 2).ToString(), FString(TEXT("1.5")));
+	TestEqual(TEXT("Compact drops the decimal point"), Compact(1.0, 2).ToString(), FString(TEXT("1")));
+	TestEqual(TEXT("Compact rounds"), Compact(0.256, 2).ToString(), FString(TEXT("0.26")));
+	TestEqual(TEXT("Percent of a fraction"), Percent(0.426).ToString(), FString(TEXT("43%")));
+	TestEqual(TEXT("Percent is clamped to 0..100"), Percent(1.7).ToString(), FString(TEXT("100%")));
+	TestEqual(TEXT("A name from a content id"), NameFromId(TEXT("media.example.coarse_sponge")).ToString(), FString(TEXT("Coarse sponge")));
+	TestEqual(TEXT("A name from an id without dots"), NameFromId(TEXT("rings")).ToString(), FString(TEXT("Rings")));
+	TestEqual(TEXT("No id, a placeholder name"), NameFromId(NAME_None).ToString(), FString(TEXT("Unnamed")));
+	TestEqual(TEXT("Short ids are the first 8 hex digits"), ShortId(FGuid(0x1A2B3C4D, 2, 3, 4)), FString(TEXT("1A2B3C4D")));
+
+	// Every band and trend has a word and a symbol, so nothing depends on colour alone.
+	for (EAquariaWaterBand Band : { EAquariaWaterBand::Unknown, EAquariaWaterBand::Safe, EAquariaWaterBand::Caution, EAquariaWaterBand::Danger })
+	{
+		TestFalse(TEXT("Every band has a word"), BandLabel(Band).IsEmpty());
+		TestFalse(TEXT("Every band has a symbol"), BandSymbol(Band).IsEmpty());
+	}
+	TestNotEqual(TEXT("Caution and danger symbols differ"), BandSymbol(EAquariaWaterBand::Caution).ToString(), BandSymbol(EAquariaWaterBand::Danger).ToString());
+	for (EAquariaTrend Trend : { EAquariaTrend::Unknown, EAquariaTrend::Steady, EAquariaTrend::Rising, EAquariaTrend::Falling })
+	{
+		TestFalse(TEXT("Every trend has a word and a symbol"), TrendLabel(Trend).IsEmpty() || TrendSymbol(Trend).IsEmpty());
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaWaterHistoryTest, "Aquaria.UI.Panels.WaterHistory", AquariaTest::Flags)
+
+bool FAquariaWaterHistoryTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	FAquariaWaterHistory::FSettings Settings;
+	Settings.SampleIntervalSeconds = 600.0;
+	Settings.MaxSamples = 10;
+	FAquariaWaterHistory History(Settings);
+
+	TestTrue(TEXT("The first sample is kept"), History.Record(MakeSample(0.0, 0.10)));
+	TestFalse(TEXT("A sample 5 minutes later is skipped"), History.Record(MakeSample(5.0 / 60.0, 0.11)));
+	TestTrue(TEXT("A sample 10 minutes later is kept"), History.Record(MakeSample(10.0 / 60.0, 0.11)));
+	TestTrue(TEXT("With less than the 2-hour window the trend is unknown"), History.GetTrend(EAquariaWaterReading::Ammonia) == EAquariaTrend::Unknown);
+
+	History.Record(MakeSample(2.5, 0.30));
+	TestTrue(TEXT("Ammonia up 0.2 mg/L over 2 hours is rising"), History.GetTrend(EAquariaWaterReading::Ammonia) == EAquariaTrend::Rising);
+	History.Record(MakeSample(5.0, 0.31));
+	TestTrue(TEXT("Up 0.01 mg/L (below the 0.02 tolerance) over 2.5 hours is steady"), History.GetTrend(EAquariaWaterReading::Ammonia) == EAquariaTrend::Steady);
+	History.Record(MakeSample(7.5, 0.05));
+	TestTrue(TEXT("Down 0.26 mg/L is falling"), History.GetTrend(EAquariaWaterReading::Ammonia) == EAquariaTrend::Falling);
+	TestTrue(TEXT("Nitrate uses a 12-hour window: unknown after 7.5 hours"), History.GetTrend(EAquariaWaterReading::Nitrate) == EAquariaTrend::Unknown);
+
+	const TArray<double> Series = History.GetSeries(EAquariaWaterReading::Ammonia);
+	TestEqual(TEXT("The series holds every kept sample, oldest first"), Series.Num(), 5);
+	TestEqual(TEXT("...starting with the first"), Series[0], 0.10, 1e-12);
+
+	for (int32 Index = 0; Index < 20; ++Index)
+	{
+		History.Record(MakeSample(8.0 + Index, 0.05));
+	}
+	TestEqual(TEXT("At most MaxSamples are kept"), History.GetSamples().Num(), 10);
+	TestEqual(TEXT("...the newest ones"), History.GetSamples().Last().SimSeconds, 27.0 * AquariaUnits::SecondsPerHour, 1e-9);
+
+	TestTrue(TEXT("A sample from before the last one (another state loaded) restarts the history"), History.Record(MakeSample(1.0, 0.2)));
+	TestEqual(TEXT("...with only that sample"), History.GetSamples().Num(), 1);
+	FAquariaWaterSample Broken = MakeSample(2.0, 0.2);
+	Broken.SimSeconds = std::numeric_limits<double>::quiet_NaN();
+	TestFalse(TEXT("A sample without a valid time is refused"), History.Record(Broken));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaWaterViewTest, "Aquaria.UI.Panels.WaterView", AquariaTest::Flags)
+
+bool FAquariaWaterViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	const FAquariaSimTuning Tuning;
+	const FAquariaWaterGuidance Guidance;
+
+	FAquariaWaterViewInput Input;
+	FAquariaWaterView View = AquariaWaterView::Build(Input);
+	TestFalse(TEXT("Without a tank there is no water to show"), View.bHasTank);
+	TestTrue(TEXT("...and the panel says so"), Contains(View.Summary, TEXT("No running aquarium")));
+
+	FAquariaTankState Tank = MakeCleanTank(*Model);
+	SetReadings(Tank, 0.0, 0.0, 10.0);
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Guidance = &Guidance;
+	View = AquariaWaterView::Build(Input);
+	TestTrue(TEXT("A tank is shown"), View.bHasTank);
+	TestEqual(TEXT("Six chemistry readings"), View.Parameters.Num(), 6);
+	TestTrue(TEXT("Clean water is good"), View.Overall == EAquariaWaterBand::Safe);
+	TestTrue(TEXT("...with nothing to do"), View.NextAction.IsEmpty());
+	TestTrue(TEXT("The label names the verdict in words"), Contains(View.OverallLabel, TEXT("Good")));
+	if (const FAquariaWaterParameterView* Nitrate = View.Find(EAquariaWaterReading::Nitrate))
+	{
+		TestEqual(TEXT("Nitrate in test-kit units"), Nitrate->Value.ToString(), FString(TEXT("10.0 mg/L")));
+		TestTrue(TEXT("Nitrate is not removed by the filter, and the panel says so"), Contains(Nitrate->Explanation, TEXT("does not remove it; water changes do")));
+	}
+	if (const FAquariaWaterParameterView* Temperature = View.Find(EAquariaWaterReading::Temperature))
+	{
+		TestTrue(TEXT("Without fish the general range is the target"), Contains(Temperature->Target, TEXT("General range 22-28")));
+	}
+	TestTrue(TEXT("Clarity is shown apart, with a note that it is not water quality"), View.Find(EAquariaWaterReading::Clarity) != nullptr && Contains(View.ClarityNote, TEXT("not water quality")));
+
+	// Toxic ammonia with young bacteria: danger, with the cause and the action.
+	SetReadings(Tank, 1.2, 0.3, 10.0);
+	FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.2, 0.1);
+	View = AquariaWaterView::Build(Input);
+	TestTrue(TEXT("Ammonia at 1.2 mg/L makes the water dangerous"), View.Overall == EAquariaWaterBand::Danger);
+	TestTrue(TEXT("The summary names ammonia"), Contains(View.Summary, TEXT("Ammonia")));
+	TestFalse(TEXT("...and not nitrite, which is only a caution"), Contains(View.Summary, TEXT("Nitrite")));
+	TestTrue(TEXT("The next action is ammonia's danger action"), Contains(View.NextAction, TEXT("Change half of the water")));
+	if (const FAquariaWaterParameterView* Ammonia = View.Find(EAquariaWaterReading::Ammonia))
+	{
+		TestEqual(TEXT("Ammonia shown with two decimals"), Ammonia->Value.ToString(), FString(TEXT("1.20 mg/L")));
+		TestTrue(TEXT("The cause names the young bacteria and their maturity"), Contains(Ammonia->Explanation, TEXT("still establishing (20% mature)")));
+	}
+	if (const FAquariaWaterParameterView* Nitrite = View.Find(EAquariaWaterReading::Nitrite))
+	{
+		TestTrue(TEXT("Nitrite at 0.3 mg/L is a caution"), Nitrite->Band == EAquariaWaterBand::Caution);
+		TestTrue(TEXT("Its action protects the biological media"), Contains(Nitrite->Action, TEXT("leave the biological media alone")));
+	}
+
+	// No filter: the explanation says nothing converts the ammonia.
+	FAquariaTankState Bare = Tank;
+	Bare.Filters.Reset();
+	Input.Tank = &Bare;
+	View = AquariaWaterView::Build(Input);
+	if (const FAquariaWaterParameterView* Ammonia = View.Find(EAquariaWaterReading::Ammonia))
+	{
+		TestTrue(TEXT("Without a filter, nothing converts ammonia"), Contains(Ammonia->Explanation, TEXT("No filter is installed")));
+	}
+	if (const FAquariaWaterParameterView* Oxygen = View.Find(EAquariaWaterReading::Oxygen))
+	{
+		TestTrue(TEXT("Without flow, the surface barely moves"), Contains(Oxygen->Explanation, TEXT("no filter flow")));
+	}
+
+	// Cloudy but clean: clarity is a caution, the water verdict stays good.
+	Input.Tank = &Tank;
+	SetReadings(Tank, 0.0, 0.0, 10.0);
+	FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.9, 0.9);
+	Tank.Water.SuspendedInertMg = 20.0 * Tank.Water.VolumeL;
+	View = AquariaWaterView::Build(Input);
+	TestTrue(TEXT("Cloudy water is a clarity caution"), View.Clarity.Band == EAquariaWaterBand::Caution);
+	TestTrue(TEXT("...but the water quality stays good"), View.Overall == EAquariaWaterBand::Safe);
+	TestTrue(TEXT("...and the next action addresses the cloudiness"), Contains(View.NextAction, TEXT("mechanical media")));
+	Tank.Water.SuspendedInertMg = 0.0;
+
+	// Species set the temperature target.
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Tetra = AquariaTest::MakeSpecies(TEXT("species.tetra"), 3.5, 0.4, 0.4, 0.8);
+	Tetra->CommonName = FText::FromString(TEXT("Tetra"));
+	Tetra->Sim.TemperatureC = FAquariaToleranceRange(22.0, 26.0, 24.0);
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Discus = AquariaTest::MakeSpecies(TEXT("species.discus"), 15.0, 80.0, 0.3, 0.8);
+	Discus->CommonName = FText::FromString(TEXT("Discus"));
+	Discus->Sim.TemperatureC = FAquariaToleranceRange(28.0, 31.0, 29.5);
+	Input.Species = { Tetra.Get(), nullptr, Tetra.Get() };
+	View = AquariaWaterView::Build(Input);
+	if (const FAquariaWaterParameterView* Temperature = View.Find(EAquariaWaterReading::Temperature))
+	{
+		TestEqual(TEXT("One species: its range, named (duplicates and nulls ignored)"), Temperature->Target.ToString(), FString(TEXT("Target 22-26 °C (Tetra)")));
+		TestTrue(TEXT("25 °C suits it"), Temperature->Band == EAquariaWaterBand::Safe);
+	}
+	Input.Species = { Tetra.Get(), Discus.Get() };
+	View = AquariaWaterView::Build(Input);
+	if (const FAquariaWaterParameterView* Temperature = View.Find(EAquariaWaterReading::Temperature))
+	{
+		TestTrue(TEXT("Disjoint ranges are named per species"), Contains(Temperature->Target, TEXT("No value suits every species: Tetra 22-26 °C, Discus 28-31 °C")));
+		TestTrue(TEXT("25 °C is 3 °C too cold for discus: danger"), Temperature->Band == EAquariaWaterBand::Danger);
+		TestTrue(TEXT("...with an action"), !Temperature->Action.IsEmpty());
+	}
+
+	// Trends come from the history.
+	FAquariaWaterHistory History;
+	FAquariaTankState Earlier = Tank;
+	SetReadings(Earlier, 0.0, 0.0, 10.0);
+	Earlier.SimTimeSeconds = 0.0;
+	History.Record(FAquariaWaterSample::FromTank(Earlier, Tuning));
+	Tank.SimTimeSeconds = 3.0 * AquariaUnits::SecondsPerHour;
+	SetReadings(Tank, 0.2, 0.0, 10.0);
+	History.Record(FAquariaWaterSample::FromTank(Tank, Tuning));
+	Input.History = &History;
+	Input.Species.Reset();
+	View = AquariaWaterView::Build(Input);
+	if (const FAquariaWaterParameterView* Ammonia = View.Find(EAquariaWaterReading::Ammonia))
+	{
+		TestTrue(TEXT("Ammonia up 0.2 mg/L in 3 hours is rising"), Ammonia->Trend == EAquariaTrend::Rising);
+		TestEqual(TEXT("The recent values come along for the trend line"), Ammonia->History.Num(), 2);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFilterViewTest, "Aquaria.UI.Panels.FilterView", AquariaTest::Flags)
+
+bool FAquariaFilterViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	FAquariaSimTuning Tuning;
+
+	FAquariaFiltrationViewInput Input;
+	TestFalse(TEXT("Without a tank nothing is shown"), AquariaFilterView::Build(Input).bHasTank);
+
+	FAquariaTankState Tank = MakeCleanTank(*Model);
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Models = { nullptr, Model.Get() };
+	Input.TankName = FText::FromString(TEXT("Show tank"));
+	FAquariaFiltrationView View = AquariaFilterView::Build(Input);
+	if (!TestEqual(TEXT("One filter card"), View.Filters.Num(), 1))
+	{
+		return false;
+	}
+	const FAquariaFilterView* Card = &View.Filters[0];
+	TestEqual(TEXT("The model's display name is the title"), Card->Title.ToString(), FString(TEXT("Test canister")));
+	TestTrue(TEXT("The subtitle has the type and the tank"), Contains(Card->Subtitle, TEXT("Canister filter")) && Contains(Card->Subtitle, TEXT("Show tank")));
+	TestTrue(TEXT("A clean, mature, running filter is fine"), Card->Band == EAquariaWaterBand::Safe && Contains(Card->Status, TEXT("Running normally")));
+	TestEqual(TEXT("Flow in L/h and percent"), Card->Flow.ToString(), FString(TEXT("650 of 700 L/h (93%)")));
+	TestTrue(TEXT("Turnover per hour (650 L/h in 200 L)"), Contains(Card->Turnover, TEXT("3.3 times per hour")));
+	TestTrue(TEXT("Power is shown"), Contains(Card->Power, TEXT("10 W")));
+	TestTrue(TEXT("The model's care notes come along"), Contains(Card->Notes, TEXT("Rinse the sponge")));
+	TestTrue(TEXT("No maintenance needed"), Contains(Card->Maintenance, TEXT("No maintenance needed")));
+	TestEqual(TEXT("Two media"), Card->Media.Num(), 2);
+	TestTrue(TEXT("The card is found by id"), View.FindFilter(FGuid(5, 6, 7, 8)) == Card);
+
+	// Actions: worded with the tuning's values; the destructive ones need confirmation.
+	const TArray<FAquariaMediaActionView> Actions = AquariaFilterView::GetActions(EAquariaFilterProcess::Mechanical, Tuning);
+	if (TestEqual(TEXT("Three maintenance actions"), Actions.Num(), 3))
+	{
+		TestTrue(TEXT("A gentle rinse needs no confirmation"), Actions[0].Method == EAquariaMediaCleaning::GentleRinseInTankWater && !Actions[0].bNeedsConfirmation);
+		TestTrue(TEXT("Its consequence uses the tuning (80% debris, 10% bacteria)"), Contains(Actions[0].Consequence, TEXT("80%")) && Contains(Actions[0].Consequence, TEXT("10%")));
+		TestTrue(TEXT("A tap-water rinse needs confirmation"), Actions[1].Method == EAquariaMediaCleaning::RinseInTapWater && Actions[1].bNeedsConfirmation);
+		TestTrue(TEXT("Its consequence warns about the bacteria (60%)"), Contains(Actions[1].Consequence, TEXT("kills about 60%")));
+		TestTrue(TEXT("Replacing needs confirmation"), Actions[2].Method == EAquariaMediaCleaning::Replace && Actions[2].bNeedsConfirmation);
+	}
+	Tuning.GentleRinseBacteriaLoss = 0.25;
+	TestTrue(TEXT("The wording follows tuning changes"), Contains(AquariaFilterView::GetActions(EAquariaFilterProcess::Biological, Tuning)[0].Consequence, TEXT("25%")));
+	Tuning = FAquariaSimTuning();
+	TestEqual(TEXT("Chemical media offer no actions (not simulated yet)"), AquariaFilterView::GetActions(EAquariaFilterProcess::Chemical, Tuning).Num(), 0);
+
+	// A clogged sponge reduces flow: the status and the maintenance hint say why.
+	FAquariaMediaSlotState& Sponge = Tank.Filters[0].MediaSlots[0];
+	Sponge.DebrisInertMg = 1700.0; // 85% of 2000 mg
+	Tank.Filters[0].CurrentFlowLph = 300.0;
+	View = AquariaFilterView::Build(Input);
+	Card = &View.Filters[0];
+	TestTrue(TEXT("Flow at 43% is a caution"), Card->Band == EAquariaWaterBand::Caution);
+	TestTrue(TEXT("The status blames the clogged media"), Contains(Card->Status, TEXT("mechanical media 85% clogged")));
+	TestTrue(TEXT("The sponge itself is in danger"), Card->Media[0].Band == EAquariaWaterBand::Danger && Contains(Card->Media[0].Condition, TEXT("85% clogged")));
+	TestTrue(TEXT("The hint says to rinse it in tank water"), Contains(Card->Maintenance, TEXT("rinse it in tank water")));
+	Tank.Filters[0].CurrentFlowLph = 100.0;
+	TestTrue(TEXT("Flow at 14% is danger"), AquariaFilterView::Build(Input).Filters[0].Band == EAquariaWaterBand::Danger);
+	Sponge.DebrisInertMg = 0.0;
+	Tank.Filters[0].CurrentFlowLph = 650.0;
+
+	// Young bacteria: a caution, and advice to leave the media alone.
+	FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.3, 0.1);
+	View = AquariaFilterView::Build(Input);
+	Card = &View.Filters[0];
+	TestTrue(TEXT("Young bacteria are a caution"), Card->Band == EAquariaWaterBand::Caution && Contains(Card->Status, TEXT("establishing (10% mature)")));
+	TestTrue(TEXT("The rings show both bacteria groups"), Contains(Card->Media[1].Condition, TEXT("ammonia stage 30%, nitrite stage 10%")));
+	TestTrue(TEXT("Advice: leave the media alone"), Contains(Card->Maintenance, TEXT("avoid cleaning or replacing")));
+	FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.9, 0.9);
+
+	// Off.
+	Tank.Filters[0].bPowered = false;
+	View = AquariaFilterView::Build(Input);
+	TestTrue(TEXT("A filter without power is danger"), View.Filters[0].Band == EAquariaWaterBand::Danger && Contains(View.Filters[0].Power, TEXT("Off")));
+	TestTrue(TEXT("The tank-level band is the worst filter"), View.Band == EAquariaWaterBand::Danger);
+	Tank.Filters[0].bPowered = true;
+
+	// Effects: per-day rates from the last report, and the nitrate rule.
+	FAquariaStepReport Report;
+	Report.Steps = 60; // one game hour of 60 s steps
+	Report.SolidsCapturedMg = 10.0;
+	Report.AmmoniaOxidizedMgN = 0.5;
+	Report.NitriteOxidizedMgN = 0.25;
+	Input.LastReport = &Report;
+	Input.StepSeconds = 60.0;
+	View = AquariaFilterView::Build(Input);
+	const FString Effects = FText::Join(FText::FromString(TEXT("\n")), View.Effects).ToString();
+	TestTrue(TEXT("Particles caught per day (10 mg an hour)"), Effects.Contains(TEXT("catching 240 mg of particles a day")));
+	TestTrue(TEXT("Ammonia and nitrite converted per day"), Effects.Contains(TEXT("turn 12.0 mg of ammonia nitrogen a day into nitrite, and 6.0 mg")));
+	TestTrue(TEXT("The filter does not remove nitrate, and says so"), Effects.Contains(TEXT("the filter does not")));
+	TestFalse(TEXT("No chemical line without chemical media"), Effects.Contains(TEXT("Chemical")));
+
+	// Chemical media are labelled as not simulated.
+	FAquariaMediaSlotState Carbon;
+	Carbon.SlotId = FGuid(7, 7, 7, 7);
+	Carbon.MediaId = TEXT("media.activated_carbon");
+	Carbon.Process = EAquariaFilterProcess::Chemical;
+	Tank.Filters[0].MediaSlots.Add(Carbon);
+	View = AquariaFilterView::Build(Input);
+	const FAquariaMediaView& CarbonView = View.Filters[0].Media.Last();
+	TestTrue(TEXT("Chemical media say they are not simulated"), Contains(CarbonView.Condition, TEXT("Not simulated yet")) && CarbonView.Actions.IsEmpty());
+	TestEqual(TEXT("Its name comes from its id"), CarbonView.Name.ToString(), FString(TEXT("Activated carbon")));
+
+	// No filter at all.
+	Tank.Filters.Reset();
+	View = AquariaFilterView::Build(Input);
+	TestTrue(TEXT("No filter is danger, explained"), View.Band == EAquariaWaterBand::Danger && Contains(View.Empty, TEXT("No filter installed")) && View.Filters.IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFishViewTest, "Aquaria.UI.Panels.FishView", AquariaTest::Flags)
+
+bool FAquariaFishViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	const FAquariaWaterGuidance Guidance;
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Tetra = AquariaTest::MakeSpecies(TEXT("species.tetra"), 3.5, 0.4, 0.4, 0.8);
+	Tetra->CommonName = FText::FromString(TEXT("Tetra"));
+	Tetra->SocialGroupMinimum = 6;
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Loach = AquariaTest::MakeSpecies(TEXT("species.loach"), 8.0, 5.0, 0.0, 0.3);
+	Loach->CommonName = FText::FromString(TEXT("Loach"));
+
+	FAquariaTankState Tank = MakeCleanTank(*Model);
+	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 1), TEXT("species.tetra"), 0.4, 0.2);
+	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 2), TEXT("species.loach"), 5.0, 0.9);
+	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 3), TEXT("species.tetra"), 0.4, 0.5);
+	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 4), TEXT("species.unknown_fish"), 1.0, 0.1);
+
+	FAquariaFishViewInput Input;
+	TestEqual(TEXT("Without a tank the list is empty"), AquariaFishView::BuildList(Input).Num(), 0);
+	Input.Tank = &Tank;
+	Input.Guidance = &Guidance;
+	Input.Species = { Tetra.Get(), nullptr, Loach.Get() };
+
+	const TArray<FAquariaFishListEntry> List = AquariaFishView::BuildList(Input);
+	if (!TestEqual(TEXT("Every fish is listed"), List.Num(), 4))
+	{
+		return false;
+	}
+	TestEqual(TEXT("Names count within a species"), List[2].Name.ToString(), FString(TEXT("Tetra 2")));
+	TestEqual(TEXT("...separately per species"), List[1].Name.ToString(), FString(TEXT("Loach 1")));
+	TestEqual(TEXT("A fish without species data is named from its id"), List[3].Name.ToString(), FString(TEXT("Unknown fish 1")));
+	TestTrue(TEXT("The list keeps the stable ids"), List[1].FishId == FGuid(1, 0, 0, 2));
+	TestEqual(TEXT("A hungry loach says so"), List[1].Status.ToString(), FString(TEXT("Hungry")));
+	TestEqual(TEXT("Two tetras of the six they need: group too small"), List[0].Status.ToString(), FString(TEXT("Group too small")));
+
+	FAquariaFishDetailView Detail = AquariaFishView::BuildDetail(Input, FGuid(9, 9, 9, 9));
+	TestFalse(TEXT("An unknown id finds no fish"), Detail.bFound);
+	TestFalse(TEXT("An invalid id finds no fish"), AquariaFishView::BuildDetail(Input, FGuid()).bFound);
+
+	Detail = AquariaFishView::BuildDetail(Input, FGuid(1, 0, 0, 3));
+	TestTrue(TEXT("The fish is found"), Detail.bFound);
+	TestEqual(TEXT("Its name"), Detail.Name.ToString(), FString(TEXT("Tetra 2")));
+	TestEqual(TEXT("Its species with the scientific name"), Detail.Species.ToString(), FString(TEXT("Tetra · Testus fishus")));
+	TestEqual(TEXT("Its short id"), Detail.Identity.ToString(), FString(TEXT("Fish 00000001")));
+	TestTrue(TEXT("Group too small is a caution"), Detail.Band == EAquariaWaterBand::Caution);
+	const FAquariaFishFact* Group = Detail.Needs.FindByPredicate([](const FAquariaFishFact& F) { return F.Label.ToString() == TEXT("Group"); });
+	TestTrue(TEXT("The group need counts the tetras"), Group && Group->Band == EAquariaWaterBand::Caution && Contains(Group->Value, TEXT("2 of its kind here")));
+	TestTrue(TEXT("A suggestion explains the group"), Detail.Suggestions.ContainsByPredicate([](const FText& S) { return S.ToString().Contains(TEXT("group of 6 or more; the tank has 2")); }));
+	TestTrue(TEXT("Placeholder data is labelled"), Detail.Profile.ContainsByPredicate([](const FAquariaFishFact& F) { return F.Value.ToString().Contains(TEXT("Placeholder")); }));
+	TestTrue(TEXT("Health is said not to be simulated yet"), Contains(Detail.HealthNote, TEXT("not simulated yet")));
+	TestEqual(TEXT("The care notes come from the species"), Detail.CareNotes.ToString(), FString(TEXT("Test notes.")));
+
+	Detail = AquariaFishView::BuildDetail(Input, FGuid(1, 0, 0, 2));
+	TestTrue(TEXT("The hungry loach is a caution"), Detail.Band == EAquariaWaterBand::Caution);
+	TestTrue(TEXT("...with a feeding suggestion"), Detail.Suggestions.Num() > 0 && Contains(Detail.Suggestions[0], TEXT("hungry")));
+
+	// Water outside the species' range, and harmful chemistry, come first.
+	Tank.Water.TemperatureC = 31.0;
+	SetReadings(Tank, 1.5, 0.0, 0.0);
+	Detail = AquariaFishView::BuildDetail(Input, FGuid(1, 0, 0, 2));
+	TestTrue(TEXT("31 °C (3 °C above 28) is danger"), Detail.Band == EAquariaWaterBand::Danger);
+	TestTrue(TEXT("The first suggestion is about the water"), Detail.Suggestions.Num() >= 2 && Contains(Detail.Suggestions[0], TEXT("water panel")));
+	TestTrue(TEXT("Then the temperature, with the species' range"), Contains(Detail.Suggestions[1], TEXT("tolerates 22-28 °C")));
+	TestEqual(TEXT("Harmful water leads the list status"), AquariaFishView::BuildList(Input)[1].Status.ToString(), FString(TEXT("Water harmful")));
+
+	Detail = AquariaFishView::BuildDetail(Input, FGuid(1, 0, 0, 4));
+	TestTrue(TEXT("A fish without species data still shows"), Detail.bFound && Detail.Profile.Num() == 1 && Contains(Detail.Profile[0].Value, TEXT("No species data")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaConfirmGateTest, "Aquaria.UI.Panels.ConfirmGate", AquariaTest::Flags)
+
+bool FAquariaConfirmGateTest::RunTest(const FString& Parameters)
+{
+	FAquariaConfirmGate Gate;
+	Gate.TimeoutSeconds = 5.0;
+	TestFalse(TEXT("The first request only arms"), Gate.Request(TEXT("replace:sponge"), 100.0));
+	TestTrue(TEXT("It is armed"), Gate.IsArmed(TEXT("replace:sponge"), 101.0));
+	TestTrue(TEXT("A second request within the timeout confirms"), Gate.Request(TEXT("replace:sponge"), 102.0));
+	TestFalse(TEXT("Confirming disarms"), Gate.IsArmed(TEXT("replace:sponge"), 102.0));
+
+	TestFalse(TEXT("Arm one action"), Gate.Request(TEXT("replace:sponge"), 200.0));
+	TestFalse(TEXT("Another action re-arms instead of confirming"), Gate.Request(TEXT("tap:rings"), 201.0));
+	TestFalse(TEXT("...so the first is no longer armed"), Gate.Request(TEXT("replace:sponge"), 202.0));
+	TestFalse(TEXT("A confirmation after the timeout only re-arms"), Gate.Request(TEXT("replace:sponge"), 207.5));
+	TestFalse(TEXT("A clock that went backwards never confirms"), Gate.Request(TEXT("replace:sponge"), 150.0));
+	TestTrue(TEXT("...but confirms normally afterwards"), Gate.Request(TEXT("replace:sponge"), 151.0));
+
+	TestFalse(TEXT("Arm for a double-click"), Gate.Request(TEXT("replace:sponge"), 400.0));
+	TestFalse(TEXT("The second half of a double-click does not confirm"), Gate.Request(TEXT("replace:sponge"), 400.1));
+	TestTrue(TEXT("...and leaves the action armed"), Gate.IsArmed(TEXT("replace:sponge"), 400.2));
+	TestTrue(TEXT("A deliberate second click confirms (timed from the first click)"), Gate.Request(TEXT("replace:sponge"), 400.5));
+	Gate.Request(TEXT("tap:rings"), 300.0);
+	Gate.Reset();
+	TestFalse(TEXT("Reset disarms"), Gate.Request(TEXT("tap:rings"), 300.5));
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS

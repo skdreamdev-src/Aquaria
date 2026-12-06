@@ -2,11 +2,11 @@
 
 #include "Camera/AquariaCameraPawn.h"
 #include "Core/AquariaPlayerController.h"
-#include "UI/AquariaDebugHUD.h"
+#include "UI/AquariaHUD.h"
 
 AAquariaGameMode::AAquariaGameMode()
 {
 	DefaultPawnClass = AAquariaCameraPawn::StaticClass();
 	PlayerControllerClass = AAquariaPlayerController::StaticClass();
-	HUDClass = AAquariaDebugHUD::StaticClass();
+	HUDClass = AAquariaHUD::StaticClass();
 }

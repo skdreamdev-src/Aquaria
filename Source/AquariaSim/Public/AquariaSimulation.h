@@ -5,6 +5,7 @@
 #include "AquariaSimClock.h"
 #include "AquariaSimTuning.h"
 #include "AquariaTankState.h"
+#include "AquariaWaterGuidance.h"
 #include "AquariaSimulation.generated.h"
 
 /**
@@ -28,6 +29,10 @@ struct AQUARIASIM_API FAquariaSimulation
 	/** Balancing values used for every step and player action. */
 	UPROPERTY()
 	FAquariaSimTuning Tuning;
+
+	/** Where water readings become a concern (the water-quality bands). Not used by the steps yet. */
+	UPROPERTY()
+	FAquariaWaterGuidance Guidance;
 
 	/** Registers a tank. Returns false, and changes nothing, if its id is invalid or already registered. */
 	bool AddTank(FAquariaTankState&& Tank);
@@ -63,6 +68,19 @@ struct AQUARIASIM_API FAquariaSimulation
 	 * Returns false, with an empty result, if the tank is not registered.
 	 */
 	bool FeedTank(const FGuid& TankId, double FoodMg, FAquariaFeedResult& OutResult);
+
+	/**
+	 * Replaces Fraction (0..1) of one tank's water (see FAquariaTankSimulator::ApplyWaterChange).
+	 * Returns false, changing nothing, if the tank is not registered or Fraction is not within
+	 * (0, 1].
+	 */
+	bool ChangeTankWater(const FGuid& TankId, double Fraction);
+
+	/**
+	 * Cleans or replaces one filter medium of a tank (see FAquariaTankSimulator::CleanMedia).
+	 * Returns false, changing nothing, if the tank, filter or slot is not found.
+	 */
+	bool CleanTankMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
 
 	/** What happened to a tank during the most recent AdvanceRealTime or RunSteps call that ran steps. */
 	const FAquariaStepReport* FindLastReport(const FGuid& TankId) const;

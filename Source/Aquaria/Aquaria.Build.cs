@@ -11,7 +11,8 @@ public class Aquaria : ModuleRules
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "AquariaSim" });
 
 		// Json: the content tests compare the imported assets with Data/*.json.
-		PrivateDependencyModuleNames.AddRange(new string[] { "EngineSettings", "Json" });
+		// Slate, SlateCore: the game UI (SAquariaHud) is built in Slate, so it needs no assets.
+		PrivateDependencyModuleNames.AddRange(new string[] { "EngineSettings", "Json", "Slate", "SlateCore" });
 
 		if (Target.bBuildEditor)
 		{

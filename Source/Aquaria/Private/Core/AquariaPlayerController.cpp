@@ -9,14 +9,16 @@
 #include "InputActionValue.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
 #include "Tank/AquariaTankActor.h"
-#include "UI/AquariaDebugHUD.h"
+#include "Fish/AquariaFishSchoolComponent.h"
+#include "UI/AquariaHUD.h"
 
 const double AAquariaPlayerController::TimeScalePresets[FAquariaInputSet::NumTimeScalePresets] = { 60.0, 600.0, 3600.0, 21600.0 };
 
 AAquariaPlayerController::AAquariaPlayerController()
 {
 	bShowMouseCursor = true;
-	// No click or hover events yet: fish selection arrives with the UI panels (M3).
+	// Fish are picked by a ray against the swimming simulation (SelectFishUnderCursor), not by
+	// engine click events, so those stay off.
 	bEnableClickEvents = false;
 	bEnableMouseOverEvents = false;
 }
@@ -40,6 +42,9 @@ void AAquariaPlayerController::SetupInputComponent()
 	Input->BindAction(InputSet.TogglePause, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleTogglePause);
 	Input->BindAction(InputSet.ResetView, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleResetView);
 	Input->BindAction(InputSet.ToggleOverlay, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleToggleOverlay);
+	Input->BindAction(InputSet.Select, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleSelect);
+	Input->BindAction(InputSet.CyclePanel, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleCyclePanel);
+	Input->BindAction(InputSet.ToggleUI, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleToggleUI);
 	for (int32 Index = 0; Index < InputSet.TimeScalePresets.Num(); ++Index)
 	{
 		Input->BindAction(InputSet.TimeScalePresets[Index], ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleTimeScalePreset, Index);
@@ -119,6 +124,47 @@ void AAquariaPlayerController::ToggleDebugOverlay()
 	}
 }
 
+bool AAquariaPlayerController::SelectFishUnderCursor()
+{
+	FVector Origin;
+	FVector Direction;
+	return DeprojectMousePositionToWorld(Origin, Direction) && SelectFishAlongRay(Origin, Direction);
+}
+
+bool AAquariaPlayerController::SelectFishAlongRay(const FVector& WorldOrigin, const FVector& WorldDirection)
+{
+	const AAquariaTankActor* Tank = GetFocusedTank();
+	const UAquariaFishSchoolComponent* School = Tank ? Tank->GetFishSchool() : nullptr;
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD());
+	if (!School || !Hud)
+	{
+		return false;
+	}
+	const FGuid FishId = School->FindFishAlongWorldRay(WorldOrigin, WorldDirection, MaxPickDistanceCm);
+	if (!FishId.IsValid())
+	{
+		return false;
+	}
+	Hud->SelectFish(FishId);
+	return true;
+}
+
+void AAquariaPlayerController::CyclePanel()
+{
+	if (AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD()))
+	{
+		Hud->CyclePanel();
+	}
+}
+
+void AAquariaPlayerController::ToggleUI()
+{
+	if (AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD()))
+	{
+		Hud->ToggleUIHidden();
+	}
+}
+
 double AAquariaPlayerController::GetRealDeltaSeconds() const
 {
 	const UWorld* World = GetWorld();
@@ -193,6 +239,21 @@ void AAquariaPlayerController::HandleResetView()
 void AAquariaPlayerController::HandleToggleOverlay()
 {
 	ToggleDebugOverlay();
+}
+
+void AAquariaPlayerController::HandleSelect()
+{
+	SelectFishUnderCursor();
+}
+
+void AAquariaPlayerController::HandleCyclePanel()
+{
+	CyclePanel();
+}
+
+void AAquariaPlayerController::HandleToggleUI()
+{
+	ToggleUI();
 }
 
 void AAquariaPlayerController::HandleTimeScalePreset(int32 Index)

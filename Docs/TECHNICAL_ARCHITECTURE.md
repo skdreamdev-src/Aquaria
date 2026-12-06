@@ -107,6 +107,7 @@ Validate references and required ranges in editor or automated tests.
 - Consider a backup save slot and graceful recovery from corrupt data.
 
 ## 9. UI architecture
+*As built in M3: see §11 (`AAquariaHUD`, the view builders and `SAquariaHud`). Keyboard navigation is by hotkeys for now: the HUD's buttons don't take focus, so they can't be reached by Tab.*
 - Widgets observe view-model/state providers.
 - Do not have widgets directly own simulation rules.
 - Use events/delegates for refresh.
@@ -123,19 +124,21 @@ Validate references and required ranges in editor or automated tests.
 - Avoid per-frame full-world scans.
 - Use Unreal Insights and built-in profiling tools before optimization.
 
-## 11. Implemented structure (as of M2)
+## 11. Implemented structure (as of M3)
 Sections 1–10 are the original proposal. This section records what exists.
 
 ### Modules
 | Module | Depends on | Holds |
 |---|---|---|
 | `AquariaSim` | Core, CoreUObject | The deterministic simulation: units, tuning, state structs, the fixed-step clock, the tank simulator and the multi-tank host. No actors, rendering or UI; tested without a world. |
-| `Aquaria` | Engine, InputCore, EnhancedInput, AquariaSim (EngineSettings and Json privately; in editor builds also UnrealEd, privately, for the tank identity's editor hooks and the editor-only tests, and MeshDescription for the tests) | Everything in the world: tank, filter visual, fish, camera, input, debug HUD, data assets, and the presentation and content tests. |
+| `Aquaria` | Engine, InputCore, EnhancedInput, AquariaSim (EngineSettings, Json, Slate and SlateCore privately; in editor builds also UnrealEd, privately, for the tank identity's editor hooks and the editor-only tests, and MeshDescription for the tests) | Everything in the world: tank, filter visual, fish, camera, input, the HUD and its panels, data assets, and the presentation and content tests. |
 
 ### Class map
 **Simulation core (`AquariaSim`)**
 - `FAquariaTankSimulator`: pure functions over `FAquariaTankState` (`Step`, `Feed`, `ApplyWaterChange`, `CleanMedia`). `Feed` returns the dry food mass eaten (mg); pass an `FAquariaFeedResult*` to also get which fish ate how much and what was left over. `FAquariaSimulation::FeedTank` and `UAquariaSimulationSubsystem::FeedTank` return whether the tank was fed and fill an `FAquariaFeedResult&`; the subsystem also broadcasts it in `OnTankFed`.
-- `FAquariaSimulation`: every tank of one world, keyed by `TankId`, stepped by one `FAquariaSimClock`. Holds the tuning.
+- `FAquariaSimulation`: every tank of one world, keyed by `TankId`, stepped by one `FAquariaSimClock`. Holds the tuning and the water guidance. Maintenance by id: `ChangeTankWater` and `CleanTankMedia` refuse unknown tanks, filters and slots and fractions outside (0, 1].
+- `FAquariaWaterGuidance` and `FAquariaWaterAssessment`: the Safe/Caution/Danger thresholds (`SIMULATION_MODEL.md` §8.1) and the rating of one tank's water against them and the species it holds. Clarity is rated apart from chemistry.
+- `FAquariaFiltration::GetBacterialMaturity`: each bacterial stage's maturity (ammonia- and nitrite-oxidising), weighted by capacity, so the UI can say which stage is behind.
 - `AquariaIds`: stable child ids derived from a parent id and a name: the filter; its media slots, named by their medium; the starting fish, named by their species.
 - `FAquariaSpeciesSimSpec`: what the simulation needs from a species. Body mass is used now; water ranges are validated and will drive fish health later.
 
@@ -143,6 +146,7 @@ Sections 1–10 are the original proposal. This section records what exists.
 - `UAquariaSimulationSubsystem`: a tickable world subsystem, created for game and PIE worlds only.
   - Owns the `FAquariaSimulation` and feeds it real frame time.
   - Broadcasts `OnTankStepped` (once per tank, with that tank's step report), `OnTankFed`, `OnTankChanged` and `OnClockChanged`.
+  - `ChangeWater` and `CleanFilterMedia` apply maintenance and broadcast `OnTankChanged` when something changed.
   - Tank state is acquired and released by an owner; a second live owner of the same id is refused.
 - `AAquariaTankActor`: a view of one tank's state. It does not tick.
   - Builds the placeholder glass, water, substrate, stand and rocks from its `FAquariaTankSetup`.
@@ -161,9 +165,20 @@ Sections 1–10 are the original proposal. This section records what exists.
   - Drawn with instanced meshes.
   - Hunger and eating are decided by the simulation; the feed result says which fish eat.
 - `AAquariaCameraPawn` with `FAquariaOrbitCamera`: frames the nearest tank. Orbit, pan and zoom have limits that keep the camera outside the glass and above the floor.
-- `AAquariaPlayerController` with `FAquariaInputSet`: Enhanced Input actions and mapping context created in code (no input assets). Commands: feed the focused tank, pause, speed presets, reset view and the debug overlay.
-- `AAquariaDebugHUD` with `AquariaDebugText`: the M2 debug overlay, replaced by the UI panels in M3. The text is rebuilt on simulation events; each frame only draws the cached lines.
-- `AAquariaGameMode`: sets the camera pawn, the controller and the debug HUD.
+- `AAquariaPlayerController` with `FAquariaInputSet`: Enhanced Input actions and mapping context created in code (no input assets). Commands: feed the focused tank, pause, speed presets, reset view, the debug overlay, select the fish under the cursor (left click), cycle the panels (Tab) and hide the UI (H).
+  - Picking deprojects the cursor and asks the fish school for the nearest fish along the ray (`UAquariaFishSchoolComponent::FindFishAlongWorldRay`, which works in tank-local space), up to `MaxPickDistanceCm`.
+- `AAquariaHUD` (derived from `AAquariaDebugHUD`): hosts the Slate UI and owns what it shows.
+  - Builds an `FAquariaHudState` from the simulation and pushes it to the widget. It rebuilds only when a simulation event (step, feeding, maintenance, clock) has marked the UI out of date, at most every `RefreshIntervalSeconds` (0.25 s real time), so a fast simulation never rebuilds widgets every frame.
+  - Records each tank's recent water readings (`FAquariaWaterHistory`) for trends and sparklines. Presentation only, never saved.
+  - Carries out the panels' actions: water changes and media cleaning go to the subsystem; feeding, pause and speed go through the player controller, as their keys do. Each action's result is shown in a feedback line.
+  - The M2 debug overlay is still there behind F3, hidden by default.
+- View builders, pure functions tested without a world: `FAquariaWaterView` (each reading's value, target, band, trend, cause and suggested action), `FAquariaFiltrationView` (each filter's status, flow, turnover, power, media condition and cleaning choices with their consequences, and what the filter is doing to the water per day), and `FAquariaFishView` (the fish list, and one fish's identity, needs, profile and care notes). `AquariaUIFormat` holds the shared number, band and trend formatting.
+- `SAquariaHud`: the Slate widget. A status strip (top left), a toolbar (bottom), one detail panel at a time (right, closed by default so the aquarium stays dominant) and a feedback line.
+  - Every click becomes an `FAquariaHudAction` routed through `HandleAction`. Destructive actions (tap-water rinse, replacing media) arm on the first click and need a second click 0.4 to 5 s later (`FAquariaConfirmGate`), so a double-click never confirms.
+  - Each part (status strip, toolbar, panel) has two signatures: its structure (layout, colours, and each button's action, highlight and tooltip) and its texts. When only texts or trend lines change (the clock, readings, rates), they are written into the widgets already shown, which keeps hover, tooltips, scrolling and a click in progress. Any other change rebuilds the part, except while a mouse button is held on the HUD: the rebuild then waits for the release, so a refresh never swallows a click.
+  - Bands show a word and a symbol as well as a colour. Buttons don't take keyboard focus, so Space, Tab and F stay with the game's keys; clicks on the panels don't fall through to fish picking.
+- `AquariaDebugText`: the overlay's text, rebuilt on simulation events; each frame only draws the cached lines.
+- `AAquariaGameMode`: sets the camera pawn, the controller and `AAquariaHUD`.
 
 **Content**
 - `UAquariaSpeciesDefinition` and `UAquariaFilterModelDefinition`: primary data assets, each with `Validate()`.
@@ -180,7 +195,8 @@ Sections 1–10 are the original proposal. This section records what exists.
 1. `ImportContent.py` writes the data assets and the startup map's tank setup from `Data/*.json`.
 2. `AAquariaTankActor::BeginPlay` validates the setup and acquires the tank's state from the subsystem by `TankId`. The starting state comes from `AquariaTankSetup::BuildInitialState`, with every child id derived from the `TankId`.
 3. Each frame, the subsystem advances the clock. Whole fixed steps run on every tank, followed by one `OnTankStepped(TankId, report)` broadcast per tank, carrying that tank's report for the frame.
-4. The HUD rebuilds its text on those events. The tank actor passes each `OnTankFed` result to its fish school, which shows the fish that ate chasing pellets.
+4. The HUD marks its UI out of date on those events (and on `OnTankChanged`, `OnTankFed` and `OnClockChanged`), records a water sample on steps and maintenance (at most one per 10 game minutes), and rebuilds the widget's state on its next refresh tick. The tank actor passes each `OnTankFed` result to its fish school, which shows the fish that ate chasing pellets.
+5. A panel action calls back into the HUD, which calls the subsystem (water change, media cleaning) or the controller (feed, pause, speed). The subsystem's event marks the UI out of date again, so the panel shows the result.
 
 ### Identity rules
 - `TankId` is saved with the actor, and also in copy-paste text. It isn't an editable property: the Details panel doesn't show it, "Reset to Blueprint Default" doesn't touch it, and code and editor scripts read it with `GetTankId()` (`get_tank_id()` in Python). It isn't transacted, so undo never brings back an old id. Undoing a delete brings the same tank object back, with its id.
@@ -223,4 +239,4 @@ Sections 1–10 are the original proposal. This section records what exists.
 - The camera pawn, for smoothing.
 - The player controller, for the engine's input processing (also while paused).
 
-Everything else reacts to events. The debug HUD doesn't tick: the viewport draws it every frame.
+Everything else reacts to events. The HUD doesn't tick: a timer checks every 0.25 s whether an event marked it out of date, and the widget has one short active timer only while a destructive action waits for confirmation. The debug overlay is drawn by the viewport each frame from cached lines.

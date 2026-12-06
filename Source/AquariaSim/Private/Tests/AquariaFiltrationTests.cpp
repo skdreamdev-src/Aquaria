@@ -64,6 +64,7 @@ bool FAquariaFilterFlowRequiresPowerTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Unpowered filter uses no energy"), Unpowered.Filters[0].EnergyUsedWh, 0.0, 0.0);
 
 	FAquariaTankState Powered = MakeTankWithFilter();
+	TestEqual(TEXT("A newly installed filter reports its flow before the first step"), Powered.Filters[0].CurrentFlowLph, 700.0, 1e-9);
 	FAquariaTankSimulator::Step(Powered, Tuning, StepSeconds);
 	TestEqual(TEXT("Powered clean filter runs at nominal flow"), Powered.Filters[0].CurrentFlowLph, 700.0, 1e-9);
 	TestEqual(TEXT("Powered filter uses power x time"), Powered.Filters[0].EnergyUsedWh, 10.0 / 60.0, 1e-12);

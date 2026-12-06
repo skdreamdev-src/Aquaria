@@ -12,7 +12,7 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(FAquariaOnTankFed, const FGuid& /*TankId*/,
 /** Simulation steps ran for a tank this frame: (TankId, what happened during them). */
 DECLARE_MULTICAST_DELEGATE_TwoParams(FAquariaOnTankStepped, const FGuid& /*TankId*/, const FAquariaStepReport& /*Report*/);
 
-/** A tank was added, removed or changed outside the regular steps (feeding, maintenance). */
+/** A tank was added, removed or changed outside the regular steps (feeding, water changes, media cleaning). */
 DECLARE_MULTICAST_DELEGATE_OneParam(FAquariaOnTankChanged, const FGuid& /*TankId*/);
 
 /** The clock's pause state or time scale changed. */
@@ -80,6 +80,18 @@ public:
 	/** What a tank's fish eat in a game day, mg dry mass (0 for an unknown tank). */
 	double GetDailyRationMg(const FGuid& TankId) const;
 
+	/**
+	 * Replaces Fraction (0..1] of a tank's water now and broadcasts OnTankChanged. Returns false,
+	 * changing nothing, if the tank is not registered or Fraction is out of range.
+	 */
+	bool ChangeWater(const FGuid& TankId, double Fraction);
+
+	/**
+	 * Cleans or replaces one filter medium now and broadcasts OnTankChanged. Returns false,
+	 * changing nothing, if the tank, filter or medium is not found.
+	 */
+	bool CleanFilterMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
+
 	/** Advances the simulation by a real-time delta (what Tick does). Returns the steps run. */
 	int32 AdvanceRealTime(double RealDeltaSeconds);
 
@@ -95,6 +107,7 @@ public:
 
 	const FAquariaSimClock& GetClock() const;
 	const FAquariaSimTuning& GetTuning() const;
+	const FAquariaWaterGuidance& GetWaterGuidance() const;
 
 	FAquariaOnTankFed OnTankFed;
 	FAquariaOnTankStepped OnTankStepped;
