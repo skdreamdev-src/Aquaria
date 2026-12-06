@@ -146,6 +146,20 @@ namespace AquariaSaveCodecImpl
 			Filters.Add(ObjectValue(WriteFilter(Filter)));
 		}
 		Json->SetArrayField(TEXT("filters"), MoveTemp(Filters));
+		Json->SetBoolField(TEXT("scape_from_setup"), Tank.bScapeFromSetup);
+		TArray<TSharedPtr<FJsonValue>> Scape;
+		for (const FAquariaScapeItemState& Item : Tank.ScapeItems)
+		{
+			TSharedRef<FJsonObject> ItemJson = MakeShared<FJsonObject>();
+			ItemJson->SetStringField(TEXT("item_id"), IdText(Item.ItemId));
+			ItemJson->SetStringField(TEXT("definition_id"), Item.DefinitionId.ToString());
+			ItemJson->SetArrayField(TEXT("position_cm"), {
+				MakeShared<FJsonValueNumber>(Item.PositionCm.X), MakeShared<FJsonValueNumber>(Item.PositionCm.Y), MakeShared<FJsonValueNumber>(Item.PositionCm.Z) });
+			ItemJson->SetNumberField(TEXT("yaw_deg"), Item.YawDeg);
+			ItemJson->SetNumberField(TEXT("scale"), Item.Scale);
+			Scape.Add(ObjectValue(ItemJson));
+		}
+		Json->SetArrayField(TEXT("scape"), MoveTemp(Scape));
 		return Json;
 	}
 
@@ -242,6 +256,23 @@ namespace AquariaSaveCodecImpl
 				return FGuid();
 			}
 			return Id;
+		}
+
+		/** A list of three numbers (x, y, z). */
+		FVector Vector(const TCHAR* Key) const
+		{
+			const TSharedPtr<FJsonValue> Value = Field(Key, EJson::Array, TEXT("a list of three numbers"));
+			if (!Value.IsValid())
+			{
+				return FVector::ZeroVector;
+			}
+			const TArray<TSharedPtr<FJsonValue>>& Items = Value->AsArray();
+			if (Items.Num() != 3 || Items.ContainsByPredicate([](const TSharedPtr<FJsonValue>& Item) { return !Item.IsValid() || Item->Type != EJson::Number; }))
+			{
+				Fail(Key, TEXT("must be a list of three numbers."));
+				return FVector::ZeroVector;
+			}
+			return FVector(Items[0]->AsNumber(), Items[1]->AsNumber(), Items[2]->AsNumber());
 		}
 
 		/** Calls Read with a reader for the object in Key. Returns false if it is missing or not an object. */
@@ -361,6 +392,16 @@ namespace AquariaSaveCodecImpl
 			Fish.PendingExcretionMgN = Item.Number(TEXT("pending_excretion_mg_n"));
 		});
 		In.Each(TEXT("filters"), [&Tank](const FReader& Item) { ReadFilter(Item, Tank.TankId, Tank.Filters.AddDefaulted_GetRef()); });
+		Tank.bScapeFromSetup = In.Bool(TEXT("scape_from_setup"));
+		In.Each(TEXT("scape"), [&Tank](const FReader& Item)
+		{
+			FAquariaScapeItemState& Scape = Tank.ScapeItems.AddDefaulted_GetRef();
+			Scape.ItemId = Item.Id(TEXT("item_id"));
+			Scape.DefinitionId = Item.Name(TEXT("definition_id"));
+			Scape.PositionCm = Item.Vector(TEXT("position_cm"));
+			Scape.YawDeg = Item.Number(TEXT("yaw_deg"));
+			Scape.Scale = Item.Number(TEXT("scale"));
+		});
 	}
 
 	/** Every id in the save must be unique across all tanks, not only within one. */
@@ -400,6 +441,10 @@ namespace AquariaSaveCodecImpl
 					Claim(Slot.SlotId, Where);
 				}
 			}
+			for (const FAquariaScapeItemState& Item : Tank.ScapeItems)
+			{
+				Claim(Item.ItemId, Where);
+			}
 		}
 	}
 }
@@ -409,9 +454,28 @@ namespace AquariaSaveCodecImpl
 
 FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 {
-	// Add one step per layout change here, oldest first, e.g.
-	// { 1, TEXT("Adds ..."), [](FJsonObject& Root, TArray<FString>& OutErrors) { ...; return true; } }
-	return FAquariaSaveMigrator(AquariaSave::CurrentSchemaVersion, {});
+	// One step per layout change, oldest first. A step changes only what its version changed and
+	// leaves the rest for the reader to check.
+	TArray<FAquariaSaveMigrationStep> Steps;
+	Steps.Add({ 1, TEXT("tanks take their aquascape from their setup (version 1 saves held none)."), [](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			if (Tank.IsValid() && Tank->Type == EJson::Object)
+			{
+				Tank->AsObject()->SetBoolField(TEXT("scape_from_setup"), true);
+				Tank->AsObject()->SetArrayField(TEXT("scape"), TArray<TSharedPtr<FJsonValue>>());
+			}
+		}
+		return true;
+	} });
+	return FAquariaSaveMigrator(AquariaSave::CurrentSchemaVersion, MoveTemp(Steps));
 }
 
 FAquariaSaveMigrator::FAquariaSaveMigrator(int32 InCurrentVersion, TArray<FAquariaSaveMigrationStep> InSteps)

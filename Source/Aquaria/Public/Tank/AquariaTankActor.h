@@ -2,7 +2,10 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Data/AquariaScapeItemDefinition.h"
 #include "Fish/AquariaFishSchoolSim.h"
+#include "Scape/AquariaScapeHistory.h"
+#include "Scape/AquariaScapePlacement.h"
 #include "Tank/AquariaTankSetup.h"
 #include "AquariaTankActor.generated.h"
 
@@ -17,13 +20,18 @@ struct FAquariaFeedResult;
 struct FAquariaTankState;
 
 /**
- * One aquarium in the world, as seen by the player: placeholder glass, substrate, rocks, stand,
- * the compact filter and the fish school.
+ * One aquarium in the world, as seen by the player: placeholder glass, substrate, aquascape,
+ * stand, the compact filter and the fish school.
  *
  * The tank is a view of simulation state owned by UAquariaSimulationSubsystem. In BeginPlay it
  * validates its setup, acquires its state by TankId (building the starting state from Setup if
  * the simulation has none) and starts the fish school; in EndPlay it releases the state.
  * The tank-local frame is described on FAquariaTankGeometry.
+ *
+ * The aquascape lives in the state. The tank draws it (one placeholder shape per item, coloured
+ * by its definition), makes the fish swim around it, and edits it for construction through
+ * PlaceScapeItem and RemoveScapeItem, which check AquariaScapePlacement's rules and can be
+ * undone. In the editor it previews Setup's starting aquascape.
  */
 UCLASS()
 class AQUARIA_API AAquariaTankActor : public AActor
@@ -90,8 +98,51 @@ public:
 	const TArray<FString>& GetConfigurationErrors() const { return ConfigurationErrors; }
 	const TArray<FString>& GetConfigurationWarnings() const { return ConfigurationWarnings; }
 
-	/** Rocks and in-water filter parts, tank-local cm: what fish swim around. */
+	/** Aquascape items and in-water filter parts, tank-local cm: what fish swim around. */
 	TArray<FAquariaSwimObstacle> BuildSwimObstacles() const;
+
+	/** The aquascape: the live state's while the tank runs, otherwise Setup's starting aquascape. */
+	TArray<FAquariaScapeItemState> GetScapeItems() const;
+
+	/** The items construction offers (Setup.ScapeCatalog), or null. */
+	const UAquariaScapeCatalog* GetScapeCatalog() const { return Setup.ScapeCatalog; }
+
+	/** What the placement rules need for this tank, with its current aquascape. */
+	FAquariaScapeContext MakeScapeContext() const;
+
+	/** Where Candidate would stand and what stops it (AquariaScapePlacement::Check). */
+	FAquariaScapeCheck CheckScapeItem(const FAquariaScapeItemState& Candidate) const;
+
+	/**
+	 * Puts an item where the rules allow it, resting on the substrate: a new item (give it a new
+	 * id, FGuid::NewGuid) or a move, turn or resize of a placed one (its id). Returns false,
+	 * changing nothing, if OutCheck found problems; also if the tank is not running or the
+	 * simulation refuses the item (a new id already in use), which OutCheck then reports as
+	 * EAquariaScapeProblem::NotApplied with a reason. Can be undone.
+	 */
+	bool PlaceScapeItem(const FAquariaScapeItemState& Candidate, FAquariaScapeCheck& OutCheck);
+
+	/** Removes an item. Returns false if the tank is not running or has no such item. Can be undone. */
+	bool RemoveScapeItem(const FGuid& ItemId);
+
+	bool CanUndoScape() const { return ScapeHistory.CanUndo(); }
+	bool CanRedoScape() const { return ScapeHistory.CanRedo(); }
+
+	/**
+	 * Takes back the last aquascape edit. Returns false if there is none or the tank is not
+	 * running. If the aquascape no longer fits the history (it was changed without this actor,
+	 * or the item would now break a placement rule), nothing changes, the history is cleared and
+	 * a warning is logged.
+	 */
+	bool UndoScape();
+
+	/** Makes the last undone aquascape edit again, on the same terms as UndoScape. */
+	bool RedoScape();
+
+	const FAquariaScapeHistory& GetScapeHistory() const { return ScapeHistory; }
+
+	/** The runtime meshes of the aquascape, one per item definition shown (tests, diagnostics). */
+	const TMap<FName, TObjectPtr<UInstancedStaticMeshComponent>>& GetScapeItemMeshes() const { return ScapeItemMeshes; }
 
 	/** Where a feeding drops its food, tank-local cm. */
 	FVector GetFeedingPointLocal() const;
@@ -138,8 +189,17 @@ private:
 	void StartSimulation();
 	void StopSimulation(bool bRemoveState);
 	void HandleTankFed(const FGuid& FedTankId, const FAquariaFeedResult& Result);
-	/** A save replaced the tank's state: the fish shown are rebuilt from it. */
+	/** A save replaced the tank's state: the fish and aquascape shown are rebuilt from it. */
 	void HandleTankReplaced(const FGuid& ReplacedTankId);
+	void HandleScapeChanged(const FGuid& ChangedTankId);
+	/** A state that still takes its aquascape from the setup (an old save) gets Setup's starting aquascape. */
+	void TakeScapeFromSetupIfNeeded();
+	/** Draws the aquascape and gives the fish its obstacles. */
+	void RefreshScape();
+	UInstancedStaticMeshComponent* FindOrAddScapeItemMesh(const UAquariaScapeItemDefinition& Definition);
+	UStaticMesh* GetShapeMesh(EAquariaScapeShape Shape) const;
+	/** UndoScape (bUndo) or RedoScape. */
+	bool StepScapeHistory(bool bUndo);
 	/** (Re)starts the visible fish from the live state's fish. */
 	void StartFishSchool(const FAquariaTankState& State);
 	UAquariaSimulationSubsystem* GetSimulationSubsystem() const;
@@ -193,8 +253,26 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UInstancedStaticMeshComponent> StandMesh;
 
+	/**
+	 * Editor preview of Setup's starting aquascape, one component per placeholder shape (uncoloured).
+	 * Empty in game worlds, where ScapeItemMeshes draw the live aquascape.
+	 */
 	UPROPERTY(VisibleAnywhere, Category = "Components")
-	TObjectPtr<UInstancedStaticMeshComponent> RockMesh;
+	TObjectPtr<UInstancedStaticMeshComponent> ScapeRoundedPreview;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UInstancedStaticMeshComponent> ScapeBlockPreview;
+
+	/** Upright and lying cylinders. */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UInstancedStaticMeshComponent> ScapeCylinderPreview;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UInstancedStaticMeshComponent> ScapeConePreview;
+
+	/** The live aquascape, one component per item definition (its colour), made at play time. */
+	UPROPERTY(Transient)
+	TMap<FName, TObjectPtr<UInstancedStaticMeshComponent>> ScapeItemMeshes;
 
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UAquariaFilterComponent> Filter;
@@ -217,6 +295,9 @@ private:
 	TObjectPtr<UStaticMesh> CylinderMesh;
 
 	UPROPERTY()
+	TObjectPtr<UStaticMesh> ConeMesh;
+
+	UPROPERTY()
 	TObjectPtr<UMaterialInterface> ShapeMaterial;
 
 	UPROPERTY()
@@ -226,6 +307,10 @@ private:
 	bool bUsingSessionId = false;
 	FDelegateHandle TankFedHandle;
 	FDelegateHandle TankReplacedHandle;
+	FDelegateHandle ScapeChangedHandle;
+	FAquariaScapeHistory ScapeHistory;
+	/** How many unknown aquascape items the last warning was logged for, so it is logged once per change. */
+	int32 LoggedUnknownScapeItems = 0;
 	TArray<FString> ConfigurationErrors;
 	TArray<FString> ConfigurationWarnings;
 };

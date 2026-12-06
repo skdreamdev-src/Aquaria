@@ -1,7 +1,7 @@
 // M2 fish tests: the placeholder body plan's extent bounds, the school's movement rules, and how
 // a feeding is shown as pellets (the split between the fish, and its rounding over feedings).
 // The containment test checks the DRAWN fish (sampled points of the body and tail meshes), not
-// just the fish centres, against the glass, substrate, surface, rocks and filter pipes.
+// just the fish centres, against the glass, substrate, surface, aquascape and filter pipes.
 
 #include "Misc/AutomationTest.h"
 
@@ -110,7 +110,7 @@ namespace AquariaFishTests
 	}
 
 	/**
-	 * The slice tank's water with its rocks and filter pipes, as the game builds them for the
+	 * The slice tank's water with its stones and filter pipes, as the game builds them for the
 	 * startup tank (Aquaria.Content.StartupMapHasConfiguredTank checks that), so the fish are
 	 * tested where the game puts them.
 	 */
@@ -315,7 +315,7 @@ bool FAquariaFishContainmentTest::RunTest(const FString& Parameters)
 	using namespace AquariaFishTests;
 
 	const FSliceTank Tank;
-	TestEqual(TEXT("The slice tank has three rocks and three filter pipe runs (intake, return pipe, nozzle)"), Tank.Obstacles.Num(), 6);
+	TestEqual(TEXT("The slice tank has three stones and three filter pipe runs (intake, return pipe, nozzle)"), Tank.Obstacles.Num(), 6);
 	FAquariaFishSchoolSim School;
 	StockSliceSchool(School, 2024);
 	TestEqual(TEXT("All 20 fish were added"), School.GetFish().Num(), 20);
@@ -1404,6 +1404,56 @@ bool FAquariaFishPerformanceTest::RunTest(const FString& Parameters)
 	AddInfo(FString::Printf(TEXT("64 fish + 60 pellets: %.3f ms per 60 Hz frame on this machine (development build)"), MsPerFrame));
 	// Loose guard against accidental O(n^3) work; real budgets are set after profiling on the target PC.
 	TestTrue(TEXT("Under 4 ms per frame for a full tank"), MsPerFrame < 4.0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFishSetObstaclesTest, "Aquaria.Fish.School.ObstaclesChangeWithoutRestart", AquariaFishTests::Flags)
+
+bool FAquariaFishSetObstaclesTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaFishTests;
+
+	// The aquascape changes while the fish swim: an item appears right where a fish is.
+	FAquariaFishSchoolSim School;
+	StockSliceSchool(School, 7);
+	for (int32 Frame = 0; Frame < 120; ++Frame)
+	{
+		School.Tick(1.0 / 60.0);
+	}
+	const int32 FishCount = School.GetFish().Num();
+	const FGuid FirstFish = School.GetFish()[0].FishId;
+	const FVector Where = School.GetFish()[0].Position;
+	TArray<FAquariaSwimObstacle> Obstacles = School.GetObstacles();
+	Obstacles.Add({ Where, Where + FVector(0.0, 3.0, 0.0), 4.0 });
+	const int32 Moved = School.SetObstacles(Obstacles);
+	TestTrue(FString::Printf(TEXT("The fish in the new item's way moved out of it (%d moved)"), Moved), Moved >= 1);
+	TestEqual(TEXT("The school has the new obstacles"), School.GetObstacles().Num(), Obstacles.Num());
+	TestTrue(TEXT("The fish are kept, not restarted"), School.GetFish().Num() == FishCount && School.GetFish()[0].FishId == FirstFish);
+	auto AllValid = [&School]()
+	{
+		for (const FAquariaFishSchoolSim::FFish& Fish : School.GetFish())
+		{
+			if (!School.IsValidFishPosition(Fish.ProfileIndex, Fish.Position))
+			{
+				return false;
+			}
+		}
+		return true;
+	};
+	TestTrue(TEXT("Every fish is clear of the obstacles at once"), AllValid());
+	bool bStayedValid = true;
+	for (int32 Frame = 0; Frame < 600; ++Frame)
+	{
+		School.Tick(1.0 / 60.0);
+		bStayedValid &= AllValid();
+	}
+	TestTrue(TEXT("...and stays clear while it swims on"), bStayedValid);
+
+	Obstacles.Add({ FVector(std::numeric_limits<double>::quiet_NaN()), FVector::ZeroVector, 2.0 });
+	Obstacles.Add({ FVector::ZeroVector, FVector::ZeroVector, -1.0 });
+	School.SetObstacles(Obstacles);
+	TestEqual(TEXT("Obstacles that are not usable are dropped"), School.GetObstacles().Num(), Obstacles.Num() - 2);
+	TestEqual(TEXT("Taking every obstacle away moves no fish"), School.SetObstacles({}), 0);
 	return true;
 }
 

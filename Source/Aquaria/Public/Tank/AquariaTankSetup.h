@@ -6,6 +6,8 @@
 #include "AquariaTankSetup.generated.h"
 
 class UAquariaFilterModelDefinition;
+class UAquariaScapeCatalog;
+class UAquariaScapeItemDefinition;
 class UAquariaSpeciesDefinition;
 
 /** How many fish of one species the tank starts with. */
@@ -21,17 +23,30 @@ struct AQUARIA_API FAquariaStockingEntry
 	int32 Count = 0;
 };
 
-/** A placeholder rock: a sphere that fish swim around and food can settle on. Tank-local cm. */
+/**
+ * One item of a tank's starting aquascape. It rests on the substrate (see AquariaScapePlacement),
+ * so only its place on the floor plan is given. Tank-local cm.
+ */
 USTRUCT(BlueprintType)
-struct AQUARIA_API FAquariaRockPlacement
+struct AQUARIA_API FAquariaScapePlacement
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rock")
-	FVector CenterCm = FVector::ZeroVector;
+	/** Must be in the setup's ScapeCatalog. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Aquascape")
+	TObjectPtr<UAquariaScapeItemDefinition> Item;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rock", meta = (ClampMin = "1", ClampMax = "50"))
-	double RadiusCm = 8.0;
+	/** Where the item's pivot (the centre of its base) stands: X depth (front glass at -X), Y width. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Aquascape")
+	FVector2D PositionCm = FVector2D::ZeroVector;
+
+	/** Turn about the vertical, degrees. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Aquascape")
+	double YawDeg = 0.0;
+
+	/** Within the item's MinScale..MaxScale. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Aquascape", meta = (ClampMin = "0.1", ClampMax = "10"))
+	double Scale = 1.0;
 };
 
 /**
@@ -72,8 +87,16 @@ struct AQUARIA_API FAquariaTankSetup
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Fish")
 	TArray<FAquariaStockingEntry> Stocking;
 
+	/** The aquascape items this tank offers in construction mode. Saves refer to them by id. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Aquascape")
-	TArray<FAquariaRockPlacement> Rocks;
+	TObjectPtr<UAquariaScapeCatalog> ScapeCatalog;
+
+	/**
+	 * The starting aquascape, for a new game and for a save made before aquascapes were saved
+	 * (version 1). Once the player edits it, the aquascape lives in the tank's state and saves.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Aquascape")
+	TArray<FAquariaScapePlacement> Scape;
 };
 
 namespace AquariaTankSetup
@@ -92,6 +115,15 @@ namespace AquariaTankSetup
 
 	/** Stable id of the Ordinal-th starting fish of a species in a tank. */
 	AQUARIA_API FGuid MakeFishId(const FGuid& TankId, FName SpeciesId, int32 Ordinal);
+
+	/** Stable id of the Ordinal-th item of a definition in a tank's starting aquascape. */
+	AQUARIA_API FGuid MakeScapeItemId(const FGuid& TankId, FName DefinitionId, int32 Ordinal);
+
+	/**
+	 * The setup's starting aquascape as item states, resting on the substrate. Placements without
+	 * an item are skipped. Ids derive from TankId, so building twice gives identical items.
+	 */
+	AQUARIA_API TArray<FAquariaScapeItemState> BuildScapeItems(const FGuid& TankId, const FAquariaTankSetup& Setup);
 
 	/**
 	 * Builds the tank's starting simulation state. Every id derives from TankId, so building

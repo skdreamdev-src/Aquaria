@@ -2,14 +2,17 @@
 
 - Data/species.json       -> /Game/Aquaria/Data/Species/<asset_name>  (UAquariaSpeciesDefinition)
 - Data/filter_models.json -> /Game/Aquaria/Data/Filters/<asset_name>  (UAquariaFilterModelDefinition)
+- Data/scape_items.json   -> /Game/Aquaria/Data/Scape/<asset_name>    (UAquariaScapeItemDefinition), and
+  /Game/Aquaria/Data/Scape/<catalog_asset_name> (UAquariaScapeCatalog) listing every item in file order
 - Data/tank_setup.json    -> the single AAquariaTankActor in the startup map (created if missing),
-  including its TankId (tank_id), so the startup tank's identity is reproducible.
+  including its TankId (tank_id), so the startup tank's identity is reproducible, its aquascape
+  catalog and its starting aquascape.
 
 The import runs in stages and writes nothing unless every stage succeeds:
-1. Check all three data files: known and required fields, value types, ids, references.
+1. Check all four data files: known and required fields, value types, ids, references.
    Every problem is listed at once.
 2. Load the map and find (or spawn) the tank.
-3. Apply species and filter values to their assets, in memory.
+3. Apply species, filter and aquascape item values to their assets, and the items to the catalog, in memory.
 4. Apply tank_setup.json to the tank, in memory.
 5. Validate every asset and the tank with the editor's data validation (the same checks the
    game runs; placeholder data is a warning, not an error).
@@ -30,6 +33,7 @@ import unreal
 
 SPECIES_PATH = "/Game/Aquaria/Data/Species"
 FILTER_PATH = "/Game/Aquaria/Data/Filters"
+SCAPE_PATH = "/Game/Aquaria/Data/Scape"
 SUPPORTED_SCHEMA = 1
 
 ID_PATTERN = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)+$")
@@ -169,9 +173,9 @@ class Checker:
         for part in ("min", "max", "preferred"):
             self.number(value, part, where, f"{key}.")
 
-    def header(self, data, list_key):
-        """Checks the file's top level and returns its list of entries."""
-        top = self.fields(data, "", "", ("schema_version", "notes", list_key))
+    def header(self, data, list_key, extra=()):
+        """Checks the file's top level (with the extra keys) and returns its list of entries."""
+        top = self.fields(data, "", "", ("schema_version", "notes", list_key) + tuple(extra))
         if top is None:
             return []
         version = top.get("schema_version")
@@ -211,8 +215,11 @@ FILTER_FIELDS = ("id", "asset_name", "display_name", "data_status", "source_note
 SLOT_FIELDS = ("media_id", "process", "debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_capacity")
 GEOMETRY_FIELDS = ("interior_width_cm", "interior_depth_cm", "interior_height_cm", "water_level_cm", "substrate_depth_cm",
                    "glass_thickness_cm", "stand_height_cm")
+SCAPE_FIELDS = ("id", "asset_name", "display_name", "data_status", "description", "category", "plant_zone", "shape",
+                "base_size_cm", "min_scale", "max_scale", "sink_fraction", "color")
 TANK_FIELDS = ("schema_version", "notes", "map", "actor_label", "tank_id", "location_cm", "yaw_deg", "filter_model",
-               "geometry", "water", "filter_start", "initial_hunger", "stocking", "rocks")
+               "geometry", "water", "filter_start", "initial_hunger", "stocking", "scape")
+PLACEMENT_FIELDS = ("item", "position_cm", "yaw_deg", "scale")
 
 
 def check_species_file(data, problems):
@@ -287,7 +294,38 @@ def check_filter_file(data, problems):
     return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
 
 
-def check_tank_file(data, problems, species_ids, filter_ids):
+def check_scape_file(data, problems):
+    checker = Checker("scape_items.json", problems)
+    entries = checker.header(data, "items", ("catalog_asset_name",))
+    if isinstance(data, dict):
+        checker.asset_name(data, "catalog_asset_name", "")
+    for index, entry in enumerate(entries):
+        where = entry_where(index, entry)
+        entry = checker.fields(entry, where, "", SCAPE_FIELDS)
+        if entry is None:
+            continue
+        checker.identifier(entry, "id", where)
+        checker.asset_name(entry, "asset_name", where)
+        for key in ("display_name", "description"):
+            checker.text(entry, key, where)
+        checker.enum(entry, "data_status", where, unreal.AquariaDataStatus)
+        checker.enum(entry, "category", where, unreal.AquariaScapeCategory)
+        checker.enum(entry, "plant_zone", where, unreal.AquariaPlantZone)
+        checker.enum(entry, "shape", where, unreal.AquariaScapeShape)
+        size = checker.fields(entry["base_size_cm"], where, "base_size_cm", ("depth", "width", "height")) if "base_size_cm" in entry else None
+        for key in ("depth", "width", "height"):
+            checker.number(size, key, where, "base_size_cm.")
+        for key in ("min_scale", "max_scale", "sink_fraction"):
+            checker.number(entry, key, where)
+        checker.numbers(entry, "color", where, (3, 4))
+    check_unique(checker, entries, "id", "id")
+    check_unique(checker, entries, "asset_name", "asset_name")
+    if isinstance(data, dict) and any(isinstance(entry, dict) and entry.get("asset_name") == data.get("catalog_asset_name") for entry in entries):
+        checker.report("", "catalog_asset_name", "repeats an item's asset_name")
+    return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+
+
+def check_tank_file(data, problems, species_ids, filter_ids, scape_ids):
     checker = Checker("tank_setup.json", problems)
     setup = checker.fields(data, "", "", TANK_FIELDS)
     if setup is None:
@@ -325,28 +363,34 @@ def check_tank_file(data, problems, species_ids, filter_ids):
         if species is not None and species not in species_ids:
             checker.report("", prefix + ".species", f"'{species}' is not in species.json")
         checker.integer(entry, "count", "", prefix + ".")
-    for index, rock in enumerate(checker.items(setup, "rocks", "")):
-        prefix = f"rocks[{index}]"
-        rock = checker.fields(rock, "", prefix, ("center_cm", "radius_cm"))
-        checker.numbers(rock, "center_cm", "", (3,), prefix + ".")
-        checker.number(rock, "radius_cm", "", prefix + ".")
+    for index, placement in enumerate(checker.items(setup, "scape", "")):
+        prefix = f"scape[{index}]"
+        placement = checker.fields(placement, "", prefix, PLACEMENT_FIELDS)
+        item = checker.identifier(placement, "item", "", prefix + ".")
+        if item is not None and item not in scape_ids:
+            checker.report("", prefix + ".item", f"'{item}' is not in scape_items.json")
+        checker.numbers(placement, "position_cm", "", (2,), prefix + ".")
+        checker.number(placement, "yaw_deg", "", prefix + ".")
+        checker.number(placement, "scale", "", prefix + ".")
 
 
 def read_and_check_data():
-    """Stage 1: reads all three files and raises one error listing every problem."""
+    """Stage 1: reads all four files and raises one error listing every problem."""
     species_data = read_json("species.json")
     filter_data = read_json("filter_models.json")
+    scape_data = read_json("scape_items.json")
     setup_data = read_json("tank_setup.json")
     problems = []
     species_ids = check_species_file(species_data, problems)
     filter_ids = check_filter_file(filter_data, problems)
-    check_tank_file(setup_data, problems, species_ids, filter_ids)
+    scape_ids = check_scape_file(scape_data, problems)
+    check_tank_file(setup_data, problems, species_ids, filter_ids, scape_ids)
     if problems:
         for problem in problems:
             unreal.log_error(f"[AQUARIA]   {problem}")
         raise ImportError_(f"the data files have {len(problems)} problem(s); nothing was changed.")
     unreal.log("[AQUARIA] Data files checked")
-    return species_data, filter_data, setup_data
+    return species_data, filter_data, scape_data, setup_data
 
 
 # ----------------------------------------------------------------------------- value helpers
@@ -530,9 +574,35 @@ def apply_filter(entry):
     return Staged(asset, created, changed)
 
 
+def apply_scape_item(entry):
+    asset, created = get_or_create_asset(entry["asset_name"], SCAPE_PATH, unreal.AquariaScapeItemDefinition)
+    size = entry["base_size_cm"]
+    changed = set_properties(asset, {
+        "item_id": unreal.Name(entry["id"]),
+        "display_name": entry["display_name"],
+        "data_status": enum_member(unreal.AquariaDataStatus, entry["data_status"]),
+        "category": enum_member(unreal.AquariaScapeCategory, entry["category"]),
+        "description": entry["description"],
+        "plant_zone": enum_member(unreal.AquariaPlantZone, entry["plant_zone"]),
+        "shape": enum_member(unreal.AquariaScapeShape, entry["shape"]),
+        "base_size_cm": unreal.Vector(float(size["depth"]), float(size["width"]), float(size["height"])),
+        "min_scale": float(entry["min_scale"]),
+        "max_scale": float(entry["max_scale"]),
+        "sink_fraction": float(entry["sink_fraction"]),
+        "color": linear_color(entry["color"]),
+    })
+    return Staged(asset, created, changed)
+
+
+def apply_scape_catalog(asset_name, items):
+    asset, created = get_or_create_asset(asset_name, SCAPE_PATH, unreal.AquariaScapeCatalog)
+    changed = set_properties(asset, {"items": items})
+    return Staged(asset, created, changed)
+
+
 # ----------------------------------------------------------------------------- stage 4: the tank
 
-def apply_tank(tank, created, setup_data, species_by_id, filters_by_id):
+def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by_id, catalog):
     changed = []
     label = setup_data["actor_label"]
     location = vector(setup_data["location_cm"])
@@ -566,8 +636,10 @@ def apply_tank(tank, created, setup_data, species_by_id, filters_by_id):
         stand_height_cm=float(geometry_data["stand_height_cm"]))
     stocking = [unreal.AquariaStockingEntry(species=species_by_id[entry["species"]], count=int(entry["count"]))
                 for entry in setup_data["stocking"]]
-    rocks = [unreal.AquariaRockPlacement(center_cm=vector(rock["center_cm"]), radius_cm=float(rock["radius_cm"]))
-             for rock in setup_data["rocks"]]
+    scape = [unreal.AquariaScapePlacement(item=scape_by_id[placement["item"]],
+                                          position_cm=unreal.Vector2D(float(placement["position_cm"][0]), float(placement["position_cm"][1])),
+                                          yaw_deg=float(placement["yaw_deg"]), scale=float(placement["scale"]))
+             for placement in setup_data["scape"]]
     setup = unreal.AquariaTankSetup(
         geometry=geometry,
         temperature_c=float(setup_data["water"]["temperature_c"]),
@@ -576,7 +648,8 @@ def apply_tank(tank, created, setup_data, species_by_id, filters_by_id):
         initial_nob_maturity=float(setup_data["filter_start"]["initial_nob_maturity"]),
         initial_hunger=float(setup_data["initial_hunger"]),
         stocking=stocking,
-        rocks=rocks)
+        scape_catalog=catalog,
+        scape=scape)
     changed += set_properties(tank, {"setup": setup})
 
     filter_component = tank.get_editor_property("filter")
@@ -636,7 +709,7 @@ def save_map(staged_tank, setup_data):
 
 
 def import_content():
-    species_data, filter_data, setup_data = read_and_check_data()
+    species_data, filter_data, scape_data, setup_data = read_and_check_data()
     tank, tank_created = open_map_and_find_tank(setup_data)
 
     species_by_id = {}
@@ -650,7 +723,14 @@ def import_content():
         staged = apply_filter(entry)
         filters_by_id[entry["id"]] = staged.obj
         staged_assets.append(staged)
-    staged_tank = apply_tank(tank, tank_created, setup_data, species_by_id, filters_by_id)
+    scape_by_id = {}
+    for entry in scape_data["items"]:
+        staged = apply_scape_item(entry)
+        scape_by_id[entry["id"]] = staged.obj
+        staged_assets.append(staged)
+    staged_catalog = apply_scape_catalog(scape_data["catalog_asset_name"], [scape_by_id[entry["id"]] for entry in scape_data["items"]])
+    staged_assets.append(staged_catalog)
+    staged_tank = apply_tank(tank, tank_created, setup_data, species_by_id, filters_by_id, scape_by_id, staged_catalog.obj)
 
     validate(staged_assets + [staged_tank])
     save_assets(staged_assets)

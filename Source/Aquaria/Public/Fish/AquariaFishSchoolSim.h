@@ -222,6 +222,17 @@ public:
 	void Configure(const FBox& SwimBounds, const FBox& FoodArea, TArray<FAquariaSwimProfile> Profiles, TArray<FAquariaSwimObstacle> Obstacles, uint32 Seed);
 
 	/**
+	 * Replaces the obstacles (the aquascape changed) and keeps the fish. A fish the change leaves
+	 * inside an obstacle gets the same corrections as after a substep (pushed out, its heading
+	 * slid along the obstacle and its pitch limited); if that cannot free it (a fish right under a
+	 * new item), it moves to a free spot in its height band. So the containment invariant holds at
+	 * once. Every fish picks a new wander target. A pellet a new item covers is put on top of it,
+	 * and every pellet sinks again, so it settles on what is under it now.
+	 * Returns how many fish had to move.
+	 */
+	int32 SetObstacles(TArray<FAquariaSwimObstacle> Obstacles);
+
+	/**
 	 * Adds a fish at a free spot in its height band. Returns its index, or INDEX_NONE (invalid
 	 * profile or MaxFish reached).
 	 */
@@ -351,6 +362,8 @@ private:
 	/** Where a fish of this profile should put its centre to eat a pellet at PelletPosition. */
 	FVector GetFeedingPoint(int32 ProfileIndex, const FVector& PelletPosition) const;
 	FVector PushOutOfObstacles(const FVector& Point, double Clearance) const;
+	/** Obstacles without NaN points or a negative or non-finite radius. */
+	static TArray<FAquariaSwimObstacle> SanitizedObstacles(TArray<FAquariaSwimObstacle> InObstacles);
 	/** Moves Point into Box and out of grown obstacles (a few alternating rounds; may not succeed in wedges). */
 	FVector MakeValidPosition(int32 ProfileIndex, const FVector& Point, const FBox& Box) const;
 	FVector RandomPointInBand(FRandomStream& Random, int32 ProfileIndex) const;

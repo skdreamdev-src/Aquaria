@@ -6,13 +6,25 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AquariaSimTestHelpers.h"
+#include "AquariaSimIds.h"
 #include "AquariaSimulation.h"
 #include "AquariaStateValidation.h"
 #include <limits>
 
 namespace AquariaStateValidationTest
 {
-	/** A tank that has lived a little: filter, fish, food, debris and bacteria. */
+	FAquariaScapeItemState MakeScapeItem(const FGuid& TankId, int32 Index)
+	{
+		FAquariaScapeItemState Item;
+		Item.ItemId = AquariaIds::Derive(TankId, TEXT("scape/scape.test"), Index);
+		Item.DefinitionId = TEXT("scape.test");
+		Item.PositionCm = FVector(5.0, -20.0 + 15.0 * Index, 3.0);
+		Item.YawDeg = 30.0 * Index;
+		Item.Scale = 1.0 + 0.5 * Index;
+		return Item;
+	}
+
+	/** A tank that has lived a little: filter, fish, food, debris, bacteria and an aquascape. */
 	FAquariaTankState MakeLivedInTank()
 	{
 		using namespace AquariaSimTest;
@@ -24,6 +36,10 @@ namespace AquariaStateValidationTest
 		for (int32 Step = 0; Step < 600; ++Step)
 		{
 			FAquariaTankSimulator::Step(Tank, Tuning, StepSeconds);
+		}
+		for (int32 Index = 0; Index < 2; ++Index)
+		{
+			Tank.ScapeItems.Add(MakeScapeItem(Tank.TankId, Index));
 		}
 		return Tank;
 	}
@@ -76,6 +92,14 @@ bool FAquariaStateValidationTest::RunTest(const FString& Parameters)
 		{ TEXT("negative debris"), [](FAquariaTankState& T) { T.Filters[0].MediaSlots[0].DebrisInertMg = -3.0; }, TEXT("DebrisInertMg") },
 		{ TEXT("two media with one id"), [](FAquariaTankState& T) { T.Filters[0].MediaSlots[2].SlotId = T.Filters[0].MediaSlots[0].SlotId; }, TEXT("Media slot id") },
 		{ TEXT("unknown process"), [](FAquariaTankState& T) { T.Filters[0].MediaSlots[0].Process = static_cast<EAquariaFilterProcess>(9); }, TEXT("is not a filtration process") },
+		{ TEXT("aquascape item without id"), [](FAquariaTankState& T) { T.ScapeItems[0].ItemId.Invalidate(); }, TEXT("aquascape item 1") },
+		{ TEXT("aquascape item without definition"), [](FAquariaTankState& T) { T.ScapeItems[1].DefinitionId = NAME_None; }, TEXT("DefinitionId is missing") },
+		{ TEXT("aquascape item far away"), [](FAquariaTankState& T) { T.ScapeItems[0].PositionCm.Y = 5000.0; }, TEXT("PositionCm.Y must be within") },
+		{ TEXT("aquascape item at no position"), [NaN](FAquariaTankState& T) { T.ScapeItems[0].PositionCm.Z = NaN; }, TEXT("PositionCm.Z") },
+		{ TEXT("aquascape item turned by no angle"), [NaN](FAquariaTankState& T) { T.ScapeItems[0].YawDeg = NaN; }, TEXT("YawDeg is not a number") },
+		{ TEXT("aquascape item of size 0"), [](FAquariaTankState& T) { T.ScapeItems[1].Scale = 0.0; }, TEXT("Scale must be greater than 0") },
+		{ TEXT("two aquascape items with one id"), [](FAquariaTankState& T) { T.ScapeItems[1].ItemId = T.ScapeItems[0].ItemId; }, TEXT("Aquascape item id") },
+		{ TEXT("items while marked to come from the setup"), [](FAquariaTankState& T) { T.bScapeFromSetup = true; }, TEXT("marked to take its aquascape from its setup") },
 	};
 	for (const FCase& Case : Cases)
 	{
@@ -102,6 +126,60 @@ bool FAquariaStateValidationTest::RunTest(const FString& Parameters)
 		AquariaStateValidation::ValidateTank(Many, Errors);
 		TestEqual(TEXT("Every problem is reported, not only the first"), Errors.Num(), 2);
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaScapeHostTest, "Aquaria.Sim.Host.ScapeItems", AquariaSimTest::Flags)
+
+bool FAquariaScapeHostTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaStateValidationTest;
+	AddExpectedMessagePlain(TEXT("PutScapeItem: tank"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+	AddExpectedMessagePlain(TEXT("PutScapeItem: Scale must be greater than 0"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("RemoveScapeItem: item"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("is used more than once"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("is already used in this simulation"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 3);
+
+	FAquariaSimulation Simulation;
+	FAquariaTankState Initial = AquariaSimTest::MakeTankWithFilter();
+	const FGuid TankId = Initial.TankId;
+	Initial.bScapeFromSetup = true;
+	TestTrue(TEXT("The tank registers"), Simulation.AddTank(MoveTemp(Initial)));
+	const FAquariaScapeItemState First = MakeScapeItem(TankId, 0);
+	TestFalse(TEXT("No item is placed before the aquascape is taken from the setup"), Simulation.PutScapeItem(TankId, First));
+
+	FAquariaScapeItemState Second = MakeScapeItem(TankId, 1);
+	TestFalse(TEXT("Two items with one id are refused"), Simulation.SetScape(TankId, { First, First }));
+	TestTrue(TEXT("The setup's aquascape is set"), Simulation.SetScape(TankId, { First }));
+	TestTrue(TEXT("...and the tank no longer waits for it"), !Simulation.FindTank(TankId)->bScapeFromSetup && Simulation.FindTank(TankId)->ScapeItems.Num() == 1);
+
+	TestTrue(TEXT("An item is added"), Simulation.PutScapeItem(TankId, Second));
+	Second.PositionCm.X += 4.0;
+	Second.YawDeg = 90.0;
+	TestTrue(TEXT("An item with a known id is moved, not added"), Simulation.PutScapeItem(TankId, Second));
+	const FAquariaTankState* Tank = Simulation.FindTank(TankId);
+	TestTrue(TEXT("...so the tank has two items, the second where it was moved"), Tank->ScapeItems.Num() == 2 && Tank->FindScapeItem(Second.ItemId) && *Tank->FindScapeItem(Second.ItemId) == Second);
+	FAquariaScapeItemState Broken = Second;
+	Broken.Scale = 0.0;
+	TestFalse(TEXT("An unusable item is refused"), Simulation.PutScapeItem(TankId, Broken));
+	TestTrue(TEXT("...and the item is unchanged"), *Simulation.FindTank(TankId)->FindScapeItem(Second.ItemId) == Second);
+	TestFalse(TEXT("Another tank's id is refused"), Simulation.PutScapeItem(FGuid::NewGuid(), Second));
+
+	TestTrue(TEXT("An item is removed"), Simulation.RemoveScapeItem(TankId, First.ItemId));
+	TestFalse(TEXT("...only once"), Simulation.RemoveScapeItem(TankId, First.ItemId));
+	TestEqual(TEXT("One item is left"), Simulation.FindTank(TankId)->ScapeItems.Num(), 1);
+
+	// Every id in a save must be unique, so a new item may not take one already in use.
+	FAquariaScapeItemState Clash = MakeScapeItem(TankId, 2);
+	Clash.ItemId = Simulation.FindTank(TankId)->Filters[0].FilterId;
+	TestFalse(TEXT("A new item may not take a filter's id"), Simulation.PutScapeItem(TankId, Clash));
+	Clash.ItemId = TankId;
+	TestFalse(TEXT("...or its tank's"), Simulation.PutScapeItem(TankId, Clash));
+	TestFalse(TEXT("SetScape refuses such an id too"), Simulation.SetScape(TankId, { Second, Clash }));
+	TestTrue(TEXT("...but takes the ids of the items it replaces"), Simulation.SetScape(TankId, { Second }));
+	TestEqual(TEXT("...so one item is still there"), Simulation.FindTank(TankId)->ScapeItems.Num(), 1);
+	TArray<FString> Errors;
+	TestTrue(TEXT("The state is valid throughout"), AquariaStateValidation::ValidateTank(*Simulation.FindTank(TankId), Errors));
 	return true;
 }
 

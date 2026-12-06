@@ -23,6 +23,13 @@ DECLARE_MULTICAST_DELEGATE(FAquariaOnClockChanged);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAquariaOnTankReplaced, const FGuid& /*TankId*/);
 
 /**
+ * A tank's aquascape was edited (an item put, moved or removed, or the whole aquascape set).
+ * A load broadcasts OnTankReplaced instead; a tank loaded from a version 1 save then also gets
+ * this when its actor gives it the setup's aquascape.
+ */
+DECLARE_MULTICAST_DELEGATE_OneParam(FAquariaOnScapeChanged, const FGuid& /*TankId*/);
+
+/**
  * Runs the AQUARIA simulation for one game world: owns every tank's live state (an
  * FAquariaSimulation) and advances it with the world's frame time. Exists in game and PIE
  * worlds only, not in the editor world.
@@ -116,6 +123,19 @@ public:
 	 */
 	bool CleanFilterMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
 
+	/**
+	 * Adds an aquascape item, or replaces the one with its id, and broadcasts OnScapeChanged and
+	 * OnTankChanged. Returns false, changing nothing, when FAquariaSimulation::PutScapeItem
+	 * refuses. Where items may stand is the caller's check (AquariaScapePlacement).
+	 */
+	bool PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item);
+
+	/** Removes an aquascape item and broadcasts OnScapeChanged and OnTankChanged. Returns false if there is no such tank or item. */
+	bool RemoveScapeItem(const FGuid& TankId, const FGuid& ItemId);
+
+	/** Replaces a tank's whole aquascape (see FAquariaSimulation::SetScape) and broadcasts OnScapeChanged and OnTankChanged. */
+	bool SetScape(const FGuid& TankId, const TArray<FAquariaScapeItemState>& Items);
+
 	/** Advances the simulation by a real-time delta (what Tick does). Returns the steps run. */
 	int32 AdvanceRealTime(double RealDeltaSeconds);
 
@@ -138,6 +158,7 @@ public:
 	FAquariaOnTankChanged OnTankChanged;
 	FAquariaOnClockChanged OnClockChanged;
 	FAquariaOnTankReplaced OnTankReplaced;
+	FAquariaOnScapeChanged OnScapeChanged;
 
 protected:
 	// UWorldSubsystem

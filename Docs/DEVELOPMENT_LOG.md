@@ -4,6 +4,75 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-05 — M5: Aquascape model (Phase 2 begins)
+
+### Decisions
+- **Aquascape items are data.** `Data/scape_items.json` defines each item (rock, driftwood, plant or decoration): its shape, base size, how far it sinks into the substrate, its scale range, a placeholder colour and, for plants, the zone it suits. The import turns them into `UAquariaScapeItemDefinition` assets and a `UAquariaScapeCatalog` per tank. Six placeholder items for now: a river stone, a slate slab, branch driftwood, java fern, vallisneria and a dwarf carpet plant. Their sizes and shapes are development placeholders until the Blender meshes exist.
+- **The aquascape is tank state, saved.** Each tank's state holds its placed items (id, definition, position, yaw, scale). The setup's aquascape is only the starting one: after that, what the player builds is what is saved and shown. The simulation doesn't use the items yet; plants will in Phase 3.
+- **Save version 2.** A version 1 save is upgraded on load: its tanks take their setup's aquascape when they run, with a log line.
+- **One set of placement rules** (`AquariaScapePlacement`) serves setup validation and the player's edits, so a starting aquascape can never break a rule the player is held to. Items rest on the substrate, stay 0.5 cm inside the glass and under the surface, keep 1 cm from the filter's intake and return, and hardscape doesn't overlap hardscape or plants; plants may overlap plants. At most 48 items a tank. Every refusal says what to change ("… would reach the water's surface: it is 12.5 cm too tall here. Make it smaller.").
+- **Undo and redo** keep the last 100 edits of a tank as before-and-after pairs. A load or the end of play clears them, since they described another state.
+- **Fish swim around the items.** Each item becomes up to four capsules along its longest side. The fish take new obstacles without restarting, and a fish left inside a new item is pushed out.
+- **Stable ids.** A starting item's id is derived from the tank id, its definition and its ordinal among items of that definition, so reordering the setup keeps ids. Items the player places get a new random id.
+- Placing and editing go through the tank actor; the construction mode UI that uses them is M6.
+
+### Completed
+- **`AquariaSim`:** `FAquariaScapeItemState`, the tank's `ScapeItems` and `bScapeFromSetup`, `FAquariaSimulation::PutScapeItem`, `RemoveScapeItem` and `SetScape`, and their state validation.
+- **`Aquaria`:**
+  - `Data/`: `UAquariaScapeItemDefinition` and `UAquariaScapeCatalog`, with validation.
+  - `Scape/`: `AquariaScapePlacement` (rules, footprints, obstacles, shape transforms) and `FAquariaScapeHistory`.
+  - The tank setup's `ScapeCatalog` and `Scape` replace its rocks; setup validation checks every starting item.
+  - The tank actor draws the live aquascape (one instanced mesh per definition), places, moves, removes, undoes and redoes items, and updates the fish obstacles. The subsystem's `OnScapeChanged`.
+  - Save codec version 2 and the 1→2 step.
+  - `ImportContent.py` imports the items and the catalog; the startup tank's three stones are now aquascape items.
+- **8 new automation tests, 109 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Placement rules, footprints, obstacles, undo history (`Aquaria.Scape.*`) | 4 |
+  | Item definition validation (`Aquaria.Content.ScapeDefinitionValidation`) | 1 |
+  | The simulation's aquascape edits (`Aquaria.Sim.Host.ScapeItems`) | 1 |
+  | Fish obstacles changed without a restart (`Aquaria.Fish.School.ObstaclesChangeWithoutRestart`) | 1 |
+  | Placing, moving, removing, undo and redo, save and load, a version 1 save and an unknown item in a world (`Aquaria.World.Aquascape`) | 1 |
+
+  Existing tests now also cover the save layout, state validation, the starting aquascape's ids and placement problems, and the imported items.
+- **Docs:** `TECHNICAL_ARCHITECTURE.md` §11, `SIMULATION_MODEL.md` (food settles on aquascape items).
+
+### Review
+An independent review read the M5 changes. It found the footprint and overlap geometry, the resting heights and clearances, the 1→2 migration and strict reading, setup validation's agreement with the runtime check, the delegate lifetimes and the runtime components correct. It raised eight minor findings, two doc findings and three test gaps; all were confirmed in the code and fixed, except one part of one finding (below):
+- **Log spam:** the unknown-item warning was logged again on every aquascape edit after loading such a save. It is now logged once each time the number of unknown items changes.
+- **Undo could overwrite an edit made without the history**, unchecked (an item moved, or another put in its way, through the subsystem). Undo and redo now check that the item is still as the edit left it and that the target passes the placement rules; otherwise they change nothing, clear the history and log a warning.
+- **Listeners saw the history out of date:** `OnScapeChanged` fired before the edit was recorded. The history is now updated first, and put back if the simulation refuses.
+- **A reused id could make the game unsaveable** (an item id another tank already uses). The simulation now refuses a new item whose id anything in it already uses, and `SetScape` likewise. `PlaceScapeItem` now gives a reason for every refusal, including a tank that isn't running (`NotApplied`).
+- **Fish and pellets after an edit:** a fish right under a new item could stay inside it (the push pointed into the floor), and a pellet a new item covered was clamped to the floor inside it. Such a fish now moves to a free spot in its band, and such a pellet goes on top of the item.
+- **Flat items' obstacles stood above them:** a 2x carpet's capsules reached 3 cm above it, in the fish's way. A row of capsules thicker than its item is now lowered so its tops meet the item's top. The rest of that finding is not fixed: the filter check measures against the intake strainer's capsule, whose rounded end reaches 2 cm below the drawn strainer, so a large carpet right under the strainer is still refused (known issue).
+- **A tank that doesn't run** drew its setup's items without guarding against bad values, and gave a save-specific warning. Both fixed. The subsystem now clears `OnScapeChanged` on shutdown.
+- **Docs:** `ValidateTank`'s checks and the id rules now say what the code does (two starting items of one definition swap ids if swapped in the list).
+- **Tests:** a test message read its error list before it was filled; the world test now puts a plant over a fish, undoes after outside edits, and checks that refused edits broadcast nothing and that the warning isn't repeated.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, after the review fixes.
+- Full automation suite: **109 of 109 passed**, with no warnings (`succeededWithWarnings` 0) and no error lines in the run's log.
+- `ImportContent.py` ran OK and created the aquascape assets; a second run changed nothing.
+- Not verified: anything on screen (see Known issues).
+
+### Known issues
+- **Nothing rendered has been seen.** The items are drawn with the engine's basic shapes (sphere, cube, cylinder, cone) in placeholder colours; this machine's GPU (Intel UHD 630, deny-listed driver, over RDP) can't run the game's view.
+- **No construction UI yet:** the player can't place items until M6. The tank actor's editing API is tested headless.
+- **Substrate and equipment placement** are not aquascape items: the substrate is the tank's, and equipment placement belongs with Phase 4.
+- Footprints are circles or rectangles and obstacles are capsules: a placeholder for the real meshes' collision. Items can't stack (a stone on a slab).
+- The filter check measures against the intake strainer's capsule, whose rounded end reaches 2 cm below the drawn strainer's flat end. So an item right under the strainer is refused about 2 cm earlier than it needs to be.
+- **Open from earlier milestones:**
+  - Move the repository to a short path such as `D:\Dev\Aquaria`; the longest path is 217 of Windows' 260 characters.
+  - The 75% framing goal meets the 2.4:1 slice tank at 61% of a 16:9 view (76% at 21:9, 55% at 16:10, 46% at 4:3).
+  - The M2 bound on pellets shown per fish holds only while every fish is equally hungry.
+  - Save identity beyond `TankId` (Level Instances, child-actor tanks).
+
+### Next
+- M6: construction mode UI: item panel, placement ghost under the cursor, rotate, scale, move, delete, undo and redo, the selected item's properties and the reasons a placement is refused.
+
+---
+
 ## 2026-12-05 — M4: Save and load (completes Phase 1)
 
 ### Decisions

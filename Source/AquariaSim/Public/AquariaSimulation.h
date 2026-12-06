@@ -89,10 +89,36 @@ struct AQUARIASIM_API FAquariaSimulation
 	 */
 	bool CleanTankMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
 
+	/**
+	 * Adds an aquascape item, or replaces the item with its id. Returns false, changing nothing, if
+	 * the tank is not registered, its aquascape still comes from its setup (bScapeFromSetup), the
+	 * item is not a usable state (AquariaStateValidation::ValidateScapeItem), or a new item's id is
+	 * already used by any tank (as a tank, fish, filter, media slot or aquascape item id): a save
+	 * needs every id to be unique. Where items may stand is the caller's check (AquariaScapePlacement).
+	 */
+	bool PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item);
+
+	/** Removes an aquascape item. Returns false if the tank or the item is not there. */
+	bool RemoveScapeItem(const FGuid& TankId, const FGuid& ItemId);
+
+	/**
+	 * Replaces a tank's whole aquascape and clears bScapeFromSetup. Returns false, changing
+	 * nothing, if the tank is not registered, an item is not a usable state, two items share an
+	 * id, or an item's id is used by anything else in the simulation (its tank's current aquascape
+	 * excepted, since it is replaced).
+	 */
+	bool SetScape(const FGuid& TankId, const TArray<FAquariaScapeItemState>& Items);
+
 	/** What happened to a tank during the most recent AdvanceRealTime or RunSteps call that ran steps. */
 	const FAquariaStepReport* FindLastReport(const FGuid& TankId) const;
 
 private:
+	/**
+	 * True if any registered tank uses Id: as its own id, or a fish, filter, media slot or
+	 * aquascape item id. The aquascape items of IgnoreScapeOfTank are not counted.
+	 */
+	bool IsIdInUse(const FGuid& Id, const FGuid& IgnoreScapeOfTank = FGuid()) const;
+
 	UPROPERTY()
 	TMap<FGuid, FAquariaTankState> Tanks;
 

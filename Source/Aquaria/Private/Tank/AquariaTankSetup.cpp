@@ -3,8 +3,9 @@
 #include "AquariaSimIds.h"
 #include "AquariaTankSimulator.h"
 #include "Data/AquariaFilterModelDefinition.h"
+#include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
-#include "Fish/AquariaFishSchoolSim.h"
+#include "Scape/AquariaScapePlacement.h"
 #include "Tank/AquariaFilterComponent.h"
 
 namespace AquariaTankSetupImpl
@@ -17,6 +18,23 @@ namespace AquariaTankSetupImpl
 	FString DescribeSpecies(const UAquariaSpeciesDefinition& Species)
 	{
 		return Species.SpeciesId.IsNone() ? Species.GetName() : Species.SpeciesId.ToString();
+	}
+
+	FString DescribeItem(const UAquariaScapeItemDefinition& Item)
+	{
+		return Item.ItemId.IsNone() ? Item.GetName() : Item.ItemId.ToString();
+	}
+
+	/** The placement as an item state, before it settles on the substrate. */
+	FAquariaScapeItemState ToItemState(const FGuid& ItemId, const FAquariaScapePlacement& Placement)
+	{
+		FAquariaScapeItemState Item;
+		Item.ItemId = ItemId;
+		Item.DefinitionId = Placement.Item ? Placement.Item->ItemId : NAME_None;
+		Item.PositionCm = FVector(Placement.PositionCm.X, Placement.PositionCm.Y, 0.0);
+		Item.YawDeg = Placement.YawDeg;
+		Item.Scale = Placement.Scale;
+		return Item;
 	}
 }
 
@@ -129,41 +147,59 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 		OutErrors.Add(FString::Printf(TEXT("The tank is stocked with %d fish; at most %d are supported."), TotalFish, MaxFishPerTank));
 	}
 
-	// Rocks stay inside the glass and under the water, and clear of the filter's pipes in the water
-	// (the same capsules the fish swim around; the drawn rock is a little flatter than its sphere).
-	const FBox Interior = Geometry.GetInteriorBox();
-	const FAquariaFilterLayout FilterLayout = UAquariaFilterComponent::ComputeLayout(Geometry, FilterModel);
-	for (int32 Index = 0; Index < Setup.Rocks.Num(); ++Index)
+	// The aquascape: a catalog for construction, and a starting aquascape that follows the same
+	// placement rules as the player's (in order, each item checked against those before it).
+	if (!Setup.ScapeCatalog && Setup.Scape.Num() > 0)
 	{
-		const FAquariaRockPlacement& Rock = Setup.Rocks[Index];
-		if (Rock.CenterCm.ContainsNaN() || !IsWithin(Rock.RadiusCm, 1.0, 50.0))
+		OutErrors.Add(FString::Printf(TEXT("No aquascape catalog (ScapeCatalog) is assigned, but the setup places %d aquascape items; assign the catalog that lists them."), Setup.Scape.Num()));
+	}
+	else if (!Setup.ScapeCatalog)
+	{
+		OutWarnings.Add(TEXT("No aquascape catalog (ScapeCatalog) is assigned, so construction mode offers no items and saved items are not shown."));
+	}
+	else
+	{
+		TArray<FString> CatalogErrors;
+		if (!Setup.ScapeCatalog->Validate(CatalogErrors))
 		{
-			OutErrors.Add(FString::Printf(TEXT("Rock %d needs a finite centre and a radius within 1..50 cm."), Index));
-			continue;
-		}
-		const bool bInsideGlass = Rock.CenterCm.X - Rock.RadiusCm >= Interior.Min.X && Rock.CenterCm.X + Rock.RadiusCm <= Interior.Max.X
-			&& Rock.CenterCm.Y - Rock.RadiusCm >= Interior.Min.Y && Rock.CenterCm.Y + Rock.RadiusCm <= Interior.Max.Y
-			&& Rock.CenterCm.Z - Rock.RadiusCm >= Interior.Min.Z && Rock.CenterCm.Z + Rock.RadiusCm <= Geometry.WaterLevelCm;
-		if (!bInsideGlass)
-		{
-			OutErrors.Add(FString::Printf(TEXT("Rock %d (centre %s, radius %g cm) pokes through the glass or out of the water."), Index, *Rock.CenterCm.ToString(), Rock.RadiusCm));
-			continue;
-		}
-		bool bHitsIntake = false;
-		bool bHitsReturn = false;
-		for (int32 ObstacleIndex = 0; ObstacleIndex < FilterLayout.Obstacles.Num(); ++ObstacleIndex)
-		{
-			if (FAquariaFishSchoolSim::DistanceToObstacle(FilterLayout.Obstacles[ObstacleIndex], Rock.CenterCm) < Rock.RadiusCm)
+			for (const FString& Error : CatalogErrors)
 			{
-				const bool bIntake = FilterLayout.ObstacleGroups.IsValidIndex(ObstacleIndex) && FilterLayout.ObstacleGroups[ObstacleIndex] == EAquariaFilterPartGroup::Intake;
-				(bIntake ? bHitsIntake : bHitsReturn) = true;
+				OutErrors.Add(FString::Printf(TEXT("Aquascape catalog %s: %s"), *Setup.ScapeCatalog->GetName(), *Error));
 			}
 		}
-		if (bHitsIntake || bHitsReturn)
+	}
+	FAquariaScapeContext Context;
+	Context.Geometry = Geometry;
+	Context.FilterLayout = UAquariaFilterComponent::ComputeLayout(Geometry, FilterModel);
+	Context.Catalog = Setup.ScapeCatalog;
+	for (int32 Index = 0; Index < Setup.Scape.Num(); ++Index)
+	{
+		const FAquariaScapePlacement& Placement = Setup.Scape[Index];
+		if (!Placement.Item)
 		{
-			const TCHAR* Parts = bHitsIntake && bHitsReturn ? TEXT("intake and return pipes")
-				: bHitsIntake ? TEXT("intake pipe (back right)") : TEXT("return pipe and nozzle (back left)");
-			OutErrors.Add(FString::Printf(TEXT("Rock %d (centre %s, radius %g cm) is in the way of the filter's %s."), Index, *Rock.CenterCm.ToString(), Rock.RadiusCm, Parts));
+			OutErrors.Add(FString::Printf(TEXT("Aquascape item %d has no item."), Index));
+			continue;
+		}
+		const FString Name = DescribeItem(*Placement.Item);
+		if (Setup.ScapeCatalog && Setup.ScapeCatalog->FindItem(Placement.Item->ItemId) != Placement.Item)
+		{
+			OutErrors.Add(FString::Printf(TEXT("Aquascape item %d (%s) is not in the tank's aquascape catalog."), Index, *Name));
+			continue;
+		}
+		if (!Setup.ScapeCatalog)
+		{
+			continue;
+		}
+		// Any id unique among the placements will do: the check only tells items apart by id.
+		const FAquariaScapeItemState Candidate = ToItemState(FGuid(0, 0, 0, uint32(Index) + 1), Placement);
+		const FAquariaScapeCheck Check = AquariaScapePlacement::Check(Context, Candidate);
+		for (const FText& Reason : Check.Reasons)
+		{
+			OutErrors.Add(FString::Printf(TEXT("Aquascape item %d (%s at %s): %s"), Index, *Name, *Placement.PositionCm.ToString(), *Reason.ToString()));
+		}
+		if (Check.IsValid())
+		{
+			Context.Items.Add(Check.Placed);
 		}
 	}
 	return OutErrors.Num() == ErrorsBefore;
@@ -177,6 +213,34 @@ FGuid AquariaTankSetup::MakeFilterId(const FGuid& TankId)
 FGuid AquariaTankSetup::MakeFishId(const FGuid& TankId, FName SpeciesId, int32 Ordinal)
 {
 	return AquariaIds::Derive(TankId, FString(TEXT("fish/")) + SpeciesId.ToString(), Ordinal);
+}
+
+FGuid AquariaTankSetup::MakeScapeItemId(const FGuid& TankId, FName DefinitionId, int32 Ordinal)
+{
+	return AquariaIds::Derive(TankId, FString(TEXT("scape/")) + DefinitionId.ToString(), Ordinal);
+}
+
+TArray<FAquariaScapeItemState> AquariaTankSetup::BuildScapeItems(const FGuid& TankId, const FAquariaTankSetup& Setup)
+{
+	using namespace AquariaTankSetupImpl;
+
+	// Ordinals count per definition, so adding an item of one kind keeps the ids of the others.
+	TArray<FAquariaScapeItemState> Items;
+	TMap<FName, int32> NextOrdinal;
+	for (const FAquariaScapePlacement& Placement : Setup.Scape)
+	{
+		if (!Placement.Item)
+		{
+			continue;
+		}
+		const FName DefinitionId = Placement.Item->ItemId;
+		int32& Ordinal = NextOrdinal.FindOrAdd(DefinitionId, 0);
+		FAquariaScapeItemState Item = ToItemState(MakeScapeItemId(TankId, DefinitionId, Ordinal++), Placement);
+		Item.PositionCm.Z = AquariaScapePlacement::GetRestingZ(Setup.Geometry, *Placement.Item, Placement.Scale);
+		Item.YawDeg = AquariaScapePlacement::NormalizeYaw(Placement.YawDeg);
+		Items.Add(Item);
+	}
+	return Items;
 }
 
 FAquariaTankState AquariaTankSetup::BuildInitialState(const FGuid& TankId, const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition& FilterModel)
@@ -201,5 +265,6 @@ FAquariaTankState AquariaTankSetup::BuildInitialState(const FGuid& TankId, const
 			FAquariaTankSimulator::AddFish(Tank, MakeFishId(TankId, SpeciesId, Ordinal++), SpeciesId, Entry.Species->Sim.AdultBodyMassG, Setup.InitialHunger);
 		}
 	}
+	Tank.ScapeItems = BuildScapeItems(TankId, Setup);
 	return Tank;
 }

@@ -18,6 +18,7 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Core/AquariaGameMode.h"
 #include "Core/AquariaPlayerController.h"
+#include "Dom/JsonObject.h"
 #include "EnhancedInputComponent.h"
 #include "Engine/World.h"
 #include "Fish/AquariaFishSchoolComponent.h"
@@ -31,6 +32,9 @@
 #include "Save/AquariaSaveCodec.h"
 #include "Save/AquariaSaveStorage.h"
 #include "Save/AquariaSaveSubsystem.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankActor.h"
@@ -76,6 +80,7 @@ namespace AquariaWorldTests
 		TStrongObjectPtr<UAquariaSpeciesDefinition> Small = AquariaTest::MakeSpecies(TEXT("species.test_small"), 3.5, 0.5, 0.35, 0.75);
 		TStrongObjectPtr<UAquariaSpeciesDefinition> Large = AquariaTest::MakeSpecies(TEXT("species.test_large"), 8.0, 6.0, 0.4, 0.9);
 		TStrongObjectPtr<UAquariaFilterModelDefinition> Filter = AquariaTest::MakeFilterModel();
+		AquariaTest::FTestScape Scape;
 	};
 
 	bool ContainsText(const TArray<FString>& Messages, const TCHAR* Fragment)
@@ -106,7 +111,7 @@ namespace AquariaWorldTests
 		{
 			return nullptr;
 		}
-		Tank->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get());
+		Tank->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get(), Content.Scape);
 		Tank->GetFilter()->FilterModel = bWithFilter ? Content.Filter.Get() : nullptr;
 		if (ForcedTankId.IsValid())
 		{
@@ -213,7 +218,7 @@ bool FAquariaSubsystemOwnershipTest::RunTest(const FString& Parameters)
 	}
 
 	const FContent Content;
-	const FAquariaTankSetup Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get());
+	const FAquariaTankSetup Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get(), Content.Scape);
 	const FGuid Id(0x10, 0x20, 0x30, 0x40);
 	int32 Built = 0;
 	auto Make = [&]()
@@ -1951,7 +1956,7 @@ bool FAquariaTankStandTest::RunTest(const FString& Parameters)
 		{
 			return nullptr;
 		}
-		Tank->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get());
+		Tank->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get(), Content.Scape);
 		if (Geometry)
 		{
 			Tank->Setup.Geometry = *Geometry;
@@ -2765,7 +2770,7 @@ bool FAquariaSaveAndLoadTest::RunTest(const FString& Parameters)
 
 	// A save from a newer game over a good backup: the backup is loaded, the player is told why,
 	// and the next save keeps the newer file apart instead of deleting it.
-	const FString NewerFile = FirstFile.Replace(TEXT("\"schema_version\": 1"), TEXT("\"schema_version\": 99"));
+	const FString NewerFile = FirstFile.Replace(*FString::Printf(TEXT("\"schema_version\": %d"), AquariaSave::CurrentSchemaVersion), TEXT("\"schema_version\": 99"));
 	TestNotEqual(TEXT("The version was raised"), NewerFile, FirstFile);
 	TestTrue(TEXT("Write a newer game's save over the latest"), FFileHelper::SaveStringToFile(NewerFile, *Storage.GetSlotPath(Slot)));
 	TestTrue(TEXT("Loading falls back to the backup"), Hud->LoadGame());
@@ -2863,6 +2868,257 @@ bool FAquariaSaveAndLoadTest::RunTest(const FString& Parameters)
 		}
 	}
 	Next.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaAquascapeWorldTest, "Aquaria.World.Aquascape", AquariaTest::Flags)
+
+bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AddExpectedMessagePlain(TEXT("1 aquascape items are not in this tank's catalog; they are kept in the save but not shown."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("could not undo an aquascape edit: the aquascape was changed outside its undo history."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("could not undo an aquascape edit: test stone would overlap test stone."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("RemoveScapeItem: item"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("is already used in this simulation; a new aquascape item needs a new id."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+	const FString Slot = UAquariaSaveSubsystem::QuickSlot;
+
+	const FContent Content;
+	const AquariaTest::FTestScape& Scape = Content.Scape;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	if (!Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	auto Items = [&]()
+	{
+		const FAquariaTankState* State = Simulation->FindTank(TankId);
+		return State ? State->ScapeItems : TArray<FAquariaScapeItemState>();
+	};
+	auto Find = [&](const FGuid& ItemId)
+	{
+		const FAquariaTankState* State = Simulation->FindTank(TankId);
+		const FAquariaScapeItemState* Found = State ? State->FindScapeItem(ItemId) : nullptr;
+		return Found ? *Found : FAquariaScapeItemState();
+	};
+	auto Shown = [&]()
+	{
+		int32 Instances = 0;
+		for (const TPair<FName, TObjectPtr<UInstancedStaticMeshComponent>>& Pair : Tank->GetScapeItemMeshes())
+		{
+			Instances += Pair.Value ? Pair.Value->GetInstanceCount() : 0;
+		}
+		return Instances;
+	};
+	const int32 FilterObstacles = UAquariaFilterComponent::ComputeLayout(Tank->Setup.Geometry, Content.Filter.Get()).Obstacles.Num();
+	auto SchoolObstacles = [&]() { return Tank->GetFishSchool()->GetSchool().GetObstacles().Num(); };
+	auto FishClear = [&]()
+	{
+		const FAquariaFishSchoolSim& School = Tank->GetFishSchool()->GetSchool();
+		for (const FAquariaFishSchoolSim::FFish& Fish : School.GetFish())
+		{
+			if (!School.IsValidFishPosition(Fish.ProfileIndex, Fish.Position))
+			{
+				return false;
+			}
+		}
+		return School.GetFish().Num() > 0;
+	};
+
+	// The setup's starting aquascape is the state's, drawn and swum around.
+	TestTrue(TEXT("The tank starts with its setup's aquascape"), Items() == AquariaTankSetup::BuildScapeItems(TankId, Tank->Setup));
+	TestEqual(TEXT("One item is drawn"), Shown(), 1);
+	TestEqual(TEXT("The fish swim around it and the filter's pipes"), SchoolObstacles(), 1 + FilterObstacles);
+	TestFalse(TEXT("Nothing to undo yet"), Tank->CanUndoScape() || Tank->CanRedoScape());
+	const FAquariaScapeItemState SetupStone = Items().Num() == 1 ? Items()[0] : FAquariaScapeItemState();
+
+	// Listeners of a change see the undo history as it is after the change.
+	int32 ScapeBroadcasts = 0;
+	bool bUndoSeenByListener = false;
+	const FDelegateHandle Listener = Simulation->OnScapeChanged.AddLambda([&](const FGuid&)
+	{
+		++ScapeBroadcasts;
+		bUndoSeenByListener = Tank->CanUndoScape();
+	});
+
+	// Placing a fern: it settles on the substrate, is drawn and swum around.
+	FAquariaScapeItemState Fern = Scape.MakeItem(*Scape.Fern, -8.0, 30.0);
+	Fern.PositionCm.Z = 20.0;
+	FAquariaScapeCheck Check;
+	TestTrue(TEXT("A fern is placed"), Tank->PlaceScapeItem(Fern, Check));
+	TestTrue(TEXT("Listeners of the change see it in the undo history"), ScapeBroadcasts == 1 && bUndoSeenByListener);
+	TestEqual(TEXT("The fern rests on the substrate"), Find(Fern.ItemId).PositionCm.Z, 5.0, 1e-12);
+	TestEqual(TEXT("Two items are drawn"), Shown(), 2);
+	TestEqual(TEXT("Each definition has its own coloured mesh"), Tank->GetScapeItemMeshes().Num(), 2);
+	TestEqual(TEXT("The fish swim around the fern too"), SchoolObstacles(), 2 + FilterObstacles);
+	TestTrue(TEXT("The placement can be undone"), Tank->CanUndoScape());
+	TestTrue(TEXT("The fish are clear of the new obstacles"), FishClear());
+
+	// A placement the rules refuse changes nothing.
+	TestFalse(TEXT("A stone on the setup's stone is refused"), Tank->PlaceScapeItem(Scape.MakeItem(*Scape.Stone, 5.0, -25.0), Check));
+	TestTrue(TEXT("...saying why"), Check.Has(EAquariaScapeProblem::OverlapsHardscape) && Check.OtherItemId == SetupStone.ItemId);
+	TestEqual(TEXT("...and the aquascape is unchanged"), Items().Num(), 2);
+	TestEqual(TEXT("...and there is nothing new to undo"), Tank->GetScapeHistory().GetUndoCount(), 1);
+	FAquariaScapeItemState NoId = Scape.MakeItem(*Scape.Stone, -10.0, 0.0);
+	NoId.ItemId.Invalidate();
+	TestFalse(TEXT("An item without an id is refused"), Tank->PlaceScapeItem(NoId, Check));
+
+	// Moving and turning the stone, then undo and redo.
+	FAquariaScapeItemState Moved = SetupStone;
+	Moved.PositionCm.X = -5.0;
+	Moved.YawDeg = 45.0;
+	TestTrue(TEXT("The stone moves"), Tank->PlaceScapeItem(Moved, Check));
+	TestTrue(TEXT("...to where it was put"), Find(SetupStone.ItemId).PositionCm.X == -5.0 && Find(SetupStone.ItemId).YawDeg == 45.0 && Items().Num() == 2);
+	TestTrue(TEXT("Undo puts the stone back"), Tank->UndoScape() && Find(SetupStone.ItemId) == SetupStone);
+	TestTrue(TEXT("Redo moves it again"), Tank->RedoScape() && Find(SetupStone.ItemId).PositionCm.X == -5.0);
+	TestFalse(TEXT("Nothing more to redo"), Tank->RedoScape());
+	TestTrue(TEXT("Putting an item where it is changes nothing"), Tank->PlaceScapeItem(Find(SetupStone.ItemId), Check) && Tank->GetScapeHistory().GetUndoCount() == 2);
+
+	// Removing the fern, then undo.
+	const FAquariaScapeItemState PlacedFern = Find(Fern.ItemId);
+	TestTrue(TEXT("The fern is removed"), Tank->RemoveScapeItem(Fern.ItemId) && Items().Num() == 1 && Shown() == 1 && SchoolObstacles() == 1 + FilterObstacles);
+	TestFalse(TEXT("Removing an item that is not there fails"), Tank->RemoveScapeItem(FGuid::NewGuid()));
+	TestTrue(TEXT("Undo brings the fern back as it was"), Tank->UndoScape() && Find(Fern.ItemId) == PlacedFern && Shown() == 2);
+	TestTrue(TEXT("The fish are still clear"), FishClear());
+
+	// A tall plant put right where a fish swims: the fish is moved out of it at once.
+	FAquariaScapeItemState Grass;
+	bool bFishInTheWay = false;
+	for (const FAquariaFishSchoolSim::FFish& Fish : Tank->GetFishSchool()->GetSchool().GetFish())
+	{
+		const FAquariaScapeItemState Candidate = Scape.MakeItem(*Scape.Grass, Fish.Position.X, Fish.Position.Y, 1.4);
+		const FAquariaScapeCheck GrassCheck = Tank->CheckScapeItem(Candidate);
+		TArray<FAquariaSwimObstacle> Capsules;
+		AquariaScapePlacement::AppendObstacles(*Scape.Grass, GrassCheck.Placed, Capsules);
+		if (GrassCheck.IsValid() && Capsules.Num() == 1 && FMath::PointDistToSegment(Fish.Position, Capsules[0].PointA, Capsules[0].PointB) < Capsules[0].RadiusCm)
+		{
+			Grass = Candidate;
+			bFishInTheWay = true;
+			break;
+		}
+	}
+	if (TestTrue(TEXT("A fish swims where a plant can be put"), bFishInTheWay))
+	{
+		TestTrue(TEXT("The plant is put over the fish"), Tank->PlaceScapeItem(Grass, Check));
+		TestTrue(TEXT("...and every fish is clear of it at once"), FishClear());
+		TestTrue(TEXT("The plant is removed again"), Tank->RemoveScapeItem(Grass.ItemId));
+	}
+
+	// Edits made without the tank's history: undo notices them instead of overwriting them unchecked.
+	FAquariaScapeItemState StoneAway = Find(SetupStone.ItemId);
+	StoneAway.PositionCm.Y = -10.0;
+	TestTrue(TEXT("The stone is moved through the tank"), Tank->PlaceScapeItem(StoneAway, Check));
+	FAquariaScapeItemState StoneElsewhere = Find(SetupStone.ItemId);
+	StoneElsewhere.PositionCm.Y = 0.0;
+	TestTrue(TEXT("...and then without it"), Simulation->PutScapeItem(TankId, StoneElsewhere));
+	TestFalse(TEXT("Undo then refuses"), Tank->UndoScape());
+	TestTrue(TEXT("...leaving the stone where the other edit put it, and forgetting the history"), Find(SetupStone.ItemId) == StoneElsewhere && !Tank->CanUndoScape() && !Tank->CanRedoScape());
+	FAquariaScapeItemState StoneBack = StoneElsewhere;
+	StoneBack.PositionCm.Y = -20.0;
+	TestTrue(TEXT("The stone is moved through the tank again"), Tank->PlaceScapeItem(StoneBack, Check));
+	const FAquariaScapeItemState Intruder = Scape.MakeItem(*Scape.Stone, StoneElsewhere.PositionCm.X, 0.0);
+	TestTrue(TEXT("...and another stone is put where it was, without the tank"), Simulation->PutScapeItem(TankId, Intruder));
+	TestFalse(TEXT("Undo then refuses to put the first stone into the second"), Tank->UndoScape());
+	TestTrue(TEXT("...and forgets the history"), Find(SetupStone.ItemId).PositionCm.Y == -20.0 && !Tank->CanUndoScape());
+	TestTrue(TEXT("The other stone is taken out again"), Simulation->RemoveScapeItem(TankId, Intruder.ItemId));
+
+	// Refused edits change nothing and tell no one.
+	const int32 BroadcastsBefore = ScapeBroadcasts;
+	TestFalse(TEXT("The simulation refuses to remove an item that is not there"), Simulation->RemoveScapeItem(TankId, FGuid::NewGuid()));
+	const FAquariaTankState* Running = Simulation->FindTank(TankId);
+	FAquariaScapeItemState Reused = Scape.MakeItem(*Scape.Fern, 8.0, 10.0);
+	Reused.ItemId = Running && Running->Fish.Num() > 0 ? Running->Fish[0].FishId : FGuid();
+	TestFalse(TEXT("A new item may not take a fish's id"), Tank->PlaceScapeItem(Reused, Check));
+	TestTrue(TEXT("...and the check says why"), Check.Has(EAquariaScapeProblem::NotApplied) && Check.Reasons.Num() == 1 && Check.Reasons[0].ToString().Contains(TEXT("refused the change")));
+	TestTrue(TEXT("Refused edits broadcast nothing and leave nothing to undo"), ScapeBroadcasts == BroadcastsBefore && !Tank->CanUndoScape());
+	Simulation->OnScapeChanged.Remove(Listener);
+
+	// Save, change, load: the saved aquascape comes back and the history is forgotten.
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The aquascape is saved"), Saves->SaveGame(Slot, Saved));
+	const TArray<FAquariaScapeItemState> SavedItems = Items();
+	Tank->RemoveScapeItem(Fern.ItemId);
+	FAquariaLoadResult Loaded;
+	TestTrue(TEXT("The save loads"), Saves->LoadGame(Slot, Loaded));
+	TestTrue(TEXT("The saved aquascape is back"), Items() == SavedItems);
+	TestTrue(TEXT("A load forgets the undo history"), !Tank->CanUndoScape() && !Tank->CanRedoScape());
+	TestEqual(TEXT("The loaded aquascape is drawn"), Shown(), SavedItems.Num());
+	TestEqual(TEXT("...and swum around"), SchoolObstacles(), SavedItems.Num() + FilterObstacles);
+
+	// A save from before aquascapes were saved (version 1): the tank takes its setup's aquascape.
+	const FString Path = FAquariaSaveStorage(Directory).GetSlotPath(Slot);
+	auto RewriteSave = [&](TFunctionRef<void(FJsonObject&)> Change)
+	{
+		FString Text;
+		TSharedPtr<FJsonObject> Root;
+		if (!FFileHelper::LoadFileToString(Text, *Path) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root.IsValid())
+		{
+			AddError(TEXT("The save could not be read back."));
+			return;
+		}
+		Change(*Root);
+		FString Out;
+		FJsonSerializer::Serialize(Root.ToSharedRef(), TJsonWriterFactory<>::Create(&Out));
+		FFileHelper::SaveStringToFile(Out, *Path);
+	};
+	RewriteSave([](FJsonObject& Root)
+	{
+		Root.SetNumberField(TEXT("schema_version"), 1);
+		for (const TSharedPtr<FJsonValue>& TankValue : Root.GetArrayField(TEXT("tanks")))
+		{
+			TankValue->AsObject()->RemoveField(TEXT("scape"));
+			TankValue->AsObject()->RemoveField(TEXT("scape_from_setup"));
+		}
+	});
+	FAquariaLoadResult Old;
+	TestTrue(TEXT("A version 1 save loads"), Saves->LoadGame(Slot, Old));
+	TestTrue(TEXT("...upgraded"), ContainsText(Old.Notes, TEXT("Upgraded the save from version 1 to 2")));
+	TestTrue(TEXT("...and the tank takes its setup's aquascape"), Items() == AquariaTankSetup::BuildScapeItems(TankId, Tank->Setup));
+	const FAquariaTankState* AfterOld = Simulation->FindTank(TankId);
+	TestTrue(TEXT("...which is now the tank's own"), AfterOld && !AfterOld->bScapeFromSetup);
+	TestEqual(TEXT("...drawn"), Shown(), 1);
+	TestTrue(TEXT("It can be edited at once"), Tank->PlaceScapeItem(Scape.MakeItem(*Scape.Carpet, -8.0, 30.0), Check) && Items().Num() == 2);
+
+	// A save naming an item this tank's catalog lacks: kept (and saved again), not drawn, with a warning.
+	TestTrue(TEXT("The edited aquascape is saved"), Saves->SaveGame(Slot, Saved));
+	RewriteSave([](FJsonObject& Root)
+	{
+		const TArray<TSharedPtr<FJsonValue>>& Tanks = Root.GetArrayField(TEXT("tanks"));
+		if (Tanks.Num() > 0)
+		{
+			const TArray<TSharedPtr<FJsonValue>>& ScapeItems = Tanks[0]->AsObject()->GetArrayField(TEXT("scape"));
+			if (ScapeItems.Num() > 0)
+			{
+				ScapeItems[0]->AsObject()->SetStringField(TEXT("definition_id"), TEXT("scape.from_a_mod"));
+			}
+		}
+	});
+	TestTrue(TEXT("A save with an unknown item loads"), Saves->LoadGame(Slot, Loaded));
+	TestTrue(TEXT("...keeping the item"), Items().ContainsByPredicate([](const FAquariaScapeItemState& Item) { return Item.DefinitionId == TEXT("scape.from_a_mod"); }));
+	TestEqual(TEXT("...not drawing it"), Shown(), Items().Num() - 1);
+	TestTrue(TEXT("...and saying so"), ContainsText(Tank->GetConfigurationWarnings(), TEXT("1 aquascape items are not in this tank's catalog")));
+	TestTrue(TEXT("Editing after it doesn't log the warning again"), Tank->PlaceScapeItem(Scape.MakeItem(*Scape.Fern, 8.0, 10.0), Check));
+	TestTrue(TEXT("...while the tank still says so"), ContainsText(Tank->GetConfigurationWarnings(), TEXT("1 aquascape items are not in this tank's catalog")));
+
+	World.End(*this);
 	return true;
 }
 

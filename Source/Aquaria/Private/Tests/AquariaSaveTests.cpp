@@ -11,6 +11,8 @@
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
 #include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -42,6 +44,15 @@ namespace AquariaSaveTests
 		FAquariaTankSimulator::ApplyWaterChange(Tank, Tuning, 0.3);
 		const FAquariaFilterState& Installed = Tank.Filters[0];
 		FAquariaTankSimulator::CleanMedia(Tank, Tuning, Installed.FilterId, Installed.MediaSlots[0].SlotId, EAquariaMediaCleaning::GentleRinseInTankWater);
+		for (int32 Index = 0; Index < 3; ++Index)
+		{
+			FAquariaScapeItemState& Item = Tank.ScapeItems.AddDefaulted_GetRef();
+			Item.ItemId = AquariaIds::Derive(TankId, TEXT("scape/scape.test"), Index);
+			Item.DefinitionId = TEXT("scape.test");
+			Item.PositionCm = FVector(3.1 * Index - 7.3, 11.7 - 13.9 * Index, 4.25 - 0.1 / 3.0);
+			Item.YawDeg = 37.0 / 3.0 * Index;
+			Item.Scale = 0.7 + 0.1 / 7.0 * Index;
+		}
 		return Tank;
 	}
 
@@ -94,7 +105,7 @@ bool FAquariaSaveRoundTripTest::RunTest(const FString& Parameters)
 	using namespace AquariaSaveTests;
 	const FAquariaSaveData Data = MakeSave();
 	const FString Text = AquariaSaveCodec::ToJsonString(Data);
-	TestTrue(TEXT("The save says what it is and its layout version"), Text.Contains(TEXT("\"format\": \"aquaria.save\"")) && Text.Contains(TEXT("\"schema_version\": 1")));
+	TestTrue(TEXT("The save says what it is and its layout version"), Text.Contains(TEXT("\"format\": \"aquaria.save\"")) && Text.Contains(FString::Printf(TEXT("\"schema_version\": %d"), AquariaSave::CurrentSchemaVersion)));
 	TestTrue(TEXT("Ids are written as GUID strings"), Text.Contains(TEXT("\"tank_id\": \"11111111-2222-2222-3333-333344444444\"")));
 	TestTrue(TEXT("The process is written as a word"), Text.Contains(TEXT("\"process\": \"mechanical\"")));
 
@@ -114,6 +125,7 @@ bool FAquariaSaveRoundTripTest::RunTest(const FString& Parameters)
 		&& Read.TimeScale == Data.TimeScale && Read.bPaused == Data.bPaused);
 	TestTrue(TEXT("Each filter belongs to the tank it is saved in"), Read.Tanks[1].Filters[0].TankId == Read.Tanks[1].TankId);
 	TestTrue(TEXT("Fish keep their ids and order"), Read.Tanks[0].Fish.Num() == 7 && Read.Tanks[0].Fish[3].FishId == Data.Tanks[0].Fish[3].FishId);
+	TestTrue(TEXT("The aquascape survives exactly"), Read.Tanks[1].ScapeItems == Data.Tanks[1].ScapeItems && !Read.Tanks[1].bScapeFromSetup);
 
 	// The loaded state simulates on exactly as the original would.
 	FAquariaTankState Original = Data.Tanks[0];
@@ -182,7 +194,13 @@ bool FAquariaSaveRejectsBadFilesTest::RunTest(const FString& Parameters)
 		{ TEXT("value error names the tank's place"), [](FJsonObject& Root) { FirstTank(Root).GetObjectField(TEXT("water"))->SetNumberField(TEXT("temperature_c"), 80.0); }, TEXT("tanks[0]: Tank ") },
 		{ TEXT("bad time scale"), [](FJsonObject& Root) { Root.GetObjectField(TEXT("clock"))->SetNumberField(TEXT("time_scale"), 0.0); }, TEXT("clock.time_scale: must be greater than 0") },
 		{ TEXT("bad date"), [](FJsonObject& Root) { Root.SetStringField(TEXT("saved_at_utc"), TEXT("yesterday")); }, TEXT("is not an ISO 8601 date") },
-		{ TEXT("other version"), [](FJsonObject& Root) { Root.SetNumberField(TEXT("schema_version"), 2); }, TEXT("this reader expects 1") },
+		{ TEXT("other version"), [](FJsonObject& Root) { Root.SetNumberField(TEXT("schema_version"), AquariaSave::CurrentSchemaVersion + 1); }, TEXT("this reader expects") },
+		{ TEXT("position that is not three numbers"), [](FJsonObject& Root)
+			{
+				FirstTank(Root).GetArrayField(TEXT("scape"))[0]->AsObject()->SetArrayField(TEXT("position_cm"), { MakeShared<FJsonValueNumber>(1.0), MakeShared<FJsonValueNumber>(2.0) });
+			}, TEXT("tanks[0].scape[0].position_cm: must be a list of three numbers.") },
+		{ TEXT("aquascape item of size 0"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("scape"))[1]->AsObject()->SetNumberField(TEXT("scale"), 0.0); }, TEXT("Scale must be greater than 0") },
+		{ TEXT("items while marked to come from the setup"), [](FJsonObject& Root) { FirstTank(Root).SetBoolField(TEXT("scape_from_setup"), true); }, TEXT("is marked to take its aquascape from its setup") },
 		{ TEXT("id shared by two tanks"), [](FJsonObject& Root)
 			{
 				const TArray<TSharedPtr<FJsonValue>>& Tanks = Root.GetArrayField(TEXT("tanks"));
@@ -294,6 +312,39 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 	const FAquariaSaveMigrator Gap(3, { Steps[1] });
 	Errors.Reset();
 	TestFalse(TEXT("A history with a missing step does not validate"), Gap.Validate(Errors));
+
+	// The game's own history: a version 1 save (no aquascape) loads, each tank marked to take its
+	// aquascape from its setup.
+	{
+		const TSharedRef<FJsonObject> V1 = AquariaSaveCodec::ToJson(MakeSave());
+		V1->SetNumberField(TEXT("schema_version"), 1);
+		for (const TSharedPtr<FJsonValue>& Tank : V1->GetArrayField(TEXT("tanks")))
+		{
+			Tank->AsObject()->RemoveField(TEXT("scape"));
+			Tank->AsObject()->RemoveField(TEXT("scape_from_setup"));
+		}
+		FString V1Text;
+		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&V1Text);
+		FJsonSerializer::Serialize(V1, Writer);
+		FAquariaSaveData Loaded;
+		TArray<FString> Notes;
+		Errors.Reset();
+		if (TestTrue(TEXT("A version 1 save loads"), AquariaSaveCodec::FromJsonString(V1Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
+		{
+			TestTrue(TEXT("...upgraded, and the upgrade is reported"), Loaded.SchemaVersion == AquariaSave::CurrentSchemaVersion && AnyContains(Notes, TEXT("from version 1 to 2")));
+			TestTrue(TEXT("...each tank taking its aquascape from its setup"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].bScapeFromSetup && Loaded.Tanks[0].ScapeItems.IsEmpty() && Loaded.Tanks[1].bScapeFromSetup);
+			TestEqual(TEXT("...with everything else as saved"), Loaded.Tanks[0].Water.NitrateMgN, MakeSave().Tanks[0].Water.NitrateMgN);
+		}
+		else
+		{
+			AddInfo(FString::Join(Errors, TEXT(" | ")));
+		}
+		FJsonObject NoTanks;
+		NoTanks.SetNumberField(TEXT("schema_version"), 1);
+		TArray<FString> Upgrades;
+		Errors.Reset();
+		TestFalse(TEXT("A version 1 save without a tank list cannot be upgraded"), FAquariaSaveMigrator::MakeDefault().Migrate(NoTanks, Upgrades, Errors));
+	}
 	return true;
 }
 
@@ -392,7 +443,7 @@ bool FAquariaSaveStorageTest::RunTest(const FString& Parameters)
 	const FString Save = AquariaSaveCodec::ToJsonString(MakeSave());
 	const FAquariaSaveMigrator Migrator = FAquariaSaveMigrator::MakeDefault();
 	TestTrue(TEXT("A real save is usable"), AquariaSaveCodec::Classify(Save, Migrator) == EAquariaSaveFileState::Usable);
-	TestTrue(TEXT("A newer game's save is told apart"), AquariaSaveCodec::Classify(Save.Replace(TEXT("\"schema_version\": 1"), TEXT("\"schema_version\": 7")), Migrator) == EAquariaSaveFileState::FromNewerGame);
+	TestTrue(TEXT("A newer game's save is told apart"), AquariaSaveCodec::Classify(Save.Replace(*FString::Printf(TEXT("\"schema_version\": %d"), AquariaSave::CurrentSchemaVersion), TEXT("\"schema_version\": 77")), Migrator) == EAquariaSaveFileState::FromNewerGame);
 	TestTrue(TEXT("A broken save is damaged"), AquariaSaveCodec::Classify(Save.Left(Save.Len() / 2), Migrator) == EAquariaSaveFileState::Damaged);
 	TestTrue(TEXT("Another program's JSON is damaged, whatever its version"), AquariaSaveCodec::Classify(TEXT("{ \"schema_version\": 7 }"), Migrator) == EAquariaSaveFileState::Damaged);
 	Errors.Reset();

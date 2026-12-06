@@ -1,5 +1,6 @@
 #include "AquariaStateValidation.h"
 
+#include "AquariaScapeState.h"
 #include "AquariaTankState.h"
 
 namespace AquariaStateValidationImpl
@@ -179,5 +180,36 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 		}
 	}
 
+	TSet<FGuid> ItemIds;
+	if (Tank.bScapeFromSetup && Tank.ScapeItems.Num() > 0)
+	{
+		TankCheck.Fail(FString::Printf(TEXT("has %d aquascape items but is marked to take its aquascape from its setup."), Tank.ScapeItems.Num()));
+	}
+	for (int32 Index = 0; Index < Tank.ScapeItems.Num(); ++Index)
+	{
+		const FAquariaScapeItemState& Item = Tank.ScapeItems[Index];
+		const FString ItemWhere = FString::Printf(TEXT("%s, aquascape item %d (%s)"), *TankWhere, Index + 1, *ShortId(Item.ItemId));
+		ValidateScapeItem(Item, ItemWhere, OutErrors);
+		FChecker{ OutErrors, ItemWhere }.Unique(TEXT("Aquascape item"), Item.ItemId, ItemIds);
+	}
+
+	return OutErrors.Num() == ErrorsBefore;
+}
+
+bool AquariaStateValidation::ValidateScapeItem(const FAquariaScapeItemState& Item, const FString& Where, TArray<FString>& OutErrors)
+{
+	using namespace AquariaStateValidationImpl;
+	const int32 ErrorsBefore = OutErrors.Num();
+	const FChecker Check{ OutErrors, Where };
+	Check.Id(TEXT("ItemId"), Item.ItemId);
+	Check.ContentId(TEXT("DefinitionId"), Item.DefinitionId);
+	Check.Within(TEXT("PositionCm.X"), Item.PositionCm.X, -MaxScapeCoordinateCm, MaxScapeCoordinateCm);
+	Check.Within(TEXT("PositionCm.Y"), Item.PositionCm.Y, -MaxScapeCoordinateCm, MaxScapeCoordinateCm);
+	Check.Within(TEXT("PositionCm.Z"), Item.PositionCm.Z, -MaxScapeCoordinateCm, MaxScapeCoordinateCm);
+	Check.Finite(TEXT("YawDeg"), Item.YawDeg);
+	if (!FMath::IsFinite(Item.Scale) || Item.Scale <= 0.0 || Item.Scale > MaxScapeScale)
+	{
+		Check.Fail(FString::Printf(TEXT("Scale must be greater than 0 and at most %g (is %g)."), MaxScapeScale, Item.Scale));
+	}
 	return OutErrors.Num() == ErrorsBefore;
 }

@@ -224,15 +224,7 @@ void FAquariaFishSchoolSim::Configure(const FBox& InSwimBounds, const FBox& InFo
 	const bool bFoodAreaUsable = InFoodArea.IsValid && !InFoodArea.Min.ContainsNaN() && !InFoodArea.Max.ContainsNaN();
 	FoodArea = bFoodAreaUsable ? InFoodArea : SwimBounds;
 
-	Obstacles.Reset(InObstacles.Num());
-	for (const FAquariaSwimObstacle& Obstacle : InObstacles)
-	{
-		if (Obstacle.PointA.ContainsNaN() || Obstacle.PointB.ContainsNaN() || !FMath::IsFinite(Obstacle.RadiusCm) || Obstacle.RadiusCm < 0.0)
-		{
-			continue;
-		}
-		Obstacles.Add(Obstacle);
-	}
+	Obstacles = SanitizedObstacles(MoveTemp(InObstacles));
 
 	Profiles.Reset(InProfiles.Num());
 	Derived.Reset(InProfiles.Num());
@@ -270,6 +262,71 @@ void FAquariaFishSchoolSim::Configure(const FBox& InSwimBounds, const FBox& InFo
 		SchoolTargets[Index] = RandomPointInBand(SchoolRandom, Index);
 		SchoolRetargetSeconds[Index] = RandRange(SchoolRandom, Settings.SchoolRetargetMinSeconds, Settings.SchoolRetargetMaxSeconds);
 	}
+}
+
+int32 FAquariaFishSchoolSim::SetObstacles(TArray<FAquariaSwimObstacle> InObstacles)
+{
+	Obstacles = SanitizedObstacles(MoveTemp(InObstacles));
+	int32 Moved = 0;
+	for (FFish& OneFish : Fish)
+	{
+		// The same corrections as after every substep.
+		bool bMoved = ApplyHardConstraints(OneFish);
+		if (!IsValidFishPosition(OneFish.ProfileIndex, OneFish.Position))
+		{
+			// Pushing out can fail where the push points into the glass or the floor (a fish right
+			// under a new item): the fish then moves to a free spot in its band.
+			OneFish.Position = RandomPointInBand(OneFish.Random, OneFish.ProfileIndex);
+			OneFish.Speed = 0.0;
+			bMoved = true;
+		}
+		if (bMoved)
+		{
+			OneFish.ProgressAnchor = OneFish.Position;
+			++Moved;
+		}
+		LimitPitch(OneFish);
+		OneFish.Heading = OneFish.Heading.GetSafeNormal(UE_SMALL_NUMBER, FVector::ForwardVector);
+		PickWanderTarget(OneFish);
+	}
+	const double PelletRadius = FMath::Max(Settings.PelletRadiusCm, 0.0);
+	for (FPellet& Pellet : Pellets)
+	{
+		// A pellet a new item covers goes on top of the item, so it is not hidden inside it.
+		for (int32 Round = 0; Round < AquariaFishSchoolImpl::CorrectionRounds; ++Round)
+		{
+			bool bLifted = false;
+			for (const FAquariaSwimObstacle& Obstacle : Obstacles)
+			{
+				const FVector Closest = AquariaFishSchoolImpl::ClosestPointOnSegment(Obstacle.PointA, Obstacle.PointB, Pellet.Position);
+				const double MinDistance = Obstacle.RadiusCm + PelletRadius;
+				if (FVector::Dist(Pellet.Position, Closest) < MinDistance - UE_KINDA_SMALL_NUMBER)
+				{
+					const FVector Top = FMath::Abs(Obstacle.PointA.Z - Obstacle.PointB.Z) > UE_KINDA_SMALL_NUMBER
+						? (Obstacle.PointA.Z > Obstacle.PointB.Z ? Obstacle.PointA : Obstacle.PointB)
+						: Closest;
+					Pellet.Position = FVector(Pellet.Position.X, Pellet.Position.Y, Top.Z) + FVector::UpVector * MinDistance;
+					bLifted = true;
+				}
+			}
+			if (!bLifted)
+			{
+				break;
+			}
+		}
+		// Every pellet sinks again, so it settles on what is under it now.
+		Pellet.bSettled = false;
+	}
+	return Moved;
+}
+
+TArray<FAquariaSwimObstacle> FAquariaFishSchoolSim::SanitizedObstacles(TArray<FAquariaSwimObstacle> InObstacles)
+{
+	InObstacles.RemoveAll([](const FAquariaSwimObstacle& Obstacle)
+	{
+		return Obstacle.PointA.ContainsNaN() || Obstacle.PointB.ContainsNaN() || !FMath::IsFinite(Obstacle.RadiusCm) || Obstacle.RadiusCm < 0.0;
+	});
+	return InObstacles;
 }
 
 int32 FAquariaFishSchoolSim::AddFish(const FGuid& FishId, int32 ProfileIndex)
@@ -394,7 +451,7 @@ void FAquariaFishSchoolSim::UpdatePellets(double Dt)
 		}
 
 		Pellet.Position.Z -= FMath::Max(Settings.PelletSinkSpeedCmPerSec, 0.0) * Dt;
-		// Land on rocks and pipes: settle on gentle tops, slide off steep sides.
+		// Land on aquascape items and pipes: settle on gentle tops, slide off steep sides.
 		for (const FAquariaSwimObstacle& Obstacle : Obstacles)
 		{
 			const FVector Closest = ClosestPointOnSegment(Obstacle.PointA, Obstacle.PointB, Pellet.Position);

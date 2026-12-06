@@ -82,6 +82,17 @@ void UAquariaFishSchoolComponent::StartSchool(const FAquariaFishSchoolSetup& Set
 	SetComponentTickEnabled(true);
 }
 
+int32 UAquariaFishSchoolComponent::SetObstacles(const TArray<FAquariaSwimObstacle>& Obstacles)
+{
+	if (!bRunning)
+	{
+		return 0;
+	}
+	const int32 Moved = School.SetObstacles(Obstacles);
+	UpdateInstanceTransforms();
+	return Moved;
+}
+
 void UAquariaFishSchoolComponent::StopSchool()
 {
 	SetComponentTickEnabled(false);

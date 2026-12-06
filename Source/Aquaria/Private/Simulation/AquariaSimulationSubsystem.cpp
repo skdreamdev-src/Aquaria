@@ -46,6 +46,7 @@ void UAquariaSimulationSubsystem::Deinitialize()
 	OnTankChanged.Clear();
 	OnClockChanged.Clear();
 	OnTankReplaced.Clear();
+	OnScapeChanged.Clear();
 	Owners.Reset();
 	UnsavedTanks.Reset();
 	Super::Deinitialize();
@@ -279,6 +280,39 @@ bool UAquariaSimulationSubsystem::ChangeWater(const FGuid& TankId, double Fracti
 	{
 		return false;
 	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item)
+{
+	if (!Simulation.PutScapeItem(TankId, Item))
+	{
+		return false;
+	}
+	OnScapeChanged.Broadcast(TankId);
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::RemoveScapeItem(const FGuid& TankId, const FGuid& ItemId)
+{
+	if (!Simulation.RemoveScapeItem(TankId, ItemId))
+	{
+		return false;
+	}
+	OnScapeChanged.Broadcast(TankId);
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::SetScape(const FGuid& TankId, const TArray<FAquariaScapeItemState>& Items)
+{
+	if (!Simulation.SetScape(TankId, Items))
+	{
+		return false;
+	}
+	OnScapeChanged.Broadcast(TankId);
 	OnTankChanged.Broadcast(TankId);
 	return true;
 }

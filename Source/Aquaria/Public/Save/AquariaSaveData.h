@@ -9,8 +9,9 @@
  * and written as JSON by AquariaSaveCodec; see Docs/TECHNICAL_ARCHITECTURE.md section 11 (Save).
  *
  * Not saved: presentation (fish positions, food in the water, the camera, the UI and its water
- * history) and diagnostics (the last step report). The tank's geometry, rocks and filter model
- * come from the map and its data assets, not from the save.
+ * history) and diagnostics (the last step report). The tank's geometry, filter model and
+ * aquascape catalog come from the map and its data assets, not from the save; the aquascape
+ * itself is saved (version 2 on).
  */
 struct AQUARIA_API FAquariaSaveData
 {

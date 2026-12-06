@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "notes": "The vertical-slice aquarium in the startup map. Lengths in cm, tank-local frame: origin at the centre of the inside floor, X = depth (front glass at -X, the viewer looks along +X), Y = width, Z = up. Placement is in world cm; the tank stands on the floor when location_cm.z = stand_height_cm + glass_thickness_cm. tank_id is the tank's stable identity (32 hex digits): simulation state and, later, saves refer to it, so do not change it once players have saves. Applied by Scripts/Editor/ImportContent.py.",
+  "notes": "The vertical-slice aquarium in the startup map. Lengths in cm, tank-local frame: origin at the centre of the inside floor, X = depth (front glass at -X, the viewer looks along +X), Y = width, Z = up. Placement is in world cm; the tank stands on the floor when location_cm.z = stand_height_cm + glass_thickness_cm. tank_id is the tank's stable identity (32 hex digits): simulation state and saves refer to it, so do not change it once players have saves. scape is the starting aquascape (items from scape_items.json, all in its catalog): position_cm is where an item's base stands on the floor plan (x depth, y width); it rests on the substrate. A new game and saves made before aquascapes were saved start with it. Applied by Scripts/Editor/ImportContent.py.",
   "map": "/Game/Aquaria/Maps/L_Aquarium",
   "actor_label": "Aquarium_Main",
   "tank_id": "0100F3504B9ECB3F79CAB1BD3ED21805",
@@ -24,9 +24,9 @@
     { "species": "species.bronze_corydoras", "count": 6 },
     { "species": "species.pearl_gourami", "count": 2 }
   ],
-  "rocks": [
-    { "center_cm": [8.0, -32.0, 10.0], "radius_cm": 10.0 },
-    { "center_cm": [10.0, 30.0, 8.0], "radius_cm": 8.0 },
-    { "center_cm": [-6.0, 8.0, 6.0], "radius_cm": 5.0 }
+  "scape": [
+    { "item": "scape.river_stone", "position_cm": [8.0, -32.0], "yaw_deg": 0.0, "scale": 2.0 },
+    { "item": "scape.river_stone", "position_cm": [10.0, 30.0], "yaw_deg": 0.0, "scale": 1.6 },
+    { "item": "scape.river_stone", "position_cm": [-6.0, 8.0], "yaw_deg": 0.0, "scale": 1.0 }
   ]
 }

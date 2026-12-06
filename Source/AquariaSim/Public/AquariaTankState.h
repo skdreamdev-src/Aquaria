@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "AquariaFilterState.h"
 #include "AquariaFishState.h"
+#include "AquariaScapeState.h"
 #include "AquariaWaterState.h"
 #include "AquariaTankState.generated.h"
 
@@ -69,6 +70,18 @@ struct AQUARIASIM_API FAquariaTankState
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
 	TArray<FAquariaFilterState> Filters;
 
+	/** The aquascape: placed rocks, driftwood, plants and decorations. Not simulated yet (plants: Phase 3). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
+	TArray<FAquariaScapeItemState> ScapeItems;
+
+	/**
+	 * True while the aquascape has not been set for this state: a save made before aquascapes were
+	 * saved (layout version 1) loads with this set and no items. The tank that takes the state
+	 * fills the aquascape from its setup, which is what such a tank showed then.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank")
+	bool bScapeFromSetup = false;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank")
 	FAquariaNitrogenLedger Ledger;
 
@@ -85,6 +98,11 @@ struct AQUARIASIM_API FAquariaTankState
 
 	FAquariaFilterState* FindFilter(const FGuid& FilterId);
 	const FAquariaFilterState* FindFilter(const FGuid& FilterId) const;
+
+	const FAquariaScapeItemState* FindScapeItem(const FGuid& ItemId) const
+	{
+		return ScapeItems.FindByPredicate([&ItemId](const FAquariaScapeItemState& Item) { return Item.ItemId == ItemId; });
+	}
 };
 
 /**

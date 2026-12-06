@@ -6,8 +6,10 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Data/AquariaFilterModelDefinition.h"
+#include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Fish/AquariaFishSchoolSim.h"
+#include "Scape/AquariaScapePlacement.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankGeometry.h"
 #include "Tank/AquariaTankSetup.h"
@@ -79,12 +81,71 @@ namespace AquariaTest
 		return Model;
 	}
 
+	/** A valid aquascape item definition, rooted for the lifetime of the pointer. Public, like MakeSpecies. */
+	inline TStrongObjectPtr<UAquariaScapeItemDefinition> MakeScapeItem(FName ItemId, EAquariaScapeCategory Category, EAquariaScapeShape Shape, const FVector& BaseSizeCm,
+		double SinkFraction, EAquariaPlantZone Zone = EAquariaPlantZone::None, double MinScale = 0.5, double MaxScale = 2.5)
+	{
+		TStrongObjectPtr<UAquariaScapeItemDefinition> Item(NewObject<UAquariaScapeItemDefinition>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
+		Item->ItemId = ItemId;
+		Item->DisplayName = FText::FromString(ItemId.ToString().RightChop(6).Replace(TEXT("_"), TEXT(" ")));
+		Item->Description = FText::FromString(TEXT("A test item."));
+		Item->Category = Category;
+		Item->PlantZone = Zone;
+		Item->Shape = Shape;
+		Item->BaseSizeCm = BaseSizeCm;
+		Item->SinkFraction = SinkFraction;
+		Item->MinScale = MinScale;
+		Item->MaxScale = MaxScale;
+		return Item;
+	}
+
 	/**
-	 * The slice tank's water (tank-local cm) with its rocks and filter pipes, what its fish swim
+	 * Test aquascape items and a catalog of all of them. The stone has the shape, size and sink of
+	 * the slice's river stone (Data/scape_items.json), so FSliceSwimSpace can rebuild the startup
+	 * tank's obstacles; the rest are independent of the content.
+	 */
+	struct FTestScape
+	{
+		/** A rounded stone, 10 x 10 x 8.5 cm, a quarter in the substrate (the slice's river stone). */
+		TStrongObjectPtr<UAquariaScapeItemDefinition> Stone = MakeScapeItem(TEXT("scape.test_stone"), EAquariaScapeCategory::Rock, EAquariaScapeShape::Rounded, FVector(10.0, 10.0, 8.5), 0.25);
+		/** A flat slab, 16 deep, 24 wide, 4 tall. */
+		TStrongObjectPtr<UAquariaScapeItemDefinition> Slab = MakeScapeItem(TEXT("scape.test_slab"), EAquariaScapeCategory::Rock, EAquariaScapeShape::Block, FVector(16.0, 24.0, 4.0), 0.25);
+		/** A branch lying along its width: 6 thick, 30 long. */
+		TStrongObjectPtr<UAquariaScapeItemDefinition> Branch = MakeScapeItem(TEXT("scape.test_branch"), EAquariaScapeCategory::Driftwood, EAquariaScapeShape::Lying, FVector(6.0, 30.0, 6.0), 0.2);
+		/** A bushy plant: a cone 12 across, 15 tall. */
+		TStrongObjectPtr<UAquariaScapeItemDefinition> Fern = MakeScapeItem(TEXT("scape.test_fern"), EAquariaScapeCategory::Plant, EAquariaScapeShape::Cone, FVector(12.0, 12.0, 15.0), 0.0, EAquariaPlantZone::Midground);
+		/** A tall stem: 4 across, 30 tall. */
+		TStrongObjectPtr<UAquariaScapeItemDefinition> Grass = MakeScapeItem(TEXT("scape.test_grass"), EAquariaScapeCategory::Plant, EAquariaScapeShape::Upright, FVector(4.0, 4.0, 30.0), 0.1, EAquariaPlantZone::Background, 0.5, 2.0);
+		/** A low carpet: 20 x 20, 2 tall. */
+		TStrongObjectPtr<UAquariaScapeItemDefinition> Carpet = MakeScapeItem(TEXT("scape.test_carpet"), EAquariaScapeCategory::Plant, EAquariaScapeShape::Block, FVector(20.0, 20.0, 2.0), 0.0, EAquariaPlantZone::Foreground);
+		TStrongObjectPtr<UAquariaScapeCatalog> Catalog;
+
+		FTestScape()
+		{
+			Catalog.Reset(NewObject<UAquariaScapeCatalog>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
+			Catalog->Items = { Stone.Get(), Slab.Get(), Branch.Get(), Fern.Get(), Grass.Get(), Carpet.Get() };
+		}
+
+		/** An item state of Definition at (X, Y), resting on the slice tank's substrate. */
+		FAquariaScapeItemState MakeItem(const UAquariaScapeItemDefinition& Definition, double X, double Y, double Scale = 1.0, double YawDeg = 0.0, const FGuid& ItemId = FGuid::NewGuid()) const
+		{
+			FAquariaScapeItemState Item;
+			Item.ItemId = ItemId;
+			Item.DefinitionId = Definition.ItemId;
+			Item.PositionCm = FVector(X, Y, AquariaScapePlacement::GetRestingZ(FAquariaTankGeometry(), Definition, Scale));
+			Item.YawDeg = YawDeg;
+			Item.Scale = Scale;
+			return Item;
+		}
+	};
+
+	/**
+	 * The slice tank's water (tank-local cm) with its stones and filter pipes, what its fish swim
 	 * in. The water and the pipes come from the game's own code (the default geometry is the
-	 * slice's, and the test canister has the slice's pipe sizes) and the rocks are the slice's.
-	 * Aquaria.Content.StartupMapHasConfiguredTank checks all of it against the startup tank, which
-	 * the import builds from Data/tank_setup.json and Data/filter_models.json.
+	 * slice's, and the test canister has the slice's pipe sizes); the stones are the slice's
+	 * (positions and scales from Data/tank_setup.json) and their obstacles come from the placement
+	 * rules. Aquaria.Content.StartupMapHasConfiguredTank checks all of it against the startup
+	 * tank, which the import builds from Data/tank_setup.json, scape_items.json and filter_models.json.
 	 */
 	struct FSliceSwimSpace
 	{
@@ -93,21 +154,27 @@ namespace AquariaTest
 
 		FSliceSwimSpace()
 		{
-			auto Sphere = [this](const FVector& Center, double Radius) { Obstacles.Add({ Center, Center, Radius }); };
-			Sphere(FVector(8.0, -32.0, 10.0), 10.0);
-			Sphere(FVector(10.0, 30.0, 8.0), 8.0);
-			Sphere(FVector(-6.0, 8.0, 6.0), 5.0);
+			const FTestScape Scape;
+			for (const FVector& Stone : { FVector(8.0, -32.0, 2.0), FVector(10.0, 30.0, 1.6), FVector(-6.0, 8.0, 1.0) })
+			{
+				AquariaScapePlacement::AppendObstacles(*Scape.Stone, Scape.MakeItem(*Scape.Stone, Stone.X, Stone.Y, Stone.Z), Obstacles);
+			}
 			Obstacles.Append(UAquariaFilterComponent::ComputeLayout(FAquariaTankGeometry(), MakeFilterModel().Get()).Obstacles);
 		}
 	};
 
-	/** The slice geometry with two species (6 + 2 fish) and one rock. */
-	inline FAquariaTankSetup MakeSetup(UAquariaSpeciesDefinition* SmallFish, UAquariaSpeciesDefinition* LargeFish)
+	/** The slice geometry with two species (6 + 2 fish), the test catalog and one stone (scale 1.6 at (5, -30)). */
+	inline FAquariaTankSetup MakeSetup(UAquariaSpeciesDefinition* SmallFish, UAquariaSpeciesDefinition* LargeFish, const FTestScape& Scape)
 	{
 		FAquariaTankSetup Setup;
 		Setup.Stocking.Add({ SmallFish, 6 });
 		Setup.Stocking.Add({ LargeFish, 2 });
-		Setup.Rocks.Add({ FVector(5.0, -30.0, 10.0), 8.0 });
+		Setup.ScapeCatalog = Scape.Catalog.Get();
+		FAquariaScapePlacement Stone;
+		Stone.Item = Scape.Stone.Get();
+		Stone.PositionCm = FVector2D(5.0, -30.0);
+		Stone.Scale = 1.6;
+		Setup.Scape.Add(Stone);
 		return Setup;
 	}
 

@@ -12,7 +12,7 @@ namespace AquariaSave
 	 * The save layout the game writes. Raise it whenever the layout changes, and add the
 	 * migration from the previous version to FAquariaSaveMigrator::MakeDefault.
 	 */
-	inline constexpr int32 CurrentSchemaVersion = 1;
+	inline constexpr int32 CurrentSchemaVersion = 2;
 
 	/** The value of every save's "format" field, so other JSON files are not mistaken for saves. */
 	inline constexpr const TCHAR* FormatTag = TEXT("aquaria.save");
@@ -35,7 +35,12 @@ struct AQUARIA_API FAquariaSaveMigrationStep
 class AQUARIA_API FAquariaSaveMigrator
 {
 public:
-	/** The game's migrations. Version 1 is the first layout, so there are none yet. */
+	/**
+	 * The game's migrations, one per layout change:
+	 * - 1 to 2: tanks gain their aquascape ("scape"). A version 1 save held none (the tank's
+	 *   rocks came from the level), so each tank gets "scape_from_setup": true and no items, and
+	 *   its tank fills the aquascape from its setup when it takes the state.
+	 */
 	static FAquariaSaveMigrator MakeDefault();
 
 	FAquariaSaveMigrator(int32 InCurrentVersion, TArray<FAquariaSaveMigrationStep> InSteps);

@@ -148,11 +148,11 @@ In the game (M3), the water panel's water-change buttons and the filtration pane
   - The remaining pellets are waste.
 - **Meal pellets** belong to the fish that ate that food, and only that fish chases them.
   - A fish can reach a pellet only from a valid swim position in the tank.
-  - Mid-water fish don't eat food that has settled, or food that has sunk more than 35% of the swim height below their height band. Bottom feeders also take food from the substrate and from rocks.
+  - Mid-water fish don't eat food that has settled, or food that has sunk more than 35% of the swim height below their height band. Bottom feeders also take food from the substrate and from aquascape items.
   - If the owner can't reach a pellet, or gives up after chasing it for 8 s, the pellet goes to the nearest other fish that can reach it. This happens at most twice.
   - After that, or if no fish can reach it, the pellet is removed and counted as **eaten unseen**. The same happens to a meal pellet still uneaten at 120 s.
   - A meal pellet never fades as waste: the simulation counted that food as eaten.
-- **Waste pellets** stand for food the simulation left uneaten, which it has already added to the particulates. No fish eats them. They sink, settle on the substrate or rocks, and fade 30 s after settling, or at 120 s if they never settle.
+- **Waste pellets** stand for food the simulation left uneaten, which it has already added to the particulates. No fish eats them. They sink, settle on the substrate, aquascape items or pipes, and fade 30 s after settling, or at 120 s if they never settle.
 - **Too much food at once:**
   - At most 120 pellets are in the tank at once (the instance pool). When the tank is full, meal pellets push out the oldest waste pellets.
   - Other pellets wait in a queue of up to 480 and drop as room frees up, meal pellets first. Waste pellets drop only into free room.

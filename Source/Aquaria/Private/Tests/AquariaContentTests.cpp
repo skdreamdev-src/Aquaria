@@ -35,6 +35,7 @@ namespace AquariaContentTests
 {
 	const TCHAR* const SpeciesFolder = TEXT("/Game/Aquaria/Data/Species");
 	const TCHAR* const FilterFolder = TEXT("/Game/Aquaria/Data/Filters");
+	const TCHAR* const ScapeFolder = TEXT("/Game/Aquaria/Data/Scape");
 	const TCHAR* const StartupMapObject = TEXT("/Game/Aquaria/Maps/L_Aquarium.L_Aquarium");
 
 	bool ContainsText(const TArray<FString>& Messages, const TCHAR* Fragment)
@@ -293,8 +294,20 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	const TStrongObjectPtr<UAquariaSpeciesDefinition> Large = AquariaTest::MakeSpecies(TEXT("species.test_large"), 8.0, 6.0, 0.4, 0.9);
 	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
 
-	FAquariaTankSetup Setup = AquariaTest::MakeSetup(Small.Get(), Large.Get());
+	const AquariaTest::FTestScape Scape;
+	FAquariaTankSetup Setup = AquariaTest::MakeSetup(Small.Get(), Large.Get(), Scape);
 	Setup.Stocking.Add({ Small.Get(), 3 }); // a second entry of a species continues its ordinals
+	auto Place = [](const UAquariaScapeItemDefinition* Item, double X, double Y, double Scale = 1.0, double YawDeg = 0.0)
+	{
+		FAquariaScapePlacement Placement;
+		Placement.Item = const_cast<UAquariaScapeItemDefinition*>(Item);
+		Placement.PositionCm = FVector2D(X, Y);
+		Placement.Scale = Scale;
+		Placement.YawDeg = YawDeg;
+		return Placement;
+	};
+	Setup.Scape.Add(Place(Scape.Fern.Get(), -8.0, 30.0));
+	Setup.Scape.Add(Place(Scape.Stone.Get(), 10.0, 0.0, 1.0, -90.0));
 	Setup.InitialAobMaturity = 0.4;
 	Setup.InitialNobMaturity = 0.2;
 	Setup.InitialHunger = 0.7;
@@ -351,8 +364,28 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 			Ids.Add(Slot.SlotId);
 		}
 	}
-	const int32 IdCount = State.Fish.Num() + (State.Filters.Num() > 0 ? 1 + State.Filters[0].MediaSlots.Num() : 0);
-	TestEqual(TEXT("Every fish, filter and medium has its own id"), Ids.Num(), IdCount);
+	for (const FAquariaScapeItemState& Item : State.ScapeItems)
+	{
+		Ids.Add(Item.ItemId);
+	}
+	const int32 IdCount = State.Fish.Num() + (State.Filters.Num() > 0 ? 1 + State.Filters[0].MediaSlots.Num() : 0) + State.ScapeItems.Num();
+	TestEqual(TEXT("Every fish, filter, medium and aquascape item has its own id"), Ids.Num(), IdCount);
+
+	// The starting aquascape: in setup order, resting on the substrate, ids per definition.
+	if (TestEqual(TEXT("Every placed aquascape item is in the state"), State.ScapeItems.Num(), 3))
+	{
+		const FAquariaScapeItemState& First = State.ScapeItems[0];
+		TestEqual(TEXT("The first stone has ordinal 0 of its definition"), First.ItemId, AquariaTankSetup::MakeScapeItemId(TankId, TEXT("scape.test_stone"), 0));
+		TestEqual(TEXT("The fern has ordinal 0 of its own definition"), State.ScapeItems[1].ItemId, AquariaTankSetup::MakeScapeItemId(TankId, TEXT("scape.test_fern"), 0));
+		TestEqual(TEXT("The second stone has ordinal 1"), State.ScapeItems[2].ItemId, AquariaTankSetup::MakeScapeItemId(TankId, TEXT("scape.test_stone"), 1));
+		TestEqual(TEXT("Items keep their definition"), First.DefinitionId, FName(TEXT("scape.test_stone")));
+		TestTrue(TEXT("Items stand where placed"), First.PositionCm.X == 5.0 && First.PositionCm.Y == -30.0);
+		// 1.6 x 8.5 = 13.6 cm tall, a quarter of it in the 5 cm substrate.
+		TestEqual(TEXT("Items rest on the substrate, partly sunk"), First.PositionCm.Z, 5.0 - 0.25 * 13.6, 1e-9);
+		TestEqual(TEXT("Items keep their scale"), First.Scale, 1.6, 0.0);
+		TestEqual(TEXT("Turns are kept within 0..360"), State.ScapeItems[2].YawDeg, 270.0, 1e-9);
+		TestFalse(TEXT("A new state does not wait for its setup's aquascape"), State.bScapeFromSetup);
+	}
 
 	const FAquariaTankState Again = AquariaTankSetup::BuildInitialState(TankId, Setup, *Model);
 	bool bSameIds = Again.Fish.Num() == State.Fish.Num() && Again.Filters.Num() == State.Filters.Num();
@@ -362,6 +395,7 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("Building the state again gives the same ids (stable save identity)"),
 		bSameIds && Again.Filters.Num() == 1 && State.Filters.Num() == 1 && Again.Filters[0].FilterId == State.Filters[0].FilterId);
+	TestTrue(TEXT("Building the state again gives the same aquascape"), Again.ScapeItems == State.ScapeItems);
 
 	const FAquariaTankState Other = AquariaTankSetup::BuildInitialState(FGuid(0x5E, 0x6F, 0x70, 0x81), Setup, *Model);
 	bool bShared = false;
@@ -373,7 +407,11 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	{
 		bShared |= Ids.Contains(Filter.FilterId);
 	}
-	TestFalse(TEXT("Another tank's fish and filter get other ids"), bShared);
+	for (const FAquariaScapeItemState& Item : Other.ScapeItems)
+	{
+		bShared |= Ids.Contains(Item.ItemId);
+	}
+	TestFalse(TEXT("Another tank's fish, filter and aquascape get other ids"), bShared);
 
 	// Problems that keep a tank from running, and problems that are only warnings.
 	auto Check = [&](const FAquariaTankSetup& Candidate, const UAquariaFilterModelDefinition* CandidateModel, bool bExpectValid, const TCHAR* Fragment, bool bInWarnings)
@@ -413,21 +451,43 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	};
 	FString ValidErrors;
 
-	FAquariaTankSetup RockOutOfWater = Setup;
-	RockOutOfWater.Rocks.Add({ FVector(0.0, 0.0, 44.0), 8.0 });
-	CheckOnly(TEXT("A rock out of the water"), RockOutOfWater, *Model, TEXT("pokes through the glass or out of the water"));
+	// The starting aquascape follows the placement rules (Aquaria.Scape.PlacementRules tests them
+	// one by one); each problem is named with the item, where it stands and the rule's reason.
+	auto WithItem = [&Setup](const FAquariaScapePlacement& Placement)
+	{
+		FAquariaTankSetup Candidate = Setup;
+		Candidate.Scape.Add(Placement);
+		return Candidate;
+	};
+	// 2 x 30 = 60 cm of grass, a tenth of it sunk, reaches 59 cm; the surface is at 47.
+	CheckOnly(TEXT("Grass taller than the water"), WithItem(Place(Scape.Grass.Get(), -15.0, 0.0, 2.0)), *Model, TEXT("Aquascape item 3 (scape.test_grass at X=-15.000 Y=0.000): test grass would reach the water's surface: it is 12.5 cm too tall here"));
+	CheckOnly(TEXT("A stone against the front glass"), WithItem(Place(Scape.Stone.Get(), -20.0, 0.0)), *Model, TEXT("would poke through the glass. Move it at least 3 cm further in"));
+	CheckOnly(TEXT("A stone too large for its definition"), WithItem(Place(Scape.Stone.Get(), -8.0, -5.0, 2.6)), *Model, TEXT("can be sized from 0.5x to 2.5x (this is 2.6x)"));
+	CheckOnly(TEXT("A stone on the setup's stone"), WithItem(Place(Scape.Stone.Get(), 5.0, -20.0)), *Model, TEXT("would overlap test stone"));
+	CheckOnly(TEXT("A plant where the setup's stone stands"), WithItem(Place(Scape.Fern.Get(), 5.0, -20.0)), *Model, TEXT("cannot root where test stone stands"));
+	CheckOnly(TEXT("A branch over the fern"), WithItem(Place(Scape.Branch.Get(), -8.0, 30.0)), *Model, TEXT("would cover test fern"));
+	TestTrue(FString::Printf(TEXT("A carpet under the fern is fine: plants may overlap (%s)"), *ValidErrors), IsValidSetup(WithItem(Place(Scape.Carpet.Get(), -8.0, 30.0)), *Model, ValidErrors));
 
-	// Rocks and the filter's pipes in the water. The intake strainer stands at (18.5, 52) from Z 11
+	// Items and the filter's pipes in the water. The intake strainer stands at (18.5, 52) from Z 11
 	// (radius 2) and the return nozzle points forward from (19.3, -52) at Z 39 (radius 1.2).
-	FAquariaTankSetup RockOnStrainer = Setup;
-	RockOnStrainer.Rocks.Add({ FVector(12.0, 50.0, 8.0), 8.0 });
-	CheckOnly(TEXT("A rock through the intake strainer"), RockOnStrainer, *Model, TEXT("is in the way of the filter's intake pipe (back right)"));
-	FAquariaTankSetup RockOnNozzle = Setup;
-	RockOnNozzle.Rocks.Add({ FVector(10.0, -50.0, 36.0), 5.0 });
-	CheckOnly(TEXT("A rock through the return nozzle"), RockOnNozzle, *Model, TEXT("is in the way of the filter's return pipe and nozzle (back left)"));
-	FAquariaTankSetup RockBesideStrainer = Setup;
-	RockBesideStrainer.Rocks.Add({ FVector(12.0, 40.0, 8.0), 8.0 });
-	TestTrue(FString::Printf(TEXT("A rock beside the strainer, clear of it, is fine (%s)"), *ValidErrors), IsValidSetup(RockBesideStrainer, *Model, ValidErrors));
+	CheckOnly(TEXT("A stone against the intake strainer"), WithItem(Place(Scape.Stone.Get(), 12.0, 50.0, 1.6)), *Model, TEXT("would be in the way of the filter's intake pipe (back right)"));
+	CheckOnly(TEXT("Grass under the return nozzle"), WithItem(Place(Scape.Grass.Get(), 14.0, -52.0, 1.2)), *Model, TEXT("would be in the way of the filter's return pipe and nozzle (back left)"));
+	TestTrue(FString::Printf(TEXT("A stone beside the strainer, clear of it, is fine (%s)"), *ValidErrors), IsValidSetup(WithItem(Place(Scape.Stone.Get(), 12.0, 40.0, 1.6)), *Model, ValidErrors));
+
+	FAquariaTankSetup NoItem = WithItem(FAquariaScapePlacement());
+	CheckOnly(TEXT("A placement without an item"), NoItem, *Model, TEXT("Aquascape item 3 has no item"));
+	const TStrongObjectPtr<UAquariaScapeItemDefinition> Stray = AquariaTest::MakeScapeItem(TEXT("scape.test_stray"), EAquariaScapeCategory::Rock, EAquariaScapeShape::Rounded, FVector(5.0), 0.2);
+	CheckOnly(TEXT("An item the catalog lacks"), WithItem(Place(Stray.Get(), -10.0, 0.0)), *Model, TEXT("Aquascape item 3 (scape.test_stray) is not in the tank's aquascape catalog"));
+	FAquariaTankSetup NoCatalog = Setup;
+	NoCatalog.ScapeCatalog = nullptr;
+	CheckOnly(TEXT("Aquascape items without a catalog"), NoCatalog, *Model, TEXT("No aquascape catalog (ScapeCatalog) is assigned, but the setup places 3 aquascape items"));
+	NoCatalog.Scape.Reset();
+	Check(NoCatalog, Model.Get(), true, TEXT("construction mode offers no items"), true);
+	const TStrongObjectPtr<UAquariaScapeCatalog> BrokenCatalog(NewObject<UAquariaScapeCatalog>(GetTransientPackage()));
+	BrokenCatalog->Items = { Scape.Stone.Get(), Scape.Fern.Get(), nullptr };
+	FAquariaTankSetup BadCatalog = Setup;
+	BadCatalog.ScapeCatalog = BrokenCatalog.Get();
+	CheckOnly(TEXT("A catalog with an empty entry"), BadCatalog, *Model, TEXT("Aquascape catalog"));
 
 	// The slice canister (6 + 32 + 4 + 3 = 45 cm) on a 40 cm stand; everything else is valid.
 	FAquariaTankSetup LowCanisterStand = Setup;
@@ -453,7 +513,7 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	ThickPipes->OutletPipeRadiusCm = 3.0;
 	ThickPipes->FootprintCm = FVector(8.0, 8.0, 17.0);
 	FAquariaTankSetup Narrow = Setup;
-	Narrow.Rocks.Reset();
+	Narrow.Scape.Reset();
 	Narrow.Geometry.InteriorWidthCm = 21.0;
 	CheckOnly(TEXT("A tank narrower than the pipe rule"), Narrow, *ThickPipes, TEXT("needs a tank at least 21.9 cm wide inside for its intake and return pipes"));
 	Narrow.Geometry.InteriorWidthCm = 22.0;
@@ -1198,7 +1258,8 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 
 	const TSharedPtr<FJsonObject> SpeciesFile = LoadDataFile(*this, TEXT("species.json"));
 	const TSharedPtr<FJsonObject> FilterFile = LoadDataFile(*this, TEXT("filter_models.json"));
-	if (!SpeciesFile || !FilterFile)
+	const TSharedPtr<FJsonObject> ScapeFile = LoadDataFile(*this, TEXT("scape_items.json"));
+	if (!SpeciesFile || !FilterFile || !ScapeFile)
 	{
 		return false;
 	}
@@ -1329,7 +1390,69 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		}
 	}
 
+	TSet<FString> ExpectedScapeAssets;
+	TArray<const UAquariaScapeItemDefinition*> ExpectedCatalogItems;
+	for (const TSharedPtr<FJsonValue>& Value : ScapeFile->GetArrayField(TEXT("items")))
+	{
+		const FJsonObject& Json = *Value->AsObject();
+		const FString AssetName = Json.GetStringField(TEXT("asset_name"));
+		const FString Id = Json.GetStringField(TEXT("id"));
+		ExpectedScapeAssets.Add(AssetName);
+
+		const UAquariaScapeItemDefinition* Item = LoadContent<UAquariaScapeItemDefinition>(ScapeFolder, AssetName);
+		ExpectedCatalogItems.Add(Item);
+		if (!TestNotNull(FString::Printf(TEXT("%s is imported (%s/%s)"), *Id, ScapeFolder, *AssetName), Item))
+		{
+			continue;
+		}
+		auto Same = [this, &Id](const TCHAR* Field, bool bSame)
+		{
+			TestTrue(FString::Printf(TEXT("%s: %s matches scape_items.json"), *Id, Field), bSame);
+		};
+		const FJsonObject& Size = *Json.GetObjectField(TEXT("base_size_cm"));
+		Same(TEXT("id"), Item->ItemId == FName(*Id));
+		Same(TEXT("display_name"), Item->DisplayName.ToString() == Json.GetStringField(TEXT("display_name")));
+		Same(TEXT("data_status"), SameEnum(Json.GetStringField(TEXT("data_status")), Item->DataStatus));
+		Same(TEXT("description"), Item->Description.ToString() == Json.GetStringField(TEXT("description")));
+		Same(TEXT("category"), SameEnum(Json.GetStringField(TEXT("category")), Item->Category));
+		Same(TEXT("plant_zone"), SameEnum(Json.GetStringField(TEXT("plant_zone")), Item->PlantZone));
+		Same(TEXT("shape"), SameEnum(Json.GetStringField(TEXT("shape")), Item->Shape));
+		Same(TEXT("base_size_cm"), Item->BaseSizeCm == FVector(Size.GetNumberField(TEXT("depth")), Size.GetNumberField(TEXT("width")), Size.GetNumberField(TEXT("height"))));
+		Same(TEXT("min_scale"), Item->MinScale == Json.GetNumberField(TEXT("min_scale")));
+		Same(TEXT("max_scale"), Item->MaxScale == Json.GetNumberField(TEXT("max_scale")));
+		Same(TEXT("sink_fraction"), Item->SinkFraction == Json.GetNumberField(TEXT("sink_fraction")));
+		Same(TEXT("color"), SameColor(Json.GetArrayField(TEXT("color")), Item->Color));
+
+		TArray<FString> Errors;
+		TestTrue(FString::Printf(TEXT("%s is valid"), *Id), Item->Validate(Errors));
+		for (const FString& Error : Errors)
+		{
+			AddError(FString::Printf(TEXT("%s: %s"), *Id, *Error));
+		}
+	}
+	const FString CatalogName = ScapeFile->GetStringField(TEXT("catalog_asset_name"));
+	ExpectedScapeAssets.Add(CatalogName);
+	if (const UAquariaScapeCatalog* Catalog = LoadContent<UAquariaScapeCatalog>(ScapeFolder, CatalogName); TestNotNull(TEXT("The aquascape catalog is imported"), Catalog))
+	{
+		bool bSameItems = Catalog->Items.Num() == ExpectedCatalogItems.Num();
+		for (int32 Index = 0; bSameItems && Index < ExpectedCatalogItems.Num(); ++Index)
+		{
+			bSameItems = Catalog->Items[Index] == ExpectedCatalogItems[Index];
+		}
+		TestTrue(TEXT("The catalog lists every item of scape_items.json, in order"), bSameItems);
+		TArray<FString> Errors;
+		TestTrue(TEXT("The catalog is valid"), Catalog->Validate(Errors));
+		for (const FString& Error : Errors)
+		{
+			AddError(FString::Printf(TEXT("Catalog: %s"), *Error));
+		}
+	}
+
 	// No orphans: an asset nobody imports would keep stale values in the game.
+	for (const FString& AssetName : AssetNamesOnDisk(ScapeFolder))
+	{
+		TestTrue(FString::Printf(TEXT("%s/%s comes from scape_items.json"), ScapeFolder, *AssetName), ExpectedScapeAssets.Contains(AssetName));
+	}
 	for (const FString& AssetName : AssetNamesOnDisk(SpeciesFolder))
 	{
 		TestTrue(FString::Printf(TEXT("%s/%s comes from species.json"), SpeciesFolder, *AssetName), ExpectedSpeciesAssets.Contains(AssetName));
@@ -1403,6 +1526,23 @@ bool FAquariaImportedSpeciesSwimTest::RunTest(const FString& Parameters)
 		FishCount += static_cast<int32>(Entry.GetIntegerField(TEXT("count")));
 	}
 	Tank->GetFilter()->FilterModel = Model;
+	// The startup tank's aquascape, from the imported catalog.
+	const TSharedPtr<FJsonObject> ScapeFile = LoadDataFile(*this, TEXT("scape_items.json"));
+	UAquariaScapeCatalog* Catalog = ScapeFile ? LoadContent<UAquariaScapeCatalog>(ScapeFolder, ScapeFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
+	TestNotNull(TEXT("The aquascape catalog is imported"), Catalog);
+	Tank->Setup.ScapeCatalog = Catalog;
+	Tank->Setup.Scape.Reset();
+	for (const TSharedPtr<FJsonValue>& Value : SetupFile->GetArrayField(TEXT("scape")))
+	{
+		const FJsonObject& Entry = *Value->AsObject();
+		FAquariaScapePlacement Placement;
+		Placement.Item = Catalog ? const_cast<UAquariaScapeItemDefinition*>(Catalog->FindItem(FName(*Entry.GetStringField(TEXT("item"))))) : nullptr;
+		const TArray<TSharedPtr<FJsonValue>>& Position = Entry.GetArrayField(TEXT("position_cm"));
+		Placement.PositionCm = Position.Num() == 2 ? FVector2D(Position[0]->AsNumber(), Position[1]->AsNumber()) : FVector2D::ZeroVector;
+		Placement.YawDeg = Entry.GetNumberField(TEXT("yaw_deg"));
+		Placement.Scale = Entry.GetNumberField(TEXT("scale"));
+		Tank->Setup.Scape.Add(Placement);
+	}
 	Tank->FinishSpawning(Transform);
 
 	TestTrue(TEXT("The tank runs with the imported content"), Tank->IsRunningInSimulation());
@@ -1512,14 +1652,24 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 				Actual.Species && Actual.Species->SpeciesId == FName(*Entry.GetStringField(TEXT("species"))) && Actual.Count == Entry.GetIntegerField(TEXT("count")));
 		}
 	}
-	const TArray<TSharedPtr<FJsonValue>>& Rocks = Json.GetArrayField(TEXT("rocks"));
-	if (TestEqual(TEXT("Number of rocks matches tank_setup.json"), Setup.Rocks.Num(), Rocks.Num()))
+	const TSharedPtr<FJsonObject> ScapeFile = LoadDataFile(*this, TEXT("scape_items.json"));
+	if (ScapeFile)
 	{
-		for (int32 Index = 0; Index < Rocks.Num(); ++Index)
+		const FString CatalogName = ScapeFile->GetStringField(TEXT("catalog_asset_name"));
+		TestEqual(TEXT("The tank's aquascape catalog is the imported one"), Setup.ScapeCatalog.Get(), LoadContent<UAquariaScapeCatalog>(ScapeFolder, CatalogName));
+	}
+	const TArray<TSharedPtr<FJsonValue>>& Scape = Json.GetArrayField(TEXT("scape"));
+	if (TestEqual(TEXT("Number of aquascape items matches tank_setup.json"), Setup.Scape.Num(), Scape.Num()))
+	{
+		for (int32 Index = 0; Index < Scape.Num(); ++Index)
 		{
-			const FJsonObject& Rock = *Rocks[Index]->AsObject();
-			TestTrue(FString::Printf(TEXT("Rock %d matches tank_setup.json"), Index),
-				Setup.Rocks[Index].CenterCm == VectorFrom(Rock.GetArrayField(TEXT("center_cm"))) && Setup.Rocks[Index].RadiusCm == Rock.GetNumberField(TEXT("radius_cm")));
+			const FJsonObject& Entry = *Scape[Index]->AsObject();
+			const FAquariaScapePlacement& Placement = Setup.Scape[Index];
+			const TArray<TSharedPtr<FJsonValue>>& Position = Entry.GetArrayField(TEXT("position_cm"));
+			TestTrue(FString::Printf(TEXT("Aquascape item %d matches tank_setup.json"), Index),
+				Placement.Item && Placement.Item->ItemId == FName(*Entry.GetStringField(TEXT("item")))
+				&& Position.Num() == 2 && Placement.PositionCm == FVector2D(Position[0]->AsNumber(), Position[1]->AsNumber())
+				&& Placement.YawDeg == Entry.GetNumberField(TEXT("yaw_deg")) && Placement.Scale == Entry.GetNumberField(TEXT("scale")));
 		}
 	}
 
@@ -1543,7 +1693,7 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The startup tank holds 226.8 L"), Setup.Geometry.GetWaterVolumeL(), 226.8, 1e-9);
 
 	// The fish tests' slice fixture is what the startup tank's fish swim in: the same water, and
-	// the same rocks and filter pipes in the same order.
+	// the same stones and filter pipes in the same order.
 	const AquariaTest::FSliceSwimSpace Fixture;
 	const TArray<FAquariaSwimObstacle> Obstacles = Tank.BuildSwimObstacles();
 	bool bSameObstacles = Obstacles.Num() == Fixture.Obstacles.Num();
@@ -1554,7 +1704,7 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 		bSameObstacles = Game.PointA.Equals(Fixed.PointA, 1e-9) && Game.PointB.Equals(Fixed.PointB, 1e-9) && FMath::IsNearlyEqual(Game.RadiusCm, Fixed.RadiusCm, 1e-9);
 	}
 	TestTrue(TEXT("The fish tests' slice fixture has the startup tank's water"), AquariaContentTests::SameBox(Setup.Geometry.GetWaterBox(), Fixture.Water));
-	TestTrue(FString::Printf(TEXT("The fish tests' slice fixture has the startup tank's %d obstacles (rocks and filter pipes), in order"), Obstacles.Num()), bSameObstacles);
+	TestTrue(FString::Printf(TEXT("The fish tests' slice fixture has the startup tank's %d obstacles (stones and filter pipes), in order"), Obstacles.Num()), bSameObstacles);
 	return true;
 }
 

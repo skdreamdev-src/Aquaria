@@ -51,6 +51,13 @@ public:
 	/** Removes all fish, pellets and their meshes. */
 	void StopSchool();
 
+	/**
+	 * Replaces what the fish swim around (the aquascape changed) without restarting the school
+	 * (see FAquariaFishSchoolSim::SetObstacles). Returns how many fish had to move; nothing
+	 * happens while the school is not running.
+	 */
+	int32 SetObstacles(const TArray<FAquariaSwimObstacle>& Obstacles);
+
 	bool IsRunning() const { return bRunning; }
 
 	/**

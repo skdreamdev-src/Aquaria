@@ -5,6 +5,7 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Data/AquariaFilterModelDefinition.h"
+#include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -26,21 +27,20 @@
 #include "UObject/UObjectIterator.h"
 #endif
 
+#define LOCTEXT_NAMESPACE "AquariaTankActor"
+
 namespace AquariaTankActorImpl
 {
 	constexpr double MeshSizeCm = 100.0;
 	constexpr double RimHeightCm = 2.0;
 	constexpr double RimOverhangCm = 0.3;
 	constexpr double WaterSurfaceThicknessCm = 0.3;
-	/** Rocks are drawn slightly flattened, inside the sphere fish avoid. */
-	constexpr double RockHeightShare = 0.85;
 
 	// Placeholder palette (linear colour).
 	const FLinearColor FrameColor(0.02f, 0.02f, 0.022f);
 	const FLinearColor SubstrateColor(0.62f, 0.52f, 0.36f);
 	const FLinearColor BackPanelColor(0.006f, 0.02f, 0.04f);
 	const FLinearColor StandColor(0.09f, 0.055f, 0.03f);
-	const FLinearColor RockColor(0.30f, 0.29f, 0.27f);
 	const FLinearColor GlassColor(0.80f, 0.95f, 1.0f);
 	const FLinearColor WaterSurfaceColor(0.45f, 0.75f, 0.85f);
 
@@ -439,11 +439,13 @@ AAquariaTankActor::AAquariaTankActor()
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> ConeFinder(TEXT("/Engine/BasicShapes/Cone.Cone"));
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> ShapeMaterialFinder(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> GlassMaterialFinder(TEXT("/Engine/EngineDebugMaterials/M_SimpleTranslucent.M_SimpleTranslucent"));
 	CubeMesh = CubeFinder.Object;
 	SphereMesh = SphereFinder.Object;
 	CylinderMesh = CylinderFinder.Object;
+	ConeMesh = ConeFinder.Object;
 	ShapeMaterial = ShapeMaterialFinder.Object;
 	GlassMaterial = GlassMaterialFinder.Object;
 
@@ -455,7 +457,10 @@ AAquariaTankActor::AAquariaTankActor()
 	SubstrateMesh = CreateMesh(this, TankRoot, TEXT("Substrate"), CubeMesh, ShapeMaterial);
 	BackPanelMesh = CreateMesh(this, TankRoot, TEXT("BackPanel"), CubeMesh, ShapeMaterial);
 	StandMesh = CreateInstancedMesh(this, TankRoot, TEXT("Stand"), CubeMesh, ShapeMaterial);
-	RockMesh = CreateInstancedMesh(this, TankRoot, TEXT("Rocks"), SphereMesh, ShapeMaterial);
+	ScapeRoundedPreview = CreateInstancedMesh(this, TankRoot, TEXT("ScapeRoundedPreview"), SphereMesh, ShapeMaterial);
+	ScapeBlockPreview = CreateInstancedMesh(this, TankRoot, TEXT("ScapeBlockPreview"), CubeMesh, ShapeMaterial);
+	ScapeCylinderPreview = CreateInstancedMesh(this, TankRoot, TEXT("ScapeCylinderPreview"), CylinderMesh, ShapeMaterial);
+	ScapeConePreview = CreateInstancedMesh(this, TankRoot, TEXT("ScapeConePreview"), ConeMesh, ShapeMaterial);
 
 	// Translucent material is not used with instanced meshes, so glass parts are single meshes.
 	// The front glass is left out of the placeholder so it cannot haze the main view.
@@ -473,13 +478,6 @@ AAquariaTankActor::AAquariaTankActor()
 
 	FishSchool = CreateDefaultSubobject<UAquariaFishSchoolComponent>(TEXT("FishSchool"));
 	FishSchool->SetupAttachment(TankRoot);
-
-	// Placeholder aquascape (tank-local cm): rocks resting in the substrate toward the back.
-	Setup.Rocks = {
-		{ FVector(8.0, -32.0, 10.0), 10.0 },
-		{ FVector(10.0, 30.0, 8.0), 8.0 },
-		{ FVector(-6.0, 8.0, 6.0), 5.0 },
-	};
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -718,6 +716,7 @@ void AAquariaTankActor::BeginPlay()
 	UpdateLayout();
 	ApplyRuntimeMaterials();
 	StartSimulation();
+	RefreshScape();
 }
 
 void AAquariaTankActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -789,9 +788,33 @@ void AAquariaTankActor::StartSimulation()
 		return;
 	}
 	ActiveTankId = Id;
-	StartFishSchool(*State);
 	TankFedHandle = Simulation->OnTankFed.AddUObject(this, &AAquariaTankActor::HandleTankFed);
 	TankReplacedHandle = Simulation->OnTankReplaced.AddUObject(this, &AAquariaTankActor::HandleTankReplaced);
+	ScapeChangedHandle = Simulation->OnScapeChanged.AddUObject(this, &AAquariaTankActor::HandleScapeChanged);
+	TakeScapeFromSetupIfNeeded();
+	if (const FAquariaTankState* Current = Simulation->FindTank(ActiveTankId))
+	{
+		StartFishSchool(*Current);
+	}
+}
+
+void AAquariaTankActor::TakeScapeFromSetupIfNeeded()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State || !State->bScapeFromSetup)
+	{
+		return;
+	}
+	ScapeHistory.Clear();
+	if (Simulation->SetScape(ActiveTankId, AquariaTankSetup::BuildScapeItems(ActiveTankId, Setup)))
+	{
+		UE_LOG(LogAquaria, Log, TEXT("%s: the loaded tank had no saved aquascape (an older save), so it starts with the setup's."), *GetName());
+	}
+	else
+	{
+		UE_LOG(LogAquaria, Error, TEXT("%s: the setup's aquascape could not be given to the loaded tank."), *GetName());
+	}
 }
 
 void AAquariaTankActor::StartFishSchool(const FAquariaTankState& State)
@@ -840,10 +863,22 @@ void AAquariaTankActor::HandleTankReplaced(const FGuid& ReplacedTankId)
 	{
 		return;
 	}
+	// The edits recorded before the load are not in the loaded aquascape.
+	ScapeHistory.Clear();
+	TakeScapeFromSetupIfNeeded();
 	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
 	if (const FAquariaTankState* State = Simulation ? Simulation->FindTank(ActiveTankId) : nullptr)
 	{
 		StartFishSchool(*State);
+	}
+	RefreshScape();
+}
+
+void AAquariaTankActor::HandleScapeChanged(const FGuid& ChangedTankId)
+{
+	if (ChangedTankId == ActiveTankId)
+	{
+		RefreshScape();
 	}
 }
 
@@ -853,6 +888,7 @@ void AAquariaTankActor::StopSimulation(bool bRemoveState)
 	{
 		Simulation->OnTankFed.Remove(TankFedHandle);
 		Simulation->OnTankReplaced.Remove(TankReplacedHandle);
+		Simulation->OnScapeChanged.Remove(ScapeChangedHandle);
 		if (ActiveTankId.IsValid())
 		{
 			// A temporary id is never reused, so its state goes with the tank.
@@ -861,6 +897,8 @@ void AAquariaTankActor::StopSimulation(bool bRemoveState)
 	}
 	TankFedHandle.Reset();
 	TankReplacedHandle.Reset();
+	ScapeChangedHandle.Reset();
+	ScapeHistory.Clear();
 	ActiveTankId.Invalidate();
 	bUsingSessionId = false;
 	if (FishSchool)
@@ -913,13 +951,271 @@ double AAquariaTankActor::GetFeedPortionMg() const
 
 TArray<FAquariaSwimObstacle> AAquariaTankActor::BuildSwimObstacles() const
 {
-	TArray<FAquariaSwimObstacle> Obstacles;
-	for (const FAquariaRockPlacement& Rock : Setup.Rocks)
-	{
-		Obstacles.Add({ Rock.CenterCm, Rock.CenterCm, Rock.RadiusCm });
-	}
+	TArray<FAquariaSwimObstacle> Obstacles = AquariaScapePlacement::GetObstacles(Setup.ScapeCatalog, GetScapeItems());
 	Obstacles.Append(UAquariaFilterComponent::ComputeLayout(Setup.Geometry, Filter ? Filter->FilterModel.Get() : nullptr).Obstacles);
 	return Obstacles;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Aquascape
+
+TArray<FAquariaScapeItemState> AAquariaTankActor::GetScapeItems() const
+{
+	const FAquariaTankState* State = GetSimulationState();
+	if (State && !State->bScapeFromSetup)
+	{
+		return State->ScapeItems;
+	}
+	return AquariaTankSetup::BuildScapeItems(ActiveTankId.IsValid() ? ActiveTankId : TankId, Setup);
+}
+
+FAquariaScapeContext AAquariaTankActor::MakeScapeContext() const
+{
+	FAquariaScapeContext Context;
+	Context.Geometry = Setup.Geometry;
+	Context.FilterLayout = UAquariaFilterComponent::ComputeLayout(Setup.Geometry, Filter ? Filter->FilterModel.Get() : nullptr);
+	Context.Catalog = Setup.ScapeCatalog;
+	Context.Items = GetScapeItems();
+	return Context;
+}
+
+FAquariaScapeCheck AAquariaTankActor::CheckScapeItem(const FAquariaScapeItemState& Candidate) const
+{
+	return AquariaScapePlacement::Check(MakeScapeContext(), Candidate);
+}
+
+bool AAquariaTankActor::PlaceScapeItem(const FAquariaScapeItemState& Candidate, FAquariaScapeCheck& OutCheck)
+{
+	OutCheck = CheckScapeItem(Candidate);
+	if (!OutCheck.IsValid())
+	{
+		return false;
+	}
+	const UAquariaScapeItemDefinition* Definition = Setup.ScapeCatalog ? Setup.ScapeCatalog->FindItem(Candidate.DefinitionId) : nullptr;
+	const FText Name = Definition ? Definition->DisplayName : FText::FromName(Candidate.DefinitionId);
+	auto Refuse = [&OutCheck](const FText& Reason)
+	{
+		OutCheck.Problems.Add(EAquariaScapeProblem::NotApplied);
+		OutCheck.Reasons.Add(Reason);
+		return false;
+	};
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State)
+	{
+		return Refuse(LOCTEXT("ScapeTankNotRunning", "This aquarium isn't running, so its aquascape can't be changed. Fix the problems its setup reports first."));
+	}
+	if (!Candidate.ItemId.IsValid())
+	{
+		return Refuse(FText::Format(LOCTEXT("ScapeNoId", "{0} has no id, so it can't be placed."), Name));
+	}
+	FAquariaScapeEdit Edit;
+	if (const FAquariaScapeItemState* Existing = State->FindScapeItem(Candidate.ItemId))
+	{
+		Edit.Before = *Existing;
+	}
+	Edit.After = OutCheck.Placed;
+	if (Edit.Before.IsSet() && *Edit.Before == *Edit.After)
+	{
+		return true;
+	}
+	// The history first, so listeners of the change (OnScapeChanged) see it; put back if the
+	// simulation refuses.
+	const FAquariaScapeHistory Previous = ScapeHistory;
+	ScapeHistory.Record(Edit);
+	if (!Simulation->PutScapeItem(ActiveTankId, OutCheck.Placed))
+	{
+		ScapeHistory = Previous;
+		return Refuse(FText::Format(LOCTEXT("ScapeRefused", "{0} could not be placed: the aquarium refused the change (the log says why)."), Name));
+	}
+	return true;
+}
+
+bool AAquariaTankActor::RemoveScapeItem(const FGuid& ItemId)
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	const FAquariaScapeItemState* Existing = State ? State->FindScapeItem(ItemId) : nullptr;
+	if (!Existing)
+	{
+		return false;
+	}
+	FAquariaScapeEdit Edit;
+	Edit.Before = *Existing;
+	// The history first, so listeners of the change see it; put back if the simulation refuses.
+	const FAquariaScapeHistory Previous = ScapeHistory;
+	ScapeHistory.Record(Edit);
+	if (!Simulation->RemoveScapeItem(ActiveTankId, ItemId))
+	{
+		ScapeHistory = Previous;
+		return false;
+	}
+	return true;
+}
+
+bool AAquariaTankActor::UndoScape()
+{
+	return StepScapeHistory(true);
+}
+
+bool AAquariaTankActor::RedoScape()
+{
+	return StepScapeHistory(false);
+}
+
+bool AAquariaTankActor::StepScapeHistory(bool bUndo)
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	const FAquariaScapeEdit* Peeked = bUndo ? ScapeHistory.PeekUndo() : ScapeHistory.PeekRedo();
+	if (!State || !Peeked)
+	{
+		return false;
+	}
+	const FAquariaScapeEdit Edit = *Peeked;
+	const TCHAR* Verb = bUndo ? TEXT("undo") : TEXT("redo");
+	auto GiveUp = [this, Verb](const FString& Why)
+	{
+		UE_LOG(LogAquaria, Warning, TEXT("%s: could not %s an aquascape edit: %s The undo history was cleared."), *GetName(), Verb, *Why);
+		ScapeHistory.Clear();
+		return false;
+	};
+
+	// The item must still be as the edit left it (undo) or found it (redo). Anything else means
+	// the aquascape was changed without this history, which it would then overwrite unchecked.
+	const TOptional<FAquariaScapeItemState>& Expected = bUndo ? Edit.After : Edit.Before;
+	const FAquariaScapeItemState* Current = State->FindScapeItem(Edit.GetItemId());
+	if (Expected.IsSet() ? (!Current || *Current != *Expected) : Current != nullptr)
+	{
+		return GiveUp(TEXT("the aquascape was changed outside its undo history."));
+	}
+	// With every edit made through the history, the target always passes: it stood there before.
+	// Checking it catches an item placed elsewhere without the history, in the target's way.
+	const TOptional<FAquariaScapeItemState>& Target = bUndo ? Edit.Before : Edit.After;
+	if (Target.IsSet())
+	{
+		const FAquariaScapeCheck Check = CheckScapeItem(*Target);
+		if (!Check.IsValid())
+		{
+			TArray<FString> Reasons;
+			for (const FText& Reason : Check.Reasons)
+			{
+				Reasons.Add(Reason.ToString());
+			}
+			return GiveUp(FString::Join(Reasons, TEXT(" ")));
+		}
+	}
+
+	// The history first, so listeners of the change (OnScapeChanged) see it.
+	if (bUndo)
+	{
+		ScapeHistory.CommitUndo();
+	}
+	else
+	{
+		ScapeHistory.CommitRedo();
+	}
+	const bool bApplied = Target.IsSet() ? Simulation->PutScapeItem(ActiveTankId, *Target) : Simulation->RemoveScapeItem(ActiveTankId, Edit.GetItemId());
+	return bApplied || GiveUp(TEXT("the simulation refused it."));
+}
+
+UStaticMesh* AAquariaTankActor::GetShapeMesh(EAquariaScapeShape Shape) const
+{
+	switch (Shape)
+	{
+	case EAquariaScapeShape::Block:
+		return CubeMesh;
+	case EAquariaScapeShape::Upright:
+	case EAquariaScapeShape::Lying:
+		return CylinderMesh;
+	case EAquariaScapeShape::Cone:
+		return ConeMesh;
+	default:
+		return SphereMesh;
+	}
+}
+
+UInstancedStaticMeshComponent* AAquariaTankActor::FindOrAddScapeItemMesh(const UAquariaScapeItemDefinition& Definition)
+{
+	using namespace AquariaTankActorImpl;
+
+	if (const TObjectPtr<UInstancedStaticMeshComponent>* Found = ScapeItemMeshes.Find(Definition.ItemId))
+	{
+		return *Found;
+	}
+	UInstancedStaticMeshComponent* Component = NewObject<UInstancedStaticMeshComponent>(this, MakeUniqueObjectName(this, UInstancedStaticMeshComponent::StaticClass(), TEXT("ScapeItems")), RF_Transient);
+	Component->SetupAttachment(TankRoot);
+	Component->SetStaticMesh(GetShapeMesh(Definition.Shape));
+	Component->SetMaterial(0, ShapeMaterial);
+	ConfigurePrimitive(Component);
+	Component->RegisterComponent();
+	SetColor(Component, ShapeMaterial, Definition.Color);
+	ScapeItemMeshes.Add(Definition.ItemId, Component);
+	return Component;
+}
+
+void AAquariaTankActor::RefreshScape()
+{
+	using namespace AquariaTankActorImpl;
+
+	const UWorld* World = GetWorld();
+	if (!World || !World->IsGameWorld())
+	{
+		return;
+	}
+	TMap<const UAquariaScapeItemDefinition*, TArray<FTransform>> Parts;
+	int32 Unknown = 0;
+	for (const FAquariaScapeItemState& Item : GetScapeItems())
+	{
+		// A running tank's items are valid states; a tank that doesn't run shows its setup's
+		// starting aquascape, which may hold the bad values setup validation reported.
+		if (Item.PositionCm.ContainsNaN() || !FMath::IsFinite(Item.YawDeg) || !FMath::IsFinite(Item.Scale) || Item.Scale <= 0.0)
+		{
+			continue;
+		}
+		const UAquariaScapeItemDefinition* Definition = Setup.ScapeCatalog ? Setup.ScapeCatalog->FindItem(Item.DefinitionId) : nullptr;
+		if (Definition)
+		{
+			Parts.FindOrAdd(Definition).Add(AquariaScapePlacement::GetShapeTransform(*Definition, Item));
+		}
+		else
+		{
+			++Unknown;
+		}
+	}
+	for (const TPair<FName, TObjectPtr<UInstancedStaticMeshComponent>>& Pair : ScapeItemMeshes)
+	{
+		SetInstances(Pair.Value, {});
+	}
+	for (const TPair<const UAquariaScapeItemDefinition*, TArray<FTransform>>& Pair : Parts)
+	{
+		SetInstances(FindOrAddScapeItemMesh(*Pair.Key), Pair.Value);
+	}
+
+	// A loaded save can hold items this tank's catalog lacks: the warning describes the aquascape
+	// of now, and is logged once per change, not on every edit. (A tank that doesn't run has no
+	// saved items; its setup's problems are reported by setup validation.)
+	const TCHAR* UnknownItemWarning = TEXT("aquascape items are not in this tank's catalog; they are kept in the save but not shown.");
+	ConfigurationWarnings.RemoveAll([UnknownItemWarning](const FString& Warning) { return Warning.EndsWith(UnknownItemWarning); });
+	if (!IsRunningInSimulation())
+	{
+		Unknown = 0;
+	}
+	if (Unknown > 0)
+	{
+		const FString Message = FString::Printf(TEXT("%d %s"), Unknown, UnknownItemWarning);
+		if (Unknown != LoggedUnknownScapeItems)
+		{
+			UE_LOG(LogAquaria, Warning, TEXT("%s: %s"), *GetName(), *Message);
+		}
+		ConfigurationWarnings.Add(Message);
+	}
+	LoggedUnknownScapeItems = Unknown;
+
+	if (FishSchool && FishSchool->IsRunning())
+	{
+		FishSchool->SetObstacles(BuildSwimObstacles());
+	}
 }
 
 FVector AAquariaTankActor::GetFeedingPointLocal() const
@@ -1006,13 +1302,40 @@ void AAquariaTankActor::UpdateLayout()
 	}
 	SetInstances(StandMesh, StandParts);
 
-	TArray<FTransform> RockParts;
-	for (const FAquariaRockPlacement& Rock : Setup.Rocks)
+	// Editor preview of the starting aquascape; game worlds draw the live one (RefreshScape).
+	TArray<FTransform> RoundedParts;
+	TArray<FTransform> BlockParts;
+	TArray<FTransform> CylinderParts;
+	TArray<FTransform> ConeParts;
+	const UWorld* World = GetWorld();
+	if (!World || !World->IsGameWorld())
 	{
-		const double Diameter = 2.0 * Rock.RadiusCm;
-		RockParts.Add(FTransform(FQuat::Identity, Rock.CenterCm, FVector(Diameter, Diameter, RockHeightShare * Diameter) / MeshSizeCm));
+		for (const FAquariaScapePlacement& Placement : Setup.Scape)
+		{
+			if (!Placement.Item || !FMath::IsFinite(Placement.Scale) || Placement.Scale <= 0.0 || Placement.PositionCm.ContainsNaN() || !FMath::IsFinite(Placement.YawDeg))
+			{
+				continue;
+			}
+			FAquariaScapeItemState Item;
+			Item.DefinitionId = Placement.Item->ItemId;
+			Item.PositionCm = FVector(Placement.PositionCm, AquariaScapePlacement::GetRestingZ(Geometry, *Placement.Item, Placement.Scale));
+			Item.YawDeg = Placement.YawDeg;
+			Item.Scale = Placement.Scale;
+			const FTransform Transform = AquariaScapePlacement::GetShapeTransform(*Placement.Item, Item);
+			switch (Placement.Item->Shape)
+			{
+			case EAquariaScapeShape::Block: BlockParts.Add(Transform); break;
+			case EAquariaScapeShape::Upright:
+			case EAquariaScapeShape::Lying: CylinderParts.Add(Transform); break;
+			case EAquariaScapeShape::Cone: ConeParts.Add(Transform); break;
+			default: RoundedParts.Add(Transform); break;
+			}
+		}
 	}
-	SetInstances(RockMesh, RockParts);
+	SetInstances(ScapeRoundedPreview, RoundedParts);
+	SetInstances(ScapeBlockPreview, BlockParts);
+	SetInstances(ScapeCylinderPreview, CylinderParts);
+	SetInstances(ScapeConePreview, ConeParts);
 
 	TArray<FTransform> FilterParts;
 	for (const FAquariaFilterPart& Part : UAquariaFilterComponent::ComputeLayout(Geometry, Filter->FilterModel).Parts)
@@ -1030,9 +1353,10 @@ void AAquariaTankActor::ApplyRuntimeMaterials()
 	SetColor(SubstrateMesh, ShapeMaterial, SubstrateColor);
 	SetColor(BackPanelMesh, ShapeMaterial, BackPanelColor);
 	SetColor(StandMesh, ShapeMaterial, StandColor);
-	SetColor(RockMesh, ShapeMaterial, RockColor);
 	SetColor(FilterPartsMesh, ShapeMaterial, Filter->FilterModel ? Filter->FilterModel->BodyColor : FrameColor);
 	SetColor(LeftGlassMesh, GlassMaterial, GlassColor);
 	SetColor(RightGlassMesh, GlassMaterial, GlassColor);
 	SetColor(WaterSurfaceMesh, GlassMaterial, WaterSurfaceColor);
 }
+
+#undef LOCTEXT_NAMESPACE
