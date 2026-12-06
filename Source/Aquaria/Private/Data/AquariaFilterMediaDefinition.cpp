@@ -1,5 +1,6 @@
 #include "Data/AquariaFilterMediaDefinition.h"
 
+#include "AquariaEconomy.h"
 #include "AquariaTankSimulator.h"
 
 #if WITH_EDITOR
@@ -70,6 +71,10 @@ bool UAquariaFilterMediaDefinition::Validate(TArray<FString>& OutErrors) const
 		break;
 	default:
 		break;
+	}
+	if (!AquariaEconomy::IsValidPrice(PriceCoins))
+	{
+		OutErrors.Add(FString::Printf(TEXT("PriceCoins must be within 0..%g (is %d)."), AquariaEconomy::MaxPriceCoins, PriceCoins));
 	}
 	return OutErrors.Num() == ErrorsBefore;
 }

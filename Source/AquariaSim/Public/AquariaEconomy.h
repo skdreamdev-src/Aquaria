@@ -52,6 +52,9 @@ namespace AquariaEconomy
 
 	/** Most fish deaths a day's tally counts (a bound for damaged files; the count stops there). */
 	inline constexpr int32 MaxDeathsPerDay = 1000000;
+
+	/** The most anything may cost, coins (a bound for damaged content). */
+	inline constexpr double MaxPriceCoins = 1.0e6;
 }
 
 /** What moved coins (M17 pays income; M18 adds spending). */
@@ -122,6 +125,33 @@ struct AQUARIASIM_API FAquariaEconomyState
 	TArray<FAquariaTransaction> Transactions;
 };
 
+/** What paying for something takes (M18): the coins, and the record it leaves. */
+struct AQUARIASIM_API FAquariaCharge
+{
+	/** Whole coins, 0..AquariaEconomy::MaxPriceCoins. 0 is free: nothing is taken or recorded. */
+	double Coins = 0.0;
+
+	/** Purchase, Service or Supplies. */
+	EAquariaTransactionKind Kind = EAquariaTransactionKind::Purchase;
+
+	/** What it was, for the player ("Compact heater, 200 W"). Shown as written. */
+	FString Label;
+
+	/** The tank it was for. */
+	FGuid TankId;
+};
+
+/** How paying for an action went (M18). */
+enum class EAquariaPurchaseResult : uint8
+{
+	/** Done, and paid (or free). */
+	Done,
+	/** Not done: the funds do not cover it. Nothing was taken. */
+	CannotAfford,
+	/** Not done: the charge is not valid, its tank is not registered, or the action itself failed. Nothing was taken. */
+	Failed
+};
+
 /** The economy's rules (M17): care scores, closing a day, paying it, and the records. */
 namespace AquariaEconomy
 {
@@ -184,6 +214,22 @@ namespace AquariaEconomy
 
 	/** Checks a loaded economy: funds 0..MaxFunds, reputation 0..MaxReputation, the records bounded and sound. */
 	AQUARIASIM_API bool Validate(const FAquariaEconomyState& Economy, TArray<FString>& OutErrors);
+
+	/** A price is whole coins within 0..MaxPriceCoins (0 is free). */
+	AQUARIASIM_API bool IsValidPrice(double Coins);
+
+	/** A charge's coins are a valid price, and its kind is spending (Purchase, Service or Supplies). */
+	AQUARIASIM_API bool IsValidCharge(const FAquariaCharge& Charge);
+
+	/** Whether the funds cover Coins (always for 0 or less). */
+	AQUARIASIM_API bool CanAfford(const FAquariaEconomyState& Economy, double Coins);
+
+	/**
+	 * Takes a valid charge from the funds and records it (a negative amount) at SimSeconds, the
+	 * tank's game time. A free charge (0 coins) takes and records nothing. Returns false, changing
+	 * nothing, for an invalid charge or one the funds do not cover.
+	 */
+	AQUARIASIM_API bool Spend(FAquariaEconomyState& Economy, const FAquariaCharge& Charge, double SimSeconds);
 
 	/**
 	 * Checks a loaded tally against its tank's game time SimTimeSeconds: its day from 1 and not

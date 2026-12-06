@@ -21,6 +21,35 @@ namespace AquariaSimulationImpl
 	}
 }
 
+EAquariaPurchaseResult FAquariaSimulation::Buy(const FAquariaCharge& Charge, TFunctionRef<bool()> Action)
+{
+	if (!AquariaEconomy::IsValidCharge(Charge))
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("Buy: '%s' has an invalid charge (%g coins, kind %d)."), *Charge.Label, Charge.Coins, static_cast<int32>(Charge.Kind));
+		return EAquariaPurchaseResult::Failed;
+	}
+	const FAquariaTankState* Tank = Tanks.Find(Charge.TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("Buy: tank %s is not registered."), *Charge.TankId.ToString());
+		return EAquariaPurchaseResult::Failed;
+	}
+	if (!AquariaEconomy::CanAfford(Economy, Charge.Coins))
+	{
+		return EAquariaPurchaseResult::CannotAfford;
+	}
+	if (!Action())
+	{
+		return EAquariaPurchaseResult::Failed;
+	}
+	// The action may have changed the tank map's storage: find the tank's time again.
+	const FAquariaTankState* After = Tanks.Find(Charge.TankId);
+	const double SimSeconds = After ? After->SimTimeSeconds : 0.0;
+	const bool bPaid = AquariaEconomy::Spend(Economy, Charge, SimSeconds);
+	ensureMsgf(bPaid, TEXT("Buy: the funds covered '%s' before it was done but not after."), *Charge.Label);
+	return EAquariaPurchaseResult::Done;
+}
+
 bool FAquariaSimulation::AddTank(FAquariaTankState&& Tank)
 {
 	if (!Tank.TankId.IsValid())

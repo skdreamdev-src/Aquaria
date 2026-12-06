@@ -1,5 +1,6 @@
 #include "Data/AquariaFilterModelDefinition.h"
 
+#include "AquariaEconomy.h"
 #include "AquariaTankSimulator.h"
 
 #if WITH_EDITOR
@@ -145,6 +146,10 @@ bool UAquariaFilterModelDefinition::Validate(TArray<FString>& OutErrors) const
 	{
 		OutErrors.Add(FString::Printf(TEXT("OutletPipeRadiusCm (%g) must be at most the body's radius, half the smaller of FootprintCm X and Y (%g): the %s stands on the body's axis."),
 			OutletPipeRadiusCm, 0.5 * FMath::Min(FootprintCm.X, FootprintCm.Y), FilterType == EAquariaFilterType::Sponge ? TEXT("lift tube") : TEXT("outlet")));
+	}
+	if (!AquariaEconomy::IsValidPrice(PriceCoins) || !AquariaEconomy::IsValidPrice(ServiceCoins))
+	{
+		OutErrors.Add(FString::Printf(TEXT("PriceCoins and ServiceCoins must be within 0..%g (are %d and %d)."), AquariaEconomy::MaxPriceCoins, PriceCoins, ServiceCoins));
 	}
 	return OutErrors.Num() == ErrorsBefore;
 }

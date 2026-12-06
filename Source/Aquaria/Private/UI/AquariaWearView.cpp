@@ -66,6 +66,16 @@ FText AquariaWearView::DaysLeftText(double Days)
 	return Whole == 1 ? LOCTEXT("AboutADay", "about a day") : FText::Format(LOCTEXT("AboutDays", "about {0} days"), Whole);
 }
 
+void AquariaWearView::ApplyServicePrice(FAquariaWearView& Wear, double Coins, const FAquariaEconomyState* Economy)
+{
+	Wear.ServicePrice = AquariaPriceView::Make(Coins, Economy);
+	if (Wear.bWears)
+	{
+		Wear.ServiceLabel = AquariaPriceView::WithPrice(Wear.ServiceLabel, Wear.ServicePrice);
+		Wear.ServiceTip = AquariaPriceView::TipWithPrice(Wear.ServiceTip, Wear.ServicePrice, Economy);
+	}
+}
+
 FAquariaWearView AquariaWearView::ForFilterPump(const FAquariaFilterState& Filter)
 {
 	using namespace AquariaWearViewImpl;
@@ -75,7 +85,7 @@ FAquariaWearView AquariaWearView::ForFilterPump(const FAquariaFilterState& Filte
 	}
 	FAquariaWearView View = Make(Filter.PumpCondition);
 	View.ServiceLabel = LOCTEXT("ServicePump", "Service pump");
-	View.ServiceTip = LOCTEXT("ServicePumpTip", "Clean the pump and fit a new impeller: it is as new, at full flow. Free for now.");
+	View.ServiceTip = LOCTEXT("ServicePumpTip", "Clean the pump and fit a new impeller: it is as new, at full flow.");
 	View.Text = View.bFailed
 		? LOCTEXT("PumpFailed", "Pump broken: its impeller wore out, so the filter does not flow. Service the pump.")
 		: WorkingText(View, AquariaEquipmentWear::GetFilterPumpWearPerDay(Filter),
@@ -94,7 +104,7 @@ FAquariaWearView AquariaWearView::ForHeater(const FAquariaHeaterState& Heater)
 	}
 	FAquariaWearView View = Make(Heater.Condition);
 	View.ServiceLabel = LOCTEXT("ReplaceHeater", "Replace heater");
-	View.ServiceTip = LOCTEXT("ReplaceHeaterTip", "Put in a new heater of this model, set the same: it is as new. Free for now.");
+	View.ServiceTip = LOCTEXT("ReplaceHeaterTip", "Put in a new heater of this model, set the same: it is as new.");
 	View.Text = View.bFailed
 		? LOCTEXT("HeaterFailed", "Failed: its thermostat wore out, so it does not heat. Replace it.")
 		: WorkingText(View, AquariaEquipmentWear::GetHeaterWearPerDay(Heater),
@@ -113,7 +123,7 @@ FAquariaWearView AquariaWearView::ForAirPump(const FAquariaAirPumpState& Pump, d
 	}
 	FAquariaWearView View = Make(Pump.Condition);
 	View.ServiceLabel = LOCTEXT("NewDiaphragm", "New diaphragm");
-	View.ServiceTip = LOCTEXT("NewDiaphragmTip", "Fit a new diaphragm: it is as new, at full air. Free for now.");
+	View.ServiceTip = LOCTEXT("NewDiaphragmTip", "Fit a new diaphragm: it is as new, at full air.");
 	const double RunHours = AquariaEquipmentWear::GetAirPumpRunHoursPerDay(Pump, LitHoursPerDay);
 	View.Text = View.bFailed
 		? LOCTEXT("AirFailed", "Diaphragm worn through: it pushes no air. Fit a new one.")
@@ -133,7 +143,7 @@ FAquariaWearView AquariaWearView::ForFeeder(const FAquariaFeederState& Feeder)
 	}
 	FAquariaWearView View = Make(Feeder.Condition);
 	View.ServiceLabel = LOCTEXT("CleanDrum", "Clean drum");
-	View.ServiceTip = LOCTEXT("CleanDrumTip", "Clear and clean the drum: it is as new. Free for now.");
+	View.ServiceTip = LOCTEXT("CleanDrumTip", "Clear and clean the drum: it is as new.");
 	if (View.bFailed)
 	{
 		View.Text = LOCTEXT("FeederFailed", "Drum jammed: it misses its feedings until you clean it.");

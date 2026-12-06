@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "UI/AquariaPriceView.h"
 #include "UI/AquariaWaterHistory.h"
 
 class UAquariaFilterMediaCatalog;
@@ -50,6 +51,11 @@ struct AQUARIA_API FAquariaWaterView
 	/** "Clear water can still hold ammonia or nitrite; cloudy water is not necessarily toxic." */
 	FText ClarityNote;
 
+	/** The Add buffer button (M18): "Add buffer (3 coins)", what a dose does and costs, and whether the funds cover it. */
+	FText BufferLabel;
+	FText BufferTip;
+	FAquariaPriceView BufferPrice;
+
 	const FAquariaWaterParameterView* Find(EAquariaWaterReading Reading) const;
 };
 
@@ -67,6 +73,10 @@ struct AQUARIA_API FAquariaWaterViewInput
 	 * putting in a medium (for the tint, or ammonia) only when the tank offers one.
 	 */
 	const UAquariaFilterMediaCatalog* MediaCatalog = nullptr;
+	/** The player's coins (M18), for what a dose of buffer costs them; null when not known (all affordable). */
+	const FAquariaEconomyState* Economy = nullptr;
+	/** One dose of buffer, whole coins (the equipment catalog's BufferDoseCoins). */
+	double BufferDoseCoins = 0.0;
 };
 
 /**

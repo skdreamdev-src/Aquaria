@@ -1,5 +1,6 @@
 #include "Data/AquariaEquipmentDefinition.h"
 
+#include "AquariaEconomy.h"
 #include "AquariaTankSimulator.h"
 #include "Data/AquariaFilterModelDefinition.h"
 
@@ -74,6 +75,10 @@ bool UAquariaEquipmentDefinition::Validate(TArray<FString>& OutErrors) const
 	if (!IsWithin(MinTankVolumeL, 0.0, MaxTankVolumeL) || !IsWithin(MaxTankVolumeL, 0.0, MaxTankVolumeL) || MinTankVolumeL > MaxTankVolumeL || MaxTankVolumeL <= 0.0)
 	{
 		OutErrors.Add(FString::Printf(TEXT("The tank volumes it suits must satisfy 0 <= MinTankVolumeL <= MaxTankVolumeL, MaxTankVolumeL > 0 (are %g and %g)."), MinTankVolumeL, MaxTankVolumeL));
+	}
+	if (!AquariaEconomy::IsValidPrice(PriceCoins) || !AquariaEconomy::IsValidPrice(ServiceCoins))
+	{
+		OutErrors.Add(FString::Printf(TEXT("PriceCoins and ServiceCoins must be within 0..%g (are %d and %d)."), AquariaEconomy::MaxPriceCoins, PriceCoins, ServiceCoins));
 	}
 	return OutErrors.Num() == ErrorsBefore;
 }
@@ -304,7 +309,25 @@ bool UAquariaEquipmentCatalog::Validate(TArray<FString>& OutErrors) const
 			OutErrors.Add(FString::Printf(TEXT("Catalog filter %d repeats the id %s."), Index, *Model->GetModelId().ToString()));
 		}
 	}
+	if (!AquariaEquipmentDefinitionImpl::IsWithin(FoodCoinsPerGram, 0.0, MaxFoodCoinsPerGram))
+	{
+		OutErrors.Add(FString::Printf(TEXT("FoodCoinsPerGram must be within 0..%g (is %g)."), MaxFoodCoinsPerGram, FoodCoinsPerGram));
+	}
+	if (!AquariaEconomy::IsValidPrice(BufferDoseCoins))
+	{
+		OutErrors.Add(FString::Printf(TEXT("BufferDoseCoins must be within 0..%g (is %d)."), AquariaEconomy::MaxPriceCoins, BufferDoseCoins));
+	}
 	return OutErrors.Num() == ErrorsBefore;
+}
+
+double UAquariaEquipmentCatalog::GetRefillCoins(double AddedMg) const
+{
+	if (!(AddedMg > 0.0) || !FMath::IsFinite(AddedMg) || !(FoodCoinsPerGram > 0.0) || !FMath::IsFinite(FoodCoinsPerGram))
+	{
+		return 0.0;
+	}
+	// A hair of tolerance, so food worth exactly 4 coins is not rounded up to 5.
+	return FMath::Clamp(FMath::CeilToDouble(AddedMg / 1000.0 * FoodCoinsPerGram - 1e-9), 0.0, AquariaEconomy::MaxPriceCoins);
 }
 
 #if WITH_EDITOR

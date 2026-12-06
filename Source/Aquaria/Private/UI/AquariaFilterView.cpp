@@ -393,6 +393,7 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		}
 		Card.Surface = AquariaFilterView::SurfaceText(Filter.SurfaceAgitation);
 		Card.Pump = AquariaWearView::ForFilterPump(Filter);
+		AquariaWearView::ApplyServicePrice(Card.Pump, Model ? Model->ServiceCoins : 0.0, Input.Economy);
 		const bool bPumpBroken = !bAirDriven && Filter.HasPumpFailed();
 
 		// Status: the most serious problem decides.
@@ -471,6 +472,21 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 			Media.ProcessLabel = ProcessLabel(Slot.Process);
 			Media.Actions = Slot.Process == EAquariaFilterProcess::Chemical ? GetChemicalActions(Slot) : GetActions(Slot.Process, Tuning);
 			Media.Swaps = AquariaFilterView::GetSwaps(Slot, Input.MediaCatalog);
+			// What each costs (M18): a replacement or a swap is a fresh medium at its price; rinsing is free.
+			const UAquariaFilterMediaDefinition* Installed = Input.MediaCatalog ? Input.MediaCatalog->FindMedium(Slot.MediaId) : nullptr;
+			for (FAquariaMediaActionView& Action : Media.Actions)
+			{
+				Action.Price = AquariaPriceView::Make(Action.Method == EAquariaMediaCleaning::Replace && Installed ? Installed->PriceCoins : 0.0, Input.Economy);
+				Action.Label = AquariaPriceView::WithPrice(Action.Label, Action.Price);
+				Action.Consequence = AquariaPriceView::TipWithPrice(Action.Consequence, Action.Price, Input.Economy);
+			}
+			for (FAquariaMediaSwapView& Swap : Media.Swaps)
+			{
+				const UAquariaFilterMediaDefinition* Medium = Input.MediaCatalog ? Input.MediaCatalog->FindMedium(Swap.MediaId) : nullptr;
+				Swap.Price = AquariaPriceView::Make(Medium ? Medium->PriceCoins : 0.0, Input.Economy);
+				Swap.Label = AquariaPriceView::WithPrice(Swap.Label, Swap.Price);
+				Swap.Consequence = AquariaPriceView::TipWithPrice(Swap.Consequence, Swap.Price, Input.Economy);
+			}
 			const double SlotMaturity = FMath::Clamp(FMath::Min(Slot.AobMaturity, Slot.NobMaturity), 0.0, 1.0);
 			switch (Slot.Process)
 			{
@@ -578,6 +594,13 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		if (&Filter == &Tank.Filters[0])
 		{
 			Card.Swaps = AquariaFilterView::GetFilterSwaps(Filter, Tank, Input.EquipmentCatalog, Input.FilterFitProblems);
+			for (FAquariaFilterSwapView& Swap : Card.Swaps)
+			{
+				const UAquariaFilterModelDefinition* SwapModel = Input.EquipmentCatalog ? Input.EquipmentCatalog->FindFilter(Swap.ModelId) : nullptr;
+				Swap.Price = AquariaPriceView::Make(SwapModel ? SwapModel->PriceCoins : 0.0, Input.Economy);
+				Swap.Label = AquariaPriceView::WithPrice(Swap.Label, Swap.Price);
+				Swap.Consequence = AquariaPriceView::TipWithPrice(Swap.Consequence, Swap.Price, Input.Economy);
+			}
 		}
 
 		Worst = FAquariaWaterGuidance::Worst(Worst, Card.Band);

@@ -4,6 +4,77 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M18: Prices and spending (Phase 5)
+
+### Decisions
+- **Prices are content.** Whole coins on the definitions: `PriceCoins` and `ServiceCoins` on each equipment model and filter model, `PriceCoins` on each filter medium, and the equipment catalog's supplies (`FoodCoinsPerGram`, `BufferDoseCoins`). They are imported from the JSON (`price_coins`, `service_coins`, `supplies`) and validated (0 to a million). All are labelled placeholders (`SIMULATION_MODEL.md` §7.11).
+- **What costs coins:**
+  - a swap, at the new model's full price;
+  - fresh media (a swap, or the Replace cleaning method), at the medium's price;
+  - a service, at the model's `ServiceCoins`: a heater's replacement costs what the heater does, cleaning a feeder's drum is free;
+  - feeder food, per gram, rounded up to whole coins;
+  - a dose of buffer.
+- **What stays free:** hand feeding, water changes, rinsing, trimming, scrubbing, removing dead fish, settings, and the aquascape until purchasing (M21).
+- **Pay only for what happened.** `FAquariaSimulation::Buy` checks the charge and the funds, runs the action, and takes the coins only if it succeeded, recording the transaction at the tank's game time. There is no debt: what the funds do not cover is refused, with a message saying the price and the funds. A free action records nothing.
+- **The panels price every paid button.** The price is on its label and in its tooltip, and a button the funds do not cover is greyed out, its tooltip saying the funds. The views take the economy as input, so they stay pure and tested without a world.
+- **No save change.** Prices are read from the content when an action is paid, so saves (version 13) are unchanged.
+- **Simplifications** (labelled in §8): fixed prices, no trade-in for a swapped-out part, and a part whose model the content does not have (an old save's) serviced free. Transaction labels stay English text until localization (as in M17).
+
+### Completed
+- **`AquariaSim`:** `IsValidPrice`, `FAquariaCharge`, `EAquariaPurchaseResult`, `IsValidCharge`, `CanAfford` and `Spend` (`AquariaEconomy`), and `FAquariaSimulation::Buy`.
+- **`Aquaria`:**
+  - Definitions: the prices and their validation; `UAquariaEquipmentCatalog::GetRefillCoins`.
+  - `ImportContent.py`: the price fields, the required `supplies` object and its checks.
+  - The subsystem's `Buy`, which broadcasts `OnTankChanged` after a paid purchase.
+  - The tank actor: every swap is paid through `BuySwap` (refused with the reason when the funds fall short); `GetServiceCoins`.
+  - The HUD: services, fresh media, media swaps, refills and buffer are paid; the feedback line says what was paid or why it was refused.
+  - `FAquariaPriceView` and `AquariaPriceView` (the price texts and charges); the equipment, filtration and water views price their buttons against the funds (`AquariaWearView::ApplyServicePrice` for services); `SAquariaHud` greys out what the funds do not cover.
+  - The finance panel's note now says what costs coins and what is free; the services' tooltips no longer say "Free for now".
+- **Content:** prices for the 11 equipment models, 4 filters and 5 media, and the supplies (0.4 coins a gram of food, 3 a dose of buffer). The import changes those 21 assets and the catalog; nothing else.
+- **4 new automation tests, 225 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Spending and paying (`Aquaria.Sim.Economy.Spend`, `Aquaria.Sim.Economy.Buy`) | 2 |
+  | The prices on the panels (`Aquaria.UI.Panels.Prices`) | 1 |
+  | Every charge, refusal and free action in the game (`Aquaria.World.Spending`) | 1 |
+
+  Existing tests now also cover:
+  - unaffordable swaps, refills and services greyed out (`Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions`);
+  - the prices' validation (`Aquaria.Content.DefinitionValidation`, `Aquaria.Content.EquipmentLives`);
+  - the imported prices against the JSON: the filters' and media's in `Aquaria.Content.ImportedAssetsMatchJson`, the equipment's and the supplies in `Aquaria.Content.ImportedEquipmentMatchesJson`.
+- **Docs:** `SIMULATION_MODEL.md` (a new §7.11 Spending, simplifications, deferred items, tests) and `TECHNICAL_ARCHITECTURE.md` (the economy's spending, the subsystem's and tank's paying, the price view, the definitions' prices).
+
+### Review
+An independent review read the M18 changes; it did not build or run anything. It found these sound:
+- paying: the charge, the tank, the funds, the action, then the coins, in that order; nothing charged for an action that failed or twice for a swap (the HUD leaves the charge to the tank actor and only adds what was paid to its message); a free action recorded nothing;
+- every price the panels show against what the HUD charges, for swaps, fresh media, media swaps, refills (the same missing food) and buffer;
+- NaN-safe funds and prices, `GetRefillCoins`' rounding and bounds, the C++ validation and the import's checks, and every content value against §7.11;
+- no save change needed (the codec already handles the spending kinds), and `AquariaSim` still on Core and CoreUObject only.
+
+Its findings:
+- **Bug, confirmed and fixed: a service could be charged at a different price than its button showed.** `GetServiceCoins` looked a heater, air pump or feeder up in the catalog only, while the panels also fall back to the setup's starting model. With a starting model outside the catalog (setup validation only warns about it), the button said "(40 coins)" and the service charged nothing. It now uses the panels' lookups; `Aquaria.World.Spending` checks a starting feeder outside the catalog against its card.
+- **Nit, fixed: buffer at the KH limit.** With too few coins at the limit the player was told the price, not that a dose would add nothing, and any failure said the KH was at its limit. The HUD now checks the limit before any price, and other failures say the aquarium could not take it (new case in `Aquaria.World.Spending`). A dose below the limit that adds less than a full dose still costs its full price: labelled in `SIMULATION_MODEL.md` §8.
+- **Doc nit, fixed:** this entry named the wrong test for the equipment's imported prices.
+- **Nit, fixed:** a check in `Aquaria.World.Spending` ("at least a coin") could not fail; it now checks the food's price against the per-gram rounding.
+- **Nit, kept: the tank actor includes the price wording (`UI/AquariaPriceView.h`).** The tank actor already words its swap refusals for the HUD ("Too long for this tank."), so it words the shortage the same way.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors (the editor before and after the review fixes, the game after them).
+- Full automation suite:
+  - **First run:** the editor crashed in `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions`, which builds its panel state by hand and had no label for the feeder's Refill button, so a button lookup returned null and was dereferenced. The test now sets the label, checks its lookups and covers the priced buttons.
+  - **Before the review fixes:** **225 of 225 passed**. One warning was logged: the engine's own HTTP connectivity probe timing out in `Aquaria.Fish.School.DeadFishSinkRollAndStayContained` (no network check is ours).
+  - **After the review fixes:** a targeted run of `Aquaria.Sim.Economy`, `Aquaria.World.Spending` and the other world tests it matched passed 12 of 12, then **225 of 225 passed**, with no declared test missing and no warnings logged.
+- `ImportContent.py` ran twice. The first run changed the 21 priced assets (11 equipment models, 4 filters, 5 media and the equipment catalog) and nothing else. The second changed nothing: all 33 `.uasset` and `.umap` files hashed the same before and after it.
+- Not verified: anything on screen (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified.** This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver. The priced buttons are tested through their widgets' texts and enabled state, not on screen.
+- **The prices are unbalanced placeholders.** They are set against M17's placeholder income, not measured in play.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+
+---
+
 ## 2026-12-06 — Fix: a fish wedged between obstacles and the sand
 
 ### What failed

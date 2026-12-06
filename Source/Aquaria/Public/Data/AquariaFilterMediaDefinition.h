@@ -40,6 +40,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation")
 	FAquariaMediaSlotSpec Spec;
 
+	/** What a fresh one costs, whole coins (M18; a placeholder): paid when it goes into a slot, swapped in or as a replacement. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0"))
+	int32 PriceCoins = 0;
+
 	FName GetMediaId() const { return Spec.MediaId; }
 
 	/** Appends a readable message for every invalid value. Returns true if the medium is valid. */

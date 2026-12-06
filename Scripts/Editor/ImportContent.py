@@ -197,6 +197,19 @@ class Checker:
         return self.items(top, list_key, "")
 
 
+# The most a price may be, whole coins (AquariaEconomy::MaxPriceCoins), and feeder food a gram
+# (UAquariaEquipmentCatalog::MaxFoodCoinsPerGram).
+MAX_PRICE_COINS = 1000000
+MAX_FOOD_COINS_PER_G = 1000.0
+
+
+def check_price(checker, container, key, where, prefix=""):
+    """A price (M18): whole coins within 0..MAX_PRICE_COINS."""
+    value = checker.integer(container, key, where, prefix)
+    if value is not None and not 0 <= value <= MAX_PRICE_COINS:
+        checker.report(where, prefix + key, f"must be within 0..{MAX_PRICE_COINS} coins (is {value!r})")
+
+
 def entry_where(index, entry):
     if isinstance(entry, dict) and is_text(entry.get("id")):
         return f"entry '{entry['id']}'"
@@ -223,10 +236,11 @@ MOVEMENT_NUMBERS = ("cruise_speed_cm_per_s", "max_speed_cm_per_s", "turn_rate_de
 ANIMATION_NUMBERS = ("tail_beat_hz", "tail_swing_deg")
 FILTER_FIELDS = ("id", "asset_name", "display_name", "data_status", "source_notes", "type", "nominal_flow_lph", "power_w",
                  "rated_tank_volume_l", "media_resistance_factor", "surface_agitation", "air_lift_water_per_air", "pump_life_hours", "media_slots",
-                 "footprint_cm", "intake_pipe_radius_cm", "outlet_pipe_radius_cm", "body_color", "maintenance_notes")
+                 "footprint_cm", "intake_pipe_radius_cm", "outlet_pipe_radius_cm", "body_color", "maintenance_notes", "price_coins",
+                 "service_coins")
 MEDIA_FIELDS = ("id", "asset_name", "display_name", "data_status", "description", "care_notes", "process",
                 "capture_efficiency", "debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_target",
-                "chemical_capacity_mg", "chemical_efficiency")
+                "chemical_capacity_mg", "chemical_efficiency", "price_coins")
 MEDIA_NUMBERS = ("capture_efficiency", "debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_capacity_mg",
                  "chemical_efficiency")
 GEOMETRY_FIELDS = ("interior_width_cm", "interior_depth_cm", "interior_height_cm", "water_level_cm", "substrate_depth_cm",
@@ -236,7 +250,9 @@ SCAPE_FIELDS = ("id", "asset_name", "display_name", "data_status", "description"
 # Plants (category "plant") also have "plant", with these fields; other items have none.
 PLANT_FIELDS = ("full_dry_mass_mg", "max_growth_per_day", "light_half_saturation", "nitrogen_fraction", "temperature_c")
 EQUIPMENT_FIELDS = ("id", "asset_name", "kind", "display_name", "data_status", "description", "care_notes",
-                    "min_tank_volume_l", "max_tank_volume_l", "body_color")
+                    "min_tank_volume_l", "max_tank_volume_l", "price_coins", "service_coins", "body_color")
+# equipment.json's supplies (M18): what feeder food and a dose of buffer cost.
+SUPPLIES_FIELDS = ("food_coins_per_g", "buffer_dose_coins")
 # Each kind of equipment adds one object, named after the kind, with these number fields (and the
 # colour and enum fields below). Its ids start with "<kind>.".
 EQUIPMENT_KINDS = {
@@ -316,6 +332,7 @@ def check_media_file(data, problems):
         checker.enum(entry, "chemical_target", where, unreal.AquariaChemicalTarget)
         for key in MEDIA_NUMBERS:
             checker.number(entry, key, where)
+        check_price(checker, entry, "price_coins", where)
     check_unique(checker, entries, "id", "id")
     check_unique(checker, entries, "asset_name", "asset_name")
     if isinstance(data, dict) and any(isinstance(entry, dict) and entry.get("asset_name") == data.get("catalog_asset_name") for entry in entries):
@@ -326,9 +343,14 @@ def check_media_file(data, problems):
 def check_equipment_file(data, problems):
     """Returns the ids of each kind of equipment: {"heater": {...}, "light": {...}, "air_pump": {...}, "feeder": {...}}."""
     checker = Checker("equipment.json", problems)
-    entries = checker.header(data, "equipment", ("catalog_asset_name",))
+    entries = checker.header(data, "equipment", ("catalog_asset_name", "supplies"))
     if isinstance(data, dict):
         checker.asset_name(data, "catalog_asset_name", "")
+        supplies = checker.fields(data["supplies"], "", "supplies", SUPPLIES_FIELDS) if "supplies" in data else None
+        food = checker.number(supplies, "food_coins_per_g", "", "supplies.")
+        if food is not None and not 0.0 <= food <= MAX_FOOD_COINS_PER_G:
+            checker.report("", "supplies.food_coins_per_g", f"must be within 0..{MAX_FOOD_COINS_PER_G:g} (is {food!r})")
+        check_price(checker, supplies, "buffer_dose_coins", "", "supplies.")
     ids_by_kind = {equipment_kind: set() for equipment_kind in EQUIPMENT_KINDS}
     for index, entry in enumerate(entries):
         where = entry_where(index, entry)
@@ -346,6 +368,8 @@ def check_equipment_file(data, problems):
         checker.enum(entry, "data_status", where, unreal.AquariaDataStatus)
         for key in ("min_tank_volume_l", "max_tank_volume_l"):
             checker.number(entry, key, where)
+        for key in ("price_coins", "service_coins"):
+            check_price(checker, entry, key, where)
         checker.numbers(entry, "body_color", where, (3, 4))
         if kind_fields is None:
             continue
@@ -394,6 +418,8 @@ def check_filter_file(data, problems, media_ids):
         for key in ("nominal_flow_lph", "power_w", "rated_tank_volume_l", "media_resistance_factor", "surface_agitation",
                     "air_lift_water_per_air", "pump_life_hours", "intake_pipe_radius_cm", "outlet_pipe_radius_cm"):
             checker.number(entry, key, where)
+        for key in ("price_coins", "service_coins"):
+            check_price(checker, entry, key, where)
         checker.numbers(entry, "body_color", where, (3, 4))
         footprint = checker.fields(entry["footprint_cm"], where, "footprint_cm", ("depth", "width", "height")) if "footprint_cm" in entry else None
         for key in ("depth", "width", "height"):
@@ -721,6 +747,7 @@ def apply_medium(entry):
         "description": entry["description"],
         "care_notes": entry["care_notes"],
         "spec": media_spec(entry),
+        "price_coins": int(entry["price_coins"]),
     })
     return Staged(asset, created, changed)
 
@@ -756,6 +783,8 @@ def apply_filter(entry, media_entries_by_id):
         "outlet_pipe_radius_cm": float(entry["outlet_pipe_radius_cm"]),
         "body_color": linear_color(entry["body_color"]),
         "maintenance_notes": entry["maintenance_notes"],
+        "price_coins": int(entry["price_coins"]),
+        "service_coins": int(entry["service_coins"]),
     })
     return Staged(asset, created, changed)
 
@@ -813,6 +842,8 @@ def apply_heater(entry):
         "care_notes": entry["care_notes"],
         "min_tank_volume_l": float(entry["min_tank_volume_l"]),
         "max_tank_volume_l": float(entry["max_tank_volume_l"]),
+        "price_coins": int(entry["price_coins"]),
+        "service_coins": int(entry["service_coins"]),
         "spec": spec,
         "default_setpoint_c": float(heater["default_setpoint_c"]),
         "length_cm": float(heater["length_cm"]),
@@ -836,6 +867,8 @@ def apply_light(entry):
         "care_notes": entry["care_notes"],
         "min_tank_volume_l": float(entry["min_tank_volume_l"]),
         "max_tank_volume_l": float(entry["max_tank_volume_l"]),
+        "price_coins": int(entry["price_coins"]),
+        "service_coins": int(entry["service_coins"]),
         "spec": spec,
         "default_on_hour": float(light["default_on_hour"]),
         "default_off_hour": float(light["default_off_hour"]),
@@ -861,6 +894,8 @@ def apply_air_pump(entry):
         "care_notes": entry["care_notes"],
         "min_tank_volume_l": float(entry["min_tank_volume_l"]),
         "max_tank_volume_l": float(entry["max_tank_volume_l"]),
+        "price_coins": int(entry["price_coins"]),
+        "service_coins": int(entry["service_coins"]),
         "spec": spec,
         "default_mode": enum_member(unreal.AquariaAirPumpMode, air_pump["default_mode"]),
         "stone_length_cm": float(air_pump["stone_length_cm"]),
@@ -886,6 +921,8 @@ def apply_feeder(entry):
         "care_notes": entry["care_notes"],
         "min_tank_volume_l": float(entry["min_tank_volume_l"]),
         "max_tank_volume_l": float(entry["max_tank_volume_l"]),
+        "price_coins": int(entry["price_coins"]),
+        "service_coins": int(entry["service_coins"]),
         "spec": spec,
         "default_feeding_hours": [float(hour) for hour in feeder["default_feeding_hours"]],
         "default_portion_mg": float(feeder["default_portion_mg"]),
@@ -899,9 +936,14 @@ def apply_feeder(entry):
 APPLY_EQUIPMENT = {"heater": apply_heater, "light": apply_light, "air_pump": apply_air_pump, "feeder": apply_feeder}
 
 
-def apply_equipment_catalog(asset_name, equipment, filters):
+def apply_equipment_catalog(asset_name, equipment, filters, supplies):
     asset, created = get_or_create_asset(asset_name, EQUIPMENT_PATH, unreal.AquariaEquipmentCatalog)
-    changed = set_properties(asset, {"equipment": equipment, "filters": filters})
+    changed = set_properties(asset, {
+        "equipment": equipment,
+        "filters": filters,
+        "food_coins_per_gram": float(supplies["food_coins_per_g"]),
+        "buffer_dose_coins": int(supplies["buffer_dose_coins"]),
+    })
     return Staged(asset, created, changed)
 
 
@@ -1081,7 +1123,8 @@ def import_content():
         staged_assets.append(staged)
     staged_equipment_catalog = apply_equipment_catalog(equipment_data["catalog_asset_name"],
                                                        [equipment_by_id[entry["id"]] for entry in equipment_data["equipment"]],
-                                                       [filters_by_id[entry["id"]] for entry in filter_data["filters"]])
+                                                       [filters_by_id[entry["id"]] for entry in filter_data["filters"]],
+                                                       equipment_data["supplies"])
     staged_assets.append(staged_equipment_catalog)
     staged_tank = apply_tank(tank, tank_created, setup_data, species_by_id, filters_by_id, scape_by_id, staged_catalog.obj,
                              staged_media_catalog.obj, equipment_by_id, staged_equipment_catalog.obj)

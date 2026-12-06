@@ -521,6 +521,21 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("A heater that fits can be swapped in; one that does not is greyed out"), SwapFits.IsValid() && SwapFits->IsEnabled() && SwapTooLong.IsValid() && !SwapTooLong->IsEnabled());
 	TestTrue(TEXT("A swap asks the game for that model"), Hud->HandleAction(FAquariaHudAction::MakeReplaceHeater(HeaterId, TEXT("heater.compact_300w")))
 		&& Recorder.Calls.Last() == FString::Printf(TEXT("heater %s heater.compact_300w"), *HeaterId.ToString()));
+	// Prices (M18): a swap the funds do not cover is greyed out, its label and tooltip as the view words them.
+	State.Equipment.Heaters[0].Swaps[0].Price = AquariaPriceView::Make(50.0, nullptr);
+	State.Equipment.Heaters[0].Swaps[0].Price.bAffordable = false;
+	State.Equipment.Heaters[0].Swaps[0].Label = FText::FromString(TEXT("Swap for: Compact heater, 300 W (50 coins)"));
+	Hud->SetState(State);
+	{
+		const TSharedPtr<SButton> Dear = FindButton(Hud, TEXT("Swap for: Compact heater, 300 W (50 coins)"));
+		TestTrue(TEXT("A swap the funds do not cover is greyed out, with its price"), Dear.IsValid() && !Dear->IsEnabled());
+	}
+	State.Equipment.Heaters[0].Swaps[0].Price.bAffordable = true;
+	Hud->SetState(State);
+	{
+		const TSharedPtr<SButton> Paid = FindButton(Hud, TEXT("Swap for: Compact heater, 300 W (50 coins)"));
+		TestTrue(TEXT("...and offered once they do"), Paid.IsValid() && Paid->IsEnabled());
+	}
 	State.Equipment.Heaters[0].bPowered = false;
 	State.Equipment.Band = EAquariaWaterBand::Caution;
 	State.Equipment.Warnings = { FText::FromString(TEXT("Compact heater, 200 W is switched off: the water drifts toward the room.")) };
@@ -674,6 +689,7 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 		Feeder.Hopper = FText::FromString(TEXT("Hopper: 8.4 g of 10 g, about 14 days at this schedule."));
 		Feeder.HopperFill = 0.84;
 		Feeder.bCanRefill = true;
+		Feeder.RefillLabel = FText::FromString(TEXT("Refill"));
 		Feeder.Record = FText::FromString(TEXT("Given 4 feedings (1.2 g)."));
 		FAquariaEquipmentSwapView Large;
 		Large.ModelId = TEXT("feeder.large");
@@ -711,13 +727,31 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 		const TSharedPtr<SButton> SwapFeeder = FindButton(Hud, TEXT("Swap for: Large automatic feeder"));
 		TestTrue(TEXT("A feeder swap is offered and asks the game for that model"), SwapFeeder.IsValid() && SwapFeeder->IsEnabled()
 			&& Hud->HandleAction(FAquariaHudAction::MakeReplaceFeeder(FeederId, TEXT("feeder.large"))) && Recorder.Calls.Last() == FString::Printf(TEXT("swap feeder %s feeder.large"), *FeederId.ToString()));
+		// Prices (M18): a refill or a swap the funds do not cover is greyed out.
+		State.Equipment.Feeders[0].RefillLabel = FText::FromString(TEXT("Refill (3 coins)"));
+		State.Equipment.Feeders[0].RefillPrice = AquariaPriceView::Make(3.0, nullptr);
+		State.Equipment.Feeders[0].RefillPrice.bAffordable = false;
+		State.Equipment.Feeders[0].Swaps[0].Price.bAffordable = false;
+		Hud->SetState(State);
+		{
+			const TSharedPtr<SButton> DearRefill = FindButton(Hud, TEXT("Refill (3 coins)"));
+			const TSharedPtr<SButton> DearSwap = FindButton(Hud, TEXT("Swap for: Large automatic feeder"));
+			TestTrue(TEXT("A refill and a swap the funds do not cover are greyed out"), DearRefill.IsValid() && !DearRefill->IsEnabled() && DearSwap.IsValid() && !DearSwap->IsEnabled());
+		}
+		State.Equipment.Feeders[0].RefillLabel = FText::FromString(TEXT("Refill"));
+		State.Equipment.Feeders[0].RefillPrice = FAquariaPriceView();
+		State.Equipment.Feeders[0].Swaps[0].Price = FAquariaPriceView();
 		State.Equipment.Feeders[0].bPowered = false;
 		State.Equipment.Feeders[0].bCanRefill = false;
 		State.Equipment.Feeders[0].bCanAddFeeding = false;
 		Hud->SetState(State);
 		TestTrue(TEXT("A feeder that is off offers Switch on"), FindButton(Hud, TEXT("Switch on")).IsValid() && !FindButton(Hud, TEXT("Switch off")).IsValid());
-		TestTrue(TEXT("A full hopper is not refilled, and no feeding is added where none may be"), !FindButton(Hud, TEXT("Refill"))->IsEnabled()
-			&& FindButton(Hud, TEXT("Add a feeding")).IsValid() && !FindButton(Hud, TEXT("Add a feeding"))->IsEnabled());
+		{
+			const TSharedPtr<SButton> FullRefill = FindButton(Hud, TEXT("Refill"));
+			const TSharedPtr<SButton> AddFeeding = FindButton(Hud, TEXT("Add a feeding"));
+			TestTrue(TEXT("A full hopper is not refilled, and no feeding is added where none may be"), FullRefill.IsValid() && !FullRefill->IsEnabled()
+				&& AddFeeding.IsValid() && !AddFeeding->IsEnabled());
+		}
 		TestTrue(TEXT("The actions are told apart for confirmation"), FAquariaHudAction::MakeMoveFeedingTime(FeederId, 0, 1.0).GetKey() != FAquariaHudAction::MakeMoveFeedingTime(FeederId, 1, 1.0).GetKey()
 			&& FAquariaHudAction::MakeMoveFeedingTime(FeederId, 0, 1.0).GetKey() != FAquariaHudAction::MakeMoveFeedingTime(FeederId, 0, -1.0).GetKey()
 			&& FAquariaHudAction::MakeSetFeederPortion(FeederId, 250.0).GetKey() != FAquariaHudAction::MakeSetFeederPortion(FeederId, 350.0).GetKey());
@@ -740,6 +774,15 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("A jammed drum says so"), AnyContains(Hud->CollectTexts(), TEXT("Drum jammed: it misses its feedings until you clean it.")));
 		TestTrue(TEXT("...offering its service, which asks the game"), FindButton(Hud, TEXT("Clean drum")).IsValid() && FindButton(Hud, TEXT("Clean drum"))->IsEnabled()
 			&& Hud->HandleAction(FAquariaHudAction::MakeServiceEquipment(FeederId)) && Recorder.Calls.Last() == TEXT("service ") + FeederId.ToString());
+		// Prices (M18): a service the funds do not cover is greyed out, its price on the button.
+		FAquariaEconomyState Short;
+		Short.Funds = 2.0;
+		AquariaWearView::ApplyServicePrice(State.Equipment.Feeders[0].Wear, 5.0, &Short);
+		Hud->SetState(State);
+		{
+			const TSharedPtr<SButton> DearService = FindButton(Hud, TEXT("Clean drum (5 coins)"));
+			TestTrue(TEXT("A service the funds do not cover is greyed out, its price on the button"), DearService.IsValid() && !DearService->IsEnabled());
+		}
 		TestTrue(TEXT("...told apart from the feeder's other actions"), FAquariaHudAction::MakeServiceEquipment(FeederId).GetKey() != FAquariaHudAction::MakeRefillFeeder(FeederId).GetKey());
 	}
 	State.Equipment = FAquariaEquipmentView();

@@ -62,19 +62,19 @@ public:
 	void SelectFish(const FGuid& FishId);
 	const FGuid& GetSelectedFish() const { return SelectedFish; }
 
-	/** Cleans or replaces a medium of the viewed tank's filter. Returns false if nothing was done. */
+	/** Cleans or replaces a medium of the viewed tank's filter (a fresh one is paid for, M18). Returns false if nothing was done. */
 	bool CleanMedia(const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
 
 	/**
 	 * Puts medium MediaId from the viewed tank's media catalog into one slot of its filter (the
-	 * filter panel's swaps). Returns false, saying why, if nothing was done.
+	 * filter panel's swaps), paying its price (M18). Returns false, saying why, if nothing was done.
 	 */
 	bool ReplaceMedia(const FGuid& FilterId, const FGuid& SlotId, FName MediaId);
 
 	/** Replaces Fraction (0..1] of the viewed tank's water. Returns false if nothing was done. */
 	bool ChangeWater(double Fraction);
 
-	/** Doses the viewed tank's water with buffer (raises its KH). Returns false if nothing was added. */
+	/** Doses the viewed tank's water with buffer (raises its KH), paying for the dose (M18). Returns false if nothing was added. */
 	bool AddBuffer();
 
 	/** Trims the plant of an aquascape item of the viewed tank. Returns false if nothing was cut. */
@@ -100,7 +100,8 @@ public:
 
 	/**
 	 * Puts a heater of model ModelId from the viewed tank's equipment catalog in a heater's place
-	 * (the equipment panel's swaps; only those that fit). Returns false, saying why, if nothing was done.
+	 * (the equipment panel's swaps; only those that fit), paying its price (M18). Returns false, saying
+	 * why, if nothing was done.
 	 */
 	bool ReplaceHeater(const FGuid& HeaterId, FName ModelId);
 
@@ -149,7 +150,7 @@ public:
 	/** Switches a feeder of the viewed tank on or off. Returns false, saying why, if nothing was done. */
 	bool ToggleFeeder(const FGuid& FeederId);
 
-	/** Fills a feeder's hopper (free until the economy, Phase 5). Returns false, saying why, if nothing was done (already full). */
+	/** Fills a feeder's hopper, paying for the food it adds (M18). Returns false, saying why, if nothing was done (already full, or the funds fall short). */
 	bool RefillFeeder(const FGuid& FeederId);
 
 	/** Puts a feeder of model ModelId from the equipment catalog in the tank's first feeder's place (as ReplaceHeater). */
@@ -157,9 +158,9 @@ public:
 
 	/**
 	 * Services a worn part of the viewed tank (M16): a filter's own pump, a heater, an air pump's
-	 * diaphragm or a feeder's drum, as new again (free until the economy, Phase 5). Returns false,
-	 * saying why, if nothing was done: an unknown id, a light or an air-driven filter (neither
-	 * wears), or a part still as new (AquariaWearView::AsNewCondition).
+	 * diaphragm or a feeder's drum, as new again, paying its model's service price (M18). Returns
+	 * false, saying why, if nothing was done: an unknown id, a light or an air-driven filter
+	 * (neither wears), a part still as new (AquariaWearView::AsNewCondition), or funds that fall short.
 	 */
 	bool ServiceEquipment(const FGuid& EquipmentId);
 

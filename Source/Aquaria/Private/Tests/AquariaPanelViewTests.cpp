@@ -2778,4 +2778,169 @@ bool FAquariaFinanceViewTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaPricesViewTest, "Aquaria.UI.Panels.Prices", AquariaTest::Flags)
+
+bool FAquariaPricesViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	FAquariaEconomyState Economy;
+	Economy.Funds = 12.0;
+
+	// The helpers (M18): a price against the funds, on a label, in a tooltip and in the feedback line.
+	{
+		using namespace AquariaPriceView;
+		const FAquariaPriceView Free = Make(0.0, &Economy);
+		TestTrue(TEXT("Free is affordable and said"), Free.bAffordable && Free.Coins == 0.0 && Free.Text.ToString() == TEXT("Free"));
+		TestEqual(TEXT("...and leaves a label alone"), WithPrice(FText::FromString(TEXT("Refill")), Free).ToString(), FString(TEXT("Refill")));
+		TestEqual(TEXT("...and a tooltip"), TipWithPrice(FText::FromString(TEXT("Fill it.")), Free, &Economy).ToString(), FString(TEXT("Fill it.")));
+		const FAquariaPriceView Dear = Make(40.0, &Economy);
+		TestTrue(TEXT("40 coins against 12 is not affordable"), !Dear.bAffordable && Dear.Text.ToString() == TEXT("40 coins"));
+		TestEqual(TEXT("The label shows the price"), WithPrice(FText::FromString(TEXT("Swap for: Test light")), Dear).ToString(), FString(TEXT("Swap for: Test light (40 coins)")));
+		TestEqual(TEXT("The tooltip says the funds are short"), TipWithPrice(FText::FromString(TEXT("Brighter.")), Dear, &Economy).ToString(),
+			FString(TEXT("Brighter. Costs 40 coins: you have 12 coins.")));
+		const FAquariaPriceView Exact = Make(12.0, &Economy);
+		TestTrue(TEXT("Exactly the funds is affordable"), Exact.bAffordable);
+		TestEqual(TEXT("...and the tooltip only says the price"), TipWithPrice(FText::FromString(TEXT("Brighter.")), Exact, &Economy).ToString(), FString(TEXT("Brighter. Costs 12 coins.")));
+		TestEqual(TEXT("A tooltip of only the price"), TipWithPrice(FText::GetEmpty(), Exact, &Economy).ToString(), FString(TEXT("Costs 12 coins.")));
+		TestEqual(TEXT("One coin"), Make(1.0, &Economy).Text.ToString(), FString(TEXT("1 coin")));
+		TestTrue(TEXT("Funds not known: affordable, and still priced"), Make(40.0, nullptr).bAffordable
+			&& TipWithPrice(FText::GetEmpty(), Make(40.0, nullptr), nullptr).ToString() == TEXT("Costs 40 coins."));
+		TestTrue(TEXT("A negative or invalid price is free"), Make(-5.0, &Economy).Coins == 0.0 && Make(std::numeric_limits<double>::quiet_NaN(), &Economy).Coins == 0.0
+			&& Make(std::numeric_limits<double>::quiet_NaN(), &Economy).bAffordable);
+		TestEqual(TEXT("Why it cannot be paid for"), ShortOfCoins(FText::FromString(TEXT("Test heater 300 W")), 50.0, 12.0).ToString(),
+			FString(TEXT("Test heater 300 W costs 50 coins: you have 12 coins.")));
+		TestEqual(TEXT("...never less than nothing"), ShortOfCoins(FText::FromString(TEXT("A dose")), 3.0, -4.0).ToString(), FString(TEXT("A dose costs 3 coins: you have 0 coins.")));
+		TestEqual(TEXT("What was paid"), WithPaid(FText::FromString(TEXT("Swapped.")), 40.0).ToString(), FString(TEXT("Swapped. Paid 40 coins.")));
+		TestEqual(TEXT("...nothing said when it was free"), WithPaid(FText::FromString(TEXT("Rinsed.")), 0.0).ToString(), FString(TEXT("Rinsed.")));
+		const FAquariaCharge Charge = MakeCharge(EAquariaTransactionKind::Service, FText::FromString(TEXT("Service: pump")), 9.0, FGuid(1, 2, 3, 4));
+		TestTrue(TEXT("A charge for a tank"), Charge.Coins == 9.0 && Charge.Kind == EAquariaTransactionKind::Service && Charge.Label == TEXT("Service: pump") && Charge.TankId == FGuid(1, 2, 3, 4));
+	}
+
+	// The equipment panel: swaps, a heater's replacement and the feeder's food, against 40 coins.
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	const FAquariaSimTuning Tuning;
+	const AquariaTest::FTestEquipment Equipment;
+	Equipment.Small->PriceCoins = 25;
+	Equipment.Long->PriceCoins = 50;
+	Equipment.Large->ServiceCoins = 40;
+	Equipment.LargeFeeder->PriceCoins = 50;
+	Equipment.Catalog->FoodCoinsPerGram = 0.4;
+	TestTrue(TEXT("Food is paid by the gram, rounded up to whole coins"), Equipment.Catalog->GetRefillCoins(7500.0) == 3.0 && Equipment.Catalog->GetRefillCoins(300.0) == 1.0
+		&& Equipment.Catalog->GetRefillCoins(2501.0) == 2.0 && Equipment.Catalog->GetRefillCoins(0.0) == 0.0 && Equipment.Catalog->GetRefillCoins(-50.0) == 0.0
+		&& Equipment.Catalog->GetRefillCoins(std::numeric_limits<double>::quiet_NaN()) == 0.0);
+	FAquariaTankState Tank = MakeCleanTank(*Model);
+	FAquariaTankSimulator::InstallHeater(Tank, Equipment.Large->Spec, FGuid(7, 7, 7, 1), 25.0);
+	FAquariaTankSimulator::InstallFeeder(Tank, Equipment.CompactFeeder->Spec, FGuid(7, 7, 7, 3), { 11.0, 18.0 }, 200.0, true);
+	Tank.Feeders[0].FoodInHopperMg = 2500.0; // 7.5 g short of 10 g: 3 coins of food
+	Economy.Funds = 40.0;
+	FAquariaEquipmentViewInput Input;
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Catalog = Equipment.Catalog.Get();
+	Input.HeaterModels = { Equipment.Large.Get() };
+	Input.FeederModels = { Equipment.CompactFeeder.Get() };
+	Input.Economy = &Economy;
+	FAquariaEquipmentView View = AquariaEquipmentView::Build(Input);
+	if (!TestTrue(TEXT("A heater card and a feeder card"), View.Heaters.Num() == 1 && View.Feeders.Num() == 1))
+	{
+		return false;
+	}
+	auto FindHeaterSwap = [](const FAquariaEquipmentView& In, const TCHAR* ModelId)
+	{
+		return In.Heaters[0].Swaps.FindByPredicate([ModelId](const FAquariaHeaterSwapView& Swap) { return Swap.ModelId == FName(ModelId); });
+	};
+	{
+		const FAquariaHeaterSwapView* Small = FindHeaterSwap(View, TEXT("heater.test_50w"));
+		const FAquariaHeaterSwapView* Medium = FindHeaterSwap(View, TEXT("heater.test_100w"));
+		const FAquariaHeaterSwapView* Long = FindHeaterSwap(View, TEXT("heater.test_300w"));
+		TestTrue(FString::Printf(TEXT("A heater the funds cover, its price on the button and in the tooltip (%s)"), Small ? *Small->Consequence.ToString() : TEXT("missing")),
+			Small && Small->Price.Coins == 25.0 && Small->Price.bAffordable && Small->Label.ToString() == TEXT("Swap for: Test heater 50 W (25 coins)")
+			&& Small->Consequence.ToString().EndsWith(TEXT(" Costs 25 coins.")));
+		TestTrue(TEXT("One they do not cover"), Long && !Long->Price.bAffordable && Contains(Long->Label, TEXT("(50 coins)"))
+			&& Contains(Long->Consequence, TEXT("Costs 50 coins: you have 40 coins.")) && Long->bFits);
+		TestTrue(TEXT("A free one is unchanged"), Medium && Medium->Price.Coins == 0.0 && Medium->Price.bAffordable && Medium->Label.ToString() == TEXT("Swap for: Test heater 100 W"));
+		const FAquariaWearView& Wear = View.Heaters[0].Wear;
+		TestTrue(FString::Printf(TEXT("The heater's replacement is priced, and the funds cover it exactly (%s)"), *Wear.ServiceLabel.ToString()),
+			Wear.bWears && Wear.ServicePrice.Coins == 40.0 && Wear.ServicePrice.bAffordable && Contains(Wear.ServiceLabel, TEXT("(40 coins)")) && Contains(Wear.ServiceTip, TEXT("Costs 40 coins.")));
+		TestFalse(TEXT("No service tooltip still says it is free"), Contains(Wear.ServiceTip, TEXT("Free")));
+	}
+	{
+		const FAquariaFeederView& Feeder = View.Feeders[0];
+		TestTrue(FString::Printf(TEXT("A refill pays for the food it adds: 7.5 g at 0.4 coins a gram (%s | %s)"), *Feeder.RefillLabel.ToString(), *Feeder.RefillTip.ToString()),
+			Feeder.bCanRefill && Feeder.RefillPrice.Coins == 3.0 && Feeder.RefillPrice.bAffordable && Feeder.RefillLabel.ToString() == TEXT("Refill (3 coins)")
+			&& Feeder.RefillTip.ToString() == TEXT("Fill the hopper: 7.5 g of food. Costs 3 coins."));
+		TestTrue(TEXT("The larger feeder costs more than the funds"), Feeder.Swaps.Num() == 1 && !Feeder.Swaps[0].Price.bAffordable && Contains(Feeder.Swaps[0].Label, TEXT("(50 coins)")));
+		TestTrue(TEXT("Cleaning the drum is free"), Feeder.Wear.ServicePrice.Coins == 0.0 && Feeder.Wear.ServicePrice.bAffordable && !Contains(Feeder.Wear.ServiceLabel, TEXT("coin")));
+	}
+	Tank.Feeders[0].FoodInHopperMg = Tank.Feeders[0].HopperCapacityMg;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("A full hopper: nothing to refill, nothing to pay"), !View.Feeders[0].bCanRefill && View.Feeders[0].RefillPrice.Coins == 0.0
+		&& View.Feeders[0].RefillLabel.ToString() == TEXT("Refill") && View.Feeders[0].RefillTip.ToString() == TEXT("The hopper is full."));
+	Tank.Feeders[0].FoodInHopperMg = 2500.0;
+	Input.Economy = nullptr;
+	View = AquariaEquipmentView::Build(Input);
+	{
+		const FAquariaHeaterSwapView* Long = FindHeaterSwap(View, TEXT("heater.test_300w"));
+		TestTrue(TEXT("Funds not known: everything is offered, still priced"), Long && Long->Price.bAffordable && Long->Price.Coins == 50.0
+			&& View.Feeders[0].RefillPrice.Coins == 3.0 && View.Feeders[0].RefillPrice.bAffordable);
+	}
+
+	// The filtration panel against 10 coins: fresh media, media swaps, filter swaps and the pump's service.
+	const AquariaTest::FTestMedia Media;
+	Media.Sponge->PriceCoins = 6;
+	Media.Floss->PriceCoins = 3;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Internal = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::Internal);
+	Internal->PriceCoins = 45;
+	Model->ServiceCoins = 15;
+	const TStrongObjectPtr<UAquariaEquipmentCatalog> Filters(NewObject<UAquariaEquipmentCatalog>(GetTransientPackage(), NAME_None, RF_Transient));
+	Filters->Filters = { Model.Get(), Internal.Get() };
+	Economy.Funds = 10.0;
+	FAquariaFiltrationViewInput FilterInput;
+	FilterInput.Tank = &Tank;
+	FilterInput.Tuning = &Tuning;
+	FilterInput.Models = { Model.Get() };
+	FilterInput.MediaCatalog = Media.Catalog.Get();
+	FilterInput.EquipmentCatalog = Filters.Get();
+	FilterInput.Economy = &Economy;
+	const FAquariaFiltrationView Filtration = AquariaFilterView::Build(FilterInput);
+	if (TestEqual(TEXT("One filter card"), Filtration.Filters.Num(), 1) && TestTrue(TEXT("...with media"), Filtration.Filters[0].Media.Num() >= 1))
+	{
+		const FAquariaFilterView& Card = Filtration.Filters[0];
+		const FAquariaMediaView& Sponge = Card.Media[0];
+		const FAquariaMediaActionView* Replace = Sponge.Actions.FindByPredicate([](const FAquariaMediaActionView& Action) { return Action.Method == EAquariaMediaCleaning::Replace; });
+		const FAquariaMediaActionView* Rinse = Sponge.Actions.FindByPredicate([](const FAquariaMediaActionView& Action) { return Action.Method == EAquariaMediaCleaning::GentleRinseInTankWater; });
+		TestTrue(FString::Printf(TEXT("Fresh sponge is paid for (%s)"), Replace ? *Replace->Label.ToString() : TEXT("missing")),
+			Replace && Replace->Price.Coins == 6.0 && Replace->Price.bAffordable && Contains(Replace->Label, TEXT("(6 coins)")) && Contains(Replace->Consequence, TEXT("Costs 6 coins.")));
+		TestTrue(TEXT("Rinsing is free"), Rinse && Rinse->Price.Coins == 0.0 && Rinse->Price.bAffordable && !Contains(Rinse->Label, TEXT("coin")));
+		TestTrue(TEXT("Floss to swap in, priced"), Sponge.Swaps.Num() == 1 && Sponge.Swaps[0].Price.Coins == 3.0 && Sponge.Swaps[0].Label.ToString() == TEXT("Swap for: floss (3 coins)"));
+		const FAquariaFilterSwapView* InternalSwap = Card.Swaps.FindByPredicate([&Internal](const FAquariaFilterSwapView& Swap) { return Swap.ModelId == Internal->GetModelId(); });
+		TestTrue(TEXT("A filter the funds do not cover"), InternalSwap && !InternalSwap->Price.bAffordable && Contains(InternalSwap->Label, TEXT("(45 coins)"))
+			&& Contains(InternalSwap->Consequence, TEXT("Costs 45 coins: you have 10 coins.")));
+		TestTrue(FString::Printf(TEXT("The pump's service is priced, and short (%s)"), *Card.Pump.ServiceLabel.ToString()),
+			Card.Pump.bWears && Card.Pump.ServicePrice.Coins == 15.0 && !Card.Pump.ServicePrice.bAffordable && Contains(Card.Pump.ServiceLabel, TEXT("(15 coins)")));
+	}
+
+	// The water panel: a dose of buffer.
+	FAquariaWaterViewInput WaterInput;
+	WaterInput.BufferDoseCoins = 3.0;
+	WaterInput.Economy = &Economy;
+	FAquariaWaterView Water = AquariaWaterView::Build(WaterInput);
+	TestTrue(FString::Printf(TEXT("Buffer is priced (%s | %s)"), *Water.BufferLabel.ToString(), *Water.BufferTip.ToString()), Water.BufferPrice.Coins == 3.0 && Water.BufferPrice.bAffordable
+		&& Water.BufferLabel.ToString() == TEXT("Add buffer (3 coins)") && Water.BufferTip.ToString().EndsWith(TEXT("only water changes do. Costs 3 coins.")));
+	Economy.Funds = 2.0;
+	Water = AquariaWaterView::Build(WaterInput);
+	TestTrue(TEXT("...and not affordable when the funds are short"), !Water.BufferPrice.bAffordable && Contains(Water.BufferTip, TEXT("Costs 3 coins: you have 2 coins.")));
+	WaterInput.BufferDoseCoins = 0.0;
+	Water = AquariaWaterView::Build(WaterInput);
+	TestTrue(TEXT("A free dose is offered as before"), Water.BufferPrice.bAffordable && Water.BufferLabel.ToString() == TEXT("Add buffer"));
+
+	// The finance panel says what costs coins and what is free.
+	FAquariaFinanceViewInput FinanceInput;
+	FinanceInput.Economy = &Economy;
+	const FAquariaFinanceView Finance = AquariaFinanceView::Build(FinanceInput);
+	TestTrue(TEXT("The finance notes say what costs coins"), Finance.Notes.ContainsByPredicate([](const FText& Note) { return Note.ToString().Contains(TEXT("Coins pay for new equipment"))
+		&& Note.ToString().Contains(TEXT("water changes")); }));
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

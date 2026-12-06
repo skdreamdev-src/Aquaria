@@ -56,6 +56,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care", meta = (MultiLine = "true"))
 	FText MaintenanceNotes;
 
+	/** What it costs, whole coins (M18; a placeholder): paid when the player swaps it in. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0"))
+	int32 PriceCoins = 0;
+
+	/** What servicing its pump costs, whole coins (M18; a placeholder): a new impeller. 0 for a filter with no pump. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0"))
+	int32 ServiceCoins = 0;
+
 	FName GetModelId() const { return Spec.ModelId; }
 
 	/** Appends a readable message for every invalid value. Returns true if the model is valid. */

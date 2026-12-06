@@ -244,6 +244,11 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 	using namespace AquariaWaterViewImpl;
 
 	FAquariaWaterView View;
+	// The Add buffer button (M18): a dose is paid for.
+	View.BufferPrice = AquariaPriceView::Make(Input.BufferDoseCoins, Input.Economy);
+	View.BufferLabel = AquariaPriceView::WithPrice(LOCTEXT("AddBuffer", "Add buffer"), View.BufferPrice);
+	View.BufferTip = AquariaPriceView::TipWithPrice(LOCTEXT("BufferTip", "Doses sodium bicarbonate, raising the KH by one step. The pH steadies and rises a little. It removes no ammonia, nitrite or nitrate: only water changes do."),
+		View.BufferPrice, Input.Economy);
 	if (!Input.Tank || !Input.Tuning || !Input.Guidance)
 	{
 		View.OverallLabel = LOCTEXT("NoTankLabel", "Water quality: no aquarium");

@@ -240,6 +240,13 @@ public:
 	 */
 	const UAquariaFilterModelDefinition* GetInstalledFilterModel() const;
 
+	/**
+	 * What servicing one of the live tank's parts costs, whole coins (M18): its model's
+	 * ServiceCoins, found as the panels find it (in the catalog, or the setup's starting model). 0
+	 * for a part the tank does not have, a light, or a model neither knows.
+	 */
+	int32 GetServiceCoins(const FGuid& EquipmentId) const;
+
 	/** Where the installed filter's parts go (empty without one). */
 	FAquariaFilterLayout GetFilterLayout() const;
 
@@ -459,6 +466,13 @@ private:
 	FName GetInstalledHeaterModelId() const;
 	/** The model id of the filter that should be drawn now (NAME_None for none). */
 	FName GetInstalledFilterModelId() const;
+
+	/**
+	 * Pays for a model the player swaps in (M18): runs Swap through the subsystem's Buy, as a
+	 * purchase of PriceCoins named Name. False when the funds are short (OutReason says so) or Swap
+	 * failed (OutReason left empty, for the caller to explain).
+	 */
+	bool BuySwap(UAquariaSimulationSubsystem& Simulation, const FText& Name, int32 PriceCoins, TFunctionRef<bool()> Swap, FText& OutReason) const;
 	/** Draws the installed filter's placeholder parts and remembers which model it drew (M14). */
 	void DrawFilter();
 	/**

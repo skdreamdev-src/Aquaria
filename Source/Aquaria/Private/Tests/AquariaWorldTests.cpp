@@ -9,6 +9,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AquariaCarbonate.h"
 #include "AquariaEconomy.h"
 #include "AquariaSimUnits.h"
 #include "AquariaTankState.h"
@@ -44,6 +45,7 @@
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankActor.h"
 #include "UI/AquariaHUD.h"
+#include "UI/AquariaPriceView.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/UnrealType.h"
 #include <limits>
@@ -4940,6 +4942,173 @@ bool FAquariaEconomyWorldTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("...and the day's tally"), After->Care.Day == SavedTally.Day && After->Care.SampledSeconds == SavedTally.SampledSeconds
 			&& After->Care.WaterScoreSeconds == SavedTally.WaterScoreSeconds && After->Care.FishScoreSeconds == SavedTally.FishScoreSeconds);
 	}
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSpendingWorldTest, "Aquaria.World.Spending", AquariaTest::Flags)
+
+bool FAquariaSpendingWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	if (!TestNotNull(TEXT("The game world has the simulation"), Simulation))
+	{
+		World.End(*this);
+		return false;
+	}
+
+	// Prices (M18) on the test content. The setup's 200 W heater is free to buy, costs 40 to replace
+	// and wears out in 2 h; the 300 W costs 50, the 100 W 30; food 0.4 coins a gram, buffer 3 a dose.
+	const FContent Content;
+	const AquariaTest::FTestEquipment& Equipment = Content.Scape.Equipment;
+	Equipment.Long->PriceCoins = 50;
+	Equipment.Medium->PriceCoins = 30;
+	Equipment.Large->ServiceCoins = 40;
+	Equipment.Large->Spec.LifeHours = 2.0;
+	Equipment.Catalog->FoodCoinsPerGram = 0.4;
+	Equipment.Catalog->BufferDoseCoins = 3;
+	Content.Scape.Media.Sponge->PriceCoins = 6;
+	Content.Scape.Media.Floss->PriceCoins = 3;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	if (!Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	const FGuid HeaterId = AquariaTankSetup::MakeHeaterId(TankId);
+	const FGuid FilterId = AquariaTankSetup::MakeFilterId(TankId);
+	const FGuid FeederId = AquariaTankSetup::MakeFeederId(TankId);
+
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	auto Feedback = [&]() { Hud->RefreshNow(); return Hud->GetHudState().Feedback.ToString(); };
+	auto Funds = [&]() { return Simulation->GetEconomy().Funds; };
+	auto Records = [&]() { return Simulation->GetEconomy().Transactions.Num(); };
+	auto LastRecord = [&]() { return Simulation->GetEconomy().Transactions.IsEmpty() ? FAquariaTransaction() : Simulation->GetEconomy().Transactions.Last(); };
+	auto TankState = [&]() { return Simulation->FindTank(TankId); };
+	auto HeaterModel = [&]() { const FAquariaTankState* S = TankState(); return S && S->Heaters.Num() == 1 ? S->Heaters[0].ModelId : FName(); };
+	Hud->OpenPanel(EAquariaHudPanel::Equipment);
+	TestEqual(TEXT("A new game's funds"), Funds(), AquariaEconomy::StartingFunds);
+
+	// A swap is paid for at the new model's full price, on the record as a purchase.
+	TestTrue(TEXT("A heater the funds cover is swapped in"), Hud->ReplaceHeater(HeaterId, TEXT("heater.test_300w")) && HeaterModel() == FName(TEXT("heater.test_300w")));
+	TestEqual(TEXT("...and paid for"), Funds(), AquariaEconomy::StartingFunds - 50.0);
+	TestTrue(FString::Printf(TEXT("...on the record (%s)"), *LastRecord().Label), Records() == 1 && LastRecord().Kind == EAquariaTransactionKind::Purchase && LastRecord().Amount == -50.0
+		&& LastRecord().Label == TEXT("Test heater 300 W") && LastRecord().TankId == TankId && LastRecord().Day == 1);
+	TestTrue(FString::Printf(TEXT("...and the HUD says what was paid (%s)"), *Feedback()), Feedback().EndsWith(TEXT("Paid 50 coins.")));
+	TestTrue(TEXT("A free model is swapped in for nothing, with nothing recorded"), Hud->ReplaceHeater(HeaterId, TEXT("heater.test_200w")) && Funds() == 450.0 && Records() == 1
+		&& !Feedback().Contains(TEXT("Paid")));
+
+	// A worn-out heater's replacement is a paid service.
+	Simulation->RunSteps(130);
+	TestTrue(TEXT("The 200 W heater has failed"), TankState() && TankState()->Heaters[0].HasFailed());
+	TestTrue(TEXT("Replacing it is paid for"), Hud->ServiceEquipment(HeaterId) && Funds() == 410.0 && TankState()->Heaters[0].Condition == 1.0);
+	TestTrue(FString::Printf(TEXT("...as a service (%s)"), *LastRecord().Label), LastRecord().Kind == EAquariaTransactionKind::Service && LastRecord().Amount == -40.0
+		&& LastRecord().Label == TEXT("Service: Test heater 200 W"));
+	TestTrue(FString::Printf(TEXT("...said (%s)"), *Feedback()), Feedback().Contains(TEXT("replaced with a new one")) && Feedback().EndsWith(TEXT("Paid 40 coins.")));
+
+	// Supplies: a dose of buffer and the food a refill adds.
+	TestTrue(TEXT("A dose of buffer costs 3 coins"), Hud->AddBuffer() && Funds() == 407.0 && LastRecord().Kind == EAquariaTransactionKind::Supplies && LastRecord().Label == TEXT("Buffer dose"));
+	Simulation->SetFeederPowered(TankId, FeederId, true);
+	for (int32 Chunk = 0; Chunk < 70 && TankState() && TankState()->Feeders[0].FoodInHopperMg >= TankState()->Feeders[0].HopperCapacityMg; ++Chunk)
+	{
+		Simulation->RunSteps(10);
+	}
+	const FAquariaFeederState Feeder = TankState() ? TankState()->Feeders[0] : FAquariaFeederState();
+	const double MissingMg = Feeder.HopperCapacityMg - Feeder.FoodInHopperMg;
+	if (TestTrue(TEXT("The feeder has fed from its hopper"), MissingMg > 0.0))
+	{
+		const double Food = Equipment.Catalog->GetRefillCoins(MissingMg);
+		const double Before = Funds();
+		TestEqual(TEXT("Food at 0.4 coins a gram, rounded up to whole coins"), Food, FMath::CeilToDouble(MissingMg / 1000.0 * 0.4 - 1e-9));
+		TestTrue(FString::Printf(TEXT("A refill pays for the food it adds (%.0f mg, %.0f coins)"), MissingMg, Food), Hud->RefillFeeder(FeederId) && Funds() == Before - Food
+			&& LastRecord().Kind == EAquariaTransactionKind::Supplies && LastRecord().Label == TEXT("Feeder food") && LastRecord().Amount == -Food);
+		TestTrue(TEXT("...and fills it"), TankState()->Feeders[0].FoodInHopperMg == Feeder.HopperCapacityMg);
+	}
+
+	// Fresh media are paid for; rinsing is free.
+	const FGuid SpongeSlot = TankState()->Filters[0].MediaSlots[0].SlotId;
+	TestEqual(TEXT("The first slot holds the sponge"), TankState()->Filters[0].MediaSlots[0].MediaId, Content.Scape.Media.Sponge->Spec.MediaId);
+	double Before = Funds();
+	int32 RecordsBefore = Records();
+	TestTrue(TEXT("Rinsing the sponge is free"), Hud->CleanMedia(FilterId, SpongeSlot, EAquariaMediaCleaning::GentleRinseInTankWater) && Funds() == Before && Records() == RecordsBefore);
+	TestTrue(FString::Printf(TEXT("A fresh sponge costs 6 coins (%s)"), *Feedback()), Hud->CleanMedia(FilterId, SpongeSlot, EAquariaMediaCleaning::Replace) && Funds() == Before - 6.0
+		&& LastRecord().Kind == EAquariaTransactionKind::Purchase && LastRecord().Label == TEXT("sponge") && Feedback().EndsWith(TEXT("Paid 6 coins.")));
+	TestTrue(TEXT("Floss in its place costs 3"), Hud->ReplaceMedia(FilterId, SpongeSlot, TEXT("media.floss")) && Funds() == Before - 9.0 && LastRecord().Label == TEXT("floss"));
+
+	// Short of coins: what costs more than the funds is refused, and nothing changes.
+	TestTrue(TEXT("Spending down to 10 coins"), Simulation->Buy(AquariaPriceView::MakeCharge(EAquariaTransactionKind::Purchase, FText::FromString(TEXT("Test spend")), Funds() - 10.0, TankId),
+		[]() { return true; }) == EAquariaPurchaseResult::Done && Funds() == 10.0);
+	RecordsBefore = Records();
+	TestFalse(TEXT("A heater the funds do not cover is refused"), Hud->ReplaceHeater(HeaterId, TEXT("heater.test_100w")));
+	TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Feedback()), Feedback().Contains(TEXT("Test heater 100 W costs 30 coins: you have 10 coins.")));
+	TestTrue(TEXT("...and nothing changes"), HeaterModel() == FName(TEXT("heater.test_200w")) && Funds() == 10.0 && Records() == RecordsBefore);
+	FText Reason;
+	TestFalse(TEXT("The tank refuses it too"), Tank->ReplaceHeater(TEXT("heater.test_100w"), Reason));
+	TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Reason.ToString()), Reason.ToString().Contains(TEXT("costs 30 coins: you have 10 coins.")));
+	{
+		Hud->RefreshNow();
+		const FAquariaEquipmentView& Panel = Hud->GetHudState().Equipment;
+		const FAquariaHeaterSwapView* Dear = Panel.Heaters.IsEmpty() ? nullptr : Panel.Heaters[0].Swaps.FindByPredicate([](const FAquariaHeaterSwapView& Swap) { return Swap.ModelId == FName(TEXT("heater.test_100w")); });
+		const FAquariaHeaterSwapView* Free = Panel.Heaters.IsEmpty() ? nullptr : Panel.Heaters[0].Swaps.FindByPredicate([](const FAquariaHeaterSwapView& Swap) { return Swap.ModelId == FName(TEXT("heater.test_50w")); });
+		TestTrue(TEXT("The panel greys out what the funds do not cover, and offers what is free"), Dear && !Dear->Price.bAffordable && Dear->Label.ToString().Contains(TEXT("(30 coins)"))
+			&& Free && Free->Price.bAffordable);
+	}
+	Simulation->RunSteps(130);
+	TestTrue(TEXT("The new heater fails in its turn"), TankState() && TankState()->Heaters[0].HasFailed());
+	TestFalse(TEXT("Its replacement is refused"), Hud->ServiceEquipment(HeaterId));
+	TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Feedback()), Feedback().Contains(TEXT("Test heater 200 W's service costs 40 coins: you have 10 coins.")));
+	TestTrue(TEXT("...and it stays failed"), TankState()->Heaters[0].HasFailed() && Funds() == 10.0 && Records() == RecordsBefore);
+	TestTrue(TEXT("Spending down to 2 coins"), Simulation->Buy(AquariaPriceView::MakeCharge(EAquariaTransactionKind::Purchase, FText::FromString(TEXT("Test spend")), 8.0, TankId),
+		[]() { return true; }) == EAquariaPurchaseResult::Done && Funds() == 2.0);
+	RecordsBefore = Records();
+	const double KhBefore = TankState()->Water.GetKhDkh();
+	TestFalse(TEXT("A dose of buffer is refused"), Hud->AddBuffer());
+	TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Feedback()), Feedback().Contains(TEXT("A dose of buffer costs 3 coins: you have 2 coins.")));
+	TestTrue(TEXT("...and the water is unchanged"), TankState()->Water.GetKhDkh() == KhBefore);
+	for (int32 Dose = 0; Dose < 100 && TankState()->Water.GetKhDkh() < AquariaCarbonate::MaxBufferedKhDkh; ++Dose)
+	{
+		Simulation->AddBuffer(TankId); // the subsystem's own call is free: up to the limit
+	}
+	TestFalse(TEXT("At the KH limit buffer is refused"), Hud->AddBuffer());
+	TestTrue(FString::Printf(TEXT("...saying a dose would add nothing, not its price (%s)"), *Feedback()), Feedback().Contains(TEXT("as high as dosing takes it")) && !Feedback().Contains(TEXT("coins")));
+	TestFalse(TEXT("Fresh floss is refused"), Hud->CleanMedia(FilterId, SpongeSlot, EAquariaMediaCleaning::Replace));
+	TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Feedback()), Feedback().Contains(TEXT("Fresh floss costs 3 coins: you have 2 coins.")));
+
+	// Free actions stay free with no coins to spare.
+	TestTrue(TEXT("A water change is free"), Hud->ChangeWater(0.25));
+	TestTrue(TEXT("Rinsing is free"), Hud->CleanMedia(FilterId, SpongeSlot, EAquariaMediaCleaning::GentleRinseInTankWater));
+	TestTrue(TEXT("A free heater is swapped in"), Hud->ReplaceHeater(HeaterId, TEXT("heater.test_50w")));
+	TestTrue(TEXT("...and none of them took a coin"), Funds() == 2.0 && Records() == RecordsBefore);
+
+	// A service is priced from the model the panel shows, also when it is the setup's starting model
+	// and the catalog does not offer it (after the review): the panel and the charge agree.
+	Equipment.CompactFeeder->ServiceCoins = 5;
+	Equipment.Catalog->Equipment.Remove(Equipment.CompactFeeder.Get());
+	TestEqual(TEXT("The starting feeder's service price, outside the catalog"), Tank->GetServiceCoins(FeederId), 5);
+	Hud->RefreshNow();
+	TestTrue(TEXT("...is the price its card shows"), Hud->GetHudState().Equipment.Feeders.Num() == 1 && Hud->GetHudState().Equipment.Feeders[0].Wear.ServicePrice.Coins == 5.0);
+	TestEqual(TEXT("A part the tank does not have costs nothing"), Tank->GetServiceCoins(FGuid(1, 2, 3, 4)), 0);
 	World.End(*this);
 	return true;
 }

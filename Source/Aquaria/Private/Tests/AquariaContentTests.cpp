@@ -301,6 +301,9 @@ bool FAquariaDefinitionValidationTest::RunTest(const FString& Parameters)
 		// Wear (M16): a filter's own pump wears out; an air-driven one has none.
 		{ TEXT("A filter with its own pump needs PumpLifeHours > 0"), [](UAquariaFilterModelDefinition& M) { M.Spec.PumpLifeHours = 0.0; } },
 		{ TEXT("PumpLifeHours must be within 0..1e+06 (is -1)"), [](UAquariaFilterModelDefinition& M) { M.Spec.PumpLifeHours = -1.0; } },
+		// Prices (M18): whole coins, 0 to a million.
+		{ TEXT("PriceCoins and ServiceCoins must be within 0..1e+06 (are -1 and 0)"), [](UAquariaFilterModelDefinition& M) { M.PriceCoins = -1; } },
+		{ TEXT("PriceCoins and ServiceCoins must be within 0..1e+06 (are 0 and 2000000)"), [](UAquariaFilterModelDefinition& M) { M.ServiceCoins = 2000000; } },
 		{ TEXT("An air-driven filter has no pump of its own to wear: PumpLifeHours must be 0."),
 			[](UAquariaFilterModelDefinition& M) { M.FilterType = EAquariaFilterType::Sponge; M.Spec.AirLiftWaterPerAir = 1.5; M.Spec.PowerW = 0.0; } },
 		{ TEXT("A sponge filter is driven by the air pump's air: it needs AirLiftWaterPerAir > 0."), [](UAquariaFilterModelDefinition& M) { M.FilterType = EAquariaFilterType::Sponge; } },
@@ -351,6 +354,7 @@ bool FAquariaDefinitionValidationTest::RunTest(const FString& Parameters)
 		{ TEXT("A biological medium needs BioCapacityMgNPerDay > 0."), Media.Rings.Get(), [](UAquariaFilterMediaDefinition& M) { M.Spec.BioCapacityMgNPerDay = 0.0; } },
 		{ TEXT("A chemical medium needs a ChemicalTarget"), Media.Carbon.Get(), [](UAquariaFilterMediaDefinition& M) { M.Spec.ChemicalTarget = EAquariaChemicalTarget::None; } },
 		{ TEXT("A chemical medium needs a ChemicalTarget"), Media.Zeolite.Get(), [](UAquariaFilterMediaDefinition& M) { M.Spec.ChemicalCapacity = 0.0; } },
+		{ TEXT("PriceCoins must be within 0..1e+06 (is -3)"), Media.Floss.Get(), [](UAquariaFilterMediaDefinition& M) { M.PriceCoins = -3; } },
 	};
 	for (const FMediumCase& Case : MediumCases)
 	{
@@ -1263,6 +1267,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEquipmentLivesTest, "Aquaria.Content.Eq
 
 bool FAquariaEquipmentLivesTest::RunTest(const FString& Parameters)
 {
+	using namespace AquariaContentTests;
 	// Wear (M16): every heater and air pump says how long it lasts in use.
 	const AquariaTest::FTestEquipment Equipment;
 	TArray<FString> Errors;
@@ -1286,6 +1291,40 @@ bool FAquariaEquipmentLivesTest::RunTest(const FString& Parameters)
 	Refused(*Pump, TEXT("An air pump needs Spec.LifeHours > 0"));
 	Pump->Spec.LifeHours = 2.0 * AquariaWear::MaxLifeHours;
 	Refused(*Pump, TEXT("LifeHours must be within"));
+
+	// Prices (M18): whole coins, 0 to a million, on every equipment model and the catalog's supplies.
+	const TStrongObjectPtr<UAquariaLightDefinition> Light = AquariaTest::MakeLight(TEXT("light.test_priced"), 1.0, 20.0, 100.0, 60.0, 400.0);
+	Light->PriceCoins = -1;
+	Refused(*Light, TEXT("PriceCoins and ServiceCoins must be within 0..1e+06 (are -1 and 0)"));
+	Light->PriceCoins = 90;
+	Light->ServiceCoins = 2000000;
+	Refused(*Light, TEXT("PriceCoins and ServiceCoins must be within 0..1e+06 (are 90 and 2000000)"));
+	Light->ServiceCoins = 0;
+	Errors.Reset();
+	TestTrue(TEXT("A priced light is valid"), Light->Validate(Errors));
+	struct FCatalogCase
+	{
+		const TCHAR* Expected;
+		TFunction<void(UAquariaEquipmentCatalog&)> Break;
+	};
+	const FCatalogCase CatalogCases[] = {
+		{ TEXT("FoodCoinsPerGram must be within 0..1000"), [](UAquariaEquipmentCatalog& C) { C.FoodCoinsPerGram = -0.5; } },
+		{ TEXT("FoodCoinsPerGram must be within 0..1000"), [](UAquariaEquipmentCatalog& C) { C.FoodCoinsPerGram = 5000.0; } },
+		{ TEXT("FoodCoinsPerGram must be within 0..1000"), [](UAquariaEquipmentCatalog& C) { C.FoodCoinsPerGram = std::numeric_limits<double>::quiet_NaN(); } },
+		{ TEXT("BufferDoseCoins must be within 0..1e+06 (is -2)"), [](UAquariaEquipmentCatalog& C) { C.BufferDoseCoins = -2; } },
+	};
+	for (const FCatalogCase& Case : CatalogCases)
+	{
+		const AquariaTest::FTestEquipment Priced;
+		Priced.Catalog->FoodCoinsPerGram = 0.4;
+		Priced.Catalog->BufferDoseCoins = 3;
+		TArray<FString> Found;
+		TestTrue(TEXT("A priced catalog is valid"), Priced.Catalog->Validate(Found));
+		Case.Break(*Priced.Catalog);
+		Found.Reset();
+		const bool bValid = Priced.Catalog->Validate(Found);
+		TestTrue(FString::Printf(TEXT("Catalog: a broken price is reported (%s; got: %s)"), Case.Expected, *FString::Join(Found, TEXT(" | "))), !bValid && ContainsText(Found, Case.Expected));
+	}
 	return true;
 }
 
@@ -2348,6 +2387,7 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		Same(TEXT("description"), Medium->Description.ToString() == Json.GetStringField(TEXT("description")));
 		Same(TEXT("care_notes"), Medium->CareNotes.ToString() == Json.GetStringField(TEXT("care_notes")));
 		Same(TEXT("id, process, efficiencies, capacities and chemical target"), SameMedium(Json, Medium->Spec));
+		Same(TEXT("price_coins"), Medium->PriceCoins == Json.GetIntegerField(TEXT("price_coins")));
 
 		TArray<FString> Errors;
 		TestTrue(FString::Printf(TEXT("%s is valid"), *Id), Medium->Validate(Errors));
@@ -2474,6 +2514,7 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		Same(TEXT("surface_agitation"), Spec.SurfaceAgitation == Json.GetNumberField(TEXT("surface_agitation")));
 		Same(TEXT("air_lift_water_per_air"), Spec.AirLiftWaterPerAir == Json.GetNumberField(TEXT("air_lift_water_per_air")));
 		Same(TEXT("pump_life_hours"), Spec.PumpLifeHours == Json.GetNumberField(TEXT("pump_life_hours")));
+		Same(TEXT("price_coins and service_coins"), Model->PriceCoins == Json.GetIntegerField(TEXT("price_coins")) && Model->ServiceCoins == Json.GetIntegerField(TEXT("service_coins")));
 
 		const TArray<TSharedPtr<FJsonValue>>& Slots = Json.GetArrayField(TEXT("media_slots"));
 		if (TestEqual(FString::Printf(TEXT("%s: number of media slots"), *Id), Spec.MediaSlots.Num(), Slots.Num()))
@@ -2627,6 +2668,7 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 		Same(TEXT("description"), Definition->Description.ToString() == Json.GetStringField(TEXT("description")));
 		Same(TEXT("care_notes"), Definition->CareNotes.ToString() == Json.GetStringField(TEXT("care_notes")));
 		Same(TEXT("tank volumes"), Definition->MinTankVolumeL == Json.GetNumberField(TEXT("min_tank_volume_l")) && Definition->MaxTankVolumeL == Json.GetNumberField(TEXT("max_tank_volume_l")));
+		Same(TEXT("price_coins and service_coins"), Definition->PriceCoins == Json.GetIntegerField(TEXT("price_coins")) && Definition->ServiceCoins == Json.GetIntegerField(TEXT("service_coins")));
 		const TArray<TSharedPtr<FJsonValue>>& Color = Json.GetArrayField(TEXT("body_color"));
 		const FJsonObject& Values = *Json.GetObjectField(Kind);
 		if (const UAquariaHeaterDefinition* Heater = Cast<UAquariaHeaterDefinition>(Definition))
@@ -2692,6 +2734,10 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 		{
 			AddError(FString::Printf(TEXT("Equipment catalog: %s"), *Error));
 		}
+		const FJsonObject& Supplies = *EquipmentFile->GetObjectField(TEXT("supplies"));
+		TestTrue(TEXT("The supplies' prices match equipment.json"), Catalog->FoodCoinsPerGram == Supplies.GetNumberField(TEXT("food_coins_per_g"))
+			&& Catalog->BufferDoseCoins == Supplies.GetIntegerField(TEXT("buffer_dose_coins")));
+		TestTrue(TEXT("...and are priced (M18)"), Catalog->FoodCoinsPerGram > 0.0 && Catalog->BufferDoseCoins > 0);
 		TestEqual(TEXT("The slice offers four heaters"), Catalog->GetHeaters().Num(), 4);
 		TestEqual(TEXT("...three lights"), Catalog->GetLights().Num(), 3);
 		TestEqual(TEXT("...two air pumps"), Catalog->GetAirPumps().Num(), 2);

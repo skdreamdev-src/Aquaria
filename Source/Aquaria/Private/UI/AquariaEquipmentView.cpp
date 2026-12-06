@@ -14,6 +14,18 @@
 
 namespace AquariaEquipmentViewImpl
 {
+	/** Puts each swap's price (M18) on it: the model's PriceCoins, in its label and its tip. */
+	void PriceSwaps(TArray<FAquariaEquipmentSwapView>& Swaps, TFunctionRef<const UAquariaEquipmentDefinition*(FName)> FindModel, const FAquariaEconomyState* Economy)
+	{
+		for (FAquariaEquipmentSwapView& Swap : Swaps)
+		{
+			const UAquariaEquipmentDefinition* Model = FindModel(Swap.ModelId);
+			Swap.Price = AquariaPriceView::Make(Model ? Model->PriceCoins : 0.0, Economy);
+			Swap.Label = AquariaPriceView::WithPrice(Swap.Label, Swap.Price);
+			Swap.Consequence = AquariaPriceView::TipWithPrice(Swap.Consequence, Swap.Price, Economy);
+		}
+	}
+
 	using namespace AquariaUIFormat;
 
 	/** Samples of the room over one day for GetHeatNeed (every 15 game minutes). */
@@ -754,6 +766,7 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		Card.Power = FText::Format(Heater.bPowered ? LOCTEXT("Power", "{0} W · {1} kWh used") : LOCTEXT("PowerOff", "Off · {1} kWh used"),
 			Number(Heater.PowerW, 0), Number(Heater.EnergyUsedWh / 1000.0, 2));
 		Card.Wear = AquariaWearView::ForHeater(Heater);
+		AquariaWearView::ApplyServicePrice(Card.Wear, Model ? Model->ServiceCoins : 0.0, Input.Economy);
 		if (Heater.HasFailed())
 		{
 			Card.Status = LOCTEXT("StatusFailed", "Failed: its thermostat wore out, so it does not heat. Replace it.");
@@ -874,6 +887,7 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		Card.Notes = Model ? Model->CareNotes : FText::GetEmpty();
 		Card.Mode = Pump.Mode;
 		Card.Wear = AquariaWearView::ForAirPump(Pump, LitHours);
+		AquariaWearView::ApplyServicePrice(Card.Wear, Model ? Model->ServiceCoins : 0.0, Input.Economy);
 		Card.Status = Pump.Mode == EAquariaAirPumpMode::Off ? (Pump.HasFailed() ? LOCTEXT("AirStatusOffFailed", "Off, and its diaphragm is worn through: fit a new one before you run it.")
 				: LOCTEXT("AirStatusOff", "Off: it does not run."))
 			: Pump.HasFailed() ? (Pump.RunsAtLightLevel(FAquariaTankSimulator::GetLightLevel(Tank))
@@ -974,6 +988,7 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		Card.Notes = Model ? Model->CareNotes : FText::GetEmpty();
 		Card.bPowered = Feeder.bPowered;
 		Card.Wear = AquariaWearView::ForFeeder(Feeder);
+		AquariaWearView::ApplyServicePrice(Card.Wear, Model ? Model->ServiceCoins : 0.0, Input.Economy);
 		if (!Feeder.bPowered)
 		{
 			Card.Status = bJammed ? LOCTEXT("FeederStatusOffJammed", "Switched off, and its drum is jammed: clean it before you switch it on.")
@@ -1024,6 +1039,13 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 				FoodText(Feeder.PortionMg), FoodText(DailyMg), Percent(DailyMg / RationMg), FoodText(RationMg));
 		Card.HopperFill = Feeder.HopperCapacityMg > 0.0 ? FMath::Clamp(FoodMg / Feeder.HopperCapacityMg, 0.0, 1.0) : 0.0;
 		Card.bCanRefill = FoodMg < Feeder.HopperCapacityMg;
+		// The food a refill adds is paid for (M18).
+		const double MissingMg = FMath::Max(Feeder.HopperCapacityMg - FoodMg, 0.0);
+		Card.RefillPrice = AquariaPriceView::Make(Input.Catalog ? Input.Catalog->GetRefillCoins(MissingMg) : 0.0, Input.Economy);
+		Card.RefillLabel = AquariaPriceView::WithPrice(LOCTEXT("Refill", "Refill"), Card.RefillPrice);
+		Card.RefillTip = AquariaPriceView::TipWithPrice(Card.bCanRefill
+			? FText::Format(LOCTEXT("RefillTip", "Fill the hopper: {0} of food."), FoodText(MissingMg))
+			: LOCTEXT("RefillTipFull", "The hopper is full."), Card.RefillPrice, Input.Economy);
 		Card.Hopper = DailyMg > 0.0
 			? FText::Format(LOCTEXT("FeederHopperDays", "Hopper: {0} of {1}, about {2} at this schedule."), FoodText(FoodMg), FoodText(Feeder.HopperCapacityMg),
 				DaysLeft < 1.0 ? FText::Format(LOCTEXT("FeederFeedingsLeft", "{0} {0}|plural(one=feeding,other=feedings)"), FMath::FloorToInt32(FoodMg / FMath::Max(Feeder.PortionMg, UE_SMALL_NUMBER) + 0.999))
@@ -1064,6 +1086,25 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 			Warnings.Add(FText::Format(LOCTEXT("WarnFeederOverfeeds", "{0} drops {1} a day, more than the fish eat ({2}): what they leave rots in the water. Lower its portion or remove a feeding."),
 				Name, FoodText(DailyMg), FoodText(RationMg)));
 		}
+	}
+
+	// What each swap costs (M18).
+	const UAquariaEquipmentCatalog* Catalog = Input.Catalog;
+	for (FAquariaHeaterView& Card : View.Heaters)
+	{
+		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindHeater(Id) : nullptr; }, Input.Economy);
+	}
+	for (FAquariaLightView& Card : View.Lights)
+	{
+		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindLight(Id) : nullptr; }, Input.Economy);
+	}
+	for (FAquariaAirPumpView& Card : View.AirPumps)
+	{
+		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindAirPump(Id) : nullptr; }, Input.Economy);
+	}
+	for (FAquariaFeederView& Card : View.Feeders)
+	{
+		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindFeeder(Id) : nullptr; }, Input.Economy);
 	}
 
 	View.Warnings = MoveTemp(Warnings);

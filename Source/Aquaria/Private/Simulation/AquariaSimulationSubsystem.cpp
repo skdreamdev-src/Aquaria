@@ -711,3 +711,13 @@ const FAquariaEconomyState& UAquariaSimulationSubsystem::GetEconomy() const
 {
 	return Simulation.Economy;
 }
+
+EAquariaPurchaseResult UAquariaSimulationSubsystem::Buy(const FAquariaCharge& Charge, TFunctionRef<bool()> Action)
+{
+	const EAquariaPurchaseResult Result = Simulation.Buy(Charge, Action);
+	if (Result == EAquariaPurchaseResult::Done && Charge.Coins > 0.0)
+	{
+		OnTankChanged.Broadcast(Charge.TankId);
+	}
+	return Result;
+}

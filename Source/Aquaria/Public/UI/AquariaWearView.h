@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "AquariaWaterGuidance.h"
+#include "UI/AquariaPriceView.h"
 
 struct FAquariaAirPumpState;
 struct FAquariaFeederState;
@@ -35,6 +36,9 @@ struct AQUARIA_API FAquariaWearView
 
 	/** False while it is as new (AquariaWearView::AsNewCondition): there is nothing to service yet. */
 	bool bCanService = false;
+
+	/** What the service costs and whether the funds cover it (M18; ApplyServicePrice). The panel offers it only when both are true. */
+	FAquariaPriceView ServicePrice;
 };
 
 /** Builds FAquariaWearView for each kind that wears (M16). */
@@ -57,4 +61,7 @@ namespace AquariaWearView
 
 	/** "about 12 days", "about a day" or "less than a day". */
 	AQUARIA_API FText DaysLeftText(double Days);
+
+	/** Puts the service's price (M18) on the wear view: in ServicePrice, the button's label and its tip. */
+	AQUARIA_API void ApplyServicePrice(FAquariaWearView& Wear, double Coins, const FAquariaEconomyState* Economy);
 }

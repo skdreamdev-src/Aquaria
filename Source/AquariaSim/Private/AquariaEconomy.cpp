@@ -232,6 +232,45 @@ bool AquariaEconomy::Validate(const FAquariaEconomyState& Economy, TArray<FStrin
 	return OutErrors.Num() == ErrorsBefore;
 }
 
+bool AquariaEconomy::IsValidPrice(double Coins)
+{
+	return AquariaEconomyImpl::IsWithin(Coins, 0.0, MaxPriceCoins) && Coins == FMath::RoundToDouble(Coins);
+}
+
+bool AquariaEconomy::IsValidCharge(const FAquariaCharge& Charge)
+{
+	const bool bSpending = Charge.Kind == EAquariaTransactionKind::Purchase || Charge.Kind == EAquariaTransactionKind::Service
+		|| Charge.Kind == EAquariaTransactionKind::Supplies;
+	return bSpending && IsValidPrice(Charge.Coins);
+}
+
+bool AquariaEconomy::CanAfford(const FAquariaEconomyState& Economy, double Coins)
+{
+	return !(Coins > 0.0) || (FMath::IsFinite(Economy.Funds) && Coins <= Economy.Funds);
+}
+
+bool AquariaEconomy::Spend(FAquariaEconomyState& Economy, const FAquariaCharge& Charge, double SimSeconds)
+{
+	if (!IsValidCharge(Charge) || !CanAfford(Economy, Charge.Coins))
+	{
+		return false;
+	}
+	if (Charge.Coins <= 0.0)
+	{
+		return true;
+	}
+	Economy.Funds = FMath::Clamp(Economy.Funds - Charge.Coins, 0.0, MaxFunds);
+	FAquariaTransaction Transaction;
+	Transaction.SimSeconds = FMath::IsFinite(SimSeconds) ? FMath::Max(SimSeconds, 0.0) : 0.0;
+	Transaction.Day = AquariaUnits::DayNumber(Transaction.SimSeconds);
+	Transaction.Kind = Charge.Kind;
+	Transaction.Amount = -Charge.Coins;
+	Transaction.TankId = Charge.TankId;
+	Transaction.Label = Charge.Label;
+	AddTransaction(Economy, Transaction);
+	return true;
+}
+
 bool AquariaEconomy::ValidateTally(const FAquariaCareTally& Tally, double SimTimeSeconds, const FString& Where, TArray<FString>& OutErrors)
 {
 	using AquariaEconomyImpl::IsWithin;

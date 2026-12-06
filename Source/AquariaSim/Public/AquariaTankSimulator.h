@@ -229,7 +229,7 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	 * works again if it had failed. A filter's own pump gets its impeller cleaned and replaced (its
 	 * flow is updated at once), an air pump a new diaphragm (its air-driven filters take the air at
 	 * once), a heater is replaced by a new one of its model (keeping its setpoint and switch) and a
-	 * feeder's drum is cleaned, clearing a jam. Free until the economy (Phase 5). Returns false,
+	 * feeder's drum is cleaned, clearing a jam. (The game charges for it around this call, M18.) Returns false,
 	 * changing nothing, for an id the tank does not have, a light or an air-driven filter (neither
 	 * wears). OutKind, when given, gets what the id is (also when refused).
 	 */

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "notes": "Filter media: what goes into a filter's media slots, and what the player can swap in (a slot takes media of its own process only). All values are balancing PLACEHOLDERS, not measured product data. Units are in the field names; chemical_capacity_mg is mg of the medium's target (mg N for ammonia). capture_efficiency is the share of the particles a mechanical medium catches per pass when clean; chemical_efficiency the share of its target a chemical medium takes per pass when fresh, falling as it fills. Imported into /Game/Aquaria/Data/Media by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) listing every medium in this order. Filter models list their starting media by id. Saves copy a slot's medium: changing values here changes new and replaced media only.",
+  "notes": "Filter media: what goes into a filter's media slots, and what the player can swap in (a slot takes media of its own process only). All values are balancing PLACEHOLDERS, not measured product data. Units are in the field names; chemical_capacity_mg is mg of the medium's target (mg N for ammonia). capture_efficiency is the share of the particles a mechanical medium catches per pass when clean; chemical_efficiency the share of its target a chemical medium takes per pass when fresh, falling as it fills. Imported into /Game/Aquaria/Data/Media by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) listing every medium in this order. Filter models list their starting media by id. Saves copy a slot's medium: changing values here changes new and replaced media only. price_coins (M18, a PLACEHOLDER, whole coins) is what a fresh medium costs, swapped in or as a replacement; rinsing is free.",
   "catalog_asset_name": "DA_MediaCatalog_Slice",
   "media": [
     {
@@ -16,7 +16,8 @@
       "bio_capacity_mg_n_per_day": 40.0,
       "chemical_target": "none",
       "chemical_capacity_mg": 0.0,
-      "chemical_efficiency": 0.0
+      "chemical_efficiency": 0.0,
+      "price_coins": 6
     },
     {
       "id": "media.fine_floss",
@@ -31,7 +32,8 @@
       "bio_capacity_mg_n_per_day": 0.0,
       "chemical_target": "none",
       "chemical_capacity_mg": 0.0,
-      "chemical_efficiency": 0.0
+      "chemical_efficiency": 0.0,
+      "price_coins": 3
     },
     {
       "id": "media.ceramic_rings",
@@ -46,7 +48,8 @@
       "bio_capacity_mg_n_per_day": 400.0,
       "chemical_target": "none",
       "chemical_capacity_mg": 0.0,
-      "chemical_efficiency": 0.0
+      "chemical_efficiency": 0.0,
+      "price_coins": 12
     },
     {
       "id": "media.activated_carbon",
@@ -61,7 +64,8 @@
       "bio_capacity_mg_n_per_day": 0.0,
       "chemical_target": "dissolved_organics",
       "chemical_capacity_mg": 2000.0,
-      "chemical_efficiency": 0.5
+      "chemical_efficiency": 0.5,
+      "price_coins": 8
     },
     {
       "id": "media.zeolite",
@@ -76,7 +80,8 @@
       "bio_capacity_mg_n_per_day": 0.0,
       "chemical_target": "ammonia",
       "chemical_capacity_mg": 300.0,
-      "chemical_efficiency": 0.5
+      "chemical_efficiency": 0.5,
+      "price_coins": 10
     }
   ]
 }

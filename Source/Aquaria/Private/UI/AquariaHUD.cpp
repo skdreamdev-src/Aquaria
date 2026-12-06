@@ -1,6 +1,7 @@
 #include "UI/AquariaHUD.h"
 
 #include "Aquaria.h"
+#include "AquariaCarbonate.h"
 #include "AquariaEconomy.h"
 #include "AquariaSimUnits.h"
 #include "AquariaTankState.h"
@@ -26,6 +27,7 @@
 #include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFinanceView.h"
 #include "UI/AquariaPlantView.h"
+#include "UI/AquariaPriceView.h"
 #include "UI/AquariaUIFormat.h"
 #include "UI/AquariaWearView.h"
 
@@ -576,7 +578,17 @@ bool AAquariaHUD::ServiceEquipment(const FGuid& EquipmentId)
 		return false;
 	}
 	const bool bWasFailed = !(Condition > 0.0);
-	if (!Simulation->ServiceEquipment(Tank->GetActiveTankId(), EquipmentId))
+	// Paid for (M18): the parts that make it new, at its model's service price.
+	const FGuid TankId = Tank->GetActiveTankId();
+	const double Fee = Tank->GetServiceCoins(EquipmentId);
+	const FAquariaCharge Charge = AquariaPriceView::MakeCharge(EAquariaTransactionKind::Service, FText::Format(LOCTEXT("ServiceCharge", "Service: {0}"), Name), Fee, TankId);
+	const EAquariaPurchaseResult Paid = Simulation->Buy(Charge, [Simulation, &TankId, &EquipmentId]() { return Simulation->ServiceEquipment(TankId, EquipmentId); });
+	if (Paid == EAquariaPurchaseResult::CannotAfford)
+	{
+		ShowFeedback(AquariaPriceView::ShortOfCoins(FText::Format(LOCTEXT("ServiceWhat", "{0}'s service"), Name), Fee, Simulation->GetEconomy().Funds));
+		return false;
+	}
+	if (Paid != EAquariaPurchaseResult::Done)
 	{
 		ShowFeedback(FText::Format(LOCTEXT("ServiceFailed", "{0} could not be serviced."), Name));
 		return false;
@@ -619,7 +631,7 @@ bool AAquariaHUD::ServiceEquipment(const FGuid& EquipmentId)
 			: FText::Format(LOCTEXT("ServicedFeeder", "{0}'s drum cleaned: as new."), Name);
 		break;
 	}
-	ShowFeedback(Message);
+	ShowFeedback(AquariaPriceView::WithPaid(Message, Fee));
 	RefreshNow();
 	return true;
 }
@@ -969,15 +981,28 @@ bool AAquariaHUD::CleanMedia(const FGuid& FilterId, const FGuid& SlotId, EAquari
 	// New media are the catalog's current medium of the same kind when it has one, so a
 	// replacement follows content changes as a swap does; otherwise the slot's saved values.
 	const bool bFreshFromCatalog = Method == EAquariaMediaCleaning::Replace && Definition && Definition->Spec.Process == Slot->Process;
-	const bool bDone = bFreshFromCatalog
-		? Simulation->ReplaceFilterMedia(Tank->GetActiveTankId(), FilterId, SlotId, Definition->Spec)
-		: Simulation->CleanFilterMedia(Tank->GetActiveTankId(), FilterId, SlotId, Method);
-	if (!bDone)
+	// A replacement is a fresh medium, paid for at its price (M18); rinsing is free. A medium the
+	// catalog does not know is replaced from the slot's saved values, with no price to pay.
+	const FGuid TankId = Tank->GetActiveTankId();
+	const double Price = Method == EAquariaMediaCleaning::Replace && Definition ? Definition->PriceCoins : 0.0;
+	const FAquariaCharge Charge = AquariaPriceView::MakeCharge(EAquariaTransactionKind::Purchase, MediaName, Price, TankId);
+	const EAquariaPurchaseResult Paid = Simulation->Buy(Charge, [&]()
+	{
+		return bFreshFromCatalog
+			? Simulation->ReplaceFilterMedia(TankId, FilterId, SlotId, Definition->Spec)
+			: Simulation->CleanFilterMedia(TankId, FilterId, SlotId, Method);
+	});
+	if (Paid == EAquariaPurchaseResult::CannotAfford)
+	{
+		ShowFeedback(AquariaPriceView::ShortOfCoins(FText::Format(LOCTEXT("FreshMediumWhat", "Fresh {0}"), MidSentence(MediaName)), Price, Simulation->GetEconomy().Funds));
+		return false;
+	}
+	if (Paid != EAquariaPurchaseResult::Done)
 	{
 		ShowFeedback(FText::Format(LOCTEXT("CleanFailed", "{0} could not be maintained."), MediaName));
 		return false;
 	}
-	ShowFeedback(FText::Format(LOCTEXT("Cleaned", "{0}: {1}. {2}"), MediaName, Action->Label, Action->Consequence));
+	ShowFeedback(AquariaPriceView::WithPaid(FText::Format(LOCTEXT("Cleaned", "{0}: {1}. {2}"), MediaName, Action->Label, Action->Consequence), Price));
 	RefreshNow();
 	return true;
 }
@@ -1019,14 +1044,23 @@ bool AAquariaHUD::ReplaceMedia(const FGuid& FilterId, const FGuid& SlotId, FName
 	}
 	// Decided before the swap: afterwards the slot holds the new medium's id.
 	const bool bSameMedium = Slot->MediaId == MediaId;
-	if (!Simulation->ReplaceFilterMedia(Tank->GetActiveTankId(), FilterId, SlotId, Medium->Spec))
+	// Paid for at the new medium's price (M18).
+	const FGuid TankId = Tank->GetActiveTankId();
+	const FAquariaCharge Charge = AquariaPriceView::MakeCharge(EAquariaTransactionKind::Purchase, NewName, Medium->PriceCoins, TankId);
+	const EAquariaPurchaseResult Paid = Simulation->Buy(Charge, [&]() { return Simulation->ReplaceFilterMedia(TankId, FilterId, SlotId, Medium->Spec); });
+	if (Paid == EAquariaPurchaseResult::CannotAfford)
+	{
+		ShowFeedback(AquariaPriceView::ShortOfCoins(NewName, Medium->PriceCoins, Simulation->GetEconomy().Funds));
+		return false;
+	}
+	if (Paid != EAquariaPurchaseResult::Done)
 	{
 		ShowFeedback(FText::Format(LOCTEXT("SwapFailed", "The {0} could not be put in (the log says why)."), NewName));
 		return false;
 	}
-	ShowFeedback(bSameMedium
+	ShowFeedback(AquariaPriceView::WithPaid(bSameMedium
 		? FText::Format(LOCTEXT("SwappedFresh", "Fresh {0} put in. {1}"), MidSentence(NewName), Medium->Description)
-		: FText::Format(LOCTEXT("Swapped", "The {0} was swapped for {1}. {2}"), OldName, MidSentence(NewName), Medium->Description));
+		: FText::Format(LOCTEXT("Swapped", "The {0} was swapped for {1}. {2}"), OldName, MidSentence(NewName), Medium->Description), Medium->PriceCoins));
 	RefreshNow();
 	return true;
 }
@@ -1141,8 +1175,8 @@ bool AAquariaHUD::ReplaceHeater(const FGuid& HeaterId, FName ModelId)
 	}
 	const FAquariaTankState* After = Simulation->FindTank(Tank->GetActiveTankId());
 	const FAquariaHeaterState* Installed = After ? After->FindHeater(HeaterId) : nullptr;
-	ShowFeedback(FText::Format(LOCTEXT("SwappedHeater", "The {0} was swapped for the {1}, set to {2} °C. {3}"), OldName, MidSentence(NewName),
-		Compact(Installed ? Installed->SetpointC : Model->DefaultSetpointC, 1), Model->Description));
+	ShowFeedback(AquariaPriceView::WithPaid(FText::Format(LOCTEXT("SwappedHeater", "The {0} was swapped for the {1}, set to {2} °C. {3}"), OldName, MidSentence(NewName),
+		Compact(Installed ? Installed->SetpointC : Model->DefaultSetpointC, 1), Model->Description), Model->PriceCoins));
 	RefreshNow();
 	return true;
 }
@@ -1259,7 +1293,8 @@ bool AAquariaHUD::ReplaceLight(const FGuid& LightId, FName ModelId)
 		ShowFeedback(Reason);
 		return false;
 	}
-	ShowFeedback(FText::Format(LOCTEXT("SwappedLight", "The {0} was swapped for the {1}, on the same timer. {2}"), OldName, MidSentence(NewName), Model->Description));
+	ShowFeedback(AquariaPriceView::WithPaid(FText::Format(LOCTEXT("SwappedLight", "The {0} was swapped for the {1}, on the same timer. {2}"), OldName, MidSentence(NewName), Model->Description),
+		Model->PriceCoins));
 	RefreshNow();
 	return true;
 }
@@ -1346,7 +1381,8 @@ bool AAquariaHUD::ReplaceAirPump(const FGuid& AirPumpId, FName ModelId)
 		ShowFeedback(Reason);
 		return false;
 	}
-	ShowFeedback(FText::Format(LOCTEXT("SwappedAirPump", "The {0} was swapped for the {1}, in the same mode. {2}"), OldName, MidSentence(NewName), Model->Description));
+	ShowFeedback(AquariaPriceView::WithPaid(FText::Format(LOCTEXT("SwappedAirPump", "The {0} was swapped for the {1}, in the same mode. {2}"), OldName, MidSentence(NewName), Model->Description),
+		Model->PriceCoins));
 	RefreshNow();
 	return true;
 }
@@ -1556,14 +1592,30 @@ bool AAquariaHUD::RefillFeeder(const FGuid& FeederId)
 		return false;
 	}
 	const double CapacityMg = Feeder->HopperCapacityMg;
-	const double AddedMg = GetSimulation()->RefillFeeder(Tank->GetActiveTankId(), FeederId);
-	if (AddedMg < 0.0)
+	// The food it adds is paid for (M18): supplies at the catalog's price a gram.
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const FGuid TankId = Tank->GetActiveTankId();
+	const UAquariaEquipmentCatalog* Catalog = Tank->GetEquipmentCatalog();
+	const double Price = Catalog ? Catalog->GetRefillCoins(CapacityMg - Feeder->FoodInHopperMg) : 0.0;
+	const FAquariaCharge Charge = AquariaPriceView::MakeCharge(EAquariaTransactionKind::Supplies, LOCTEXT("FeederFood", "Feeder food"), Price, TankId);
+	double AddedMg = -1.0;
+	const EAquariaPurchaseResult Paid = Simulation->Buy(Charge, [&]()
+	{
+		AddedMg = Simulation->RefillFeeder(TankId, FeederId);
+		return AddedMg > 0.0;
+	});
+	if (Paid == EAquariaPurchaseResult::CannotAfford)
+	{
+		ShowFeedback(AquariaPriceView::ShortOfCoins(FText::Format(LOCTEXT("RefillWhat", "Food to fill {0}'s hopper"), Name), Price, Simulation->GetEconomy().Funds));
+		return false;
+	}
+	if (Paid != EAquariaPurchaseResult::Done)
 	{
 		ShowFeedback(FText::Format(LOCTEXT("RefillFailed", "{0} could not be refilled."), Name));
 		return false;
 	}
-	ShowFeedback(FText::Format(LOCTEXT("Refilled", "{0}'s hopper refilled: {1} of food added, {2} in all. Food in the hopper keeps until it drops."),
-		Name, FoodText(AddedMg), FoodText(CapacityMg)));
+	ShowFeedback(AquariaPriceView::WithPaid(FText::Format(LOCTEXT("Refilled", "{0}'s hopper refilled: {1} of food added, {2} in all. Food in the hopper keeps until it drops."),
+		Name, FoodText(AddedMg), FoodText(CapacityMg)), Price));
 	RefreshNow();
 	return true;
 }
@@ -1604,7 +1656,8 @@ bool AAquariaHUD::ReplaceFeeder(const FGuid& FeederId, FName ModelId)
 		ShowFeedback(Reason);
 		return false;
 	}
-	ShowFeedback(FText::Format(LOCTEXT("SwappedFeeder", "The {0} was swapped for the {1}, full, on the same times where it can. {2}"), OldName, MidSentence(NewName), Model->Description));
+	ShowFeedback(AquariaPriceView::WithPaid(FText::Format(LOCTEXT("SwappedFeeder", "The {0} was swapped for the {1}, full, on the same times where it can. {2}"), OldName, MidSentence(NewName),
+		Model->Description), Model->PriceCoins));
 	RefreshNow();
 	return true;
 }
@@ -1659,7 +1712,8 @@ bool AAquariaHUD::ReplaceFilter(const FGuid& FilterId, FName ModelId)
 	const FText Air = Model->Spec.IsAirDriven() && After && !After->Filters.IsEmpty() && !(After->Filters[0].DrivingAirLph > 0.0)
 		? LOCTEXT("SwappedFilterNoAir", " It flows only while the air pump runs, and it is not running now.")
 		: FText::GetEmpty();
-	ShowFeedback(FText::Format(LOCTEXT("SwappedFilter", "The {0} was swapped for the {1}, with new media. {2}{3}"), OldName, MidSentence(NewName), Bacteria, Air));
+	ShowFeedback(AquariaPriceView::WithPaid(FText::Format(LOCTEXT("SwappedFilter", "The {0} was swapped for the {1}, with new media. {2}{3}"), OldName, MidSentence(NewName), Bacteria, Air),
+		Model->PriceCoins));
 	RefreshNow();
 	return true;
 }
@@ -1702,17 +1756,39 @@ bool AAquariaHUD::AddBuffer()
 	}
 	const double KhBefore = FAquariaWaterGuidance::GetTestKitKhDkh(State->Water);
 	const double PhBefore = State->Water.Ph;
-	const double AddedDkh = Simulation->AddBuffer(Tank->GetActiveTankId());
-	if (!(AddedDkh > 0.0))
+	const FText AtLimit = FText::Format(LOCTEXT("BufferAtLimit", "No buffer added: the KH is already {0} dKH, as high as dosing takes it."), Number(KhBefore, 1));
+	if (!(AquariaCarbonate::MaxBufferedKhDkh - State->Water.GetKhDkh() > 0.0))
 	{
-		ShowFeedback(FText::Format(LOCTEXT("BufferAtLimit", "No buffer added: the KH is already {0} dKH, as high as dosing takes it."), Number(KhBefore, 1)));
+		// Said before any price: a dose would add nothing, so it is neither offered for sale nor paid.
+		ShowFeedback(AtLimit);
+		return false;
+	}
+	// A dose is paid for (M18): supplies at the catalog's price (in full, even when the limit lets it add less).
+	const FGuid TankId = Tank->GetActiveTankId();
+	const UAquariaEquipmentCatalog* Catalog = Tank->GetEquipmentCatalog();
+	const double Price = Catalog ? Catalog->BufferDoseCoins : 0.0;
+	const FAquariaCharge Charge = AquariaPriceView::MakeCharge(EAquariaTransactionKind::Supplies, LOCTEXT("BufferDose", "Buffer dose"), Price, TankId);
+	double AddedDkh = 0.0;
+	const EAquariaPurchaseResult Paid = Simulation->Buy(Charge, [&]()
+	{
+		AddedDkh = Simulation->AddBuffer(TankId);
+		return AddedDkh > 0.0;
+	});
+	if (Paid == EAquariaPurchaseResult::CannotAfford)
+	{
+		ShowFeedback(AquariaPriceView::ShortOfCoins(LOCTEXT("BufferDoseWhat", "A dose of buffer"), Price, Simulation->GetEconomy().Funds));
+		return false;
+	}
+	if (Paid != EAquariaPurchaseResult::Done)
+	{
+		ShowFeedback(LOCTEXT("BufferFailed", "No buffer added: the aquarium could not take it."));
 		return false;
 	}
 	State = Simulation->FindTank(Tank->GetActiveTankId());
 	const double KhAfter = State ? FAquariaWaterGuidance::GetTestKitKhDkh(State->Water) : KhBefore + AddedDkh;
 	const double PhAfter = State ? State->Water.Ph : PhBefore;
-	ShowFeedback(FText::Format(LOCTEXT("BufferAdded", "Added buffer: KH {0} -> {1} dKH, pH {2} -> {3}. It steadies the pH but removes no ammonia, nitrite or nitrate; water changes do."),
-		Number(KhBefore, 2), Number(KhAfter, 2), Number(PhBefore, 2), Number(PhAfter, 2)));
+	ShowFeedback(AquariaPriceView::WithPaid(FText::Format(LOCTEXT("BufferAdded", "Added buffer: KH {0} -> {1} dKH, pH {2} -> {3}. It steadies the pH but removes no ammonia, nitrite or nitrate; water changes do."),
+		Number(KhBefore, 2), Number(KhAfter, 2), Number(PhBefore, 2), Number(PhAfter, 2)), Price));
 	RefreshNow();
 	return true;
 }
@@ -1889,11 +1965,18 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		WaterInput.MediaCatalog = Tank->GetMediaCatalog();
 		// Only species with fish in the tank set the temperature and pH targets.
 		WaterInput.Species = GetLivingSpecies(*Tank, *TankState);
+		// Prices (M18): the buttons show what they cost against the funds.
+		WaterInput.Economy = FinanceInput.Economy;
+		if (const UAquariaEquipmentCatalog* Catalog = Tank->GetEquipmentCatalog())
+		{
+			WaterInput.BufferDoseCoins = Catalog->BufferDoseCoins;
+		}
 
 		EquipmentInput.Tank = TankState;
 		EquipmentInput.Tuning = &Simulation->GetTuning();
 		EquipmentInput.Catalog = Tank->GetEquipmentCatalog();
 		EquipmentInput.Species = WaterInput.Species;
+		EquipmentInput.Economy = FinanceInput.Economy;
 		for (const FAquariaHeaterState& Heater : TankState->Heaters)
 		{
 			EquipmentInput.HeaterModels.Add(Tank->FindHeaterDefinition(Heater.ModelId));
@@ -1965,6 +2048,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		FilterInput.MediaCatalog = Tank->GetMediaCatalog();
 		FilterInput.Models.Add(Tank->GetInstalledFilterModel());
 		FilterInput.EquipmentCatalog = Tank->GetEquipmentCatalog();
+		FilterInput.Economy = FinanceInput.Economy;
 		if (FilterInput.EquipmentCatalog && !TankState->Filters.IsEmpty())
 		{
 			// Swaps are offered on the first filter only; the panel shows why the others do not fit.

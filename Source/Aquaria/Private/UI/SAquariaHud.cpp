@@ -804,7 +804,7 @@ TSharedRef<SWidget> SAquariaHud::BuildWearRow(const FAquariaWearView& Wear, cons
 		+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Wear.Text, 9, Wear.Band == EAquariaWaterBand::Safe ? DimText : Advice)]
 		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))
 		[
-			BuildActionButton(Wear.ServiceLabel, Wear.ServiceTip, FAquariaHudAction::MakeServiceEquipment(EquipmentId), Wear.bFailed, Wear.bCanService)
+			BuildActionButton(Wear.ServiceLabel, Wear.ServiceTip, FAquariaHudAction::MakeServiceEquipment(EquipmentId), Wear.bFailed, Wear.bCanService && Wear.ServicePrice.bAffordable)
 		];
 }
 
@@ -1294,11 +1294,10 @@ TSharedRef<SWidget> SAquariaHud::BuildWaterPanel()
 	}
 
 	const FText ChangeTip = LOCTEXT("WaterChangeTip", "Replaces that share of the water with fresh, dechlorinated water at tank temperature. The old water takes the same share of ammonia, nitrite, nitrate and particles with it; the new water is rich in oxygen, brings back the source water's KH, and carries only the nitrate of its source.");
-	const FText BufferTip = LOCTEXT("BufferTip", "Doses sodium bicarbonate, raising the KH by one step. The pH steadies and rises a little. It removes no ammonia, nitrite or nitrate: only water changes do.");
 	Add(SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().AutoWidth()[BuildActionButton(LOCTEXT("Change25", "Change 25% of the water"), ChangeTip, FAquariaHudAction::MakeChangeWater(0.25))]
 		+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[BuildActionButton(LOCTEXT("Change50", "Change 50%"), ChangeTip, FAquariaHudAction::MakeChangeWater(0.5))]
-		+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[BuildActionButton(LOCTEXT("AddBuffer", "Add buffer"), BufferTip, FAquariaHudAction::MakeAddBuffer())], 8.0f);
+		+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[BuildActionButton(Water.BufferLabel, Water.BufferTip, FAquariaHudAction::MakeAddBuffer(), false, Water.BufferPrice.bAffordable)], 8.0f);
 
 	auto AddReading = [this, &Add](const FAquariaWaterParameterView& P)
 	{
@@ -1408,7 +1407,7 @@ TSharedRef<SWidget> SAquariaHud::BuildFiltrationPanel()
 					Actions->AddSlot()
 					[
 						BuildActionButton(Action.Label, Action.Consequence,
-							FAquariaHudAction::MakeCleanMedia(Filter.FilterId, Media.SlotId, Action.Method, Action.bNeedsConfirmation))
+							FAquariaHudAction::MakeCleanMedia(Filter.FilterId, Media.SlotId, Action.Method, Action.bNeedsConfirmation), false, Action.Price.bAffordable)
 					];
 				}
 				for (const FAquariaMediaSwapView& Swap : Media.Swaps)
@@ -1416,7 +1415,7 @@ TSharedRef<SWidget> SAquariaHud::BuildFiltrationPanel()
 					Actions->AddSlot()
 					[
 						BuildActionButton(Swap.Label, Swap.Consequence,
-							FAquariaHudAction::MakeReplaceMedia(Filter.FilterId, Media.SlotId, Swap.MediaId, Swap.bNeedsConfirmation))
+							FAquariaHudAction::MakeReplaceMedia(Filter.FilterId, Media.SlotId, Swap.MediaId, Swap.bNeedsConfirmation), false, Swap.Price.bAffordable)
 					];
 				}
 				AddToCard(Actions, 4.0f);
@@ -1433,7 +1432,7 @@ TSharedRef<SWidget> SAquariaHud::BuildFiltrationPanel()
 			{
 				Swaps->AddSlot()
 				[
-					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceFilter(Filter.FilterId, Swap.ModelId, Swap.bNeedsConfirmation), false, Swap.bFits)
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceFilter(Filter.FilterId, Swap.ModelId, Swap.bNeedsConfirmation), false, Swap.bFits && Swap.Price.bAffordable)
 				];
 			}
 			AddToCard(Swaps, 4.0f);
@@ -1534,7 +1533,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			{
 				Swaps->AddSlot()
 				[
-					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceHeater(Heater.HeaterId, Swap.ModelId), false, Swap.bFits)
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceHeater(Heater.HeaterId, Swap.ModelId), false, Swap.bFits && Swap.Price.bAffordable)
 				];
 			}
 			AddToCard(Swaps, 4.0f);
@@ -1622,7 +1621,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			{
 				Swaps->AddSlot()
 				[
-					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceLight(Light.LightId, Swap.ModelId), false, Swap.bFits)
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceLight(Light.LightId, Swap.ModelId), false, Swap.bFits && Swap.Price.bAffordable)
 				];
 			}
 			AddToCard(Swaps, 4.0f);
@@ -1690,7 +1689,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			{
 				Swaps->AddSlot()
 				[
-					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceAirPump(Pump.AirPumpId, Swap.ModelId), false, Swap.bFits)
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceAirPump(Pump.AirPumpId, Swap.ModelId), false, Swap.bFits && Swap.Price.bAffordable)
 				];
 			}
 			AddToCard(Swaps, 4.0f);
@@ -1779,7 +1778,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Feeder.Hopper, 10)]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))
 			[
-				BuildActionButton(LOCTEXT("Refill", "Refill"), LOCTEXT("RefillTip", "Fill the hopper with food."), FAquariaHudAction::MakeRefillFeeder(Feeder.FeederId), false, Feeder.bCanRefill)
+				BuildActionButton(Feeder.RefillLabel, Feeder.RefillTip, FAquariaHudAction::MakeRefillFeeder(Feeder.FeederId), false, Feeder.bCanRefill && Feeder.RefillPrice.bAffordable)
 			], 6.0f);
 		AddToCard(MakeText(Feeder.Record, 9, DimText));
 		if (Feeder.Wear.bWears)
@@ -1795,7 +1794,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			{
 				Swaps->AddSlot()
 				[
-					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceFeeder(Feeder.FeederId, Swap.ModelId), false, Swap.bFits)
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceFeeder(Feeder.FeederId, Swap.ModelId), false, Swap.bFits && Swap.Price.bAffordable)
 				];
 			}
 			AddToCard(Swaps, 4.0f);

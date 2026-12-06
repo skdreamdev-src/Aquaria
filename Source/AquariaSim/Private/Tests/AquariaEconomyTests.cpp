@@ -484,4 +484,149 @@ bool FAquariaEconomyHostTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEconomySpendTest, "Aquaria.Sim.Economy.Spend", AquariaSimTest::Flags)
+
+bool FAquariaEconomySpendTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaEconomyTest;
+	const FGuid TankId = FGuid::NewGuid();
+	FAquariaCharge Heater;
+	Heater.Coins = 40.0;
+	Heater.Kind = EAquariaTransactionKind::Purchase;
+	Heater.Label = TEXT("Compact heater, 200 W");
+	Heater.TankId = TankId;
+
+	// Valid charges: whole coins within bounds, of a spending kind.
+	TestTrue(TEXT("A purchase of whole coins is valid"), AquariaEconomy::IsValidCharge(Heater));
+	FAquariaCharge Bad = Heater;
+	Bad.Coins = 2.5;
+	TestFalse(TEXT("Fractions of a coin are not"), AquariaEconomy::IsValidCharge(Bad));
+	Bad.Coins = -5.0;
+	TestFalse(TEXT("Nor are negative prices"), AquariaEconomy::IsValidCharge(Bad));
+	Bad.Coins = AquariaEconomy::MaxPriceCoins + 1.0;
+	TestFalse(TEXT("Nor prices above the bound"), AquariaEconomy::IsValidCharge(Bad));
+	Bad.Coins = std::numeric_limits<double>::quiet_NaN();
+	TestFalse(TEXT("Nor NaN"), AquariaEconomy::IsValidCharge(Bad));
+	Bad = Heater;
+	Bad.Kind = EAquariaTransactionKind::Income;
+	TestFalse(TEXT("Income is not something to pay"), AquariaEconomy::IsValidCharge(Bad));
+	Bad.Kind = EAquariaTransactionKind::Reward;
+	TestFalse(TEXT("Nor a reward"), AquariaEconomy::IsValidCharge(Bad));
+
+	FAquariaEconomyState Economy;
+	Economy.Funds = 100.0;
+	TestTrue(TEXT("100 coins cover 40"), AquariaEconomy::CanAfford(Economy, 40.0));
+	TestTrue(TEXT("...and exactly 100"), AquariaEconomy::CanAfford(Economy, 100.0));
+	TestFalse(TEXT("...but not 101"), AquariaEconomy::CanAfford(Economy, 101.0));
+	TestTrue(TEXT("Free is always affordable"), AquariaEconomy::CanAfford(Economy, 0.0));
+
+	// Spending takes the coins and records them as a negative amount on the tank's game day.
+	const double SimSeconds = FirstMidnight + 3600.0; // day 2, 01:00
+	TestTrue(TEXT("The heater is paid"), AquariaEconomy::Spend(Economy, Heater, SimSeconds));
+	TestEqual(TEXT("40 coins are taken"), Economy.Funds, 60.0, 0.0);
+	if (TestEqual(TEXT("One transaction is recorded"), Economy.Transactions.Num(), 1))
+	{
+		const FAquariaTransaction& Record = Economy.Transactions[0];
+		TestEqual(TEXT("...of -40"), Record.Amount, -40.0, 0.0);
+		TestTrue(TEXT("...as a purchase"), Record.Kind == EAquariaTransactionKind::Purchase);
+		TestEqual(TEXT("...on day 2"), Record.Day, 2);
+		TestEqual(TEXT("...at the tank's time"), Record.SimSeconds, SimSeconds, 0.0);
+		TestEqual(TEXT("...named"), Record.Label, Heater.Label);
+		TestEqual(TEXT("...for the tank"), Record.TankId, TankId);
+	}
+
+	// What the funds do not cover, an invalid charge or a broken wallet: nothing changes.
+	FAquariaCharge Canister = Heater;
+	Canister.Coins = 120.0;
+	TestFalse(TEXT("120 coins are refused with 60"), AquariaEconomy::Spend(Economy, Canister, SimSeconds));
+	Bad = Heater;
+	Bad.Coins = 2.5;
+	TestFalse(TEXT("An invalid charge is refused"), AquariaEconomy::Spend(Economy, Bad, SimSeconds));
+	TestEqual(TEXT("...and the funds stay"), Economy.Funds, 60.0, 0.0);
+	TestEqual(TEXT("...with nothing recorded"), Economy.Transactions.Num(), 1);
+	FAquariaEconomyState Broken;
+	Broken.Funds = std::numeric_limits<double>::quiet_NaN();
+	TestFalse(TEXT("A broken wallet affords nothing"), AquariaEconomy::Spend(Broken, Heater, SimSeconds));
+
+	// Free things take and record nothing.
+	FAquariaCharge Free = Heater;
+	Free.Coins = 0.0;
+	TestTrue(TEXT("A free charge succeeds"), AquariaEconomy::Spend(Economy, Free, SimSeconds));
+	TestEqual(TEXT("...taking nothing"), Economy.Funds, 60.0, 0.0);
+	TestEqual(TEXT("...and recording nothing"), Economy.Transactions.Num(), 1);
+
+	// Spending all of it leaves exactly 0; the record keeps its bound.
+	FAquariaCharge Rest = Heater;
+	Rest.Coins = 60.0;
+	Rest.Kind = EAquariaTransactionKind::Supplies;
+	TestTrue(TEXT("The last 60 coins can be spent"), AquariaEconomy::Spend(Economy, Rest, SimSeconds));
+	TestEqual(TEXT("...leaving 0"), Economy.Funds, 0.0, 0.0);
+	FAquariaEconomyState Busy;
+	Busy.Funds = 1000.0;
+	FAquariaCharge Coin = Heater;
+	Coin.Coins = 1.0;
+	for (int32 Index = 0; Index < AquariaEconomy::MaxTransactions + 5; ++Index)
+	{
+		AquariaEconomy::Spend(Busy, Coin, SimSeconds);
+	}
+	TestEqual(TEXT("The record keeps the last MaxTransactions"), Busy.Transactions.Num(), AquariaEconomy::MaxTransactions);
+	TestEqual(TEXT("...while every coin was taken"), Busy.Funds, 1000.0 - (AquariaEconomy::MaxTransactions + 5), 0.0);
+	TArray<FString> Errors;
+	TestTrue(TEXT("The economy after spending is valid"), AquariaEconomy::Validate(Economy, Errors) && AquariaEconomy::Validate(Busy, Errors));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEconomyBuyTest, "Aquaria.Sim.Economy.Buy", AquariaSimTest::Flags)
+
+bool FAquariaEconomyBuyTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaEconomyTest;
+	FAquariaSimulation Simulation;
+	FAquariaTankState Tank = MakeTank();
+	const FGuid TankId = Tank.TankId;
+	TestTrue(TEXT("Tank added"), Simulation.AddTank(MoveTemp(Tank)));
+	Simulation.RunSteps(10);
+	Simulation.Economy.Funds = 50.0;
+	FAquariaCharge Charge;
+	Charge.Coins = 30.0;
+	Charge.Kind = EAquariaTransactionKind::Service;
+	Charge.Label = TEXT("Pump service");
+	Charge.TankId = TankId;
+
+	int32 Runs = 0;
+	TestTrue(TEXT("An affordable action is done"), Simulation.Buy(Charge, [&Runs]() { ++Runs; return true; }) == EAquariaPurchaseResult::Done);
+	TestEqual(TEXT("...once"), Runs, 1);
+	TestEqual(TEXT("...and paid"), Simulation.Economy.Funds, 20.0, 0.0);
+	if (TestEqual(TEXT("...with its record"), Simulation.Economy.Transactions.Num(), 1))
+	{
+		TestEqual(TEXT("...at the tank's game time"), Simulation.Economy.Transactions[0].SimSeconds, Simulation.FindTank(TankId)->SimTimeSeconds, 0.0);
+	}
+
+	TestTrue(TEXT("One the funds do not cover is refused"), Simulation.Buy(Charge, [&Runs]() { ++Runs; return true; }) == EAquariaPurchaseResult::CannotAfford);
+	TestEqual(TEXT("...without running it"), Runs, 1);
+
+	Simulation.Economy.Funds = 50.0;
+	TestTrue(TEXT("An action that fails is not paid"), Simulation.Buy(Charge, [&Runs]() { ++Runs; return false; }) == EAquariaPurchaseResult::Failed);
+	TestEqual(TEXT("...though it ran"), Runs, 2);
+	TestEqual(TEXT("...the funds stay"), Simulation.Economy.Funds, 50.0, 0.0);
+
+	AddExpectedMessagePlain(TEXT("is not registered."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("has an invalid charge"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	FAquariaCharge Elsewhere = Charge;
+	Elsewhere.TankId = FGuid::NewGuid();
+	TestTrue(TEXT("A charge for no registered tank is refused"), Simulation.Buy(Elsewhere, [&Runs]() { ++Runs; return true; }) == EAquariaPurchaseResult::Failed);
+	FAquariaCharge Fraction = Charge;
+	Fraction.Coins = 0.5;
+	TestTrue(TEXT("...as is an invalid charge"), Simulation.Buy(Fraction, [&Runs]() { ++Runs; return true; }) == EAquariaPurchaseResult::Failed);
+	TestEqual(TEXT("...neither runs"), Runs, 2);
+
+	FAquariaCharge Free = Charge;
+	Free.Coins = 0.0;
+	Simulation.Economy.Funds = 0.0;
+	TestTrue(TEXT("A free action is done with no coins"), Simulation.Buy(Free, [&Runs]() { ++Runs; return true; }) == EAquariaPurchaseResult::Done);
+	TestEqual(TEXT("...and runs"), Runs, 3);
+	TestTrue(TEXT("...and records nothing"), Simulation.Economy.Transactions.Num() == 1 && Simulation.Economy.Funds == 0.0);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

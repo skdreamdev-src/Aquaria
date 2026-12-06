@@ -221,7 +221,7 @@ FAquariaFinanceView AquariaFinanceView::Build(const FAquariaFinanceViewInput& In
 		Compact(AquariaEconomy::MinReputationFactor + 1.0, 1)));
 	View.Notes.Add(LOCTEXT("NoteCare", "A day's care is its water times its fish: safe water and healthy, calm fish all day make 100%."));
 	View.Notes.Add(LOCTEXT("NoteReputation", "Reputation moves a little each day toward the care the tanks get: it takes a week or more of good keeping to build, and neglect wears it down."));
-	View.Notes.Add(LOCTEXT("NoteSpending", "Nothing costs coins yet: prices for equipment, media and supplies come in a later version."));
+	View.Notes.Add(LOCTEXT("NoteSpending", "Coins pay for new equipment, fresh filter media, servicing worn parts, feeder food and buffer doses: each button shows its price. Hand feeding, water changes, rinsing media, trimming, scrubbing and settings are free."));
 	return View;
 }
 

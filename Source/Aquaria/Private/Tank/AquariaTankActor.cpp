@@ -18,6 +18,7 @@
 #include "Simulation/AquariaSimulationSubsystem.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankIdentity.h"
+#include "UI/AquariaPriceView.h"
 #include "UObject/ConstructorHelpers.h"
 
 #if WITH_EDITOR
@@ -1121,6 +1122,22 @@ TArray<FText> AAquariaTankActor::GetItemsCrowding(const TArray<FAquariaSwimObsta
 	return Names;
 }
 
+bool AAquariaTankActor::BuySwap(UAquariaSimulationSubsystem& Simulation, const FText& Name, int32 PriceCoins, TFunctionRef<bool()> Swap, FText& OutReason) const
+{
+	OutReason = FText::GetEmpty();
+	const FAquariaCharge Charge = AquariaPriceView::MakeCharge(EAquariaTransactionKind::Purchase, Name, PriceCoins, ActiveTankId);
+	switch (Simulation.Buy(Charge, Swap))
+	{
+	case EAquariaPurchaseResult::Done:
+		return true;
+	case EAquariaPurchaseResult::CannotAfford:
+		OutReason = AquariaPriceView::ShortOfCoins(Name, PriceCoins, Simulation.GetEconomy().Funds);
+		return false;
+	default:
+		return false; // the caller says the tank could not take it
+	}
+}
+
 bool AAquariaTankActor::ReplaceHeater(FName ModelId, FText& OutReason)
 {
 	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
@@ -1141,9 +1158,13 @@ bool AAquariaTankActor::ReplaceHeater(FName ModelId, FText& OutReason)
 		return false;
 	}
 	const FGuid HeaterId = State->Heaters[0].HeaterId;
-	if (!Simulation->ReplaceHeater(ActiveTankId, HeaterId, Model->Spec))
+	const FGuid PartId = HeaterId;
+	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, [&]() { return Simulation->ReplaceHeater(ActiveTankId, PartId, Model->Spec); }, OutReason))
 	{
-		OutReason = FText::Format(LOCTEXT("HeaterRefused", "The tank could not take {0}."), Model->DisplayName);
+		if (OutReason.IsEmpty())
+		{
+			OutReason = FText::Format(LOCTEXT("HeaterRefused", "The tank could not take {0}."), Model->DisplayName);
+		}
 		return false;
 	}
 	// OnTankChanged redrew the heater and moved the fish's obstacles (HandleTankChanged).
@@ -1271,9 +1292,13 @@ bool AAquariaTankActor::ReplaceLight(FName ModelId, FText& OutReason)
 	{
 		return false;
 	}
-	if (!Simulation->ReplaceLight(ActiveTankId, State->Lights[0].LightId, Model->Spec))
+	const FGuid PartId = State->Lights[0].LightId;
+	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, [&]() { return Simulation->ReplaceLight(ActiveTankId, PartId, Model->Spec); }, OutReason))
 	{
-		OutReason = FText::Format(LOCTEXT("LightRefused", "The tank could not take {0}."), Model->DisplayName);
+		if (OutReason.IsEmpty())
+		{
+			OutReason = FText::Format(LOCTEXT("LightRefused", "The tank could not take {0}."), Model->DisplayName);
+		}
 		return false;
 	}
 	return true; // OnTankChanged redrew it (HandleTankChanged).
@@ -1407,9 +1432,13 @@ bool AAquariaTankActor::ReplaceAirPump(FName ModelId, FText& OutReason)
 	{
 		return false;
 	}
-	if (!Simulation->ReplaceAirPump(ActiveTankId, State->AirPumps[0].AirPumpId, Model->Spec))
+	const FGuid PartId = State->AirPumps[0].AirPumpId;
+	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, [&]() { return Simulation->ReplaceAirPump(ActiveTankId, PartId, Model->Spec); }, OutReason))
 	{
-		OutReason = FText::Format(LOCTEXT("AirPumpRefused", "The tank could not take {0}."), Model->DisplayName);
+		if (OutReason.IsEmpty())
+		{
+			OutReason = FText::Format(LOCTEXT("AirPumpRefused", "The tank could not take {0}."), Model->DisplayName);
+		}
 		return false;
 	}
 	return true; // OnTankChanged redrew it and moved the fish's obstacles (HandleTankChanged).
@@ -1620,9 +1649,13 @@ bool AAquariaTankActor::ReplaceFeeder(FName ModelId, FText& OutReason)
 	{
 		return false;
 	}
-	if (!Simulation->ReplaceFeeder(ActiveTankId, State->Feeders[0].FeederId, Model->Spec))
+	const FGuid PartId = State->Feeders[0].FeederId;
+	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, [&]() { return Simulation->ReplaceFeeder(ActiveTankId, PartId, Model->Spec); }, OutReason))
 	{
-		OutReason = FText::Format(LOCTEXT("FeederRefused", "The tank could not take {0}."), Model->DisplayName);
+		if (OutReason.IsEmpty())
+		{
+			OutReason = FText::Format(LOCTEXT("FeederRefused", "The tank could not take {0}."), Model->DisplayName);
+		}
 		return false;
 	}
 	return true; // OnTankChanged redrew it (HandleTankChanged).
@@ -1657,6 +1690,35 @@ FName AAquariaTankActor::GetInstalledFilterModelId() const
 const UAquariaFilterModelDefinition* AAquariaTankActor::GetInstalledFilterModel() const
 {
 	return FindFilterDefinition(GetInstalledFilterModelId());
+}
+
+int32 AAquariaTankActor::GetServiceCoins(const FGuid& EquipmentId) const
+{
+	const FAquariaTankState* State = GetSimulationState();
+	if (!State)
+	{
+		return 0;
+	}
+	if (const FAquariaFilterState* InstalledFilter = State->FindFilter(EquipmentId))
+	{
+		const UAquariaFilterModelDefinition* Model = FindFilterDefinition(InstalledFilter->ModelId);
+		return Model ? Model->ServiceCoins : 0;
+	}
+	// The same lookups the panels price the service with: the catalog, then the setup's starting model.
+	const UAquariaEquipmentDefinition* Model = nullptr;
+	if (const FAquariaHeaterState* Heater = State->FindHeater(EquipmentId))
+	{
+		Model = FindHeaterDefinition(Heater->ModelId);
+	}
+	else if (const FAquariaAirPumpState* Pump = State->FindAirPump(EquipmentId))
+	{
+		Model = FindAirPumpDefinition(Pump->ModelId);
+	}
+	else if (const FAquariaFeederState* Feeder = State->FindFeeder(EquipmentId))
+	{
+		Model = FindFeederDefinition(Feeder->ModelId);
+	}
+	return Model ? Model->ServiceCoins : 0;
 }
 
 FAquariaFilterLayout AAquariaTankActor::GetFilterLayout() const
@@ -1830,9 +1892,13 @@ bool AAquariaTankActor::ReplaceFilter(FName ModelId, FText& OutReason)
 	{
 		return false;
 	}
-	if (!Simulation->ReplaceFilter(ActiveTankId, State->Filters[0].FilterId, Model->Spec))
+	const FGuid PartId = State->Filters[0].FilterId;
+	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, [&]() { return Simulation->ReplaceFilter(ActiveTankId, PartId, Model->Spec); }, OutReason))
 	{
-		OutReason = FText::Format(LOCTEXT("FilterRefused", "The tank could not take {0}."), Model->DisplayName);
+		if (OutReason.IsEmpty())
+		{
+			OutReason = FText::Format(LOCTEXT("FilterRefused", "The tank could not take {0}."), Model->DisplayName);
+		}
 		return false;
 	}
 	return true; // OnTankChanged redrew it (and the air pump's airline) and moved the fish's obstacles (HandleTankChanged).

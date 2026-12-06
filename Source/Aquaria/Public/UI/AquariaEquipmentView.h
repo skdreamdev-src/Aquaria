@@ -29,6 +29,8 @@ struct AQUARIA_API FAquariaEquipmentSwapView
 	FText Consequence;
 	/** False when it does not fit the tank (Consequence says why): the panel shows it disabled. */
 	bool bFits = true;
+	/** What it costs and whether the funds cover it (M18): the panel shows it disabled when they do not. Label and Consequence include it. */
+	FAquariaPriceView Price;
 };
 
 using FAquariaHeaterSwapView = FAquariaEquipmentSwapView;
@@ -151,6 +153,10 @@ struct AQUARIA_API FAquariaFeederView
 	double HopperFill = 0.0;
 	/** False when the hopper is full. */
 	bool bCanRefill = false;
+	/** The Refill button (M18): "Refill (4 coins)", what it adds and costs, and the price of the food it adds. */
+	FText RefillLabel;
+	FText RefillTip;
+	FAquariaPriceView RefillPrice;
 	/** "Given 12 feedings (3.6 g); missed 2." */
 	FText Record;
 	/** How worn its drum is, and cleaning it (M16). */
@@ -221,6 +227,8 @@ struct AQUARIA_API FAquariaEquipmentViewInput
 	/** Definitions of the installed feeders, matched by model id (null entries skipped), and why a catalog feeder cannot go in (AAquariaTankActor::CanFitFeeder). */
 	TArray<const UAquariaFeederDefinition*> FeederModels;
 	TMap<FName, FText> FeederFitProblems;
+	/** The player's coins (M18), for what swaps, services and refills cost them; null when not known (all affordable). */
+	const FAquariaEconomyState* Economy = nullptr;
 };
 
 /** What keeping the water at a setpoint takes over one day in the tank's room (from the heat model). */

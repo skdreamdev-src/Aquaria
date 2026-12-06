@@ -290,6 +290,14 @@ public:
 	/** The player's coins and reputation (M17): paid as each tank's game day ends, saved with the game. */
 	const FAquariaEconomyState& GetEconomy() const;
 
+	/**
+	 * Pays for a player's action (M18, FAquariaSimulation::Buy): runs Action, normally one of this
+	 * subsystem's own calls (which broadcast their events), only if the funds cover Charge, and takes
+	 * the coins only if it succeeds. A paid purchase broadcasts OnTankChanged again, so what shows
+	 * the funds refreshes after the coins are gone.
+	 */
+	EAquariaPurchaseResult Buy(const FAquariaCharge& Charge, TFunctionRef<bool()> Action);
+
 	FAquariaOnTankFed OnTankFed;
 	FAquariaOnTankStepped OnTankStepped;
 	FAquariaOnTankChanged OnTankChanged;

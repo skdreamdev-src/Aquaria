@@ -23,6 +23,8 @@ struct AQUARIA_API FAquariaMediaActionView
 	FText Consequence;
 	/** Destructive: the panel asks for a second click before doing it. */
 	bool bNeedsConfirmation = false;
+	/** What it costs (M18: a replacement is a fresh medium; rinsing is free) and whether the funds cover it. Label and Consequence include it. */
+	FAquariaPriceView Price;
 };
 
 /** Another medium the player can put into a slot (same process, from the tank's media catalog). */
@@ -36,6 +38,8 @@ struct AQUARIA_API FAquariaMediaSwapView
 	FText Consequence;
 	/** Destructive (the old medium's bacteria are lost): the panel asks for a second click. */
 	bool bNeedsConfirmation = false;
+	/** What the new medium costs and whether the funds cover it (M18). Label and Consequence include it. */
+	FAquariaPriceView Price;
 };
 
 /** Another filter model the player can put in the installed filter's place (M14, from the tank's equipment catalog). */
@@ -51,6 +55,8 @@ struct AQUARIA_API FAquariaFilterSwapView
 	bool bFits = true;
 	/** A swap replaces every medium: the panel asks for a second click. */
 	bool bNeedsConfirmation = true;
+	/** What it costs and whether the funds cover it (M18). Label and Consequence include it. */
+	FAquariaPriceView Price;
 };
 
 /** One medium in the filter panel. */
@@ -135,6 +141,8 @@ struct AQUARIA_API FAquariaFiltrationViewInput
 	/** Why a catalog filter does not fit the tank, by model id (from AAquariaTankActor::CanFitFilter); absent when it fits. */
 	TMap<FName, FText> FilterFitProblems;
 	FText TankName;
+	/** The player's coins (M18), for what swaps, media and services cost them; null when not known (all affordable). */
+	const FAquariaEconomyState* Economy = nullptr;
 };
 
 /**

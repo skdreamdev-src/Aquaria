@@ -42,6 +42,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Requirements", meta = (ClampMin = "0"))
 	double MaxTankVolumeL = 0.0;
 
+	/** What it costs, whole coins (M18; a placeholder): paid when the player swaps it in. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0"))
+	int32 PriceCoins = 0;
+
+	/**
+	 * What its service costs, whole coins (M18; a placeholder): the parts that make it new (a
+	 * heater's service is a new heater of its model). 0 when it does not wear or its service is free.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0"))
+	int32 ServiceCoins = 0;
+
 	/** The stable id saves refer to (such as "heater.compact_200w"). */
 	virtual FName GetEquipmentId() const PURE_VIRTUAL(UAquariaEquipmentDefinition::GetEquipmentId, return NAME_None;);
 
@@ -261,7 +272,21 @@ public:
 	/** The catalog's feeders, in catalog order. */
 	TArray<const UAquariaFeederDefinition*> GetFeeders() const;
 
-	/** Every definition and filter model valid, none missing, no id twice. Appends one message per problem. */
+	/** Feeder food, coins a gram (M18; a placeholder): a refill costs the food it adds (GetRefillCoins). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Supplies", meta = (ClampMin = "0"))
+	double FoodCoinsPerGram = 0.0;
+
+	/** One dose of buffer, whole coins (M18; a placeholder). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Supplies", meta = (ClampMin = "0"))
+	int32 BufferDoseCoins = 0;
+
+	/** What a feeder refill that adds AddedMg of food costs: FoodCoinsPerGram rounded up to whole coins, 0 when it adds nothing. */
+	double GetRefillCoins(double AddedMg) const;
+
+	/** The most FoodCoinsPerGram may be (a bound for damaged content). */
+	static constexpr double MaxFoodCoinsPerGram = 1000.0;
+
+	/** Every definition and filter model valid, none missing, no id twice, the supplies' prices valid. Appends one message per problem. */
 	bool Validate(TArray<FString>& OutErrors) const;
 
 #if WITH_EDITOR

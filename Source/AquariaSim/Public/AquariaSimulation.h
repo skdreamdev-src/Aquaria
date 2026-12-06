@@ -42,6 +42,13 @@ struct AQUARIASIM_API FAquariaSimulation
 	UPROPERTY()
 	FAquariaEconomyState Economy;
 
+	/**
+	 * Pays for an action (M18): runs Action only if the funds cover Charge, and takes the coins
+	 * (AquariaEconomy::Spend, at the charge's tank's game time) only if Action returns true. An
+	 * invalid charge, or one for a tank that is not registered, runs nothing.
+	 */
+	EAquariaPurchaseResult Buy(const FAquariaCharge& Charge, TFunctionRef<bool()> Action);
+
 	/** Registers a tank. Returns false, and changes nothing, if its id is invalid or already registered. */
 	bool AddTank(FAquariaTankState&& Tank);
 
