@@ -10,7 +10,7 @@ class UAquariaFilterModelDefinition;
 
 /**
  * What every piece of tank equipment defines (M12): its name, what it does, how to look after it
- * and the tanks it suits. Each kind (heaters, lights and air pumps; feeders later) adds its
+ * and the tanks it suits. Each kind (heaters, lights, air pumps and feeders) adds its
  * simulation values and its size. Created from Data/equipment.json by
  * Scripts/Editor/ImportContent.py.
  */
@@ -174,7 +174,48 @@ public:
 };
 
 /**
- * The equipment a tank offers, in display order: heaters, lights and air pumps (later feeders), and
+ * An automatic feeder (M15): a battery drum clamped to the back rim that drops a portion of dry
+ * food into the water at set hours. Its simulation values (Spec: hopper, portion range, feedings a
+ * day), the schedule and portion it comes set to, and its drum's size (the drum lies along the
+ * tank's width above the water, just in front of the back glass, left of the middle).
+ */
+UCLASS(BlueprintType)
+class AQUARIA_API UAquariaFeederDefinition : public UAquariaEquipmentDefinition
+{
+	GENERATED_BODY()
+
+public:
+	/** Simulation values, with the stable ModelId. Copied into a feeder when it is installed; saves keep the copy. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation")
+	FAquariaFeederSpec Spec;
+
+	/** The hours of the day it comes set to feed, 0..24 (24 excluded), rising, at least MinFeedingGapHours apart. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation")
+	TArray<double> DefaultFeedingHours = { 11.0, 18.0 };
+
+	/** The portion it comes set to drop, mg (within Spec's range). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation", meta = (ClampMin = "0"))
+	double DefaultPortionMg = 300.0;
+
+	/** Diameter of its drum, cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual", meta = (ClampMin = "2", ClampMax = "20"))
+	double DrumDiameterCm = 5.0;
+
+	/** Length of its drum, cm (along the tank's width). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual", meta = (ClampMin = "3", ClampMax = "40"))
+	double DrumLengthCm = 9.0;
+
+	/** Placeholder colour of its drawn body. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual")
+	FLinearColor BodyColor = FLinearColor(0.12f, 0.14f, 0.16f);
+
+	virtual FName GetEquipmentId() const override { return Spec.ModelId; }
+	virtual FString GetIdPrefix() const override { return TEXT("feeder."); }
+	virtual bool Validate(TArray<FString>& OutErrors) const override;
+};
+
+/**
+ * The equipment a tank offers, in display order: heaters, lights, air pumps and feeders, and
  * the filter models the player can swap the tank's filter for (M14).
  */
 UCLASS(BlueprintType)
@@ -213,6 +254,12 @@ public:
 
 	/** The catalog's air pumps, in catalog order. */
 	TArray<const UAquariaAirPumpDefinition*> GetAirPumps() const;
+
+	/** The feeder with this model id, or null. */
+	const UAquariaFeederDefinition* FindFeeder(FName ModelId) const;
+
+	/** The catalog's feeders, in catalog order. */
+	TArray<const UAquariaFeederDefinition*> GetFeeders() const;
 
 	/** Every definition and filter model valid, none missing, no id twice. Appends one message per problem. */
 	bool Validate(TArray<FString>& OutErrors) const;

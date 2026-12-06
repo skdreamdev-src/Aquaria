@@ -31,6 +31,34 @@ bool FAquariaRoomClimate::Validate(const FString& Where, TArray<FString>& OutErr
 	return OutErrors.Num() == ErrorsBefore;
 }
 
+FAquariaFeederSpec FAquariaFeederState::GetSpec() const
+{
+	FAquariaFeederSpec Spec;
+	Spec.ModelId = ModelId;
+	Spec.HopperCapacityMg = HopperCapacityMg;
+	Spec.MinPortionMg = MinPortionMg;
+	Spec.MaxPortionMg = MaxPortionMg;
+	Spec.MaxFeedingsPerDay = MaxFeedingsPerDay;
+	return Spec;
+}
+
+double FAquariaFeederState::GetNextFeedingHour(double HourOfDay) const
+{
+	if (FeedingHours.IsEmpty())
+	{
+		return -1.0;
+	}
+	const double Now = FMath::IsFinite(HourOfDay) ? HourOfDay : 0.0;
+	for (const double Hour : FeedingHours)
+	{
+		if (Hour >= Now)
+		{
+			return Hour;
+		}
+	}
+	return FeedingHours[0];
+}
+
 bool FAquariaLightState::IsTimerOnAt(double HourOfDay) const
 {
 	if (!FMath::IsFinite(HourOfDay) || !FMath::IsFinite(OnHour) || !FMath::IsFinite(OffHour))

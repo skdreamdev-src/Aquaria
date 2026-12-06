@@ -192,6 +192,61 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	static bool IsUsableAirPump(const FAquariaAirPumpSpec& Model, const FString& Where, TArray<FString>& OutErrors);
 
 	/**
+	 * Installs an automatic feeder of a model (M15), its hopper full, feeding PortionMg (clamped to
+	 * the model's range) at the hours of Hours that make a usable schedule (MakeFeedingSchedule).
+	 * An invalid FeederId gets a new random id. The returned reference is valid until Feeders changes.
+	 */
+	static FAquariaFeederState& InstallFeeder(FAquariaTankState& Tank, const FAquariaFeederSpec& Model, const FGuid& FeederId, const TArray<double>& Hours, double PortionMg, bool bPowered);
+
+	/**
+	 * Sets the hours a feeder feeds (in any order; kept ascending). Returns false, changing nothing,
+	 * if the feeder does not exist or the hours are not a usable schedule for it (IsValidFeedingSchedule).
+	 */
+	static bool SetFeederSchedule(FAquariaTankState& Tank, const FGuid& FeederId, const TArray<double>& Hours);
+
+	/** Sets the food each feeding drops, mg. Returns false, changing nothing, if the feeder does not exist or the portion is outside its range. */
+	static bool SetFeederPortion(FAquariaTankState& Tank, const FGuid& FeederId, double PortionMg);
+
+	/** Switches a feeder on or off. Returns false if it does not exist. */
+	static bool SetFeederPowered(FAquariaTankState& Tank, const FGuid& FeederId, bool bPowered);
+
+	/**
+	 * Fills a feeder's hopper. Returns the food added, mg (0 when it was full), or a negative value if
+	 * the feeder does not exist. The food is outside the tank until it is dropped.
+	 */
+	static double RefillFeeder(FAquariaTankState& Tank, const FGuid& FeederId);
+
+	/**
+	 * Puts a feeder of another model in a feeder's place, filled: it keeps the id, the switch, the
+	 * schedule (its first MaxFeedingsPerDay hours, if the new model gives fewer) and the portion
+	 * (brought into the new model's range); its counters start at 0. Returns false, changing nothing,
+	 * if the feeder does not exist or Model is not usable (IsUsableFeeder).
+	 */
+	static bool ReplaceFeeder(FAquariaTankState& Tank, const FGuid& FeederId, const FAquariaFeederSpec& Model);
+
+	/**
+	 * True when Model is usable: a model id, a hopper within (0, MaxHopperCapacityMg], portions
+	 * with 0 < MinPortionMg <= MaxPortionMg <= MaxPortionLimitMg and 1..MaxFeedingsLimit feedings a
+	 * day. Otherwise appends one message per problem, each starting with Where.
+	 */
+	static bool IsUsableFeeder(const FAquariaFeederSpec& Model, const FString& Where, TArray<FString>& OutErrors);
+
+	/**
+	 * True when Hours (ascending) is a usable schedule for a feeder giving at most MaxFeedings a day:
+	 * each hour within 0..24 (24 excluded), at least MinFeedingGapHours apart, also from the last to
+	 * the first around midnight. No hours at all is a usable (idle) schedule. Otherwise appends one
+	 * message per problem, each starting with Where.
+	 */
+	static bool IsValidFeedingSchedule(const TArray<double>& Hours, int32 MaxFeedings, const FString& Where, TArray<FString>& OutErrors);
+
+	/**
+	 * A usable schedule from any hours: sorted, those off the clock dropped, then each kept only if it
+	 * stands MinFeedingGapHours from those kept before it (and around midnight from the first), at
+	 * most MaxFeedings.
+	 */
+	static TArray<double> MakeFeedingSchedule(const TArray<double>& Hours, int32 MaxFeedings);
+
+	/**
 	 * The tank's light level at an hour of the day (0..24): the intensities of its lit lights added
 	 * up, at most FAquariaLightSpec::MaxIntensity; 0 in the dark.
 	 */

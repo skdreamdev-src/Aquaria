@@ -213,6 +213,9 @@ struct AQUARIASIM_API FAquariaSimulation
 	/** As SetLights, for the air pumps (FAquariaTankState::bAirPumpsFromSetup). */
 	bool SetAirPumps(const FGuid& TankId, const TArray<FAquariaAirPumpState>& AirPumps);
 
+	/** As SetLights, for the automatic feeders (FAquariaTankState::bFeedersFromSetup, M15). */
+	bool SetFeeders(const FGuid& TankId, const TArray<FAquariaFeederState>& Feeders);
+
 	/** Sets one light's timer (FAquariaTankSimulator::SetLightSchedule). False for an unknown tank or light, or an hour off the clock. */
 	bool SetTankLightSchedule(const FGuid& TankId, const FGuid& LightId, double OnHour, double OffHour);
 
@@ -228,13 +231,28 @@ struct AQUARIASIM_API FAquariaSimulation
 	/** Puts an air pump of another model in one pump's place (FAquariaTankSimulator::ReplaceAirPump). False, changing nothing, for an unknown tank or pump or an unusable model. */
 	bool ReplaceTankAirPump(const FGuid& TankId, const FGuid& AirPumpId, const FAquariaAirPumpSpec& Model);
 
+	/** Sets when one feeder feeds (FAquariaTankSimulator::SetFeederSchedule). False, changing nothing, for an unknown tank or feeder or an unusable schedule. */
+	bool SetTankFeederSchedule(const FGuid& TankId, const FGuid& FeederId, const TArray<double>& Hours);
+
+	/** Sets how much one feeder gives a feeding, in mg. False, changing nothing, for an unknown tank or feeder or a portion outside its range. */
+	bool SetTankFeederPortion(const FGuid& TankId, const FGuid& FeederId, double PortionMg);
+
+	/** Switches one feeder on or off. False for an unknown tank or feeder. */
+	bool SetTankFeederPowered(const FGuid& TankId, const FGuid& FeederId, bool bPowered);
+
+	/** Fills one feeder's hopper; returns the food added (mg), negative for an unknown tank or feeder. */
+	double RefillTankFeeder(const FGuid& TankId, const FGuid& FeederId);
+
+	/** Puts a feeder of another model in one feeder's place (FAquariaTankSimulator::ReplaceFeeder). False, changing nothing, for an unknown tank or feeder or an unusable model. */
+	bool ReplaceTankFeeder(const FGuid& TankId, const FGuid& FeederId, const FAquariaFeederSpec& Model);
+
 	/** What happened to a tank during the most recent AdvanceRealTime or RunSteps call that ran steps. */
 	const FAquariaStepReport* FindLastReport(const FGuid& TankId) const;
 
 private:
 	/**
-	 * True if any registered tank uses Id: as its own id, or a fish, filter, media slot, heater or
-	 * aquascape item id. The aquascape items of IgnoreScapeOfTank are not counted.
+	 * True if any registered tank uses Id: as its own id, or a fish, filter, media slot, heater,
+	 * light, air pump, feeder or aquascape item id. The aquascape items of IgnoreScapeOfTank are not counted.
 	 */
 	bool IsIdInUse(const FGuid& Id, const FGuid& IgnoreScapeOfTank = FGuid()) const;
 

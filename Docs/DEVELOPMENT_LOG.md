@@ -4,6 +4,131 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M15: Automatic feeder (Phase 4)
+
+### Decisions
+- **A feeding is the player's Feed at its hour.** The feeder adds no new process. Each switched-on feeder gives every feeding whose hour falls in the step's span of the clock, [start, end), dropping its portion (or what is left in the hopper) through the same `Feed()` the player uses. A tank fed by the feeder is identical, to the bit, to one fed the same portion by hand at that moment. A feeding is never given twice or skipped between steps, whatever the step's length.
+- **The feeder's state** (`FAquariaFeederState`, in `AquariaSim`): its model's values (hopper capacity, portion range, most feedings a day), copied when installed; the food in the hopper; the portion; the feeding hours (rising, on the clock, at least 1 h apart, also around midnight); the switch; and a record of feedings given and missed and food dropped. Feeders share one id space with the tank's other equipment.
+- **An empty hopper misses the feeding** and records it; the HUD says so and points at the refill. A switched-off feeder neither feeds nor counts misses.
+- **Simplified** (labelled in `SIMULATION_MODEL.md` §8): the feeder runs on batteries that never run out, drops exactly its portion, never jams, and its food does not spoil. Refills are free until the economy (Phase 5). Jams and other faults are for M16.
+- **Two placeholder models** (`Data/equipment.json`, values not tuned):
+
+  | Model | Hopper | Portion | Feedings a day | Default | Drum |
+  |---|---|---|---|---|---|
+  | Compact feeder (the slice's) | 10 g | 50–600 mg | up to 4 | 300 mg at 11:00 and 18:00 | 5 × 9 cm |
+  | Large feeder | 30 g | 100–1500 mg | up to 6 | 600 mg twice a day | 7 × 12 cm |
+
+  The compact one holds 16 days of food at its default schedule, the large one 25 (arithmetic, not a run).
+- **The slice starts with the compact feeder switched off and its hopper full**, so the tank behaves as in M14 until the player switches it on. Feeding by hand stays available.
+- **Compact, secondary placement.**
+  - The drum lies along the tank's width on the back rim, a quarter of the half width left of the middle, half over the water. The filter's pipes and the airline use the right.
+  - An arm goes over the back glass and a leg clamps down behind it. It is out of the water, so fish and aquascape items ignore it.
+  - Its food falls on the surface under the drum's opening, just in front of the back glass.
+  - It must fit on the rim and keep 1 cm from the light bar, the filter, the heater's cable and the air pump's airline (`AquariaFeederLayout`). Swaps of the other equipment are refused if they would come within 1 cm of it.
+- **Panel rules (gameplay):**
+  - The equipment panel compares the feeder's daily food with what the fish eat in a day and warns above 125%.
+  - The hopper is low below 3 days of food (a caution on the card), and below a day it is a warning.
+  - The portion steps by 50 mg, on whole steps, so a step reaches the ends of the model's range.
+  - "Add a feeding" picks the whole hour from 08:00 to 21:00 farthest from the others.
+- **The water panel names the feeder.** While it feeds, the "feed less" advice says to lower its portion or remove a feeding. Where the advice is to stop feeding, it asks to switch the feeder off: feeding less by hand does nothing while the feeder keeps feeding.
+- **Save version 11** stores each tank's feeders. The 10→11 migration marks the tank to take its setup's feeder on load.
+
+### Completed
+- **`AquariaSim`:**
+  - `FAquariaFeederSpec` and `FAquariaFeederState`, with the tank's `Feeders`, `bFeedersFromSetup` and `FindFeeder`.
+  - Step 0's `FeedFromFeeders`; `FAquariaStepReport::FeederFeedings` (fed or missed, with the feeding's result).
+  - The tank actions (`InstallFeeder`, `SetFeederSchedule`, `SetFeederPortion`, `SetFeederPowered`, `RefillFeeder`, `ReplaceFeeder`) and the host's wrappers.
+  - The schedule checks, validation of the loaded state, and sanitizing the hopper.
+- **`Aquaria`:**
+  - `UAquariaFeederDefinition` and the catalog's feeders.
+  - The setup's `FeederModel` and `bFeederPowered`.
+  - `AquariaFeederLayout`: where the drum and clamp go, the drop point, the fit and clearance checks.
+  - The tank actor:
+    - draws the feeder (at the start, after a load, on changes, in the construction layout);
+    - shows each feeding as pellets under the drum;
+    - checks and makes swaps (`CanFitFeeder`, `ReplaceFeeder`);
+    - keeps the light, heater, filter and air pump swaps clear of the feeder.
+  - The subsystem's feeder actions.
+  - The equipment panel's feeder card: status, times, portion, hopper, record, swaps and warnings.
+  - The HUD's actions, buttons and feedback, including fed and missed feedings.
+  - The water panel's feeder-aware advice.
+  - Save v11 and its migration; the importer, `equipment.json` and `tank_setup.json`.
+- **Found and fixed while building:**
+  - The feeder's clearance check treated the other equipment's flat-ended cylinders as capsules on one side only. It now measures each way and takes the larger gap, which is never more than the true gap.
+  - The test setup now includes the feeder. A content test's narrow tank drops it, since the drum does not fit there.
+- **10 new automation tests, 202 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Schedules, feeding once at each hour, the hopper running out, feeding as the player does, the actions, validation (`Aquaria.Sim.Feeder.*`) | 6 |
+  | The host's feeder actions (`Aquaria.Sim.Host.Feeders`) | 1 |
+  | The definition, layout and fit (`Aquaria.Content.FeederLayoutAndFit`) | 1 |
+  | The feeder card, its helpers and the water panel's advice (`Aquaria.UI.Panels.EquipmentViewFeeder`) | 1 |
+  | The feeder in the world: drawn, feedings as pellets, a missed feeding, the HUD, swaps, saves, clearances (`Aquaria.World.Feeder`) | 1 |
+
+  Existing tests now also cover the imported feeders and the catalog against the JSON, the slice's feeder, the HUD widget's feeder buttons, and the save round trip and 10→11 migration.
+- **Docs:**
+  - `SIMULATION_MODEL.md`: the feeder state, step 0, the feeder actions, a new §7.8 with a balancing note, simplifications, deferred items and test coverage.
+  - `TECHNICAL_ARCHITECTURE.md`: the simulation, layout, actor, HUD, content and save version 11.
+
+### Review
+An independent review read the M15 changes; it did not build or run anything. It found no high-confidence correctness bugs. It found these sound:
+- the clock span [start, end) (a step's end reckoned exactly as the next step's start), the day arithmetic over midnight and for steps longer than a day;
+- the hopper (a short last portion, then misses), a switched-off feeder counting no misses, and the ledger (feedings through `Feed()`, hopper food outside the tank);
+- the tank actions, the id space shared with the other equipment, and save v11 with its strict reading and 10→11 migration;
+- the layout's clearance bound, all four reverse checks, and pellets kept in the food area;
+- the HUD's actions, the panel's helpers, the Slate buttons, the importer, and the docs' arithmetic and test count.
+
+Its findings, each confirmed in the code:
+- **Feedings in a long step were given feeder by feeder, hour by hour** (fixed). A step holding several of a feeder's feedings ran each hour over every day before the next hour.
+  - So in one two-day step with two portions in the hopper, both 11:00 feedings were given and both 18:00 missed.
+  - The game's one-minute steps never hold two of one feeder's feedings, so only long steps showed it.
+  - A step's feedings are now given in time order (`Aquaria.Sim.Feeder.HopperRunsOut` checks a two-day step).
+- **The schedule check allowed a little rounding on the 1 h gap; the schedule builder did not** (fixed).
+  - A schedule the check accepted, such as 08:00 and 08:59:59.8, lost its second feeding when a swap rebuilt it.
+  - Both now use `FAquariaFeederSpec::FeedingGapToleranceHours` (new cases in `Aquaria.Sim.Feeder.Schedule`). The panel only offers whole hours.
+- **"Now also feeds at 11:00: 300 mg a day in 1 feedings"** when a feeding was added to an empty schedule (fixed). That case now says "now feeds at 11:00: 300 mg a day." (new world case).
+- **A version 10 save took the setup's feeder without checking it fits** (fixed).
+  - The setup's feeder is checked against the setup's equipment, but a version 10 save may hold equipment swapped since (filter types came in M14).
+  - Nothing collides on the slice tank. A narrower tank or new content could have loaded a feeder against an airline or a hang-on-back box.
+  - The tank now checks it against the installed equipment and takes none, with a warning, when it does not fit. A new world case covers it: a 60 cm tank saved with the medium air pump swapped in.
+- **A non-finite clock** reached an integer conversion in the feeding step (fixed: the step gives no feedings then). Loaded state is validated, so only a direct step on a broken state could reach it.
+- **Changing the schedule mid-day can feed twice that day, or skip a feeding** (intended, now documented in `SIMULATION_MODEL.md` §6). A new schedule counts from the next step, as resetting a real feeder's clock does.
+
+Nits, decided:
+- **The HUD's portion feedback warned of overfeeding while the feeder was off** (fixed). It now warns only while the feeder feeds, as the panel does (new world case).
+- **The debug overlay's last feeding** showed only hand feedings (fixed). It now also shows the latest feeding the feeder gave.
+- **`TECHNICAL_ARCHITECTURE.md` listed `GetDailyRationMg` as new** (fixed). It dates from M2.
+- **Kept as they are:**
+  - The overfeeding check is per feeder, not summed over feeders. The game uses only a tank's first feeder (Known issues).
+  - The water panel's "drops N a day" names the feeder's setting even when the hopper holds less: it is the setting the advice asks to lower.
+  - `InstallFeeder` clamps its model's values without validating them, as the other `Install*` functions do. Setup validation and `ReplaceFeeder` validate.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, after the review fixes.
+- Full automation suite: **202 of 202 passed** before and after the review fixes, with no warnings, and no declared test was missing. The review fixes added cases to existing tests, not new tests.
+- Found and fixed while testing:
+  - The first full run (199 tests, before the last three were written) failed `Aquaria.Content.ImportedEquipmentMatchesJson`: it knew only heaters, lights and air pumps. It now checks the imported feeders and the catalog's feeders against the JSON.
+  - A content test's narrow tank (21 cm) failed setup validation once the test setup included the feeder: its drum does not fit there. That test now has no feeder.
+  - The feeder's clearance check was too strict beside flat ends (Completed).
+  - In the world test, a 30 cm drum was refused for the filter's pipes, not the airline the case meant to test. It now uses 24 cm, which reaches only the airline.
+- `ImportContent.py` ran OK three times: twice before the review fixes, once after. All 33 `.uasset` and `.umap` files hashed the same after each run, so the import is idempotent. Against M14, the two feeder assets are new and the equipment catalog (its feeders) and the startup map (the slice's feeder) changed; the rest are byte-identical.
+- In the world test, a 100 mg feeding at 10:00 became 20 pellets of 5 mg, all within the food spread of the drum's drop point. The HUD said what was fed, and the panel counted it.
+- Not verified: anything on screen, including the feeder's drum and clamp and pellets falling from it (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified**, including the feeder's drum and clamp and pellets falling under it. This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+- **The 75% framing** holds at 21:9 only (61% at 16:9, 55% at 16:10, 46% at 4:3).
+- **Pellet rounding has no fixed bound** once meals change between feedings (`SIMULATION_MODEL.md` §6.1).
+- **Feeder scope:**
+  - only a tank's first feeder is drawn and controlled in the game, though the simulation runs any number;
+  - adding or removing a feeder is not offered yet (Phase 5, with purchasing);
+  - the overfeeding warning judges each feeder alone, not all of a tank's together;
+  - no jams, battery or spoilage (M16 faults may add some).
+
+---
+
 ## 2026-12-06 — M14: Filter types (Phase 4)
 
 ### Phase 4 plan (revised)

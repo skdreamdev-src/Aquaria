@@ -5,10 +5,12 @@
 
 class UAquariaAirPumpDefinition;
 class UAquariaEquipmentCatalog;
+class UAquariaFeederDefinition;
 class UAquariaHeaterDefinition;
 class UAquariaLightDefinition;
 class UAquariaSpeciesDefinition;
 struct FAquariaAirPumpState;
+struct FAquariaFeederState;
 struct FAquariaHeaterState;
 struct FAquariaLightState;
 enum class EAquariaAirPumpMode : uint8;
@@ -101,7 +103,56 @@ struct AQUARIA_API FAquariaAirPumpView
 	FAquariaAirPumpView();
 };
 
-/** The equipment panel (M12, M13): the room, what keeping the water warm takes, the tank's heaters, lights and air pumps. */
+/** One feeding time on a feeder's card (M15). */
+struct AQUARIA_API FAquariaFeedingTimeView
+{
+	/** Hour of the day, 0..24 (24 excluded). */
+	double Hour = 0.0;
+	/** "11:00" */
+	FText Time;
+	/** Whether moving it one step (AquariaEquipmentView::FeedingStepHours) earlier or later keeps a usable schedule. */
+	bool bCanMoveEarlier = false;
+	bool bCanMoveLater = false;
+};
+
+/** One automatic feeder on the equipment panel (M15). */
+struct AQUARIA_API FAquariaFeederView
+{
+	FGuid FeederId;
+	FName ModelId;
+	FText Title;
+	EAquariaWaterBand Band = EAquariaWaterBand::Unknown;
+	/** "Next feeding at 18:00: 300 mg." / "Switched off: it does not feed." / "Hopper empty: it misses its feedings until you refill it." */
+	FText Status;
+	bool bPowered = false;
+	/** Its feeding times, earliest first. */
+	TArray<FAquariaFeedingTimeView> Times;
+	/** "Feeds at 11:00 and 18:00: 2 of at most 4 feedings a day." / "No feeding times set: it does not feed." */
+	FText Schedule;
+	/** Whether a feeding can be added (fewer than the model allows, and a free hour on the clock); at AddHour. */
+	bool bCanAddFeeding = false;
+	double AddHour = 0.0;
+	/** "300 mg a feeding, 600 mg a day: about 75% of what the fish eat in a day (800 mg)." */
+	FText Portion;
+	double PortionMg = 0.0;
+	/** The portion one click up or down sets (AquariaEquipmentView::StepPortion), and whether it differs from this one. */
+	double RaisedPortionMg = 0.0;
+	double LoweredPortionMg = 0.0;
+	bool bCanRaisePortion = false;
+	bool bCanLowerPortion = false;
+	/** "Hopper: 8.4 g of 10 g, about 14 days at this schedule." */
+	FText Hopper;
+	/** Food in the hopper as a share of what it holds, 0..1. */
+	double HopperFill = 0.0;
+	/** False when the hopper is full. */
+	bool bCanRefill = false;
+	/** "Given 12 feedings (3.6 g); missed 2 while the hopper was empty." */
+	FText Record;
+	FText Notes;
+	TArray<FAquariaEquipmentSwapView> Swaps;
+};
+
+/** The equipment panel (M12, M13, M15): the room, what keeping the water warm takes, the tank's heaters, lights, air pumps and feeders. */
 struct AQUARIA_API FAquariaEquipmentView
 {
 	bool bHasTank = false;
@@ -127,12 +178,14 @@ struct AQUARIA_API FAquariaEquipmentView
 	/** Shown instead of light cards when there are none. */
 	FText NoLights;
 	TArray<FAquariaAirPumpView> AirPumps;
+	TArray<FAquariaFeederView> Feeders;
 	/** What needs attention, most serious first. */
 	TArray<FText> Warnings;
 
 	const FAquariaHeaterView* FindHeater(const FGuid& HeaterId) const;
 	const FAquariaLightView* FindLight(const FGuid& LightId) const;
 	const FAquariaAirPumpView* FindAirPump(const FGuid& AirPumpId) const;
+	const FAquariaFeederView* FindFeeder(const FGuid& FeederId) const;
 };
 
 /** What the equipment view is built from. Pointers are read only during Build and may be null. */
@@ -158,6 +211,9 @@ struct AQUARIA_API FAquariaEquipmentViewInput
 	TMap<FName, FText> AirPumpFitProblems;
 	/** Aquascape items standing against the installed air stone (AAquariaTankActor::GetItemsCrowdingAirStone). */
 	TArray<FText> ItemsCrowdingAirStone;
+	/** Definitions of the installed feeders, matched by model id (null entries skipped), and why a catalog feeder cannot go in (AAquariaTankActor::CanFitFeeder). */
+	TArray<const UAquariaFeederDefinition*> FeederModels;
+	TMap<FName, FText> FeederFitProblems;
 };
 
 /** What keeping the water at a setpoint takes over one day in the tank's room (from the heat model). */
@@ -231,6 +287,53 @@ namespace AquariaEquipmentView
 
 	/** Water the tank's air-driven filters (M14) would lift with this much air shared among them, L/h, in all; 0 without any. */
 	AQUARIA_API double GetAirDrivenFlowLph(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double AirflowLph);
+
+	/** How far one click moves a feeding time, hours (M15). */
+	inline constexpr double FeedingStepHours = 1.0;
+
+	/** How much one click changes a feeder's portion, mg. */
+	inline constexpr double PortionStepMg = 50.0;
+
+	/**
+	 * A feeder's food a day above this share of the fish's daily ration counts as overfeeding (a
+	 * warning): the fish cannot eat it all, and what they leave rots in the water. A gameplay rule.
+	 */
+	inline constexpr double OverfeedingShare = 1.25;
+
+	/** A switched-on feeder whose hopper holds fewer days of food than this is low (its card says so; under a day it is a warning). */
+	inline constexpr double LowHopperDays = 3.0;
+
+	/**
+	 * Feeding hours with the one at Index moved by Hours (wrapped onto the clock) and sorted again,
+	 * or empty if that is not a usable schedule for MaxFeedings a day (FAquariaTankSimulator::IsValidFeedingSchedule).
+	 */
+	AQUARIA_API TArray<double> MoveFeedingHour(const TArray<double>& Hours, int32 Index, double DeltaHours, int32 MaxFeedings);
+
+	/**
+	 * The portion Steps clicks of PortionStepMg from PortionMg (negative: down), on whole steps (a
+	 * portion between them goes to the next one first), within MinMg..MaxMg.
+	 */
+	AQUARIA_API double StepPortion(double PortionMg, int32 Steps, double MinMg, double MaxMg);
+
+	/** An amount of food as the panels show it: "300 mg", "8.4 g". */
+	AQUARIA_API FText FoodText(double Mg);
+
+	/** Feeding times joined for a sentence: "11:00", "11:00 and 18:00", "08:00, 12:00 and 18:00". */
+	AQUARIA_API FText FeedingTimesText(const TArray<double>& Hours);
+
+	/** Feeding hours without the one at Index (unchanged for an index out of range). */
+	AQUARIA_API TArray<double> RemoveFeedingHour(const TArray<double>& Hours, int32 Index);
+
+	/**
+	 * Where the panel adds a feeding: the whole hour from 08:00 to 21:00 farthest from the
+	 * feedings set (the earliest of equals; 11:00 when none is set), if one keeps a usable
+	 * schedule. False when the feeder gives no more or no such hour is free.
+	 */
+	AQUARIA_API bool FindFeedingToAdd(const TArray<double>& Hours, int32 MaxFeedings, double& OutHour);
+
+	/** The feeders the panel offers in a feeder's place (the catalog's other feeders), as GetHeaterSwaps. */
+	AQUARIA_API TArray<FAquariaEquipmentSwapView> GetFeederSwaps(const FAquariaFeederState& Feeder, const FAquariaTankState& Tank,
+		const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems);
 
 	/** "Off", "Always" or "At night" (the mode button's label). */
 	AQUARIA_API FText AirPumpModeLabel(EAquariaAirPumpMode Mode);

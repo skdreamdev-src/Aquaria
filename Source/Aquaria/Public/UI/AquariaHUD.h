@@ -131,6 +131,31 @@ public:
 	bool ReplaceFilter(const FGuid& FilterId, FName ModelId);
 
 	/**
+	 * Moves the feeding at Index (earliest first) of a feeder of the viewed tank by DeltaHours
+	 * (M15; the panel's earlier / later, wrapped onto the clock). Refused, saying why, if the
+	 * feeder or the feeding is not there or the times would come too close together.
+	 */
+	bool MoveFeedingTime(const FGuid& FeederId, int32 Index, double DeltaHours);
+
+	/** Adds a feeding to a feeder of the viewed tank at the hour the panel offers (AquariaEquipmentView::FindFeedingToAdd). Refused, saying why, if none is free. */
+	bool AddFeedingTime(const FGuid& FeederId);
+
+	/** Removes the feeding at Index (earliest first) from a feeder of the viewed tank. Returns false, saying why, if nothing was done. */
+	bool RemoveFeedingTime(const FGuid& FeederId, int32 Index);
+
+	/** Sets the food a feeder of the viewed tank drops a feeding, mg. Refused, saying why, if it is off the model's range. */
+	bool SetFeederPortion(const FGuid& FeederId, double PortionMg);
+
+	/** Switches a feeder of the viewed tank on or off. Returns false, saying why, if nothing was done. */
+	bool ToggleFeeder(const FGuid& FeederId);
+
+	/** Fills a feeder's hopper (free until the economy, Phase 5). Returns false, saying why, if nothing was done (already full). */
+	bool RefillFeeder(const FGuid& FeederId);
+
+	/** Puts a feeder of model ModelId from the equipment catalog in the tank's first feeder's place (as ReplaceHeater). */
+	bool ReplaceFeeder(const FGuid& FeederId, FName ModelId);
+
+	/**
 	 * Saves the world into the quick slot and shows the result. Returns false if nothing was
 	 * saved. A save on disk that this session neither made nor loaded holds progress it has not
 	 * seen: the first request then only says so, and a second within a few seconds saves.
@@ -182,6 +207,12 @@ private:
 	void HandleUIChanged(const FGuid& TankId);
 	void HandleUIFed(const FGuid& TankId, const FAquariaFeedResult& Result);
 	void HandleUIReplaced(const FGuid& TankId);
+	/** Says what the viewed tank's feeders did in a batch of steps (the last feeding, a missed one first). */
+	void ShowFeederFeedings(const FGuid& TankId, const FAquariaStepReport& Report);
+	/** The viewed running tank and its feeder FeederId; false, saying so with NotFound, if it is not there. */
+	bool FindViewedFeeder(const FGuid& FeederId, const FText& NotFound, AAquariaTankActor*& OutTank, const FAquariaFeederState*& OutFeeder);
+	/** Gives a feeder of the viewed tank these feeding hours and says Done; false, saying why, if refused. */
+	bool ApplyFeedingHours(const FGuid& FeederId, const TArray<double>& Hours, const FText& Done);
 	/** Says which fish of the viewed tank died in a batch of steps, and what to do. */
 	void ShowDeaths(const FGuid& TankId, const FAquariaStepReport& Report);
 	/** Says, once at the start, that a saved game can be loaded. */

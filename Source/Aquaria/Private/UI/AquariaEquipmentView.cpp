@@ -69,6 +69,32 @@ namespace AquariaEquipmentViewImpl
 		return Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : NameFromId(ModelId);
 	}
 
+	/** An amount of food as the panels show it: "300 mg", "8.4 g". */
+	FText FoodText(double Mg)
+	{
+		const double Value = FMath::IsFinite(Mg) ? FMath::Max(Mg, 0.0) : 0.0;
+		// Below what rounds to 1000 mg: 999.6 mg reads "1 g", not "1,000 mg".
+		return Value < 999.5
+			? FText::Format(LOCTEXT("FoodMg", "{0} mg"), Number(Value, 0))
+			: FText::Format(LOCTEXT("FoodG", "{0} g"), Compact(Value / 1000.0, 1));
+	}
+
+	/** Clock times joined for a sentence: "11:00", "11:00 and 18:00", "08:00, 12:00 and 18:00". */
+	FText TimesText(const TArray<double>& Hours)
+	{
+		TArray<FText> Times;
+		for (const double Hour : Hours)
+		{
+			Times.Add(ClockTime(Hour));
+		}
+		if (Times.Num() <= 1)
+		{
+			return Times.IsEmpty() ? FText::GetEmpty() : Times[0];
+		}
+		const FText Last = Times.Pop();
+		return FText::Format(LOCTEXT("TimesAnd", "{0} and {1}"), FText::Join(LOCTEXT("TimesComma", ", "), Times), Last);
+	}
+
 	/** What a light of this brightness suits. */
 	FText BrightnessText(double Intensity)
 	{
@@ -155,6 +181,11 @@ const FAquariaAirPumpView* FAquariaEquipmentView::FindAirPump(const FGuid& AirPu
 	return AirPumps.FindByPredicate([&AirPumpId](const FAquariaAirPumpView& Pump) { return Pump.AirPumpId == AirPumpId; });
 }
 
+const FAquariaFeederView* FAquariaEquipmentView::FindFeeder(const FGuid& FeederId) const
+{
+	return Feeders.FindByPredicate([&FeederId](const FAquariaFeederView& Feeder) { return Feeder.FeederId == FeederId; });
+}
+
 FAquariaAirPumpView::FAquariaAirPumpView()
 	: Mode(EAquariaAirPumpMode::Off)
 {
@@ -195,6 +226,137 @@ double AquariaEquipmentView::GetAirDrivenFlowLph(const FAquariaTankState& Tank, 
 		}
 	}
 	return Flow;
+}
+
+TArray<double> AquariaEquipmentView::MoveFeedingHour(const TArray<double>& Hours, int32 Index, double DeltaHours, int32 MaxFeedings)
+{
+	if (!Hours.IsValidIndex(Index))
+	{
+		return TArray<double>();
+	}
+	TArray<double> Moved = Hours;
+	Moved[Index] = MoveTimerHour(Hours[Index], DeltaHours);
+	Moved.Sort();
+	TArray<FString> Errors;
+	return FAquariaTankSimulator::IsValidFeedingSchedule(Moved, MaxFeedings, TEXT("MoveFeedingHour"), Errors) ? Moved : TArray<double>();
+}
+
+double AquariaEquipmentView::StepPortion(double PortionMg, int32 Steps, double MinMg, double MaxMg)
+{
+	if (!FMath::IsFinite(PortionMg) || !(MinMg <= MaxMg))
+	{
+		return PortionMg;
+	}
+	// Tolerance for a portion already on a step (300 is not "between" 250 and 300).
+	constexpr double OnStep = 1.0e-6;
+	const double Steps0 = PortionMg / PortionStepMg;
+	const double Base = Steps > 0 ? FMath::FloorToDouble(Steps0 + OnStep) : Steps < 0 ? FMath::CeilToDouble(Steps0 - OnStep) : Steps0;
+	return FMath::Clamp((Base + Steps) * PortionStepMg, MinMg, MaxMg);
+}
+
+FText AquariaEquipmentView::FoodText(double Mg)
+{
+	return AquariaEquipmentViewImpl::FoodText(Mg);
+}
+
+FText AquariaEquipmentView::FeedingTimesText(const TArray<double>& Hours)
+{
+	return AquariaEquipmentViewImpl::TimesText(Hours);
+}
+
+TArray<double> AquariaEquipmentView::RemoveFeedingHour(const TArray<double>& Hours, int32 Index)
+{
+	TArray<double> Kept = Hours;
+	if (Kept.IsValidIndex(Index))
+	{
+		Kept.RemoveAt(Index);
+	}
+	return Kept;
+}
+
+bool AquariaEquipmentView::FindFeedingToAdd(const TArray<double>& Hours, int32 MaxFeedings, double& OutHour)
+{
+	if (Hours.Num() >= MaxFeedings)
+	{
+		return false;
+	}
+	if (Hours.IsEmpty())
+	{
+		OutHour = 11.0;
+		return true;
+	}
+	double BestGap = -1.0;
+	for (int32 Hour = 8; Hour <= 21; ++Hour)
+	{
+		double Gap = 24.0;
+		for (const double Set : Hours)
+		{
+			const double Apart = FMath::Abs(Hour - Set);
+			Gap = FMath::Min(Gap, FMath::Min(Apart, 24.0 - Apart));
+		}
+		TArray<double> With = Hours;
+		With.Add(Hour);
+		With.Sort();
+		TArray<FString> Errors;
+		if (Gap > BestGap && FAquariaTankSimulator::IsValidFeedingSchedule(With, MaxFeedings, TEXT("FindFeedingToAdd"), Errors))
+		{
+			BestGap = Gap;
+			OutHour = Hour;
+		}
+	}
+	return BestGap >= 0.0;
+}
+
+TArray<FAquariaEquipmentSwapView> AquariaEquipmentView::GetFeederSwaps(const FAquariaFeederState& Feeder, const FAquariaTankState& Tank,
+	const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems)
+{
+	using namespace AquariaEquipmentViewImpl;
+
+	TArray<FAquariaEquipmentSwapView> Swaps;
+	if (!Catalog)
+	{
+		return Swaps;
+	}
+	for (const UAquariaFeederDefinition* Model : Catalog->GetFeeders())
+	{
+		const FName ModelId = Model->GetEquipmentId();
+		if (ModelId == Feeder.ModelId)
+		{
+			continue;
+		}
+		FAquariaEquipmentSwapView Swap;
+		Swap.ModelId = ModelId;
+		Swap.Label = FText::Format(LOCTEXT("SwapFeeder", "Swap for: {0}"), EquipmentName(Model, ModelId));
+		if (const FText* Problem = FitProblems.Find(ModelId))
+		{
+			Swap.bFits = false;
+			Swap.Consequence = *Problem;
+			Swaps.Add(MoveTemp(Swap));
+			continue;
+		}
+		const FAquariaFeederSpec& Spec = Model->Spec;
+		FText Consequence = FText::Format(LOCTEXT("SwapFeederEffect", "Holds {0}; {1} to {2} a feeding, up to {3} feedings a day. It comes full."),
+			FoodText(Spec.HopperCapacityMg), FoodText(Spec.MinPortionMg), FoodText(Spec.MaxPortionMg), Spec.MaxFeedingsPerDay);
+		// What the swap keeps (FAquariaTankSimulator::ReplaceFeeder): the switch, the schedule (cut to
+		// what it gives) and the portion (brought into its range).
+		const TArray<double> Kept = FAquariaTankSimulator::MakeFeedingSchedule(Feeder.FeedingHours, Spec.MaxFeedingsPerDay);
+		const double Portion = FMath::Clamp(Feeder.PortionMg, Spec.MinPortionMg, Spec.MaxPortionMg);
+		Consequence = Kept.Num() < Feeder.FeedingHours.Num()
+			? FText::Format(LOCTEXT("SwapFeederCut", "{0} It keeps only the feedings at {1}."), Consequence, TimesText(Kept))
+			: FText::Format(LOCTEXT("SwapFeederKeeps", "{0} It keeps the feeding times."), Consequence);
+		if (Portion != Feeder.PortionMg)
+		{
+			Consequence = FText::Format(LOCTEXT("SwapFeederPortion", "{0} Its portion becomes {1} (this one: {2})."), Consequence, FoodText(Portion), FoodText(Feeder.PortionMg));
+		}
+		if (!Model->SuitsTankVolume(Tank.Water.VolumeL))
+		{
+			Consequence = FText::Format(LOCTEXT("SwapFeederVolume", "{0} It is made for tanks of {1} to {2} L; this one holds {3} L."),
+				Consequence, Compact(Model->MinTankVolumeL, 0), Compact(Model->MaxTankVolumeL, 0), Number(Tank.Water.VolumeL, 0));
+		}
+		Swap.Consequence = MoveTemp(Consequence);
+		Swaps.Add(MoveTemp(Swap));
+	}
+	return Swaps;
 }
 
 FText AquariaEquipmentView::AirPumpModeLabel(EAquariaAirPumpMode Mode)
@@ -733,6 +895,102 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 	{
 		Warnings.Add(FText::Format(LOCTEXT("WarnAirCrowded", "{0} stands against the air stone: move it at least {1} cm away, so the bubbles rise freely."),
 			ItemName, Compact(AquariaAirPumpLayout::ClearanceCm, 1)));
+	}
+
+	// Automatic feeders (M15): when they feed, whether their portion suits the fish, and how long
+	// their hopper lasts.
+	const auto FromCatalogFeeder = [&Input](FName ModelId) -> const UAquariaFeederDefinition* { return Input.Catalog ? Input.Catalog->FindFeeder(ModelId) : nullptr; };
+	const double RationMg = FAquariaTankSimulator::GetDailyRationMg(Tank, Tuning);
+	for (const FAquariaFeederState& Feeder : Tank.Feeders)
+	{
+		const UAquariaFeederDefinition* Model = FindDefinition<UAquariaFeederDefinition>(Input.FeederModels, Feeder.ModelId, FromCatalogFeeder);
+		const FText Name = EquipmentName(Model, Feeder.ModelId);
+		const double DailyMg = Feeder.GetDailyFoodMg();
+		const double FoodMg = FMath::Max(Feeder.FoodInHopperMg, 0.0);
+		const bool bFeeds = Feeder.bPowered && !Feeder.FeedingHours.IsEmpty() && Feeder.PortionMg > 0.0;
+		const double DaysLeft = DailyMg > 0.0 ? FoodMg / DailyMg : 0.0;
+		const bool bEmpty = bFeeds && !(FoodMg > 0.0);
+		const bool bLow = bFeeds && !bEmpty && DaysLeft < LowHopperDays;
+		const bool bOverfeeds = bFeeds && RationMg > 0.0 && DailyMg > OverfeedingShare * RationMg;
+		FAquariaFeederView Card;
+		Card.FeederId = Feeder.FeederId;
+		Card.ModelId = Feeder.ModelId;
+		Card.Title = Name;
+		Card.Notes = Model ? Model->CareNotes : FText::GetEmpty();
+		Card.bPowered = Feeder.bPowered;
+		if (!Feeder.bPowered)
+		{
+			Card.Status = LOCTEXT("FeederStatusOff", "Switched off: it does not feed.");
+		}
+		else if (Feeder.FeedingHours.IsEmpty())
+		{
+			Card.Status = LOCTEXT("FeederStatusNoTimes", "No feeding times set: it does not feed.");
+		}
+		else if (bEmpty)
+		{
+			Card.Status = LOCTEXT("FeederStatusEmpty", "Hopper empty: it misses its feedings until you refill it.");
+		}
+		else
+		{
+			const FText Next = ClockTime(Feeder.GetNextFeedingHour(HourOfDay));
+			Card.Status = FoodMg < Feeder.PortionMg
+				? FText::Format(LOCTEXT("FeederStatusLast", "Next feeding at {0}: only {1} left in the hopper."), Next, FoodText(FoodMg))
+				: FText::Format(LOCTEXT("FeederStatusNext", "Next feeding at {0}: {1}."), Next, FoodText(Feeder.PortionMg));
+		}
+		for (int32 Index = 0; Index < Feeder.FeedingHours.Num(); ++Index)
+		{
+			FAquariaFeedingTimeView Time;
+			Time.Hour = Feeder.FeedingHours[Index];
+			Time.Time = ClockTime(Time.Hour);
+			Time.bCanMoveEarlier = !MoveFeedingHour(Feeder.FeedingHours, Index, -FeedingStepHours, Feeder.MaxFeedingsPerDay).IsEmpty();
+			Time.bCanMoveLater = !MoveFeedingHour(Feeder.FeedingHours, Index, FeedingStepHours, Feeder.MaxFeedingsPerDay).IsEmpty();
+			Card.Times.Add(MoveTemp(Time));
+		}
+		Card.Schedule = Feeder.FeedingHours.IsEmpty()
+			? FText::Format(LOCTEXT("FeederNoTimes", "No feeding times set (it gives up to {0} a day)."), Feeder.MaxFeedingsPerDay)
+			: FText::Format(LOCTEXT("FeederTimes", "Feeds at {0}: {1} of at most {2} feedings a day."), TimesText(Feeder.FeedingHours), Feeder.FeedingHours.Num(), Feeder.MaxFeedingsPerDay);
+		Card.bCanAddFeeding = FindFeedingToAdd(Feeder.FeedingHours, Feeder.MaxFeedingsPerDay, Card.AddHour);
+		Card.PortionMg = Feeder.PortionMg;
+		Card.RaisedPortionMg = StepPortion(Feeder.PortionMg, 1, Feeder.MinPortionMg, Feeder.MaxPortionMg);
+		Card.LoweredPortionMg = StepPortion(Feeder.PortionMg, -1, Feeder.MinPortionMg, Feeder.MaxPortionMg);
+		Card.bCanRaisePortion = Card.RaisedPortionMg > Feeder.PortionMg + UE_KINDA_SMALL_NUMBER;
+		Card.bCanLowerPortion = Card.LoweredPortionMg < Feeder.PortionMg - UE_KINDA_SMALL_NUMBER;
+		Card.Portion = Feeder.FeedingHours.IsEmpty()
+			? FText::Format(LOCTEXT("FeederPortionOnly", "{0} a feeding."), FoodText(Feeder.PortionMg))
+			: !(RationMg > 0.0)
+			? FText::Format(LOCTEXT("FeederPortionNoFish", "{0} a feeding, {1} a day, and there are no fish to eat it."), FoodText(Feeder.PortionMg), FoodText(DailyMg))
+			: FText::Format(LOCTEXT("FeederPortion", "{0} a feeding, {1} a day: about {2} of what the fish eat in a day ({3})."),
+				FoodText(Feeder.PortionMg), FoodText(DailyMg), Percent(DailyMg / RationMg), FoodText(RationMg));
+		Card.HopperFill = Feeder.HopperCapacityMg > 0.0 ? FMath::Clamp(FoodMg / Feeder.HopperCapacityMg, 0.0, 1.0) : 0.0;
+		Card.bCanRefill = FoodMg < Feeder.HopperCapacityMg;
+		Card.Hopper = DailyMg > 0.0
+			? FText::Format(LOCTEXT("FeederHopperDays", "Hopper: {0} of {1}, about {2} at this schedule."), FoodText(FoodMg), FoodText(Feeder.HopperCapacityMg),
+				DaysLeft < 1.0 ? FText::Format(LOCTEXT("FeederFeedingsLeft", "{0} {0}|plural(one=feeding,other=feedings)"), FMath::FloorToInt32(FoodMg / FMath::Max(Feeder.PortionMg, UE_SMALL_NUMBER) + 0.999))
+					: FText::Format(LOCTEXT("FeederDaysLeft", "{0} {0}|plural(one=day,other=days)"), FMath::FloorToInt32(DaysLeft)))
+			: FText::Format(LOCTEXT("FeederHopper", "Hopper: {0} of {1}."), FoodText(FoodMg), FoodText(Feeder.HopperCapacityMg));
+		Card.Record = Feeder.FeedingsMissed > 0
+			? FText::Format(LOCTEXT("FeederRecordMissed", "Given {0} {0}|plural(one=feeding,other=feedings) ({1}); missed {2} while the hopper was empty."),
+				Feeder.FeedingsGiven, FoodText(Feeder.FoodDispensedMg), Feeder.FeedingsMissed)
+			: FText::Format(LOCTEXT("FeederRecord", "Given {0} {0}|plural(one=feeding,other=feedings) ({1})."), Feeder.FeedingsGiven, FoodText(Feeder.FoodDispensedMg));
+		Card.Band = bEmpty || bLow || bOverfeeds ? EAquariaWaterBand::Caution : EAquariaWaterBand::Safe;
+		if (&Feeder == &Tank.Feeders[0])
+		{
+			Card.Swaps = GetFeederSwaps(Feeder, Tank, Input.Catalog, Input.FeederFitProblems);
+		}
+		View.Feeders.Add(MoveTemp(Card));
+		if (bEmpty)
+		{
+			Warnings.Add(FText::Format(LOCTEXT("WarnFeederEmpty", "{0}'s hopper is empty: it misses its feedings. Refill it."), Name));
+		}
+		else if (bFeeds && DaysLeft < 1.0)
+		{
+			Warnings.Add(FText::Format(LOCTEXT("WarnFeederLow", "{0}'s hopper holds less than a day of food: refill it."), Name));
+		}
+		if (bOverfeeds)
+		{
+			Warnings.Add(FText::Format(LOCTEXT("WarnFeederOverfeeds", "{0} drops {1} a day, more than the fish eat ({2}): what they leave rots in the water. Lower its portion or remove a feeding."),
+				Name, FoodText(DailyMg), FoodText(RationMg)));
+		}
 	}
 
 	View.Warnings = MoveTemp(Warnings);

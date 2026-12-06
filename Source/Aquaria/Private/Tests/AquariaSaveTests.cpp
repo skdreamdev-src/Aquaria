@@ -57,6 +57,14 @@ namespace AquariaSaveTests
 		PumpSpec.PowerW = 2.5 + 1.0 / 9.0;
 		PumpSpec.AirflowLph = 90.0 + 1.0 / 3.0;
 		FAquariaTankSimulator::InstallAirPump(Tank, PumpSpec, AquariaIds::Derive(TankId, TEXT("air_pump")), EAquariaAirPumpMode::LightsOff);
+		// A feeder that feeds through the two days below, so its hopper and counts are not at their defaults.
+		FAquariaFeederSpec FeederSpec;
+		FeederSpec.ModelId = TEXT("feeder.test");
+		FeederSpec.HopperCapacityMg = 5000.0 + 1.0 / 3.0;
+		FeederSpec.MinPortionMg = 20.0 + 1.0 / 7.0;
+		FeederSpec.MaxPortionMg = 400.0;
+		FeederSpec.MaxFeedingsPerDay = 3;
+		FAquariaTankSimulator::InstallFeeder(Tank, FeederSpec, AquariaIds::Derive(TankId, TEXT("feeder")), { 8.25, 19.0 + 1.0 / 3.0 }, 55.0 + 1.0 / 9.0, true);
 		for (int32 Index = 0; Index < 7; ++Index)
 		{
 			FAquariaTankSimulator::AddFish(Tank, AquariaIds::Derive(TankId, TEXT("fish/species.test"), Index), TEXT("species.test"), 0.4 + 0.013 * Index, 0.3 + 0.07 * Index);
@@ -175,6 +183,13 @@ namespace AquariaSaveTests
 		}
 	}
 
+	/** Takes out what version 11 added (automatic feeders), as a version 10 or older save holds no such fields. */
+	void RemoveFeederFields(FJsonObject& Tank)
+	{
+		Tank.RemoveField(TEXT("feeders_from_setup"));
+		Tank.RemoveField(TEXT("feeders"));
+	}
+
 	/** Takes out what version 9 added (lights and air pumps), as a version 8 or older save holds no such fields. */
 	void RemoveLightFields(FJsonObject& Tank)
 	{
@@ -281,6 +296,13 @@ bool FAquariaSaveRoundTripTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Each filter belongs to the tank it is saved in"), Read.Tanks[1].Filters[0].TankId == Read.Tanks[1].TankId);
 	TestTrue(TEXT("Fish keep their ids and order"), Read.Tanks[0].Fish.Num() == 6 && Read.Tanks[0].Fish[3].FishId == Data.Tanks[0].Fish[3].FishId);
 	TestTrue(TEXT("The aquascape survives exactly"), Read.Tanks[1].ScapeItems == Data.Tanks[1].ScapeItems && !Read.Tanks[1].bScapeFromSetup);
+	if (TestEqual(TEXT("The feeder survives"), Read.Tanks[0].Feeders.Num(), 1))
+	{
+		const FAquariaFeederState& Original = Data.Tanks[0].Feeders[0];
+		const FAquariaFeederState& Copy = Read.Tanks[0].Feeders[0];
+		TestTrue(TEXT("...exactly, its schedule, hopper and counts included"), Copy.FeederId == Original.FeederId && Copy.FeedingHours == Original.FeedingHours
+			&& Copy.FoodInHopperMg == Original.FoodInHopperMg && Copy.FeedingsGiven == Original.FeedingsGiven && Copy.FeedingsGiven > 0 && Copy.PortionMg == Original.PortionMg);
+	}
 	if (TestEqual(TEXT("Every plant survives"), Read.Tanks[0].Plants.Num(), 2))
 	{
 		for (int32 Index = 0; Index < 2; ++Index)
@@ -484,6 +506,24 @@ bool FAquariaSaveRejectsBadFilesTest::RunTest(const FString& Parameters)
 		{ TEXT("air pump of negative airflow"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("air_pumps"))[0]->AsObject()->SetNumberField(TEXT("airflow_lph"), -1.0); }, TEXT("AirflowLph") },
 		{ TEXT("missing air pumps"), [](FJsonObject& Root) { FirstTank(Root).RemoveField(TEXT("air_pumps")); }, TEXT("tanks[0].air_pumps: is missing.") },
 		{ TEXT("air pumps while marked to come from the setup"), [](FJsonObject& Root) { FirstTank(Root).SetBoolField(TEXT("air_pumps_from_setup"), true); }, TEXT("marked to take its air pumps from its setup") },
+		{ TEXT("feeder holding more than its hopper"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("feeders"))[0]->AsObject()->SetNumberField(TEXT("food_in_hopper_mg"), 9000.0); }, TEXT("FoodInHopperMg must be within") },
+		{ TEXT("feeding hours falling"), [](FJsonObject& Root)
+			{
+				FirstTank(Root).GetArrayField(TEXT("feeders"))[0]->AsObject()->SetArrayField(TEXT("feeding_hours"), { MakeShared<FJsonValueNumber>(19.0), MakeShared<FJsonValueNumber>(8.0) });
+			}, TEXT("feeding hours must rise") },
+		{ TEXT("feeding hours not numbers"), [](FJsonObject& Root)
+			{
+				FirstTank(Root).GetArrayField(TEXT("feeders"))[0]->AsObject()->SetArrayField(TEXT("feeding_hours"), { MakeShared<FJsonValueString>(TEXT("noon")) });
+			}, TEXT("tanks[0].feeders[0].feeding_hours: must be a list of numbers.") },
+		{ TEXT("feedings a day not whole"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("feeders"))[0]->AsObject()->SetNumberField(TEXT("max_feedings_per_day"), 2.5); }, TEXT("max_feedings_per_day: must be a whole number.") },
+		{ TEXT("missing feeders"), [](FJsonObject& Root) { FirstTank(Root).RemoveField(TEXT("feeders")); }, TEXT("tanks[0].feeders: is missing.") },
+		{ TEXT("feeders while marked to come from the setup"), [](FJsonObject& Root) { FirstTank(Root).SetBoolField(TEXT("feeders_from_setup"), true); }, TEXT("marked to take its feeders from its setup") },
+		{ TEXT("feeder id shared with another tank's light"), [](FJsonObject& Root)
+			{
+				const TArray<TSharedPtr<FJsonValue>>& Tanks = Root.GetArrayField(TEXT("tanks"));
+				const FString LightId = Tanks[0]->AsObject()->GetArrayField(TEXT("lights"))[0]->AsObject()->GetStringField(TEXT("light_id"));
+				Tanks[1]->AsObject()->GetArrayField(TEXT("feeders"))[0]->AsObject()->SetStringField(TEXT("feeder_id"), LightId);
+			}, TEXT("is used by tanks[0] and by tanks[1]") },
 		{ TEXT("light id shared by two tanks"), [](FJsonObject& Root)
 			{
 				const TArray<TSharedPtr<FJsonValue>>& Tanks = Root.GetArrayField(TEXT("tanks"));
@@ -628,6 +668,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		for (const TSharedPtr<FJsonValue>& Tank : V1->GetArrayField(TEXT("tanks")))
 		{
 			RemoveFilterTypeFields(*Tank->AsObject());
+			RemoveFeederFields(*Tank->AsObject());
 			RemoveLightFields(*Tank->AsObject());
 			RemoveHeatFields(*Tank->AsObject());
 			RemoveOrganicsFields(*Tank->AsObject());
@@ -654,7 +695,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		{
 			TestTrue(TEXT("...upgraded, and the upgrades are reported"), Loaded.SchemaVersion == AquariaSave::CurrentSchemaVersion && AnyContains(Notes, TEXT("from version 1 to 2")) && AnyContains(Notes, TEXT("from version 2 to 3")) && AnyContains(Notes, TEXT("from version 3 to 4")) && AnyContains(Notes, TEXT("from version 4 to 5"))
 				&& AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7")) && AnyContains(Notes, TEXT("from version 7 to 8")) && AnyContains(Notes, TEXT("from version 8 to 9"))
-				&& AnyContains(Notes, TEXT("from version 9 to 10")));
+				&& AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 10 to 11")));
 			TestTrue(TEXT("...each tank taking its aquascape from its setup"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].bScapeFromSetup && Loaded.Tanks[0].ScapeItems.IsEmpty() && Loaded.Tanks[1].bScapeFromSetup);
 			TestTrue(TEXT("...with no plants yet"), Loaded.Tanks[0].Plants.IsEmpty() && Loaded.Tanks[0].Ledger.AddedWithPlantsMgN == 0.0);
 			TestEqual(TEXT("...with everything else as saved"), Loaded.Tanks[0].Water.NitrateMgN, MakeSave().Tanks[0].Water.NitrateMgN);
@@ -679,6 +720,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		for (const TSharedPtr<FJsonValue>& Tank : V2->GetArrayField(TEXT("tanks")))
 		{
 			RemoveFilterTypeFields(*Tank->AsObject());
+			RemoveFeederFields(*Tank->AsObject());
 			RemoveLightFields(*Tank->AsObject());
 			RemoveHeatFields(*Tank->AsObject());
 			RemoveOrganicsFields(*Tank->AsObject());
@@ -700,7 +742,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 2 save loads"), AquariaSaveCodec::FromJsonString(V2Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded eight times, and the upgrades are reported"), Notes.Num() == 8 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 2 to 3")) && AnyContains(Notes, TEXT("from version 3 to 4"))
+			TestTrue(TEXT("...upgraded nine times, and the upgrades are reported"), Notes.Num() == 9 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 10 to 11")) && AnyContains(Notes, TEXT("from version 2 to 3")) && AnyContains(Notes, TEXT("from version 3 to 4"))
 				&& AnyContains(Notes, TEXT("from version 4 to 5")) && AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7"))
 				&& AnyContains(Notes, TEXT("from version 7 to 8")));
 			TestTrue(TEXT("...keeping its aquascape"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].ScapeItems == Saved.Tanks[0].ScapeItems && !Loaded.Tanks[0].bScapeFromSetup);
@@ -722,6 +764,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		for (const TSharedPtr<FJsonValue>& Tank : V3->GetArrayField(TEXT("tanks")))
 		{
 			RemoveFilterTypeFields(*Tank->AsObject());
+			RemoveFeederFields(*Tank->AsObject());
 			RemoveLightFields(*Tank->AsObject());
 			RemoveHeatFields(*Tank->AsObject());
 			RemoveOrganicsFields(*Tank->AsObject());
@@ -736,7 +779,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 3 save loads"), AquariaSaveCodec::FromJsonString(V3Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded seven times, and the upgrades are reported"), Notes.Num() == 7 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 3 to 4")) && AnyContains(Notes, TEXT("from version 4 to 5"))
+			TestTrue(TEXT("...upgraded eight times, and the upgrades are reported"), Notes.Num() == 8 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 10 to 11")) && AnyContains(Notes, TEXT("from version 3 to 4")) && AnyContains(Notes, TEXT("from version 4 to 5"))
 				&& AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7")) && AnyContains(Notes, TEXT("from version 7 to 8")));
 			TestTrue(TEXT("...with clean glass and no floating algae"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].AlgaeFilmMg == 0.0 && Loaded.Tanks[0].AlgaeFilmNMgN == 0.0
 				&& Loaded.Tanks[0].Water.SuspendedAlgaeMg == 0.0 && Loaded.Tanks[0].Water.SuspendedAlgaeNMgN == 0.0);
@@ -758,6 +801,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		for (const TSharedPtr<FJsonValue>& Tank : V4->GetArrayField(TEXT("tanks")))
 		{
 			RemoveFilterTypeFields(*Tank->AsObject());
+			RemoveFeederFields(*Tank->AsObject());
 			RemoveLightFields(*Tank->AsObject());
 			RemoveHeatFields(*Tank->AsObject());
 			RemoveOrganicsFields(*Tank->AsObject());
@@ -771,7 +815,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 4 save loads"), AquariaSaveCodec::FromJsonString(V4Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded six times, and the upgrades are reported"), Notes.Num() == 6 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 4 to 5")) && AnyContains(Notes, TEXT("from version 5 to 6"))
+			TestTrue(TEXT("...upgraded seven times, and the upgrades are reported"), Notes.Num() == 7 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 10 to 11")) && AnyContains(Notes, TEXT("from version 4 to 5")) && AnyContains(Notes, TEXT("from version 5 to 6"))
 				&& AnyContains(Notes, TEXT("from version 6 to 7")) && AnyContains(Notes, TEXT("from version 7 to 8")));
 			const bool bAllWell = Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].Fish.Num() == Saved.Tanks[0].Fish.Num()
 				&& !Loaded.Tanks[0].Fish.ContainsByPredicate([](const FAquariaFishState& Fish) { return Fish.Health != 1.0 || Fish.Stress != 0.0; });
@@ -796,6 +840,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		for (const TSharedPtr<FJsonValue>& Tank : V5->GetArrayField(TEXT("tanks")))
 		{
 			RemoveFilterTypeFields(*Tank->AsObject());
+			RemoveFeederFields(*Tank->AsObject());
 			RemoveLightFields(*Tank->AsObject());
 			RemoveHeatFields(*Tank->AsObject());
 			RemoveOrganicsFields(*Tank->AsObject());
@@ -808,7 +853,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 5 save loads"), AquariaSaveCodec::FromJsonString(V5Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded five times, and the upgrades are reported"), Notes.Num() == 5 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7"))
+			TestTrue(TEXT("...upgraded six times, and the upgrades are reported"), Notes.Num() == 6 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 10 to 11")) && AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7"))
 				&& AnyContains(Notes, TEXT("from version 7 to 8")));
 			if (TestEqual(TEXT("...both tanks"), Loaded.Tanks.Num(), 2))
 			{
@@ -841,6 +886,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		for (const TSharedPtr<FJsonValue>& Tank : V6->GetArrayField(TEXT("tanks")))
 		{
 			RemoveFilterTypeFields(*Tank->AsObject());
+			RemoveFeederFields(*Tank->AsObject());
 			RemoveLightFields(*Tank->AsObject());
 			RemoveHeatFields(*Tank->AsObject());
 			RemoveOrganicsFields(*Tank->AsObject());
@@ -852,7 +898,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 6 save loads"), AquariaSaveCodec::FromJsonString(V6Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded four times, and the upgrades are reported"), Notes.Num() == 4 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 6 to 7")) && AnyContains(Notes, TEXT("from version 7 to 8")));
+			TestTrue(TEXT("...upgraded five times, and the upgrades are reported"), Notes.Num() == 5 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 10 to 11")) && AnyContains(Notes, TEXT("from version 6 to 7")) && AnyContains(Notes, TEXT("from version 7 to 8")));
 			if (TestEqual(TEXT("...both tanks"), Loaded.Tanks.Num(), 2))
 			{
 				const FAquariaTankState& Tank = Loaded.Tanks[0];
@@ -886,6 +932,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		for (const TSharedPtr<FJsonValue>& Tank : V7->GetArrayField(TEXT("tanks")))
 		{
 			RemoveFilterTypeFields(*Tank->AsObject());
+			RemoveFeederFields(*Tank->AsObject());
 			RemoveLightFields(*Tank->AsObject());
 			RemoveHeatFields(*Tank->AsObject());
 		}
@@ -896,7 +943,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 7 save loads"), AquariaSaveCodec::FromJsonString(V7Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded three times, and the upgrades are reported"), Notes.Num() == 3 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 7 to 8")) && AnyContains(Notes, TEXT("from version 8 to 9")));
+			TestTrue(TEXT("...upgraded four times, and the upgrades are reported"), Notes.Num() == 4 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 10 to 11")) && AnyContains(Notes, TEXT("from version 7 to 8")) && AnyContains(Notes, TEXT("from version 8 to 9")));
 			if (TestEqual(TEXT("...both tanks"), Loaded.Tanks.Num(), 2))
 			{
 				const FAquariaTankState& Tank = Loaded.Tanks[0];
@@ -931,6 +978,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		for (const TSharedPtr<FJsonValue>& Tank : V8->GetArrayField(TEXT("tanks")))
 		{
 			RemoveFilterTypeFields(*Tank->AsObject());
+			RemoveFeederFields(*Tank->AsObject());
 			RemoveLightFields(*Tank->AsObject());
 		}
 		FString V8Text;
@@ -940,7 +988,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 8 save loads"), AquariaSaveCodec::FromJsonString(V8Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded twice, and the upgrades are reported"), Notes.Num() == 2 && AnyContains(Notes, TEXT("from version 8 to 9")) && AnyContains(Notes, TEXT("from version 9 to 10")));
+			TestTrue(TEXT("...upgraded three times, and the upgrades are reported"), Notes.Num() == 3 && AnyContains(Notes, TEXT("from version 8 to 9")) && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 10 to 11")));
 			if (TestEqual(TEXT("...both tanks"), Loaded.Tanks.Num(), 2))
 			{
 				const FAquariaTankState& Tank = Loaded.Tanks[0];
@@ -965,6 +1013,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		for (const TSharedPtr<FJsonValue>& Tank : V9->GetArrayField(TEXT("tanks")))
 		{
 			RemoveFilterTypeFields(*Tank->AsObject());
+			RemoveFeederFields(*Tank->AsObject());
 		}
 		FString V9Text;
 		FJsonSerializer::Serialize(V9, TJsonWriterFactory<>::Create(&V9Text));
@@ -973,7 +1022,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 9 save loads"), AquariaSaveCodec::FromJsonString(V9Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded once, and the upgrade is reported"), Notes.Num() == 1 && AnyContains(Notes, TEXT("from version 9 to 10")));
+			TestTrue(TEXT("...upgraded twice, and the upgrades are reported"), Notes.Num() == 2 && AnyContains(Notes, TEXT("from version 9 to 10")) && AnyContains(Notes, TEXT("from version 10 to 11")));
 			if (TestEqual(TEXT("...both tanks"), Loaded.Tanks.Num(), 2))
 			{
 				for (const FAquariaTankState& Tank : Loaded.Tanks)
@@ -984,6 +1033,40 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 				}
 				TestTrue(TEXT("...keeping its media, lights and water"), Loaded.Tanks[0].Filters[0].MediaSlots.Num() == Saved.Tanks[0].Filters[0].MediaSlots.Num()
 					&& Loaded.Tanks[0].Lights.Num() == Saved.Tanks[0].Lights.Num() && Loaded.Tanks[0].Water.NitrateMgN == Saved.Tanks[0].Water.NitrateMgN);
+			}
+		}
+		else
+		{
+			AddInfo(FString::Join(Errors, TEXT(" | ")));
+		}
+	}
+
+	// A version 10 save (no automatic feeders) loads with no feeders, each tank marked to take its
+	// setup's; the tank installs them when it takes the state (Aquaria.World tests).
+	{
+		const FAquariaSaveData Saved = MakeSave();
+		const TSharedRef<FJsonObject> V10 = AquariaSaveCodec::ToJson(Saved);
+		V10->SetNumberField(TEXT("schema_version"), 10);
+		for (const TSharedPtr<FJsonValue>& Tank : V10->GetArrayField(TEXT("tanks")))
+		{
+			RemoveFeederFields(*Tank->AsObject());
+		}
+		FString V10Text;
+		FJsonSerializer::Serialize(V10, TJsonWriterFactory<>::Create(&V10Text));
+		FAquariaSaveData Loaded;
+		TArray<FString> Notes;
+		Errors.Reset();
+		if (TestTrue(TEXT("A version 10 save loads"), AquariaSaveCodec::FromJsonString(V10Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
+		{
+			TestTrue(TEXT("...upgraded once, and the upgrade is reported"), Notes.Num() == 1 && AnyContains(Notes, TEXT("from version 10 to 11")));
+			if (TestEqual(TEXT("...both tanks"), Loaded.Tanks.Num(), 2))
+			{
+				for (const FAquariaTankState& Tank : Loaded.Tanks)
+				{
+					TestTrue(TEXT("...no feeders, each tank marked to take its setup's"), Tank.Feeders.IsEmpty() && Tank.bFeedersFromSetup);
+				}
+				TestTrue(TEXT("...keeping its filters, air pumps and water"), Loaded.Tanks[1].Filters[0].DrivingAirLph == Saved.Tanks[1].Filters[0].DrivingAirLph
+					&& Loaded.Tanks[0].AirPumps.Num() == 1 && Loaded.Tanks[0].Water.NitrateMgN == Saved.Tanks[0].Water.NitrateMgN);
 			}
 		}
 		else

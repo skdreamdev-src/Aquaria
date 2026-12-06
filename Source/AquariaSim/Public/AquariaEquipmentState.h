@@ -264,6 +264,119 @@ struct AQUARIASIM_API FAquariaAirPumpState
 };
 
 /**
+ * Definition of an automatic feeder model (content data, not runtime state; M15): a small battery
+ * feeder clamped on the rim, whose drum drops a set portion of food into the water at set hours of
+ * the day. Copied into the feeder's state when it is installed, so saves keep the copy.
+ */
+USTRUCT(BlueprintType)
+struct AQUARIASIM_API FAquariaFeederSpec
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
+	FName ModelId;
+
+	/** Food its hopper holds when full, mg dry mass. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
+	double HopperCapacityMg = 10000.0;
+
+	/** Smallest portion its drum can be set to drop, mg. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
+	double MinPortionMg = 50.0;
+
+	/** Largest portion its drum can be set to drop, mg. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
+	double MaxPortionMg = 600.0;
+
+	/** Most feedings it can be set to give in a day. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
+	int32 MaxFeedingsPerDay = 4;
+
+	/** Largest hopper a feeder may have, mg (1 kg; a sanity bound). */
+	static constexpr double MaxHopperCapacityMg = 1.0e6;
+
+	/** Largest portion a feeder may drop, mg (100 g; a sanity bound). */
+	static constexpr double MaxPortionLimitMg = 1.0e5;
+
+	/** Most feedings a day any feeder may give (a sanity bound). */
+	static constexpr int32 MaxFeedingsLimit = 12;
+
+	/** Feedings on one schedule stand at least this far apart, hours (the drum turns once per feeding). */
+	static constexpr double MinFeedingGapHours = 1.0;
+
+	/** Rounding allowed on MinFeedingGapHours, hours: the schedule check and the schedule builder both use it. */
+	static constexpr double FeedingGapToleranceHours = 1.0e-4;
+};
+
+/**
+ * Runtime state of one installed automatic feeder (M15). Model values are copied at installation.
+ * It feeds at each hour on its schedule while switched on, dropping its portion (or what is left in
+ * the hopper) through FAquariaTankSimulator::Feed, as a player's feeding does.
+ */
+USTRUCT(BlueprintType)
+struct AQUARIASIM_API FAquariaFeederState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Feeder")
+	FGuid FeederId;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Feeder")
+	FName ModelId;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Feeder")
+	double HopperCapacityMg = 0.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Feeder")
+	double MinPortionMg = 0.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Feeder")
+	double MaxPortionMg = 0.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Feeder")
+	int32 MaxFeedingsPerDay = 0;
+
+	/** Food in the hopper now, mg (outside the tank: it enters the water only as it is dropped). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
+	double FoodInHopperMg = 0.0;
+
+	/** Food each feeding drops, mg (the player's choice, within MinPortionMg..MaxPortionMg). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
+	double PortionMg = 0.0;
+
+	/** The hours of the day it feeds (0..24, ascending, at least MinFeedingGapHours apart around the clock). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
+	TArray<double> FeedingHours;
+
+	/** Switched on (the player's choice): a feeder switched off gives no feedings. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
+	bool bPowered = true;
+
+	/** Feedings given and missed (the hopper empty) since it was installed. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeder")
+	int32 FeedingsGiven = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeder")
+	int32 FeedingsMissed = 0;
+
+	/** Food it has dropped since it was installed, mg. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeder")
+	double FoodDispensedMg = 0.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Feeder")
+	double InstalledAtSimSeconds = 0.0;
+
+	/** The model values as a spec (for checks and swaps). */
+	FAquariaFeederSpec GetSpec() const;
+
+	/** Food its schedule drops in a day while it has food, mg. */
+	double GetDailyFoodMg() const { return FMath::Max(PortionMg, 0.0) * FeedingHours.Num(); }
+
+	/** The next feeding hour after HourOfDay (0..24), wrapping to the first one tomorrow; negative without any. */
+	double GetNextFeedingHour(double HourOfDay) const;
+};
+
+/**
  * The room a tank stands in (M12): its air temperature over the day, a cosine around the mean,
  * warmest at WarmestHour and coldest twelve hours later. The water loses heat to the room (or
  * gains it, when the room is warmer).

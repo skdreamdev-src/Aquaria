@@ -50,6 +50,13 @@ namespace AquariaEquipmentViewImplHud
 		const UAquariaAirPumpDefinition* Model = Tank.FindAirPumpDefinition(ModelId);
 		return Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : AquariaUIFormat::NameFromId(ModelId);
 	}
+
+	/** A feeder's name, as HeaterName. */
+	FText FeederName(const AAquariaTankActor& Tank, FName ModelId)
+	{
+		const UAquariaFeederDefinition* Model = Tank.FindFeederDefinition(ModelId);
+		return Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : AquariaUIFormat::NameFromId(ModelId);
+	}
 }
 
 AAquariaHUD::AAquariaHUD()
@@ -273,6 +280,34 @@ void AAquariaHUD::CreateHudWidget()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ReplaceFilter(FilterId, ModelId); }
 	};
+	Callbacks.MoveFeedingTime = [WeakThis](const FGuid& FeederId, int32 Index, double DeltaHours)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->MoveFeedingTime(FeederId, Index, DeltaHours); }
+	};
+	Callbacks.AddFeedingTime = [WeakThis](const FGuid& FeederId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->AddFeedingTime(FeederId); }
+	};
+	Callbacks.RemoveFeedingTime = [WeakThis](const FGuid& FeederId, int32 Index)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->RemoveFeedingTime(FeederId, Index); }
+	};
+	Callbacks.SetFeederPortion = [WeakThis](const FGuid& FeederId, double PortionMg)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->SetFeederPortion(FeederId, PortionMg); }
+	};
+	Callbacks.ToggleFeeder = [WeakThis](const FGuid& FeederId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ToggleFeeder(FeederId); }
+	};
+	Callbacks.RefillFeeder = [WeakThis](const FGuid& FeederId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->RefillFeeder(FeederId); }
+	};
+	Callbacks.ReplaceFeeder = [WeakThis](const FGuid& FeederId, FName ModelId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ReplaceFeeder(FeederId, ModelId); }
+	};
 
 	HudWidget = SNew(SAquariaHud, MoveTemp(Callbacks));
 
@@ -338,11 +373,55 @@ void AAquariaHUD::RecordWater(const FGuid& TankId)
 void AAquariaHUD::HandleUIStepped(const FGuid& TankId, const FAquariaStepReport& Report)
 {
 	RecordWater(TankId);
+	// A death matters more than a feeding: it is said last, so it stands.
+	if (!Report.FeederFeedings.IsEmpty())
+	{
+		ShowFeederFeedings(TankId, Report);
+	}
 	if (!Report.Deaths.IsEmpty())
 	{
 		ShowDeaths(TankId, Report);
 	}
 	MarkUIDirty();
+}
+
+void AAquariaHUD::ShowFeederFeedings(const FGuid& TankId, const FAquariaStepReport& Report)
+{
+	const AAquariaTankActor* Tank = GetViewedTank();
+	if (!Tank || Tank->GetActiveTankId() != TankId || Report.FeederFeedings.IsEmpty())
+	{
+		return;
+	}
+	using AquariaEquipmentView::FoodText;
+	// A missed feeding matters more than one given: say the last missed, else the last given.
+	const FAquariaFeederFeeding* Shown = nullptr;
+	int32 Missed = 0;
+	for (const FAquariaFeederFeeding& Feeding : Report.FeederFeedings)
+	{
+		if (Feeding.bMissed)
+		{
+			++Missed;
+			Shown = &Feeding;
+		}
+	}
+	if (!Shown)
+	{
+		Shown = &Report.FeederFeedings.Last();
+	}
+	const FAquariaTankState* State = Tank->GetSimulationState();
+	const FAquariaFeederState* Feeder = State ? State->FindFeeder(Shown->FeederId) : nullptr;
+	const FText Name = Feeder ? AquariaEquipmentViewImplHud::FeederName(*Tank, Feeder->ModelId) : LOCTEXT("TheFeeder", "The automatic feeder");
+	const FText Time = AquariaPlantView::HourText(Shown->Hour);
+	if (Shown->bMissed)
+	{
+		ShowFeedback(Missed == 1
+			? FText::Format(LOCTEXT("FeederMissed", "{0} missed its {1} feeding: its hopper is empty. Refill it on the equipment panel, or feed by hand."), Name, Time)
+			: FText::Format(LOCTEXT("FeederMissedMany", "{0} missed {1} feedings: its hopper is empty. Refill it on the equipment panel, or feed by hand."), Name, Missed));
+		return;
+	}
+	const FAquariaFeedResult& Result = Shown->Result;
+	ShowFeedback(FText::Format(LOCTEXT("FeederFed", "{0} fed {1} at {2}: {3} eaten, {4} left over."),
+		Name, FoodText(Result.FoodMg), Time, FoodText(Result.EatenMg), FoodText(Result.UneatenMg)));
 }
 
 void AAquariaHUD::ShowDeaths(const FGuid& TankId, const FAquariaStepReport& Report)
@@ -1053,6 +1132,264 @@ bool AAquariaHUD::ReplaceAirPump(const FGuid& AirPumpId, FName ModelId)
 	return true;
 }
 
+bool AAquariaHUD::FindViewedFeeder(const FGuid& FeederId, const FText& NotFound, AAquariaTankActor*& OutTank, const FAquariaFeederState*& OutFeeder)
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	OutTank = GetViewedTank();
+	const FAquariaTankState* State = Simulation && OutTank && OutTank->IsRunningInSimulation() ? Simulation->FindTank(OutTank->GetActiveTankId()) : nullptr;
+	OutFeeder = State ? State->FindFeeder(FeederId) : nullptr;
+	if (!OutFeeder)
+	{
+		ShowFeedback(NotFound);
+		return false;
+	}
+	return true;
+}
+
+bool AAquariaHUD::ApplyFeedingHours(const FGuid& FeederId, const TArray<double>& Hours, const FText& Done)
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	if (!Simulation || !Tank || !Simulation->SetFeederSchedule(Tank->GetActiveTankId(), FeederId, Hours))
+	{
+		ShowFeedback(LOCTEXT("FeedingTimesFailed", "The feeding times could not be set."));
+		return false;
+	}
+	ShowFeedback(Done);
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::MoveFeedingTime(const FGuid& FeederId, int32 Index, double DeltaHours)
+{
+	using namespace AquariaUIFormat;
+	AAquariaTankActor* Tank = nullptr;
+	const FAquariaFeederState* Feeder = nullptr;
+	if (!FindViewedFeeder(FeederId, LOCTEXT("MoveFeedingNotFound", "That feeder is not in the aquarium in view."), Tank, Feeder))
+	{
+		return false;
+	}
+	const FText Name = AquariaEquipmentViewImplHud::FeederName(*Tank, Feeder->ModelId);
+	if (!Feeder->FeedingHours.IsValidIndex(Index))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("MoveFeedingNoTime", "{0} has no such feeding time."), Name));
+		return false;
+	}
+	if (!FMath::IsFinite(DeltaHours) || FMath::IsNearlyZero(DeltaHours))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("MoveFeedingNoStep", "{0}'s feeding time was not moved."), Name));
+		return false;
+	}
+	const double From = Feeder->FeedingHours[Index];
+	const double To = FMath::Fmod(FMath::Fmod(From + DeltaHours, 24.0) + 24.0, 24.0);
+	const TArray<double> Hours = AquariaEquipmentView::MoveFeedingHour(Feeder->FeedingHours, Index, DeltaHours, Feeder->MaxFeedingsPerDay);
+	if (Hours.IsEmpty())
+	{
+		ShowFeedback(FText::Format(LOCTEXT("MoveFeedingTooClose", "{0} cannot feed at {1}: its feedings must be at least {2} h apart."),
+			Name, AquariaPlantView::HourText(To), Compact(FAquariaFeederSpec::MinFeedingGapHours, 1)));
+		return false;
+	}
+	return ApplyFeedingHours(FeederId, Hours, FText::Format(LOCTEXT("MovedFeeding", "{0} now feeds at {1} (the {2} feeding moved to {3})."),
+		Name, AquariaEquipmentView::FeedingTimesText(Hours), AquariaPlantView::HourText(From), AquariaPlantView::HourText(To)));
+}
+
+bool AAquariaHUD::AddFeedingTime(const FGuid& FeederId)
+{
+	using namespace AquariaUIFormat;
+	AAquariaTankActor* Tank = nullptr;
+	const FAquariaFeederState* Feeder = nullptr;
+	if (!FindViewedFeeder(FeederId, LOCTEXT("AddFeedingNotFound", "That feeder is not in the aquarium in view."), Tank, Feeder))
+	{
+		return false;
+	}
+	const FText Name = AquariaEquipmentViewImplHud::FeederName(*Tank, Feeder->ModelId);
+	if (Feeder->FeedingHours.Num() >= Feeder->MaxFeedingsPerDay)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("AddFeedingMax", "{0} gives at most {1} {1}|plural(one=feeding,other=feedings) a day."), Name, Feeder->MaxFeedingsPerDay));
+		return false;
+	}
+	double Hour = 0.0;
+	if (!AquariaEquipmentView::FindFeedingToAdd(Feeder->FeedingHours, Feeder->MaxFeedingsPerDay, Hour))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("AddFeedingNoRoom", "{0} has no free hour from 08:00 to 21:00 for another feeding: its feedings must be at least {1} h apart."),
+			Name, Compact(FAquariaFeederSpec::MinFeedingGapHours, 1)));
+		return false;
+	}
+	TArray<double> Hours = Feeder->FeedingHours;
+	Hours.Add(Hour);
+	Hours.Sort();
+	const FText Daily = AquariaEquipmentView::FoodText(FMath::Max(Feeder->PortionMg, 0.0) * Hours.Num());
+	return ApplyFeedingHours(FeederId, Hours, Hours.Num() == 1
+		? FText::Format(LOCTEXT("AddedFirstFeeding", "{0} now feeds at {1}: {2} a day."), Name, AquariaPlantView::HourText(Hour), Daily)
+		: FText::Format(LOCTEXT("AddedFeeding", "{0} now also feeds at {1}: {2} a day in {3} feedings."), Name, AquariaPlantView::HourText(Hour), Daily, Hours.Num()));
+}
+
+bool AAquariaHUD::RemoveFeedingTime(const FGuid& FeederId, int32 Index)
+{
+	AAquariaTankActor* Tank = nullptr;
+	const FAquariaFeederState* Feeder = nullptr;
+	if (!FindViewedFeeder(FeederId, LOCTEXT("RemoveFeedingNotFound", "That feeder is not in the aquarium in view."), Tank, Feeder))
+	{
+		return false;
+	}
+	const FText Name = AquariaEquipmentViewImplHud::FeederName(*Tank, Feeder->ModelId);
+	if (!Feeder->FeedingHours.IsValidIndex(Index))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("RemoveFeedingNoTime", "{0} has no such feeding time."), Name));
+		return false;
+	}
+	const FText Time = AquariaPlantView::HourText(Feeder->FeedingHours[Index]);
+	const TArray<double> Hours = AquariaEquipmentView::RemoveFeedingHour(Feeder->FeedingHours, Index);
+	return ApplyFeedingHours(FeederId, Hours, Hours.IsEmpty()
+		? FText::Format(LOCTEXT("RemovedLastFeeding", "{0} no longer feeds at {1} and has no feeding times left: it does not feed until you add one."), Name, Time)
+		: FText::Format(LOCTEXT("RemovedFeeding", "{0} no longer feeds at {1}: it feeds at {2}."), Name, Time, AquariaEquipmentView::FeedingTimesText(Hours)));
+}
+
+bool AAquariaHUD::SetFeederPortion(const FGuid& FeederId, double PortionMg)
+{
+	using AquariaEquipmentView::FoodText;
+	AAquariaTankActor* Tank = nullptr;
+	const FAquariaFeederState* Feeder = nullptr;
+	if (!FindViewedFeeder(FeederId, LOCTEXT("PortionNotFound", "That feeder is not in the aquarium in view."), Tank, Feeder))
+	{
+		return false;
+	}
+	const FText Name = AquariaEquipmentViewImplHud::FeederName(*Tank, Feeder->ModelId);
+	if (!FMath::IsFinite(PortionMg) || PortionMg < Feeder->MinPortionMg - UE_KINDA_SMALL_NUMBER || PortionMg > Feeder->MaxPortionMg + UE_KINDA_SMALL_NUMBER)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("PortionOffRange", "{0} drops from {1} to {2} a feeding."), Name, FoodText(Feeder->MinPortionMg), FoodText(Feeder->MaxPortionMg)));
+		return false;
+	}
+	if (FMath::IsNearlyEqual(PortionMg, Feeder->PortionMg, UE_KINDA_SMALL_NUMBER))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("PortionSame", "{0} already drops {1} a feeding."), Name, FoodText(PortionMg)));
+		return false;
+	}
+	const double Before = Feeder->PortionMg;
+	const int32 Feedings = Feeder->FeedingHours.Num();
+	// As the equipment panel: the daily food is judged only while the feeder feeds.
+	const bool bFeeds = Feeder->bPowered && Feedings > 0;
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	if (!Simulation->SetFeederPortion(Tank->GetActiveTankId(), FeederId, PortionMg))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("PortionFailed", "{0}'s portion could not be set."), Name));
+		return false;
+	}
+	FText Result = FText::Format(LOCTEXT("PortionSet", "{0} now drops {1} a feeding (was {2})."), Name, FoodText(PortionMg), FoodText(Before));
+	if (const FAquariaTankState* State = Simulation->FindTank(Tank->GetActiveTankId()))
+	{
+		const double RationMg = FAquariaTankSimulator::GetDailyRationMg(*State, Simulation->GetTuning());
+		const double DailyMg = PortionMg * Feedings;
+		if (bFeeds && RationMg > 0.0 && DailyMg > AquariaEquipmentView::OverfeedingShare * RationMg)
+		{
+			Result = FText::Format(LOCTEXT("PortionOverfeeds", "{0} That is {1} a day, more than the fish eat ({2}): what they leave rots in the water."),
+				Result, FoodText(DailyMg), FoodText(RationMg));
+		}
+	}
+	ShowFeedback(Result);
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::ToggleFeeder(const FGuid& FeederId)
+{
+	AAquariaTankActor* Tank = nullptr;
+	const FAquariaFeederState* Feeder = nullptr;
+	if (!FindViewedFeeder(FeederId, LOCTEXT("ToggleFeederNotFound", "That feeder is not in the aquarium in view."), Tank, Feeder))
+	{
+		return false;
+	}
+	const FText Name = AquariaEquipmentViewImplHud::FeederName(*Tank, Feeder->ModelId);
+	const bool bOn = !Feeder->bPowered;
+	const bool bNoTimes = Feeder->FeedingHours.IsEmpty();
+	const bool bEmpty = !(Feeder->FoodInHopperMg > 0.0);
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	if (!Simulation->SetFeederPowered(Tank->GetActiveTankId(), FeederId, bOn))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("ToggleFeederFailed", "{0} could not be switched."), Name));
+		return false;
+	}
+	const FAquariaTankState* State = Simulation->FindTank(Tank->GetActiveTankId());
+	const FAquariaFeederState* After = State ? State->FindFeeder(FeederId) : nullptr;
+	const double HourOfDay = State ? FMath::Fmod(AquariaUnits::StartHourOfDay + State->SimTimeSeconds / AquariaUnits::SecondsPerHour, 24.0) : 0.0;
+	ShowFeedback(!bOn ? FText::Format(LOCTEXT("FeederSwitchedOff", "{0} switched off: feed the fish by hand while it is off."), Name)
+		: bNoTimes ? FText::Format(LOCTEXT("FeederSwitchedOnNoTimes", "{0} switched on, but it has no feeding times: add one."), Name)
+		: bEmpty ? FText::Format(LOCTEXT("FeederSwitchedOnEmpty", "{0} switched on, but its hopper is empty: refill it, or it misses its feedings."), Name)
+		: FText::Format(LOCTEXT("FeederSwitchedOn", "{0} switched on: its next feeding is at {1}."), Name,
+			AquariaPlantView::HourText(After ? After->GetNextFeedingHour(HourOfDay) : 0.0)));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::RefillFeeder(const FGuid& FeederId)
+{
+	using AquariaEquipmentView::FoodText;
+	AAquariaTankActor* Tank = nullptr;
+	const FAquariaFeederState* Feeder = nullptr;
+	if (!FindViewedFeeder(FeederId, LOCTEXT("RefillNotFound", "That feeder is not in the aquarium in view."), Tank, Feeder))
+	{
+		return false;
+	}
+	const FText Name = AquariaEquipmentViewImplHud::FeederName(*Tank, Feeder->ModelId);
+	if (Feeder->FoodInHopperMg >= Feeder->HopperCapacityMg)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("RefillFull", "{0}'s hopper is already full."), Name));
+		return false;
+	}
+	const double CapacityMg = Feeder->HopperCapacityMg;
+	const double AddedMg = GetSimulation()->RefillFeeder(Tank->GetActiveTankId(), FeederId);
+	if (AddedMg < 0.0)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("RefillFailed", "{0} could not be refilled."), Name));
+		return false;
+	}
+	ShowFeedback(FText::Format(LOCTEXT("Refilled", "{0}'s hopper refilled: {1} of food added, {2} in all. Food in the hopper keeps until it drops."),
+		Name, FoodText(AddedMg), FoodText(CapacityMg)));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::ReplaceFeeder(const FGuid& FeederId, FName ModelId)
+{
+	using namespace AquariaUIFormat;
+	AAquariaTankActor* Tank = nullptr;
+	const FAquariaFeederState* Feeder = nullptr;
+	if (!FindViewedFeeder(FeederId, LOCTEXT("SwapFeederNotFound", "That feeder is not in the aquarium in view."), Tank, Feeder))
+	{
+		return false;
+	}
+	// The tank swaps its first feeder (the one its layout draws); the panel offers swaps on it only.
+	const FAquariaTankState* State = Tank->GetSimulationState();
+	if (!State || Feeder != &State->Feeders[0])
+	{
+		ShowFeedback(LOCTEXT("SwapFeederNotFirst", "Only the tank's first feeder can be swapped."));
+		return false;
+	}
+	const UAquariaEquipmentCatalog* Catalog = Tank->GetEquipmentCatalog();
+	const UAquariaFeederDefinition* Model = Catalog ? Catalog->FindFeeder(ModelId) : nullptr;
+	if (!Model)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapFeederUnknown", "{0} is not among this aquarium's equipment."), NameFromId(ModelId)));
+		return false;
+	}
+	const FText NewName = Model->DisplayName.IsEmpty() ? NameFromId(ModelId) : Model->DisplayName;
+	const FText OldName = MidSentence(AquariaEquipmentViewImplHud::FeederName(*Tank, Feeder->ModelId));
+	if (Feeder->ModelId == ModelId)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapFeederSame", "That is the {0} already on the tank."), OldName));
+		return false;
+	}
+	FText Reason;
+	if (!Tank->ReplaceFeeder(ModelId, Reason))
+	{
+		ShowFeedback(Reason);
+		return false;
+	}
+	ShowFeedback(FText::Format(LOCTEXT("SwappedFeeder", "The {0} was swapped for the {1}, full, on the same times where it can. {2}"), OldName, MidSentence(NewName), Model->Description));
+	RefreshNow();
+	return true;
+}
+
 bool AAquariaHUD::ReplaceFilter(const FGuid& FilterId, FName ModelId)
 {
 	using namespace AquariaUIFormat;
@@ -1369,6 +1706,21 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 				if (Model->GetEquipmentId() != TankState->AirPumps[0].ModelId && !Tank->CanFitAirPump(*Model, Reason))
 				{
 					EquipmentInput.AirPumpFitProblems.Add(Model->GetEquipmentId(), Reason);
+				}
+			}
+		}
+		for (const FAquariaFeederState& Feeder : TankState->Feeders)
+		{
+			EquipmentInput.FeederModels.Add(Tank->FindFeederDefinition(Feeder.ModelId));
+		}
+		if (EquipmentInput.Catalog && !TankState->Feeders.IsEmpty())
+		{
+			for (const UAquariaFeederDefinition* Model : EquipmentInput.Catalog->GetFeeders())
+			{
+				FText Reason;
+				if (Model->GetEquipmentId() != TankState->Feeders[0].ModelId && !Tank->CanFitFeeder(*Model, Reason))
+				{
+					EquipmentInput.FeederFitProblems.Add(Model->GetEquipmentId(), Reason);
 				}
 			}
 		}

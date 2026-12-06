@@ -23,6 +23,7 @@
 #include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Tank/AquariaFeederLayout.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankActor.h"
 #include "Tank/AquariaTankGeometry.h"
@@ -731,9 +732,10 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	ThickPipes->FootprintCm = FVector(8.0, 8.0, 17.0);
 	FAquariaTankSetup Narrow = Setup;
 	Narrow.Scape.Reset();
-	// A light bar and an air stone need a wider tank than this test is about.
+	// A light bar, an air stone and a feeder need a wider tank than this test is about.
 	Narrow.LightModel = nullptr;
 	Narrow.AirPumpModel = nullptr;
+	Narrow.FeederModel = nullptr;
 	Narrow.Geometry.InteriorWidthCm = 21.0;
 	CheckOnly(TEXT("A tank narrower than the pipe rule"), Narrow, *ThickPipes, TEXT("needs a tank at least 21.9 cm wide inside for its intake and return pipes"));
 	Narrow.Geometry.InteriorWidthCm = 22.0;
@@ -1482,6 +1484,204 @@ bool FAquariaLightAirLayoutTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("...beside the box along its length: the radial gap"), AquariaAirPumpLayout::CylinderGapCm({ FVector(3.0, 5.0, -5.0), FVector(3.0, 5.0, 5.0), 0.25 }, Box), 0.75, 1e-9);
 	TestEqual(TEXT("...past the end and outside the radius: to the end's rim"), AquariaAirPumpLayout::CylinderGapCm({ FVector(6.0, 13.0, -5.0), FVector(6.0, 13.0, 5.0), 0.0 }, Box), 5.0, 1e-9);
 	TestEqual(TEXT("A line along the box: the capsule gap"), AquariaAirPumpLayout::CylinderGapCm({ FVector(4.0, 0.0, 0.0), FVector(4.0, 10.0, 0.0), 0.0 }, Box), 2.0, 1e-9);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFeederLayoutTest, "Aquaria.Content.FeederLayoutAndFit", AquariaTest::Flags)
+
+bool FAquariaFeederLayoutTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaContentTests;
+
+	const FAquariaTankGeometry Geometry;
+	const AquariaTest::FTestEquipment Equipment;
+	const FBox Water = Geometry.GetWaterBox();
+	const UAquariaFeederDefinition& Feeder = *Equipment.CompactFeeder;
+
+	// The definition: the simulation's checks on its spec, its default schedule and portion, and the drum's size.
+	TArray<FString> Errors;
+	TestTrue(FString::Printf(TEXT("The test feeders are valid (%s)"), *FString::Join(Errors, TEXT(" | "))), Feeder.Validate(Errors) && Equipment.LargeFeeder->Validate(Errors) && Errors.IsEmpty());
+	struct FBreak
+	{
+		const TCHAR* Fragment;
+		TFunction<void(UAquariaFeederDefinition&)> Apply;
+	};
+	const FBreak Breaks[] = {
+		{ TEXT("The id must start with \"feeder.\""), [](UAquariaFeederDefinition& M) { M.Spec.ModelId = TEXT("heater.feeder"); } },
+		{ TEXT("Spec: HopperCapacityMg must be above 0"), [](UAquariaFeederDefinition& M) { M.Spec.HopperCapacityMg = 0.0; } },
+		{ TEXT("Spec: portions must satisfy 0 < MinPortionMg <= MaxPortionMg"), [](UAquariaFeederDefinition& M) { M.Spec.MinPortionMg = 700.0; } },
+		{ TEXT("Spec: MaxFeedingsPerDay must be within 1..12"), [](UAquariaFeederDefinition& M) { M.Spec.MaxFeedingsPerDay = 13; } },
+		{ TEXT("DefaultFeedingHours: feeding hours must rise, at least 1 h apart"), [](UAquariaFeederDefinition& M) { M.DefaultFeedingHours = { 11.0, 11.5 }; } },
+		{ TEXT("DefaultFeedingHours: 5 feedings a day; it gives at most 4"), [](UAquariaFeederDefinition& M) { M.DefaultFeedingHours = { 8.0, 10.0, 12.0, 14.0, 16.0 }; } },
+		{ TEXT("DefaultFeedingHours: feeding hour 24 is not on the clock"), [](UAquariaFeederDefinition& M) { M.DefaultFeedingHours = { 11.0, 24.0 }; } },
+		{ TEXT("DefaultPortionMg must be within Spec's 50..600 (is 700)"), [](UAquariaFeederDefinition& M) { M.DefaultPortionMg = 700.0; } },
+		{ TEXT("DrumDiameterCm must be within 2..20"), [](UAquariaFeederDefinition& M) { M.DrumDiameterCm = 1.0; } },
+		{ TEXT("DrumLengthCm must be within 3..40"), [](UAquariaFeederDefinition& M) { M.DrumLengthCm = std::numeric_limits<double>::quiet_NaN(); } },
+	};
+	for (const FBreak& Break : Breaks)
+	{
+		const TStrongObjectPtr<UAquariaFeederDefinition> Broken = AquariaTest::MakeFeeder(TEXT("feeder.test_broken"), 10000.0, 50.0, 600.0, 4, 300.0, 5.0, 9.0, 20.0, 300.0);
+		Break.Apply(*Broken);
+		TArray<FString> Found;
+		const bool bValid = Broken->Validate(Found);
+		TestTrue(FString::Printf(TEXT("Refused: '%s' (%s)"), Break.Fragment, *FString::Join(Found, TEXT(" | "))), !bValid && ContainsText(Found, Break.Fragment));
+	}
+
+	// The layout: the drum lies along the tank's width on the back rim, a quarter of the half width
+	// left of the middle (Y -15), half over the back glass (X 22.5 - 1.25); the clamp's arm runs
+	// over the glass and its leg down behind it, 0.8 cm clear of the glass (X 24.3), to 5 cm below the rim.
+	TestTrue(TEXT("No model, no feeder"), AquariaFeederLayout::Compute(Geometry, nullptr).IsEmpty());
+	const FAquariaFeederLayout Layout = AquariaFeederLayout::Compute(Geometry, &Feeder);
+	if (!TestEqual(TEXT("A drum, the clamp's arm and its leg"), Layout.Parts.Num(), 3))
+	{
+		return false;
+	}
+	const FAquariaFeederPart& Drum = Layout.Parts[0];
+	TestTrue(TEXT("The drum: its model's size, along the width, on the rim"), Drum.Kind == EAquariaFeederPart::Drum && FMath::IsNearlyEqual(Drum.RadiusCm, 2.5, 1e-9)
+		&& Drum.Start.Equals(FVector(21.25, -19.5, 52.9), 1e-9) && Drum.End.Equals(FVector(21.25, -10.5, 52.9), 1e-9));
+	TestTrue(TEXT("...its centre between them"), Layout.DrumCenter.Equals(FVector(21.25, -15.0, 52.9), 1e-9));
+	TestTrue(TEXT("The clamp's arm runs from under the drum over the glass"), Layout.Parts[1].Kind == EAquariaFeederPart::Clamp
+		&& Layout.Parts[1].Start.Equals(FVector(21.25, -15.0, 50.4), 1e-9) && Layout.Parts[1].End.Equals(FVector(24.3, -15.0, 50.4), 1e-9));
+	TestTrue(TEXT("...and its leg down behind the glass"), Layout.Parts[2].Kind == EAquariaFeederPart::Clamp
+		&& Layout.Parts[2].Start.Equals(FVector(24.3, -15.0, 50.4), 1e-9) && Layout.Parts[2].End.Equals(FVector(24.3, -15.0, 45.0), 1e-9));
+	TestTrue(TEXT("Its food falls on the water under the drum's opening, in front of the back glass"), Layout.DropPoint.Equals(FVector(19.5, -15.0, Geometry.WaterLevelCm), 1e-9)
+		&& Layout.DropPoint.X < 0.5 * Geometry.InteriorDepthCm);
+	TestTrue(TEXT("No part is in the water"), !Layout.Parts.ContainsByPredicate([&Water](const FAquariaFeederPart& Part)
+	{
+		return FMath::LineBoxIntersection(Water.ExpandBy(Part.RadiusCm), Part.Start, Part.End, Part.End - Part.Start);
+	}));
+	const double GlassOuterX = 0.5 * Geometry.InteriorDepthCm + Geometry.GlassThicknessCm;
+	TestTrue(TEXT("...nor in the back glass: the leg stands behind it"), Layout.Parts[2].Start.X - Layout.Parts[2].RadiusCm > GlassOuterX);
+	const double DrumVolumeL = UE_DOUBLE_PI * FMath::Square(Drum.RadiusCm) * FVector::Dist(Drum.Start, Drum.End) / 1000.0;
+	TestTrue(FString::Printf(TEXT("The feeder is compact (its drum %.3f L, under 0.1%% of the water)"), DrumVolumeL), DrumVolumeL < 0.001 * Geometry.GetWaterVolumeL());
+
+	// Beside the slice's light, canister filter, heater and air pump it fits, 1 cm clear of each.
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Canister = AquariaTest::MakeFilterModel();
+	const FAquariaLightLayout Light = AquariaLightLayout::Compute(Geometry, Equipment.PlantedLight.Get());
+	const FAquariaHeaterLayout Heater = AquariaHeaterLayout::Compute(Geometry, Equipment.Large.Get());
+	const FAquariaFilterLayout Filter = UAquariaFilterComponent::ComputeLayout(Geometry, Canister.Get());
+	const FAquariaAirPumpLayout Air = AquariaAirPumpLayout::Compute(Geometry, Equipment.MediumAirPump.Get(), &Filter);
+	Errors.Reset();
+	TestTrue(FString::Printf(TEXT("The slice feeder fits the slice tank beside its equipment (%s)"), *FString::Join(Errors, TEXT(" | "))),
+		AquariaFeederLayout::CheckFits(Geometry, Feeder, &Light, &Filter, &Heater, &Air, Errors));
+	TestTrue(TEXT("...and so does the large feeder"), AquariaFeederLayout::GetFitProblems(Geometry, *Equipment.LargeFeeder, &Light, &Filter, &Heater, &Air).IsEmpty());
+	// ...and beside each other kind of filter (M14), with the air pump driving a sponge filter.
+	for (const EAquariaFilterType Type : { EAquariaFilterType::HangOnBack, EAquariaFilterType::Internal, EAquariaFilterType::Sponge })
+	{
+		const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModelOfType(Type);
+		const FAquariaFilterLayout Other = UAquariaFilterComponent::ComputeLayout(Geometry, Model.Get());
+		const FAquariaAirPumpLayout OtherAir = AquariaAirPumpLayout::Compute(Geometry, Equipment.MediumAirPump.Get(), &Other);
+		Errors.Reset();
+		TestTrue(FString::Printf(TEXT("The slice feeder fits beside a %s filter (%s)"), *UEnum::GetValueAsString(Type), *FString::Join(Errors, TEXT(" | "))),
+			AquariaFeederLayout::CheckFits(Geometry, Feeder, &Light, &Other, &Heater, &OtherAir, Errors));
+	}
+
+	// Each problem named, in order: no room on the rim, then each piece of equipment in its way.
+	FAquariaTankGeometry Narrow = Geometry;
+	Narrow.InteriorWidthCm = 10.0;
+	Errors.Reset();
+	TestTrue(FString::Printf(TEXT("A tank too narrow for the drum left of the middle is refused (%s)"), *FString::Join(Errors, TEXT(" | "))),
+		!AquariaFeederLayout::CheckFits(Narrow, Feeder, nullptr, nullptr, nullptr, nullptr, Errors) && Errors.Num() == 1
+		&& Errors[0].Contains(TEXT("drum (9 cm long, 5 cm across) does not fit on the back rim of a tank 10 cm wide and 45 cm deep")));
+	FAquariaTankGeometry Shallow = Geometry;
+	Shallow.InteriorDepthCm = 6.0;
+	TestTrue(TEXT("...as is one too shallow front to back for the drum"), AquariaFeederLayout::GetFitProblems(Shallow, Feeder, nullptr, nullptr, nullptr, nullptr)
+		== TArray<EAquariaFeederFitProblem>({ EAquariaFeederFitProblem::Rim }));
+	TestTrue(TEXT("A tank 12 cm wide just has room"), [&]() { FAquariaTankGeometry Just = Geometry; Just.InteriorWidthCm = 12.0;
+		return AquariaFeederLayout::GetFitProblems(Just, Feeder, nullptr, nullptr, nullptr, nullptr).IsEmpty(); }());
+	// A part of each kind of equipment 0.5 cm above the drum.
+	const FVector Over = Layout.DrumCenter + FVector(0.0, 0.0, Drum.RadiusCm + 0.5 + 0.5);
+	FAquariaLightLayout LightOver;
+	LightOver.Parts.Add({ Over - FVector(5.0, 0.0, 0.0), Over + FVector(5.0, 0.0, 0.0), 0.5, EAquariaLightAirPart::LightBar });
+	FAquariaFilterLayout FilterOver;
+	FilterOver.Parts.Add({ Over - FVector(5.0, 0.0, 0.0), Over + FVector(5.0, 0.0, 0.0), 0.5, EAquariaFilterPartGroup::Return });
+	FAquariaHeaterLayout HeaterOver;
+	HeaterOver.Parts.Add({ Over - FVector(5.0, 0.0, 0.0), Over + FVector(5.0, 0.0, 0.0), 0.5, EAquariaHeaterPart::Cable });
+	FAquariaAirPumpLayout AirOver;
+	AirOver.Parts.Add({ Over - FVector(5.0, 0.0, 0.0), Over + FVector(5.0, 0.0, 0.0), 0.5, EAquariaLightAirPart::AirLine });
+	TestTrue(TEXT("The light, the filter, the heater and the air pump in its way are each named, in order"),
+		AquariaFeederLayout::GetFitProblems(Geometry, Feeder, &LightOver, &FilterOver, &HeaterOver, &AirOver)
+		== TArray<EAquariaFeederFitProblem>({ EAquariaFeederFitProblem::Light, EAquariaFeederFitProblem::Filter, EAquariaFeederFitProblem::Heater, EAquariaFeederFitProblem::AirPump }));
+	Errors.Reset();
+	AquariaFeederLayout::CheckFits(Geometry, Feeder, &LightOver, &FilterOver, &HeaterOver, &AirOver, Errors);
+	TestTrue(FString::Printf(TEXT("...with a message each (%s)"), *FString::Join(Errors, TEXT(" | "))), Errors.Num() == 4 && Errors[0].Contains(TEXT("within 1 cm of the light bar"))
+		&& Errors[1].Contains(TEXT("within 1 cm of the filter's parts")) && Errors[2].Contains(TEXT("within 1 cm of the heater's cable")) && Errors[3].Contains(TEXT("within 1 cm of the air pump's airline")));
+
+	// The drum is drawn with flat ends: a pipe past its end is measured to that end, not to a
+	// rounded cap 2.5 cm further out. 1.2 cm past it is clear; 0.8 cm is not.
+	auto PipePastEnd = [&](double Gap) -> TArray<FAquariaSwimObstacle>
+	{
+		const double Y = Drum.End.Y + Gap;
+		return { { FVector(Layout.DrumCenter.X, Y, 40.0), FVector(Layout.DrumCenter.X, Y, 60.0), 0.0 } };
+	};
+	TestTrue(TEXT("A pipe 1.2 cm past the drum's end is clear of it"), AquariaFeederLayout::IsClearOf(Layout, PipePastEnd(1.2)));
+	TestFalse(TEXT("...one 0.8 cm past it is not"), AquariaFeederLayout::IsClearOf(Layout, PipePastEnd(0.8)));
+
+	// The setup: a feeder that does not fit is an error; one off the catalog or for other tank sizes a warning.
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Small = AquariaTest::MakeSpecies(TEXT("species.test_small"), 3.5, 0.5, 0.35, 0.75);
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Large = AquariaTest::MakeSpecies(TEXT("species.test_large"), 8.0, 6.0, 0.4, 0.9);
+	const AquariaTest::FTestScape Scape;
+	const FAquariaTankSetup Setup = AquariaTest::MakeSetup(Small.Get(), Large.Get(), Scape);
+	auto Check = [&](const FAquariaTankSetup& Candidate, bool bExpectValid, const TCHAR* Fragment, bool bInWarnings)
+	{
+		TArray<FString> FoundErrors;
+		TArray<FString> FoundWarnings;
+		const bool bValid = AquariaTankSetup::Validate(Candidate, Canister.Get(), FoundErrors, FoundWarnings);
+		TestTrue(FString::Printf(TEXT("%s: '%s' (%s)"), bInWarnings ? TEXT("Warning") : TEXT("Error"), Fragment, *FString::Join(bInWarnings ? FoundWarnings : FoundErrors, TEXT(" | "))),
+			bValid == bExpectValid && ContainsText(bInWarnings ? FoundWarnings : FoundErrors, Fragment));
+	};
+	{
+		TArray<FString> FoundErrors;
+		TArray<FString> FoundWarnings;
+		TestTrue(FString::Printf(TEXT("The setup with its feeder is valid (%s)"), *FString::Join(FoundErrors, TEXT(" | "))),
+			AquariaTankSetup::Validate(Setup, Canister.Get(), FoundErrors, FoundWarnings) && FoundWarnings.IsEmpty());
+	}
+	{
+		const TStrongObjectPtr<UAquariaFeederDefinition> Long = AquariaTest::MakeFeeder(TEXT("feeder.test_long"), 10000.0, 50.0, 600.0, 4, 300.0, 5.0, 40.0, 20.0, 300.0);
+		FAquariaTankSetup Crowded = Setup;
+		Crowded.Geometry.InteriorWidthCm = 40.0;
+		Crowded.Scape.Reset();
+		Crowded.LightModel = nullptr;
+		Crowded.AirPumpModel = nullptr;
+		Crowded.HeaterModel = nullptr;
+		Crowded.FeederModel = Long.Get();
+		Check(Crowded, false, TEXT("'s drum (40 cm long, 5 cm across) does not fit on the back rim of a tank 40 cm wide"), false);
+		FAquariaTankSetup Unlisted = Setup;
+		Unlisted.FeederModel = Long.Get();
+		Unlisted.Geometry.InteriorWidthCm = 180.0;
+		Unlisted.Scape.Reset();
+		Check(Unlisted, true, TEXT("Feeder feeder.test_long is not in equipment catalog"), true);
+		FAquariaTankSetup Big = Setup;
+		Big.FeederModel = Equipment.CompactFeeder.Get();
+		Big.EquipmentCatalog = Equipment.Catalog.Get();
+		Big.Geometry.InteriorDepthCm = 60.0;
+		Big.Geometry.InteriorHeightCm = 60.0;
+		Big.Geometry.WaterLevelCm = 57.0;
+		Check(Big, true, TEXT("Feeder feeder.test_compact suits tanks of 20..300 L"), true);
+		FAquariaTankSetup BrokenFeeder = Setup;
+		const TStrongObjectPtr<UAquariaFeederDefinition> NoHopper = AquariaTest::MakeFeeder(TEXT("feeder.test_empty"), 0.0, 50.0, 600.0, 4, 300.0, 5.0, 9.0, 20.0, 300.0);
+		BrokenFeeder.FeederModel = NoHopper.Get();
+		Check(BrokenFeeder, false, TEXT("Feeder feeder.test_empty: Spec: HopperCapacityMg must be above 0"), false);
+	}
+
+	// The tank starts with its setup's feeder: its default times and portion, its hopper full, as switched.
+	const FGuid TankId(0x1A, 0x2B, 0x3C, 0x4D);
+	const FAquariaTankState State = AquariaTankSetup::BuildInitialState(TankId, Setup, *Canister);
+	TestFalse(TEXT("A new state does not wait for its setup's feeders"), State.bFeedersFromSetup);
+	if (TestEqual(TEXT("The tank has the setup's feeder"), State.Feeders.Num(), 1))
+	{
+		const FAquariaFeederState& Installed = State.Feeders[0];
+		TestEqual(TEXT("The feeder id derives from the tank id"), Installed.FeederId, AquariaTankSetup::MakeFeederId(TankId));
+		TestTrue(TEXT("...of the setup's model, on its default times and portion, its hopper full, switched off"), Installed.ModelId == FName(TEXT("feeder.test_compact"))
+			&& Installed.FeedingHours == TArray<double>({ 11.0, 18.0 }) && Installed.PortionMg == 300.0 && Installed.FoodInHopperMg == 10000.0 && Installed.HopperCapacityMg == 10000.0
+			&& !Installed.bPowered && Installed.FeedingsGiven == 0 && Installed.FeedingsMissed == 0);
+	}
+	{
+		FAquariaTankSetup Bare = Setup;
+		Bare.FeederModel = nullptr;
+		TestTrue(TEXT("Without a model the tank starts without a feeder"), AquariaTankSetup::BuildInitialState(TankId, Bare, *Canister).Feeders.IsEmpty());
+	}
+	TestNotEqual(TEXT("The feeder's id is its own, not another equipment's"), AquariaTankSetup::MakeFeederId(TankId), AquariaTankSetup::MakeAirPumpId(TankId));
 	return true;
 }
 
@@ -2362,10 +2562,12 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 		const FString Id = Json.GetStringField(TEXT("id"));
 		const FString Kind = Json.GetStringField(TEXT("kind"));
 		ExpectedAssets.Add(AssetName);
-		TestTrue(FString::Printf(TEXT("%s: the kind is heater, light or air_pump (is %s)"), *Id, *Kind), Kind == TEXT("heater") || Kind == TEXT("light") || Kind == TEXT("air_pump"));
+		TestTrue(FString::Printf(TEXT("%s: the kind is heater, light, air_pump or feeder (is %s)"), *Id, *Kind),
+			Kind == TEXT("heater") || Kind == TEXT("light") || Kind == TEXT("air_pump") || Kind == TEXT("feeder"));
 
 		const UAquariaEquipmentDefinition* Definition = Kind == TEXT("heater") ? static_cast<const UAquariaEquipmentDefinition*>(LoadContent<UAquariaHeaterDefinition>(EquipmentFolder, AssetName))
 			: Kind == TEXT("light") ? static_cast<const UAquariaEquipmentDefinition*>(LoadContent<UAquariaLightDefinition>(EquipmentFolder, AssetName))
+			: Kind == TEXT("feeder") ? static_cast<const UAquariaEquipmentDefinition*>(LoadContent<UAquariaFeederDefinition>(EquipmentFolder, AssetName))
 			: static_cast<const UAquariaEquipmentDefinition*>(LoadContent<UAquariaAirPumpDefinition>(EquipmentFolder, AssetName));
 		ExpectedCatalog.Add(Definition);
 		if (!TestNotNull(FString::Printf(TEXT("%s is imported as a %s (%s/%s)"), *Id, *Kind, EquipmentFolder, *AssetName), Definition))
@@ -2410,6 +2612,20 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 				&& Pump->StoneLengthCm == Values.GetNumberField(TEXT("stone_length_cm")));
 			Same(TEXT("default_mode"), SameEnum(Values.GetStringField(TEXT("default_mode")), Pump->DefaultMode));
 		}
+		else if (const UAquariaFeederDefinition* Feeder = Cast<UAquariaFeederDefinition>(Definition))
+		{
+			Same(TEXT("body_color"), SameColor(Color, Feeder->BodyColor));
+			Same(TEXT("hopper, portions and feedings a day"), Feeder->Spec.HopperCapacityMg == Values.GetNumberField(TEXT("hopper_capacity_mg"))
+				&& Feeder->Spec.MinPortionMg == Values.GetNumberField(TEXT("min_portion_mg")) && Feeder->Spec.MaxPortionMg == Values.GetNumberField(TEXT("max_portion_mg"))
+				&& Feeder->Spec.MaxFeedingsPerDay == Values.GetIntegerField(TEXT("max_feedings_per_day")));
+			TArray<double> Hours;
+			for (const TSharedPtr<FJsonValue>& Hour : Values.GetArrayField(TEXT("default_feeding_hours")))
+			{
+				Hours.Add(Hour->AsNumber());
+			}
+			Same(TEXT("default schedule and portion"), Feeder->DefaultFeedingHours == Hours && Feeder->DefaultPortionMg == Values.GetNumberField(TEXT("default_portion_mg")));
+			Same(TEXT("drum"), Feeder->DrumDiameterCm == Values.GetNumberField(TEXT("drum_diameter_cm")) && Feeder->DrumLengthCm == Values.GetNumberField(TEXT("drum_length_cm")));
+		}
 
 		TArray<FString> Errors;
 		TestTrue(FString::Printf(TEXT("%s is valid"), *Id), Definition->Validate(Errors));
@@ -2437,6 +2653,7 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("The slice offers four heaters"), Catalog->GetHeaters().Num(), 4);
 		TestEqual(TEXT("...three lights"), Catalog->GetLights().Num(), 3);
 		TestEqual(TEXT("...two air pumps"), Catalog->GetAirPumps().Num(), 2);
+		TestEqual(TEXT("...two feeders"), Catalog->GetFeeders().Num(), 2);
 
 		// Its filters (M14) are filter_models.json's, in order: one of each type.
 		if (const TSharedPtr<FJsonObject> FilterFile = LoadDataFile(*this, TEXT("filter_models.json")))
@@ -2709,6 +2926,9 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 	const EAquariaAirPumpMode ExpectedMode = AirMode == TEXT("always") ? EAquariaAirPumpMode::Always : AirMode == TEXT("lights_off") ? EAquariaAirPumpMode::LightsOff : EAquariaAirPumpMode::Off;
 	TestTrue(FString::Printf(TEXT("Air pump matches tank_setup.json (mode '%s')"), *AirMode), Setup.AirPumpModel && Setup.AirPumpModel->GetEquipmentId() == FName(*AirPump.GetStringField(TEXT("model")))
 		&& Setup.AirPumpMode == ExpectedMode && (AirMode == TEXT("off") || AirMode == TEXT("always") || AirMode == TEXT("lights_off")));
+	const FJsonObject& Feeder = *Json.GetObjectField(TEXT("feeder"));
+	TestTrue(TEXT("Feeder matches tank_setup.json"), Setup.FeederModel && Setup.FeederModel->GetEquipmentId() == FName(*Feeder.GetStringField(TEXT("model")))
+		&& Setup.bFeederPowered == Feeder.GetBoolField(TEXT("powered")));
 	if (const TSharedPtr<FJsonObject> EquipmentFile = LoadDataFile(*this, TEXT("equipment.json")))
 	{
 		const UAquariaEquipmentCatalog* Equipment = LoadContent<UAquariaEquipmentCatalog>(EquipmentFolder, EquipmentFile->GetStringField(TEXT("catalog_asset_name")));
@@ -2716,6 +2936,7 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("The tank's heater is the catalog's"), Equipment && Setup.HeaterModel && Equipment->FindHeater(Setup.HeaterModel->GetEquipmentId()) == Setup.HeaterModel.Get());
 		TestTrue(TEXT("The tank's light is the catalog's"), Equipment && Setup.LightModel && Equipment->FindLight(Setup.LightModel->GetEquipmentId()) == Setup.LightModel.Get());
 		TestTrue(TEXT("The tank's air pump is the catalog's"), Equipment && Setup.AirPumpModel && Equipment->FindAirPump(Setup.AirPumpModel->GetEquipmentId()) == Setup.AirPumpModel.Get());
+		TestTrue(TEXT("The tank's feeder is the catalog's"), Equipment && Setup.FeederModel && Equipment->FindFeeder(Setup.FeederModel->GetEquipmentId()) == Setup.FeederModel.Get());
 	}
 
 	const TArray<TSharedPtr<FJsonValue>>& Stocking = Json.GetArrayField(TEXT("stocking"));

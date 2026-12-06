@@ -326,6 +326,33 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 		PumpCheck.NonNegative(TEXT("InstalledAtSimSeconds"), Pump.InstalledAtSimSeconds);
 	}
 
+	// Automatic feeders (M15).
+	if (Tank.bFeedersFromSetup && Tank.Feeders.Num() > 0)
+	{
+		TankCheck.Fail(FString::Printf(TEXT("has %d feeders but is marked to take its feeders from its setup."), Tank.Feeders.Num()));
+	}
+	for (int32 Index = 0; Index < Tank.Feeders.Num(); ++Index)
+	{
+		const FAquariaFeederState& Feeder = Tank.Feeders[Index];
+		const FString FeederWhere = FString::Printf(TEXT("%s, feeder %d (%s)"), *TankWhere, Index + 1, *ShortId(Feeder.FeederId));
+		const FChecker FeederCheck{ OutErrors, FeederWhere };
+		FeederCheck.Id(TEXT("FeederId"), Feeder.FeederId);
+		FeederCheck.Unique(TEXT("Feeder"), Feeder.FeederId, EquipmentIds);
+		const FAquariaFeederSpec Model = Feeder.GetSpec();
+		if (FAquariaTankSimulator::IsUsableFeeder(Model, FeederWhere, OutErrors))
+		{
+			FeederCheck.Within(TEXT("FoodInHopperMg"), Feeder.FoodInHopperMg, 0.0, Feeder.HopperCapacityMg);
+			FeederCheck.Within(TEXT("PortionMg"), Feeder.PortionMg, Feeder.MinPortionMg, Feeder.MaxPortionMg);
+			FAquariaTankSimulator::IsValidFeedingSchedule(Feeder.FeedingHours, Feeder.MaxFeedingsPerDay, FeederWhere, OutErrors);
+		}
+		if (Feeder.FeedingsGiven < 0 || Feeder.FeedingsMissed < 0)
+		{
+			FeederCheck.Fail(FString::Printf(TEXT("feeding counts must not be negative (given %d, missed %d)."), Feeder.FeedingsGiven, Feeder.FeedingsMissed));
+		}
+		FeederCheck.NonNegative(TEXT("FoodDispensedMg"), Feeder.FoodDispensedMg);
+		FeederCheck.NonNegative(TEXT("InstalledAtSimSeconds"), Feeder.InstalledAtSimSeconds);
+	}
+
 	TSet<FGuid> ItemIds;
 	if (Tank.bScapeFromSetup && Tank.ScapeItems.Num() > 0)
 	{

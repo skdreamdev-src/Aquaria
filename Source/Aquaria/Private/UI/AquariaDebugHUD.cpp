@@ -78,6 +78,15 @@ AAquariaTankActor* AAquariaDebugHUD::GetViewedTank() const
 
 void AAquariaDebugHUD::HandleTankStepped(const FGuid& TankId, const FAquariaStepReport& Report)
 {
+	// The automatic feeders' feedings (M15) are feedings too: the latest one given is the last feeding.
+	for (int32 Index = Report.FeederFeedings.Num() - 1; Index >= 0; --Index)
+	{
+		if (!Report.FeederFeedings[Index].bMissed)
+		{
+			LastFeedings.Add(TankId, Report.FeederFeedings[Index].Result);
+			break;
+		}
+	}
 	const AAquariaTankActor* Tank = LinesTank.Get();
 	if (!Tank || Tank->GetActiveTankId() == TankId)
 	{

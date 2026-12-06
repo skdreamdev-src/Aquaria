@@ -251,10 +251,36 @@ namespace AquariaTest
 	}
 
 	/**
+	 * A valid automatic feeder definition (M15; feeds at 11:00 and 18:00 when installed from a
+	 * setup), rooted for the lifetime of the pointer. Its name: "Test feeder <hopper in g> g".
+	 */
+	inline TStrongObjectPtr<UAquariaFeederDefinition> MakeFeeder(FName ModelId, double HopperMg, double MinPortionMg, double MaxPortionMg, int32 MaxFeedings, double PortionMg,
+		double DrumDiameterCm, double DrumLengthCm, double MinTankVolumeL, double MaxTankVolumeL)
+	{
+		TStrongObjectPtr<UAquariaFeederDefinition> Feeder(NewObject<UAquariaFeederDefinition>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
+		Feeder->Spec.ModelId = ModelId;
+		Feeder->Spec.HopperCapacityMg = HopperMg;
+		Feeder->Spec.MinPortionMg = MinPortionMg;
+		Feeder->Spec.MaxPortionMg = MaxPortionMg;
+		Feeder->Spec.MaxFeedingsPerDay = MaxFeedings;
+		Feeder->DefaultFeedingHours = { 11.0, 18.0 };
+		Feeder->DefaultPortionMg = PortionMg;
+		Feeder->DrumDiameterCm = DrumDiameterCm;
+		Feeder->DrumLengthCm = DrumLengthCm;
+		Feeder->DisplayName = FText::FromString(FString::Printf(TEXT("Test feeder %g g"), HopperMg / 1000.0));
+		Feeder->Description = FText::FromString(TEXT("A test feeder."));
+		Feeder->CareNotes = FText::FromString(TEXT("Test notes."));
+		Feeder->MinTankVolumeL = MinTankVolumeL;
+		Feeder->MaxTankVolumeL = MaxTankVolumeL;
+		return Feeder;
+	}
+
+	/**
 	 * Test equipment of the slice's sizes (Data/equipment.json): heaters of 50, 100, 200 and 300 W
 	 * (20 to 35 cm long), lights of brightness 0.6, 1 and 1.6 (90 to 110 cm), air pumps of 60 and
-	 * 150 L/h (stones of 4 and 8 cm), and a catalog of them all. Large, Planted and Medium air pump
-	 * have the slice's sizes, so FSliceSwimSpace can rebuild the startup tank's obstacles.
+	 * 150 L/h (stones of 4 and 8 cm), feeders of 10 and 30 g (drums 5 x 9 and 7 x 12 cm), and a
+	 * catalog of them all. Large, Planted, Medium air pump and Compact feeder have the slice's
+	 * sizes, so FSliceSwimSpace can rebuild the startup tank's obstacles.
 	 */
 	struct FTestEquipment
 	{
@@ -267,12 +293,15 @@ namespace AquariaTest
 		TStrongObjectPtr<UAquariaLightDefinition> HighLight = MakeLight(TEXT("light.test_high"), 1.6, 36.0, 110.0, 100.0, 500.0);
 		TStrongObjectPtr<UAquariaAirPumpDefinition> SmallAirPump = MakeAirPump(TEXT("air_pump.test_small"), 60.0, 2.0, 4.0, 20.0, 150.0);
 		TStrongObjectPtr<UAquariaAirPumpDefinition> MediumAirPump = MakeAirPump(TEXT("air_pump.test_medium"), 150.0, 4.0, 8.0, 80.0, 400.0);
+		TStrongObjectPtr<UAquariaFeederDefinition> CompactFeeder = MakeFeeder(TEXT("feeder.test_compact"), 10000.0, 50.0, 600.0, 4, 300.0, 5.0, 9.0, 20.0, 300.0);
+		TStrongObjectPtr<UAquariaFeederDefinition> LargeFeeder = MakeFeeder(TEXT("feeder.test_large"), 30000.0, 100.0, 1500.0, 6, 600.0, 7.0, 12.0, 100.0, 600.0);
 		TStrongObjectPtr<UAquariaEquipmentCatalog> Catalog;
 
 		FTestEquipment()
 		{
 			Catalog.Reset(NewObject<UAquariaEquipmentCatalog>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
-			Catalog->Equipment = { Small.Get(), Medium.Get(), Large.Get(), Long.Get(), BasicLight.Get(), PlantedLight.Get(), HighLight.Get(), SmallAirPump.Get(), MediumAirPump.Get() };
+			Catalog->Equipment = { Small.Get(), Medium.Get(), Large.Get(), Long.Get(), BasicLight.Get(), PlantedLight.Get(), HighLight.Get(), SmallAirPump.Get(), MediumAirPump.Get(),
+				CompactFeeder.Get(), LargeFeeder.Get() };
 		}
 	};
 
@@ -317,7 +346,7 @@ namespace AquariaTest
 		TStrongObjectPtr<UAquariaScapeCatalog> Catalog;
 		/** The test filters' media, so setups made from this fixture can swap them (MakeSetup assigns the catalog). */
 		FTestMedia Media;
-		/** The test equipment (MakeSetup installs the Large heater, the planted light and the medium air pump, and assigns the catalog). */
+		/** The test equipment (MakeSetup installs the Large heater, the planted light, the medium air pump and the compact feeder, and assigns the catalog). */
 		FTestEquipment Equipment;
 
 		FTestScape()
@@ -397,7 +426,8 @@ namespace AquariaTest
 	/**
 	 * The slice geometry with two species (6 + 2 fish), the test catalog, one stone (scale 1.6 at
 	 * (5, -30)), the slice's room (21 degC, +/- 2), the large test heater set to 25 degC, the
-	 * planted test light on 10:00-20:00 and the medium test air pump, switched off.
+	 * planted test light on 10:00-20:00, the medium test air pump and the compact test feeder
+	 * (11:00 and 18:00, 300 mg, its hopper full), both switched off (as the slice's).
 	 */
 	inline FAquariaTankSetup MakeSetup(UAquariaSpeciesDefinition* SmallFish, UAquariaSpeciesDefinition* LargeFish, const FTestScape& Scape)
 	{
@@ -413,6 +443,8 @@ namespace AquariaTest
 		Setup.LightOffHour = 20.0;
 		Setup.AirPumpModel = Scape.Equipment.MediumAirPump.Get();
 		Setup.AirPumpMode = EAquariaAirPumpMode::Off;
+		Setup.FeederModel = Scape.Equipment.CompactFeeder.Get();
+		Setup.bFeederPowered = false;
 		Setup.Stocking.Add({ SmallFish, 6 });
 		Setup.Stocking.Add({ LargeFish, 2 });
 		Setup.ScapeCatalog = Scape.Catalog.Get();

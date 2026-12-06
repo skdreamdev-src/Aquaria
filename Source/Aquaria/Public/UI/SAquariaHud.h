@@ -120,7 +120,21 @@ struct AQUARIA_API FAquariaHudAction
 		/** Put an air pump of model DefinitionId in air pump EquipmentId's place. */
 		ReplaceAirPump,
 		/** Put a filter of model DefinitionId in filter FilterId's place (M14). */
-		ReplaceFilter
+		ReplaceFilter,
+		/** Move feeder EquipmentId's feeding FeedingIndex by DeltaHours (M15). */
+		MoveFeedingTime,
+		/** Add a feeding to feeder EquipmentId. */
+		AddFeedingTime,
+		/** Remove feeder EquipmentId's feeding FeedingIndex. */
+		RemoveFeedingTime,
+		/** Set feeder EquipmentId's portion to PortionMg. */
+		SetFeederPortion,
+		/** Switch feeder EquipmentId on or off. */
+		ToggleFeeder,
+		/** Fill feeder EquipmentId's hopper. */
+		RefillFeeder,
+		/** Put a feeder of model DefinitionId in feeder EquipmentId's place. */
+		ReplaceFeeder
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -139,13 +153,18 @@ struct AQUARIA_API FAquariaHudAction
 	FGuid HeaterId;
 	/** The thermostat setting to turn to, degC (SetHeaterSetpoint). */
 	double SetpointC = 0.0;
-	/** The light or air pump (SetLightTimer, ToggleLight, ReplaceLight, SetAirPumpMode, ReplaceAirPump). */
+	/** The light, air pump or feeder (SetLightTimer, ToggleLight, ReplaceLight, SetAirPumpMode, ReplaceAirPump, the feeder actions). */
 	FGuid EquipmentId;
 	/** The timer to set, hours of the day 0..24 (SetLightTimer). */
 	double OnHour = 0.0;
 	double OffHour = 0.0;
 	/** The mode to set (SetAirPumpMode). */
 	EAquariaAirPumpMode AirMode = EAquariaAirPumpMode::Off;
+	/** The feeding (earliest first) to move or remove, and how far to move it, hours (MoveFeedingTime, RemoveFeedingTime). */
+	int32 FeedingIndex = INDEX_NONE;
+	double DeltaHours = 0.0;
+	/** The portion to set, mg (SetFeederPortion). */
+	double PortionMg = 0.0;
 	/** Destructive: the first request only asks for confirmation. */
 	bool bNeedsConfirmation = false;
 
@@ -176,6 +195,13 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeReplaceAirPump(const FGuid& AirPumpId, FName ModelId);
 	/** Swapping a filter replaces every medium, so it asks for confirmation (bNeedsConfirmation). */
 	static FAquariaHudAction MakeReplaceFilter(const FGuid& FilterId, FName ModelId, bool bNeedsConfirmation);
+	static FAquariaHudAction MakeMoveFeedingTime(const FGuid& FeederId, int32 FeedingIndex, double DeltaHours);
+	static FAquariaHudAction MakeAddFeedingTime(const FGuid& FeederId);
+	static FAquariaHudAction MakeRemoveFeedingTime(const FGuid& FeederId, int32 FeedingIndex);
+	static FAquariaHudAction MakeSetFeederPortion(const FGuid& FeederId, double PortionMg);
+	static FAquariaHudAction MakeToggleFeeder(const FGuid& FeederId);
+	static FAquariaHudAction MakeRefillFeeder(const FGuid& FeederId);
+	static FAquariaHudAction MakeReplaceFeeder(const FGuid& FeederId, FName ModelId);
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -209,6 +235,13 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(const FGuid& /*AirPumpId*/, EAquariaAirPumpMode)> SetAirPumpMode;
 	TFunction<void(const FGuid& /*AirPumpId*/, FName /*ModelId*/)> ReplaceAirPump;
 	TFunction<void(const FGuid& /*FilterId*/, FName /*ModelId*/)> ReplaceFilter;
+	TFunction<void(const FGuid& /*FeederId*/, int32 /*FeedingIndex*/, double /*DeltaHours*/)> MoveFeedingTime;
+	TFunction<void(const FGuid& /*FeederId*/)> AddFeedingTime;
+	TFunction<void(const FGuid& /*FeederId*/, int32 /*FeedingIndex*/)> RemoveFeedingTime;
+	TFunction<void(const FGuid& /*FeederId*/, double /*PortionMg*/)> SetFeederPortion;
+	TFunction<void(const FGuid& /*FeederId*/)> ToggleFeeder;
+	TFunction<void(const FGuid& /*FeederId*/)> RefillFeeder;
+	TFunction<void(const FGuid& /*FeederId*/, FName /*ModelId*/)> ReplaceFeeder;
 };
 
 /**

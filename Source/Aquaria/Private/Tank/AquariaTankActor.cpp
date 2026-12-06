@@ -34,6 +34,18 @@
 
 namespace AquariaTankActorImpl
 {
+	/** Drawn parts (Start, End, RadiusCm) as capsules, for the feeder's clearance checks. */
+	template <typename PartType>
+	TArray<FAquariaSwimObstacle> PartCapsules(const TArray<PartType>& Parts)
+	{
+		TArray<FAquariaSwimObstacle> Capsules;
+		for (const PartType& Part : Parts)
+		{
+			Capsules.Add({ Part.Start, Part.End, Part.RadiusCm });
+		}
+		return Capsules;
+	}
+
 	constexpr double MeshSizeCm = 100.0;
 	constexpr double RimHeightCm = 2.0;
 	constexpr double RimOverhangCm = 0.3;
@@ -513,6 +525,7 @@ AAquariaTankActor::AAquariaTankActor()
 	HeaterPartsMesh = CreateInstancedMesh(this, TankRoot, TEXT("HeaterParts"), CylinderMesh, ShapeMaterial);
 	LightPartsMesh = CreateInstancedMesh(this, TankRoot, TEXT("LightParts"), CylinderMesh, ShapeMaterial);
 	AirPumpPartsMesh = CreateInstancedMesh(this, TankRoot, TEXT("AirPumpParts"), CylinderMesh, ShapeMaterial);
+	FeederPartsMesh = CreateInstancedMesh(this, TankRoot, TEXT("FeederParts"), CylinderMesh, ShapeMaterial);
 	BubblesMesh = CreateInstancedMesh(this, TankRoot, TEXT("Bubbles"), SphereMesh, ShapeMaterial);
 	BubblesMesh->SetCastShadow(false);
 	TankLight = CreateDefaultSubobject<URectLightComponent>(TEXT("TankLight"));
@@ -849,9 +862,11 @@ void AAquariaTankActor::StartSimulation()
 	SyncClimateWithSetup();
 	TakeHeatersFromSetupIfNeeded();
 	TakeLightsAndAirFromSetupIfNeeded();
+	TakeFeedersFromSetupIfNeeded();
 	DrawFilter();
 	DrawHeater();
 	DrawLightAndAir();
+	DrawFeeder();
 	if (const FAquariaTankState* Current = Simulation->FindTank(ActiveTankId))
 	{
 		StartFishSchool(*Current);
@@ -1062,6 +1077,11 @@ bool AAquariaTankActor::CanFitHeater(const UAquariaHeaterDefinition& Model, FTex
 		OutReason = FText::Format(LOCTEXT("HeaterAirStone", "{0} would stand against the air stone's airline."), Model.DisplayName);
 		return false;
 	}
+	if (!IsClearOfFeeder(AquariaTankActorImpl::PartCapsules(AquariaHeaterLayout::Compute(Geometry, &Model).Parts)))
+	{
+		OutReason = FText::Format(LOCTEXT("HeaterFeeder", "{0}'s cable would run against the feeder on the back rim."), Model.DisplayName);
+		return false;
+	}
 	const TArray<FText> Crowding = GetItemsCrowding(HeaterObstacles);
 	if (!Crowding.IsEmpty())
 	{
@@ -1223,6 +1243,11 @@ bool AAquariaTankActor::CanFitLight(const UAquariaLightDefinition& Model, FText&
 			FText::AsNumber(FMath::FloorToInt(Setup.Geometry.InteriorWidthCm + 2.0 * Setup.Geometry.GlassThicknessCm)));
 		return false;
 	}
+	if (!IsClearOfFeeder(AquariaTankActorImpl::PartCapsules(AquariaLightLayout::Compute(Setup.Geometry, &Model).Parts)))
+	{
+		OutReason = FText::Format(LOCTEXT("LightFeeder", "{0} would lie against the feeder on the back rim."), Model.DisplayName);
+		return false;
+	}
 	return true;
 }
 
@@ -1313,7 +1338,13 @@ bool AAquariaTankActor::CanFitAirPump(const UAquariaAirPumpDefinition& Model, FT
 		}
 		return false;
 	}
-	const TArray<FAquariaSwimObstacle> Obstacles = AquariaAirPumpLayout::Compute(Setup.Geometry, &Model, &FilterLayout).Obstacles;
+	const FAquariaAirPumpLayout NewLayout = AquariaAirPumpLayout::Compute(Setup.Geometry, &Model, &FilterLayout);
+	if (!IsClearOfFeeder(AquariaTankActorImpl::PartCapsules(NewLayout.Parts)))
+	{
+		OutReason = FText::Format(LOCTEXT("AirPumpFeeder", "{0}'s airline would run against the feeder on the back rim."), Model.DisplayName);
+		return false;
+	}
+	const TArray<FAquariaSwimObstacle> Obstacles = NewLayout.Obstacles;
 	for (const FAquariaScapeItemState& Item : GetScapeItems())
 	{
 		const UAquariaScapeItemDefinition* Definition = Setup.ScapeCatalog ? Setup.ScapeCatalog->FindItem(Item.DefinitionId) : nullptr;
@@ -1381,6 +1412,179 @@ bool AAquariaTankActor::ReplaceAirPump(FName ModelId, FText& OutReason)
 		return false;
 	}
 	return true; // OnTankChanged redrew it and moved the fish's obstacles (HandleTankChanged).
+}
+
+// ---------------------------------------------------------------------------------------------
+// Automatic feeder (M15)
+
+void AAquariaTankActor::TakeFeedersFromSetupIfNeeded()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State || !State->bFeedersFromSetup)
+	{
+		return;
+	}
+	// The setup's feeder was checked against the setup's equipment; the save's may have been
+	// swapped since (filter types came before feeders), so it must fit beside what is installed.
+	TArray<FAquariaFeederState> Feeders;
+	FText Reason;
+	if (Setup.FeederModel && !CanFitFeeder(*Setup.FeederModel, Reason))
+	{
+		UE_LOG(LogAquaria, Warning, TEXT("%s: the loaded tank had no feeders saved (an older save), and the setup's feeder does not fit beside its equipment now (%s), so it has none."),
+			*GetName(), *Reason.ToString());
+	}
+	else
+	{
+		Feeders = AquariaTankSetup::BuildFeeders(ActiveTankId, Setup);
+	}
+	for (FAquariaFeederState& Feeder : Feeders)
+	{
+		Feeder.InstalledAtSimSeconds = State->SimTimeSeconds;
+	}
+	if (Simulation->SetFeeders(ActiveTankId, Feeders))
+	{
+		UE_LOG(LogAquaria, Log, TEXT("%s: the loaded tank had no feeders saved (an older save), so it gets the setup's (%d)."), *GetName(), Feeders.Num());
+	}
+	else
+	{
+		UE_LOG(LogAquaria, Error, TEXT("%s: the setup's feeder could not be given to the loaded tank."), *GetName());
+	}
+}
+
+const UAquariaFeederDefinition* AAquariaTankActor::FindFeederDefinition(FName ModelId) const
+{
+	if (ModelId.IsNone())
+	{
+		return nullptr;
+	}
+	if (const UAquariaFeederDefinition* Found = Setup.EquipmentCatalog ? Setup.EquipmentCatalog->FindFeeder(ModelId) : nullptr)
+	{
+		return Found;
+	}
+	return Setup.FeederModel && Setup.FeederModel->GetEquipmentId() == ModelId ? Setup.FeederModel.Get() : nullptr;
+}
+
+FName AAquariaTankActor::GetInstalledFeederModelId() const
+{
+	const FAquariaTankState* State = GetSimulationState();
+	if (State && !State->bFeedersFromSetup)
+	{
+		return State->Feeders.IsEmpty() ? NAME_None : State->Feeders[0].ModelId;
+	}
+	return Setup.FeederModel ? Setup.FeederModel->GetEquipmentId() : NAME_None;
+}
+
+const UAquariaFeederDefinition* AAquariaTankActor::GetInstalledFeederModel() const
+{
+	return FindFeederDefinition(GetInstalledFeederModelId());
+}
+
+FAquariaFeederLayout AAquariaTankActor::GetFeederLayout() const
+{
+	return AquariaFeederLayout::Compute(Setup.Geometry, GetInstalledFeederModel());
+}
+
+FVector AAquariaTankActor::GetFeederDropPointLocal() const
+{
+	const FAquariaFeederLayout Layout = GetFeederLayout();
+	return Layout.IsEmpty() ? GetFeedingPointLocal() : Layout.DropPoint;
+}
+
+bool AAquariaTankActor::IsClearOfFeeder(const TArray<FAquariaSwimObstacle>& Parts) const
+{
+	const FAquariaFeederLayout Layout = GetFeederLayout();
+	return Layout.IsEmpty() || AquariaFeederLayout::IsClearOf(Layout, Parts);
+}
+
+void AAquariaTankActor::DrawFeeder()
+{
+	using namespace AquariaTankActorImpl;
+
+	DrawnFeederModelId = GetInstalledFeederModelId();
+	const UAquariaFeederDefinition* Model = FindFeederDefinition(DrawnFeederModelId);
+	TArray<FTransform> Parts;
+	for (const FAquariaFeederPart& Part : AquariaFeederLayout::Compute(Setup.Geometry, Model).Parts)
+	{
+		Parts.Add(Part.ToCylinderTransform());
+	}
+	if (!FeederPartsMesh)
+	{
+		return;
+	}
+	SetInstances(FeederPartsMesh, Parts);
+	const UWorld* World = GetWorld();
+	if (Model && World && World->IsGameWorld())
+	{
+		// One material instance, made on first use; a swap only recolours it.
+		if (Cast<UMaterialInstanceDynamic>(FeederPartsMesh->GetMaterial(0)))
+		{
+			UpdateColor(FeederPartsMesh, Model->BodyColor);
+		}
+		else
+		{
+			SetColor(FeederPartsMesh, ShapeMaterial, Model->BodyColor);
+		}
+	}
+}
+
+bool AAquariaTankActor::CanFitFeeder(const UAquariaFeederDefinition& Model, FText& OutReason) const
+{
+	const FAquariaLightLayout Light = GetLightLayout();
+	const FAquariaFilterLayout FilterLayout = GetFilterLayout();
+	const FAquariaHeaterLayout Heater = GetHeaterLayout();
+	const FAquariaAirPumpLayout Air = GetAirPumpLayout();
+	const TArray<EAquariaFeederFitProblem> Problems = AquariaFeederLayout::GetFitProblems(Setup.Geometry, Model, &Light, &FilterLayout, &Heater, &Air);
+	if (Problems.IsEmpty())
+	{
+		return true;
+	}
+	switch (Problems[0])
+	{
+	case EAquariaFeederFitProblem::Rim:
+		OutReason = FText::Format(LOCTEXT("FeederRim", "{0}'s drum does not fit on this tank's back rim."), Model.DisplayName);
+		break;
+	case EAquariaFeederFitProblem::Light:
+		OutReason = FText::Format(LOCTEXT("FeederLight", "{0} would stand against the light bar."), Model.DisplayName);
+		break;
+	case EAquariaFeederFitProblem::Filter:
+		OutReason = FText::Format(LOCTEXT("FeederFilter", "{0} would stand against the filter's pipes."), Model.DisplayName);
+		break;
+	case EAquariaFeederFitProblem::Heater:
+		OutReason = FText::Format(LOCTEXT("FeederHeater", "{0} would stand against the heater's cable."), Model.DisplayName);
+		break;
+	default:
+		OutReason = FText::Format(LOCTEXT("FeederAirPump", "{0} would stand against the air pump's airline."), Model.DisplayName);
+		break;
+	}
+	return false;
+}
+
+bool AAquariaTankActor::ReplaceFeeder(FName ModelId, FText& OutReason)
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State || State->Feeders.IsEmpty())
+	{
+		OutReason = LOCTEXT("NoFeederToReplace", "This tank has no feeder to replace.");
+		return false;
+	}
+	const UAquariaFeederDefinition* Model = Setup.EquipmentCatalog ? Setup.EquipmentCatalog->FindFeeder(ModelId) : nullptr;
+	if (!Model)
+	{
+		OutReason = LOCTEXT("FeederNotOffered", "That feeder is not offered for this tank.");
+		return false;
+	}
+	if (!CanFitFeeder(*Model, OutReason))
+	{
+		return false;
+	}
+	if (!Simulation->ReplaceFeeder(ActiveTankId, State->Feeders[0].FeederId, Model->Spec))
+	{
+		OutReason = FText::Format(LOCTEXT("FeederRefused", "The tank could not take {0}."), Model->DisplayName);
+		return false;
+	}
+	return true; // OnTankChanged redrew it (HandleTankChanged).
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1539,6 +1743,20 @@ bool AAquariaTankActor::CanFitFilter(const UAquariaFilterModelDefinition& Model,
 					return false;
 				}
 			}
+		}
+	}
+	if (!IsClearOfFeeder(AquariaTankActorImpl::PartCapsules(Layout.Parts)))
+	{
+		OutReason = FText::Format(LOCTEXT("FilterFeeder", "{0} would stand against the feeder on the back rim."), Model.DisplayName);
+		return false;
+	}
+	if (const UAquariaAirPumpDefinition* Pump = GetInstalledAirPumpModel())
+	{
+		// A new filter type can move the air pump's airline (into a sponge filter's lift tube, or back to its stone).
+		if (!IsClearOfFeeder(AquariaTankActorImpl::PartCapsules(AquariaAirPumpLayout::Compute(Geometry, Pump, &Layout).Parts)))
+		{
+			OutReason = FText::Format(LOCTEXT("FilterAirlineFeeder", "With {0}, the air pump's airline would run against the feeder on the back rim."), Model.DisplayName);
+			return false;
 		}
 	}
 	FText BlockingName;
@@ -1762,9 +1980,11 @@ void AAquariaTankActor::HandleTankReplaced(const FGuid& ReplacedTankId)
 	SyncClimateWithSetup();
 	TakeHeatersFromSetupIfNeeded();
 	TakeLightsAndAirFromSetupIfNeeded();
+	TakeFeedersFromSetupIfNeeded();
 	DrawFilter();
 	DrawHeater();
 	DrawLightAndAir();
+	DrawFeeder();
 	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
 	if (const FAquariaTankState* State = Simulation ? Simulation->FindTank(ActiveTankId) : nullptr)
 	{
@@ -1784,6 +2004,19 @@ void AAquariaTankActor::HandleScapeChanged(const FGuid& ChangedTankId)
 
 void AAquariaTankActor::HandleTankStepped(const FGuid& SteppedTankId, const FAquariaStepReport& Report)
 {
+	// The feeder's feedings of these steps (M15) drop their pellets under its drum, as a hand
+	// feeding drops them at the feeding point (HandleTankFed).
+	if (SteppedTankId == ActiveTankId && FishSchool && !Report.FeederFeedings.IsEmpty())
+	{
+		const FVector DropPoint = GetFeederDropPointLocal();
+		for (const FAquariaFeederFeeding& Feeding : Report.FeederFeedings)
+		{
+			if (!Feeding.bMissed && Feeding.Result.FoodMg > 0.0)
+			{
+				FishSchool->ShowFeeding(Feeding.Result, DropPoint);
+			}
+		}
+	}
 	HandleTankChanged(SteppedTankId);
 }
 
@@ -1811,6 +2044,10 @@ void AAquariaTankActor::HandleTankChanged(const FGuid& ChangedTankId)
 	if (bHeaterChanged)
 	{
 		DrawHeater();
+	}
+	if (GetInstalledFeederModelId() != DrawnFeederModelId)
+	{
+		DrawFeeder(); // out of the water: the fish's obstacles stay
 	}
 	if (bFilterChanged)
 	{
@@ -2505,6 +2742,7 @@ void AAquariaTankActor::UpdateLayout()
 	DrawFilter();
 	DrawHeater();
 	DrawLightAndAir();
+	DrawFeeder();
 }
 
 void AAquariaTankActor::ApplyRuntimeMaterials()

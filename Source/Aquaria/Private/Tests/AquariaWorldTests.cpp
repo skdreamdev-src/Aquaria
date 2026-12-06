@@ -39,6 +39,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
+#include "Tank/AquariaFeederLayout.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankActor.h"
 #include "UI/AquariaHUD.h"
@@ -4258,6 +4259,249 @@ bool FAquariaLightAndAirWorldTest::RunTest(const FString& Parameters)
 			&& AfterOld->AirPumps[0].Mode == Tank->Setup.AirPumpMode && !AfterOld->bAirPumpsFromSetup);
 	}
 	TestTrue(TEXT("...and drawn"), Tank->GetInstalledLightModel() == Equipment.PlantedLight.Get() && Tank->GetLightPartsMesh()->GetInstanceCount() == 1 && StoneSwumAround());
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFeederWorldTest, "Aquaria.World.Feeder", AquariaTest::Flags)
+
+bool FAquariaFeederWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+	const FString Slot = UAquariaSaveSubsystem::QuickSlot;
+
+	// The setup's feeder ("feeder.test_compact": 10 g, 300 mg at 11:00 and 18:00, off). The catalog
+	// also offers the large test feeder and a tiny one that holds a single 100 mg portion.
+	const FContent Content;
+	const AquariaTest::FTestEquipment& Equipment = Content.Scape.Equipment;
+	const TStrongObjectPtr<UAquariaFeederDefinition> Tiny = AquariaTest::MakeFeeder(TEXT("feeder.test_tiny"), 100.0, 50.0, 100.0, 2, 100.0, 4.0, 6.0, 20.0, 300.0);
+	Equipment.Catalog->Equipment.Add(Tiny.Get());
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	if (!Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	const FGuid FeederId = AquariaTankSetup::MakeFeederId(TankId);
+	auto FeederOf = [&]() { const FAquariaTankState* S = Simulation->FindTank(TankId); return S && S->Feeders.Num() == 1 ? S->Feeders[0] : FAquariaFeederState(); };
+	auto DrawnParts = [&]() { return Tank->GetFeederPartsMesh() ? Tank->GetFeederPartsMesh()->GetInstanceCount() : -1; };
+
+	FAquariaFeederState Feeder = FeederOf();
+	TestTrue(TEXT("The setup's feeder is installed: off, full, on its default times and portion"), Feeder.FeederId == FeederId && Feeder.ModelId == FName(TEXT("feeder.test_compact"))
+		&& !Feeder.bPowered && Feeder.FoodInHopperMg == 10000.0 && Feeder.FeedingHours == TArray<double>({ 11.0, 18.0 }) && Feeder.PortionMg == 300.0);
+	TestTrue(TEXT("It is drawn: its drum and its clamp"), Tank->GetInstalledFeederModel() == Equipment.CompactFeeder.Get() && DrawnParts() == 3);
+	const FVector DropPoint = Tank->GetFeederDropPointLocal();
+	TestTrue(TEXT("Its food falls on the water under its drum"), DropPoint.Equals(AquariaFeederLayout::Compute(Tank->Setup.Geometry, Equipment.CompactFeeder.Get()).DropPoint, 1e-9));
+
+	// Through the HUD.
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	auto Feedback = [&]() { Hud->RefreshNow(); return Hud->GetHudState().Feedback.ToString(); };
+	Hud->OpenPanel(EAquariaHudPanel::Equipment);
+	{
+		const FAquariaEquipmentView& Panel = Hud->GetHudState().Equipment;
+		if (TestEqual(TEXT("The equipment panel shows the feeder"), Panel.Feeders.Num(), 1))
+		{
+			TestTrue(TEXT("...switched off"), Panel.Feeders[0].Title.ToString() == TEXT("Test feeder 10 g") && Panel.Feeders[0].Status.ToString() == TEXT("Switched off: it does not feed."));
+			TestTrue(TEXT("...offering the two other feeders, which fit"), Panel.Feeders[0].Swaps.Num() == 2 && Panel.Feeders[0].Swaps[0].bFits && Panel.Feeders[0].Swaps[1].bFits);
+		}
+	}
+	TestTrue(TEXT("Switching it on works"), Hud->ToggleFeeder(FeederId) && FeederOf().bPowered);
+	TestTrue(FString::Printf(TEXT("...and says when it feeds next (%s)"), *Feedback()), Feedback().Contains(TEXT("Test feeder 10 g switched on: its next feeding is at 11:00.")));
+	TestTrue(TEXT("Moving the morning feeding an hour earlier works"), Hud->MoveFeedingTime(FeederId, 0, -1.0) && FeederOf().FeedingHours == TArray<double>({ 10.0, 18.0 }));
+	TestTrue(FString::Printf(TEXT("...and says so (%s)"), *Feedback()), Feedback().Contains(TEXT("Test feeder 10 g now feeds at 10:00 and 18:00 (the 11:00 feeding moved to 10:00).")));
+	TestFalse(TEXT("Moving the evening feeding onto the morning one is refused"), Hud->MoveFeedingTime(FeederId, 1, -8.0));
+	TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Feedback()), Feedback().Contains(TEXT("cannot feed at 10:00: its feedings must be at least 1 h apart.")));
+	TestFalse(TEXT("A feeding that is not there is refused"), Hud->MoveFeedingTime(FeederId, 5, 1.0) || Hud->RemoveFeedingTime(FeederId, 5));
+	TestFalse(TEXT("...as is a feeder that is not"), Hud->ToggleFeeder(FGuid(1, 2, 3, 4)) || Hud->AddFeedingTime(FGuid(1, 2, 3, 4)));
+	TestTrue(TEXT("Adding a feeding works: at 14:00, farthest from the others"), Hud->AddFeedingTime(FeederId) && FeederOf().FeedingHours == TArray<double>({ 10.0, 14.0, 18.0 }));
+	TestTrue(FString::Printf(TEXT("...and says what it drops a day (%s)"), *Feedback()), Feedback().Contains(TEXT("Test feeder 10 g now also feeds at 14:00: 900 mg a day in 3 feedings.")));
+	TestTrue(TEXT("Removing it works"), Hud->RemoveFeedingTime(FeederId, 1) && FeederOf().FeedingHours == TArray<double>({ 10.0, 18.0 }));
+	TestTrue(FString::Printf(TEXT("...and says so (%s)"), *Feedback()), Feedback().Contains(TEXT("Test feeder 10 g no longer feeds at 14:00: it feeds at 10:00 and 18:00.")));
+	TestTrue(TEXT("Removing every feeding works"), Hud->RemoveFeedingTime(FeederId, 1) && Hud->RemoveFeedingTime(FeederId, 0) && FeederOf().FeedingHours.IsEmpty());
+	TestTrue(FString::Printf(TEXT("...and says it does not feed (%s)"), *Feedback()), Feedback().Contains(TEXT("Test feeder 10 g no longer feeds at 10:00 and has no feeding times left")));
+	TestTrue(TEXT("Adding a feeding to none works: at 11:00"), Hud->AddFeedingTime(FeederId) && FeederOf().FeedingHours == TArray<double>({ 11.0 }));
+	TestTrue(FString::Printf(TEXT("...and says so, not \"also\" (%s)"), *Feedback()), Feedback().Contains(TEXT("Test feeder 10 g now feeds at 11:00: 300 mg a day.")));
+	TestTrue(TEXT("The times are set back"), Simulation->SetFeederSchedule(TankId, FeederId, { 10.0, 18.0 }) && FeederOf().FeedingHours == TArray<double>({ 10.0, 18.0 }));
+	TestFalse(TEXT("A portion off the feeder's range is refused"), Hud->SetFeederPortion(FeederId, 700.0));
+	TestTrue(FString::Printf(TEXT("...saying its range (%s)"), *Feedback()), Feedback().Contains(TEXT("Test feeder 10 g drops from 50 mg to 600 mg a feeding.")));
+	TestFalse(TEXT("The same portion again is refused"), Hud->SetFeederPortion(FeederId, 300.0));
+	TestTrue(TEXT("The most it drops works, and is said to be more than the fish eat"), Hud->SetFeederPortion(FeederId, 600.0) && FeederOf().PortionMg == 600.0
+		&& Feedback().Contains(TEXT("Test feeder 10 g now drops 600 mg a feeding (was 300 mg). That is 1.2 g a day, more than the fish eat")));
+	TestTrue(TEXT("A small portion works"), Hud->SetFeederPortion(FeederId, 100.0) && FeederOf().PortionMg == 100.0 && !Feedback().Contains(TEXT("more than the fish eat")));
+	// Switched off, it feeds nothing: as on the panel, a large portion is not said to be too much.
+	TestTrue(TEXT("Switched off, a large portion works"), Hud->ToggleFeeder(FeederId) && !FeederOf().bPowered && Hud->SetFeederPortion(FeederId, 600.0));
+	TestFalse(FString::Printf(TEXT("...without the overfeeding warning (%s)"), *Feedback()), Feedback().Contains(TEXT("more than the fish eat")));
+	TestTrue(TEXT("...and back to the small portion, switched on"), Hud->SetFeederPortion(FeederId, 100.0) && Hud->ToggleFeeder(FeederId) && FeederOf().bPowered && FeederOf().PortionMg == 100.0);
+	TestFalse(TEXT("A full hopper is not refilled"), Hud->RefillFeeder(FeederId));
+	TestTrue(FString::Printf(TEXT("...saying so (%s)"), *Feedback()), Feedback().Contains(TEXT("Test feeder 10 g's hopper is already full.")));
+
+	// It feeds at its times, and the fish get the food under its drum.
+	const UAquariaFishSchoolComponent* School = Tank->GetFishSchool();
+	Simulation->RunSteps(61); // 09:00 -> 10:01
+	Feeder = FeederOf();
+	TestTrue(TEXT("At 10:00 it fed 100 mg"), Feeder.FeedingsGiven == 1 && Feeder.FeedingsMissed == 0 && Feeder.FoodDispensedMg == 100.0 && Feeder.FoodInHopperMg == 9900.0);
+	const TArray<FAquariaFishSchoolSim::FPellet>& Pellets = School->GetSchool().GetPellets();
+	TestEqual(TEXT("Its food is shown as pellets (5 mg each)"), Pellets.Num() + School->GetSchool().GetQueuedPelletCount(), 20);
+	TestTrue(TEXT("...dropped under the drum, not at the hand-feeding point"), !Pellets.IsEmpty() && !Pellets.ContainsByPredicate([&](const FAquariaFishSchoolSim::FPellet& Pellet)
+	{
+		return FMath::Abs(Pellet.Position.Y - DropPoint.Y) > School->FoodSpreadCm + 1e-6;
+	}));
+	TestTrue(FString::Printf(TEXT("The HUD says what it fed (%s)"), *Feedback()), Feedback().Contains(TEXT("Test feeder 10 g fed 100 mg at 10:00:")));
+	TestTrue(TEXT("...and the panel counts it"), Hud->GetHudState().Equipment.Feeders.Num() == 1 && Hud->GetHudState().Equipment.Feeders[0].Record.ToString() == TEXT("Given 1 feeding (100 mg)."));
+	TestTrue(TEXT("Refilling works"), Hud->RefillFeeder(FeederId) && FeederOf().FoodInHopperMg == 10000.0);
+	TestTrue(FString::Printf(TEXT("...and says what was added (%s)"), *Feedback()), Feedback().Contains(TEXT("Test feeder 10 g's hopper refilled: 100 mg of food added, 10 g in all.")));
+
+	// Swapped for the tiny feeder: the same id, times, switch; its own hopper, full; the portion within its range.
+	TestTrue(TEXT("The tiny feeder is swapped in"), Hud->ReplaceFeeder(FeederId, TEXT("feeder.test_tiny")));
+	Feeder = FeederOf();
+	TestTrue(TEXT("...keeping the feeder's id, times and switch"), Feeder.FeederId == FeederId && Feeder.ModelId == FName(TEXT("feeder.test_tiny")) && Feeder.bPowered
+		&& Feeder.FeedingHours == TArray<double>({ 10.0, 18.0 }) && Feeder.PortionMg == 100.0 && Feeder.FoodInHopperMg == 100.0 && Feeder.FeedingsGiven == 0);
+	TestTrue(FString::Printf(TEXT("...saying what was swapped (%s)"), *Feedback()), Feedback().Contains(TEXT("The test feeder 10 g was swapped for the test feeder 0.1 g, full, on the same times where it can.")));
+	TestTrue(TEXT("...and drawn"), Tank->GetInstalledFeederModel() == Tiny.Get() && DrawnParts() == 3);
+	TestFalse(TEXT("A swap to the same feeder is refused"), Hud->ReplaceFeeder(FeederId, TEXT("feeder.test_tiny")));
+	TestFalse(TEXT("A feeder the catalog does not offer is refused"), Hud->ReplaceFeeder(FeederId, TEXT("feeder.nowhere")));
+	TestTrue(FString::Printf(TEXT("...saying so (%s)"), *Feedback()), Feedback().Contains(TEXT("is not among this aquarium's equipment.")));
+
+	// Its one portion goes at 18:00; the next morning's feeding is missed, and the HUD says so.
+	Simulation->RunSteps(8 * 60); // 10:01 -> 18:01
+	TestTrue(TEXT("At 18:00 it dropped its one portion"), FeederOf().FeedingsGiven == 1 && FeederOf().FoodInHopperMg == 0.0);
+	Simulation->RunSteps(16 * 60); // 18:01 -> 10:01
+	TestTrue(TEXT("At 10:00 the next day it missed its feeding"), FeederOf().FeedingsGiven == 1 && FeederOf().FeedingsMissed == 1);
+	TestTrue(FString::Printf(TEXT("...and the HUD says so (%s)"), *Feedback()), Feedback().Contains(TEXT("Test feeder 0.1 g missed its 10:00 feeding: its hopper is empty.")));
+	TestTrue(TEXT("...as the panel does"), Hud->GetHudState().Equipment.Warnings.ContainsByPredicate([](const FText& Warning)
+	{
+		return Warning.ToString() == TEXT("Test feeder 0.1 g's hopper is empty: it misses its feedings. Refill it.");
+	}));
+
+	// Save and load: the feeder, its times, portion, hopper and record come back, and are drawn.
+	TestTrue(TEXT("It is refilled"), Hud->RefillFeeder(FeederId));
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The tank is saved"), Saves->SaveGame(Slot, Saved));
+	FText Reason;
+	Simulation->SetFeederPowered(TankId, FeederId, false);
+	Tank->ReplaceFeeder(TEXT("feeder.test_compact"), Reason);
+	FAquariaLoadResult Loaded;
+	TestTrue(TEXT("The save loads"), Saves->LoadGame(Slot, Loaded));
+	Feeder = FeederOf();
+	TestTrue(TEXT("The saved feeder is back: its model, times, portion, switch, hopper and record"), Feeder.FeederId == FeederId && Feeder.ModelId == FName(TEXT("feeder.test_tiny"))
+		&& Feeder.bPowered && Feeder.FeedingHours == TArray<double>({ 10.0, 18.0 }) && Feeder.PortionMg == 100.0 && Feeder.FoodInHopperMg == 100.0
+		&& Feeder.FeedingsGiven == 1 && Feeder.FeedingsMissed == 1 && Feeder.FoodDispensedMg == 100.0);
+	TestTrue(TEXT("...and drawn"), Tank->GetInstalledFeederModel() == Tiny.Get() && DrawnParts() == 3);
+
+	// A save from before feeders (version 10): the tank takes its setup's feeder.
+	const FString Path = FAquariaSaveStorage(Directory).GetSlotPath(Slot);
+	const auto MakeVersion10 = [this, &Path]()
+	{
+		FString Text;
+		TSharedPtr<FJsonObject> Root;
+		if (TestTrue(TEXT("The save can be read back"), FFileHelper::LoadFileToString(Text, *Path) && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) && Root.IsValid()))
+		{
+			Root->SetNumberField(TEXT("schema_version"), 10);
+			for (const TSharedPtr<FJsonValue>& TankValue : Root->GetArrayField(TEXT("tanks")))
+			{
+				TankValue->AsObject()->RemoveField(TEXT("feeders_from_setup"));
+				TankValue->AsObject()->RemoveField(TEXT("feeders"));
+			}
+			FString Out;
+			FJsonSerializer::Serialize(Root.ToSharedRef(), TJsonWriterFactory<>::Create(&Out));
+			FFileHelper::SaveStringToFile(Out, *Path);
+		}
+	};
+	MakeVersion10();
+	FAquariaLoadResult Old;
+	TestTrue(TEXT("A version 10 save loads"), Saves->LoadGame(Slot, Old));
+	TestTrue(TEXT("...upgraded"), ContainsText(Old.Notes, TEXT("from version 10 to 11")));
+	if (const FAquariaTankState* AfterOld = Simulation->FindTank(TankId); TestNotNull(TEXT("The tank is still registered"), AfterOld))
+	{
+		TestTrue(TEXT("...with the setup's feeder, its own now: off, full, on its default times"), AfterOld->Feeders.Num() == 1 && AfterOld->Feeders[0].FeederId == FeederId
+			&& AfterOld->Feeders[0].ModelId == FName(TEXT("feeder.test_compact")) && !AfterOld->Feeders[0].bPowered && AfterOld->Feeders[0].FoodInHopperMg == 10000.0
+			&& AfterOld->Feeders[0].FeedingHours == TArray<double>({ 11.0, 18.0 }) && !AfterOld->bFeedersFromSetup);
+	}
+	TestTrue(TEXT("...and drawn"), Tank->GetInstalledFeederModel() == Equipment.CompactFeeder.Get() && DrawnParts() == 3);
+
+	// Other equipment keeps clear of the feeder, and the feeder of it. On a tank 60 cm wide (no
+	// light, no aquascape) a feeder with a 21.5 cm drum ends at Y 3.25: 2 cm short of the small air
+	// pump's airline over the rim (Y 5.5), but the medium pump's longer stone puts it at Y 3.5. A
+	// 24 cm drum (to Y 4.5) is too close to the small pump's airline too.
+	const TStrongObjectPtr<UAquariaFeederDefinition> Wide = AquariaTest::MakeFeeder(TEXT("feeder.test_wide"), 20000.0, 50.0, 600.0, 4, 300.0, 5.0, 21.5, 20.0, 300.0);
+	const TStrongObjectPtr<UAquariaFeederDefinition> Wider = AquariaTest::MakeFeeder(TEXT("feeder.test_wider"), 20000.0, 50.0, 600.0, 4, 300.0, 5.0, 24.0, 20.0, 300.0);
+	// The narrow tank (113 L) has no light, so it says it is dark.
+	AddExpectedMessagePlain(TEXT("No light (LightModel) is assigned"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	Equipment.Catalog->Equipment.Add(Wide.Get());
+	Equipment.Catalog->Equipment.Add(Wider.Get());
+	const FTransform NarrowAt(FVector(0.0, 400.0, 81.0));
+	AAquariaTankActor* Narrow = World.Get()->SpawnActorDeferred<AAquariaTankActor>(AAquariaTankActor::StaticClass(), NarrowAt);
+	if (TestNotNull(TEXT("The narrow tank spawns"), Narrow))
+	{
+		Narrow->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get(), Content.Scape);
+		Narrow->Setup.Geometry.InteriorWidthCm = 60.0;
+		Narrow->Setup.Scape.Reset();
+		Narrow->Setup.LightModel = nullptr;
+		Narrow->Setup.HeaterModel = Equipment.Medium.Get();
+		Narrow->Setup.AirPumpModel = Equipment.SmallAirPump.Get();
+		Narrow->Setup.FeederModel = Wide.Get();
+		Narrow->GetFilter()->FilterModel = Content.Filter.Get();
+		Narrow->FinishSpawning(NarrowAt);
+		TestTrue(FString::Printf(TEXT("It runs with the long feeder beside the small air pump (%s)"), *FString::Join(Narrow->GetConfigurationErrors(), TEXT(" | "))),
+			Narrow->IsRunningInSimulation() && Narrow->GetInstalledFeederModel() == Wide.Get());
+		TestFalse(TEXT("The medium air pump is refused"), Narrow->CanFitAirPump(*Equipment.MediumAirPump, Reason));
+		TestTrue(FString::Printf(TEXT("...its airline in the feeder's way (%s)"), *Reason.ToString()), Reason.ToString() == TEXT("Test air pump 150 L/h's airline would run against the feeder on the back rim."));
+		TestFalse(TEXT("...and not swapped in"), Narrow->ReplaceAirPump(TEXT("air_pump.test_medium"), Reason));
+		TestFalse(TEXT("A feeder with a drum longer still is refused"), Narrow->CanFitFeeder(*Wider, Reason));
+		TestTrue(FString::Printf(TEXT("...the airline in its way (%s)"), *Reason.ToString()), Reason.ToString() == TEXT("Test feeder 20 g would stand against the air pump's airline."));
+		TestFalse(TEXT("...and not swapped in"), Narrow->ReplaceFeeder(TEXT("feeder.test_wider"), Reason) || Narrow->GetInstalledFeederModel() != Wide.Get());
+
+		// A version 10 save whose tank had swapped in the medium air pump (no feeder was in its way
+		// then): the setup's feeder would stand against its airline, so the tank takes none.
+		const FGuid NarrowId = Narrow->GetActiveTankId();
+		const FAquariaTankState* NarrowState = Simulation->FindTank(NarrowId);
+		if (TestTrue(TEXT("The narrow tank has its air pump"), NarrowState && NarrowState->AirPumps.Num() == 1))
+		{
+			TestTrue(TEXT("...the medium one goes in, in the simulation"), Simulation->ReplaceAirPump(NarrowId, NarrowState->AirPumps[0].AirPumpId, Equipment.MediumAirPump->Spec));
+			FAquariaSaveResult NarrowSaved;
+			TestTrue(TEXT("Both tanks are saved"), Saves->SaveGame(Slot, NarrowSaved));
+			MakeVersion10();
+			AddExpectedMessagePlain(TEXT("the setup's feeder does not fit beside its equipment now (Test feeder 20 g would stand against the air pump's airline.)"),
+				ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+			FAquariaLoadResult NarrowLoaded;
+			TestTrue(TEXT("The version 10 save loads"), Saves->LoadGame(Slot, NarrowLoaded));
+			const FAquariaTankState* NarrowAfter = Simulation->FindTank(NarrowId);
+			TestTrue(TEXT("...the narrow tank has no feeder, and no longer waits for one"), NarrowAfter && NarrowAfter->Feeders.IsEmpty() && !NarrowAfter->bFeedersFromSetup
+				&& NarrowAfter->AirPumps.Num() == 1 && NarrowAfter->AirPumps[0].ModelId == Equipment.MediumAirPump->Spec.ModelId && Narrow->GetInstalledFeederModel() == nullptr);
+			const FAquariaTankState* MainAfter = Simulation->FindTank(TankId);
+			TestTrue(TEXT("...while the slice tank takes its setup's feeder"), MainAfter && MainAfter->Feeders.Num() == 1 && Tank->GetInstalledFeederModel() == Equipment.CompactFeeder.Get());
+		}
+	}
 	World.End(*this);
 	return true;
 }

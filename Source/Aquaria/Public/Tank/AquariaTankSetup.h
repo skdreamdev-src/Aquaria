@@ -9,6 +9,7 @@
 class UAquariaEquipmentCatalog;
 class UAquariaFilterMediaCatalog;
 class UAquariaAirPumpDefinition;
+class UAquariaFeederDefinition;
 class UAquariaHeaterDefinition;
 class UAquariaLightDefinition;
 class UAquariaFilterModelDefinition;
@@ -117,6 +118,17 @@ struct AQUARIA_API FAquariaTankSetup
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Air")
 	EAquariaAirPumpMode AirPumpMode = EAquariaAirPumpMode::Off;
 
+	/**
+	 * The automatic feeder the tank starts with (M15), or none: full, at its model's default hours
+	 * and portion. A new game, and a save made before feeders (version 10 or older), gets it.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Feeding")
+	TObjectPtr<UAquariaFeederDefinition> FeederModel;
+
+	/** Whether the feeder starts switched on. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Feeding")
+	bool bFeederPowered = false;
+
 	/** Starting pH; with KhDkh it sets the water's starting inorganic carbon (afterwards the pH follows the simulation). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Water", meta = (ClampMin = "0", ClampMax = "14"))
 	double Ph = 6.8;
@@ -200,6 +212,9 @@ namespace AquariaTankSetup
 	/** Stable id of a tank's (single) air pump. */
 	AQUARIA_API FGuid MakeAirPumpId(const FGuid& TankId);
 
+	/** Stable id of a tank's (single) automatic feeder. */
+	AQUARIA_API FGuid MakeFeederId(const FGuid& TankId);
+
 	/**
 	 * Heat the tank loses per degC its water is warmer than the room, W/K, from the geometry: the
 	 * glass up to the water level, the surface and the floor (FAquariaTankSimulator::GetHeatLossWPerK).
@@ -220,6 +235,9 @@ namespace AquariaTankSetup
 
 	/** The setup's air pumps as the tank starts with them (AirPumpModel in AirPumpMode), empty without a model. */
 	AQUARIA_API TArray<FAquariaAirPumpState> BuildAirPumps(const FGuid& TankId, const FAquariaTankSetup& Setup);
+
+	/** The setup's feeders as the tank starts with them (FeederModel, full, at its defaults, switched as bFeederPowered), empty without a model. */
+	AQUARIA_API TArray<FAquariaFeederState> BuildFeeders(const FGuid& TankId, const FAquariaTankSetup& Setup);
 
 	/** Stable id of the Ordinal-th starting fish of a species in a tank. */
 	AQUARIA_API FGuid MakeFishId(const FGuid& TankId, FName SpeciesId, int32 Ordinal);

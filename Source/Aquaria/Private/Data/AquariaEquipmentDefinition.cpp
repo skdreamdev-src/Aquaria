@@ -148,6 +148,31 @@ bool UAquariaAirPumpDefinition::Validate(TArray<FString>& OutErrors) const
 	return OutErrors.Num() == ErrorsBefore;
 }
 
+bool UAquariaFeederDefinition::Validate(TArray<FString>& OutErrors) const
+{
+	using namespace AquariaEquipmentDefinitionImpl;
+
+	const int32 ErrorsBefore = OutErrors.Num();
+	Super::Validate(OutErrors);
+	if (FAquariaTankSimulator::IsUsableFeeder(Spec, TEXT("Spec"), OutErrors))
+	{
+		FAquariaTankSimulator::IsValidFeedingSchedule(DefaultFeedingHours, Spec.MaxFeedingsPerDay, TEXT("DefaultFeedingHours"), OutErrors);
+		if (!IsWithin(DefaultPortionMg, Spec.MinPortionMg, Spec.MaxPortionMg))
+		{
+			OutErrors.Add(FString::Printf(TEXT("DefaultPortionMg must be within Spec's %g..%g (is %g)."), Spec.MinPortionMg, Spec.MaxPortionMg, DefaultPortionMg));
+		}
+	}
+	if (!IsWithin(DrumDiameterCm, 2.0, 20.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("DrumDiameterCm must be within 2..20 (is %g)."), DrumDiameterCm));
+	}
+	if (!IsWithin(DrumLengthCm, 3.0, 40.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("DrumLengthCm must be within 3..40 (is %g)."), DrumLengthCm));
+	}
+	return OutErrors.Num() == ErrorsBefore;
+}
+
 const UAquariaHeaterDefinition* UAquariaEquipmentCatalog::FindHeater(FName ModelId) const
 {
 	return AquariaEquipmentDefinitionImpl::FindOfKind<UAquariaHeaterDefinition>(Equipment, ModelId);
@@ -176,6 +201,16 @@ const UAquariaAirPumpDefinition* UAquariaEquipmentCatalog::FindAirPump(FName Mod
 TArray<const UAquariaAirPumpDefinition*> UAquariaEquipmentCatalog::GetAirPumps() const
 {
 	return AquariaEquipmentDefinitionImpl::GetOfKind<UAquariaAirPumpDefinition>(Equipment);
+}
+
+const UAquariaFeederDefinition* UAquariaEquipmentCatalog::FindFeeder(FName ModelId) const
+{
+	return AquariaEquipmentDefinitionImpl::FindOfKind<UAquariaFeederDefinition>(Equipment, ModelId);
+}
+
+TArray<const UAquariaFeederDefinition*> UAquariaEquipmentCatalog::GetFeeders() const
+{
+	return AquariaEquipmentDefinitionImpl::GetOfKind<UAquariaFeederDefinition>(Equipment);
 }
 
 const UAquariaFilterModelDefinition* UAquariaEquipmentCatalog::FindFilter(FName ModelId) const

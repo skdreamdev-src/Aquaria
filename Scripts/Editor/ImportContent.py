@@ -8,13 +8,14 @@
 - Data/scape_items.json   -> /Game/Aquaria/Data/Scape/<asset_name>    (UAquariaScapeItemDefinition), and
   /Game/Aquaria/Data/Scape/<catalog_asset_name> (UAquariaScapeCatalog) listing every item in file order
 - Data/equipment.json     -> /Game/Aquaria/Data/Equipment/<asset_name> (UAquariaHeaterDefinition for kind
-  "heater", UAquariaLightDefinition for "light", UAquariaAirPumpDefinition for "air_pump"), and
+  "heater", UAquariaLightDefinition for "light", UAquariaAirPumpDefinition for "air_pump",
+  UAquariaFeederDefinition for "feeder"), and
   /Game/Aquaria/Data/Equipment/<catalog_asset_name> (UAquariaEquipmentCatalog) listing every entry
   in file order, and every filter model of filter_models.json (its Filters, in that file's order)
 - Data/tank_setup.json    -> the single AAquariaTankActor in the startup map (created if missing),
   including its TankId (tank_id), so the startup tank's identity is reproducible, its aquascape
-  catalog and starting aquascape, its filter media catalog, its room, its heater, light and air
-  pump, and its equipment catalog.
+  catalog and starting aquascape, its filter media catalog, its room, its heater, light, air
+  pump and feeder, and its equipment catalog.
 
 The import runs in stages and writes nothing unless every stage succeeds:
 1. Check all six data files: known and required fields, value types, ids, references.
@@ -243,12 +244,16 @@ EQUIPMENT_KINDS = {
                "diameter_cm"),
     "light": ("power_w", "intensity", "default_on_hour", "default_off_hour", "length_cm"),
     "air_pump": ("power_w", "airflow_lph", "stone_length_cm"),
+    "feeder": ("hopper_capacity_mg", "min_portion_mg", "max_portion_mg", "default_portion_mg", "drum_diameter_cm", "drum_length_cm"),
 }
+# Whole-number fields and lists of numbers (of any length) of a kind's object.
+EQUIPMENT_KIND_INTEGERS = {"feeder": ("max_feedings_per_day",)}
+EQUIPMENT_KIND_NUMBER_LISTS = {"feeder": ("default_feeding_hours",)}
 EQUIPMENT_KIND_COLORS = {"light": ("light_color",)}
 EQUIPMENT_KIND_ENUMS = {"air_pump": {"default_mode": "AquariaAirPumpMode"}}
 ROOM_FIELDS = ("mean_temperature_c", "daily_swing_c", "warmest_hour")
 TANK_FIELDS = ("schema_version", "notes", "map", "actor_label", "tank_id", "location_cm", "yaw_deg", "filter_model",
-               "geometry", "water", "room", "heater", "light", "air_pump", "filter_start", "initial_hunger", "initial_plant_fullness",
+               "geometry", "water", "room", "heater", "light", "air_pump", "feeder", "filter_start", "initial_hunger", "initial_plant_fullness",
                "initial_tannin_fraction", "stocking", "scape")
 PLACEMENT_FIELDS = ("item", "position_cm", "yaw_deg", "scale")
 
@@ -319,7 +324,7 @@ def check_media_file(data, problems):
 
 
 def check_equipment_file(data, problems):
-    """Returns the ids of each kind of equipment: {"heater": {...}, "light": {...}, "air_pump": {...}}."""
+    """Returns the ids of each kind of equipment: {"heater": {...}, "light": {...}, "air_pump": {...}, "feeder": {...}}."""
     checker = Checker("equipment.json", problems)
     entries = checker.header(data, "equipment", ("catalog_asset_name",))
     if isinstance(data, dict):
@@ -349,10 +354,16 @@ def check_equipment_file(data, problems):
             checker.report(where, "id", f"must start with '{equipment_kind}.' for kind '{equipment_kind}'")
         colors = EQUIPMENT_KIND_COLORS.get(equipment_kind, ())
         enums = EQUIPMENT_KIND_ENUMS.get(equipment_kind, {})
-        all_fields = kind_fields + colors + tuple(enums)
+        integers = EQUIPMENT_KIND_INTEGERS.get(equipment_kind, ())
+        number_lists = EQUIPMENT_KIND_NUMBER_LISTS.get(equipment_kind, ())
+        all_fields = kind_fields + colors + tuple(enums) + integers + number_lists
         values = checker.fields(entry[equipment_kind], where, equipment_kind, all_fields) if equipment_kind in entry else None
         for key in kind_fields:
             checker.number(values, key, where, f"{equipment_kind}.")
+        for key in integers:
+            checker.integer(values, key, where, f"{equipment_kind}.")
+        for key in number_lists:
+            checker._typed(values, key, where, f"{equipment_kind}.", lambda v: isinstance(v, list) and all(is_number(n) for n in v), "a list of finite numbers")
         for key in colors:
             checker.numbers(values, key, where, (3, 4), f"{equipment_kind}.")
         for key, enum_type in enums.items():
@@ -488,6 +499,12 @@ def check_tank_file(data, problems, species_ids, filter_ids, scape_ids, equipmen
         if model is not None and model not in equipment_ids["air_pump"]:
             checker.report("", "air_pump.model", f"'{model}' is not an air pump in equipment.json")
         checker.enum(air_pump, "mode", "", unreal.AquariaAirPumpMode, "air_pump.")
+    if setup.get("feeder") is not None:
+        feeder = checker.fields(setup["feeder"], "", "feeder", ("model", "powered"))
+        model = checker.identifier(feeder, "model", "", "feeder.")
+        if model is not None and model not in equipment_ids["feeder"]:
+            checker.report("", "feeder.model", f"'{model}' is not a feeder in equipment.json")
+        checker.boolean(feeder, "powered", "", "feeder.")
     start = checker.fields(setup["filter_start"], "", "filter_start", ("initial_aob_maturity", "initial_nob_maturity")) if "filter_start" in setup else None
     for key in ("initial_aob_maturity", "initial_nob_maturity"):
         checker.number(start, key, "", "filter_start.")
@@ -849,7 +866,33 @@ def apply_air_pump(entry):
     return Staged(asset, created, changed)
 
 
-APPLY_EQUIPMENT = {"heater": apply_heater, "light": apply_light, "air_pump": apply_air_pump}
+def apply_feeder(entry):
+    asset, created = get_or_create_asset(entry["asset_name"], EQUIPMENT_PATH, unreal.AquariaFeederDefinition)
+    feeder = entry["feeder"]
+    spec = unreal.AquariaFeederSpec(
+        model_id=unreal.Name(entry["id"]),
+        hopper_capacity_mg=float(feeder["hopper_capacity_mg"]),
+        min_portion_mg=float(feeder["min_portion_mg"]),
+        max_portion_mg=float(feeder["max_portion_mg"]),
+        max_feedings_per_day=int(feeder["max_feedings_per_day"]))
+    changed = set_properties(asset, {
+        "display_name": entry["display_name"],
+        "data_status": enum_member(unreal.AquariaDataStatus, entry["data_status"]),
+        "description": entry["description"],
+        "care_notes": entry["care_notes"],
+        "min_tank_volume_l": float(entry["min_tank_volume_l"]),
+        "max_tank_volume_l": float(entry["max_tank_volume_l"]),
+        "spec": spec,
+        "default_feeding_hours": [float(hour) for hour in feeder["default_feeding_hours"]],
+        "default_portion_mg": float(feeder["default_portion_mg"]),
+        "drum_diameter_cm": float(feeder["drum_diameter_cm"]),
+        "drum_length_cm": float(feeder["drum_length_cm"]),
+        "body_color": linear_color(entry["body_color"]),
+    })
+    return Staged(asset, created, changed)
+
+
+APPLY_EQUIPMENT = {"heater": apply_heater, "light": apply_light, "air_pump": apply_air_pump, "feeder": apply_feeder}
 
 
 def apply_equipment_catalog(asset_name, equipment, filters):
@@ -913,6 +956,7 @@ def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by
     heater_data = setup_data["heater"]
     light_data = setup_data["light"]
     air_pump_data = setup_data["air_pump"]
+    feeder_data = setup_data["feeder"]
     setup = unreal.AquariaTankSetup(
         geometry=geometry,
         temperature_c=float(setup_data["water"]["temperature_c"]),
@@ -925,6 +969,8 @@ def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by
         light_off_hour=float(light_data["off_hour"]) if light_data is not None else 20.0,
         air_pump_model=equipment_by_id[air_pump_data["model"]] if air_pump_data is not None else None,
         air_pump_mode=enum_member(unreal.AquariaAirPumpMode, air_pump_data["mode"]) if air_pump_data is not None else unreal.AquariaAirPumpMode.OFF,
+        feeder_model=equipment_by_id[feeder_data["model"]] if feeder_data is not None else None,
+        feeder_powered=bool(feeder_data["powered"]) if feeder_data is not None else False,
         ph=float(setup_data["water"]["ph"]),
         kh_dkh=float(setup_data["water"]["kh_dkh"]),
         initial_aob_maturity=float(setup_data["filter_start"]["initial_aob_maturity"]),

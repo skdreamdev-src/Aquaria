@@ -267,6 +267,23 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 	const FAquariaWaterAssessment Assessment = FAquariaWaterAssessment::Assess(Water, Tuning, Guidance, Specs);
 	const FFilterContext Filter = GetFilterContext(Tank, Input.MediaCatalog);
 	const bool bPlants = !Tank.Plants.IsEmpty();
+	// Automatic feeders (M15): one that feeds keeps feeding whatever the player does by hand, so
+	// "feed less" names it.
+	double FeederDailyMg = 0.0;
+	for (const FAquariaFeederState& Feeder : Tank.Feeders)
+	{
+		if (Feeder.bPowered && Feeder.FoodInHopperMg > 0.0)
+		{
+			FeederDailyMg += Feeder.GetDailyFoodMg();
+		}
+	}
+	const auto WithFeeder = [FeederDailyMg](const FText& Action, bool bStop)
+	{
+		return Action.IsEmpty() || !(FeederDailyMg > 0.0) ? Action
+			: bStop ? FText::Format(LOCTEXT("FeederStop", "{0} Switch the automatic feeder off meanwhile (Equipment panel): it keeps feeding otherwise."), Action)
+			: FText::Format(LOCTEXT("FeederLess", "{0} The automatic feeder drops {1} a day: lower its portion or remove a feeding (Equipment panel)."),
+				Action, AquariaEquipmentView::FoodText(FeederDailyMg));
+	};
 	// Air pumps (M13): one that could run but is set off is advice for low oxygen and acid water.
 	bool bAirRunsSometimes = false;
 	bool bAirRunsByDay = false;
@@ -465,8 +482,8 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		}
 		P.Explanation = Cause;
 		P.Action = LowerAction(P.Band,
-			LOCTEXT("AmmoniaCaution", "Feed less and change about 25% of the water."),
-			LOCTEXT("AmmoniaDanger", "Change half of the water now and skip feeding until ammonia falls."));
+			WithFeeder(LOCTEXT("AmmoniaCaution", "Feed less and change about 25% of the water."), false),
+			WithFeeder(LOCTEXT("AmmoniaDanger", "Change half of the water now and skip feeding until ammonia falls."), true));
 		View.Parameters.Add(MoveTemp(P));
 	}
 
@@ -553,22 +570,22 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		P.Explanation = Cause;
 		P.Action = bSpongeNeedsAir && !bHasAirPump
 			? LowerAction(P.Band,
-				LOCTEXT("OxygenCautionNoAirPump", "Swap the sponge filter for a filter with its own pump (Filtration panel): without an air pump it does not flow or stir the surface. Feed less."),
+				WithFeeder(LOCTEXT("OxygenCautionNoAirPump", "Swap the sponge filter for a filter with its own pump (Filtration panel): without an air pump it does not flow or stir the surface. Feed less."), false),
 				LOCTEXT("OxygenDangerNoAirPump", "Change some water now (fresh water carries oxygen) and swap the sponge filter for a filter with its own pump (Filtration panel)."))
 			: bSpongeNeedsAir
 			? LowerAction(P.Band,
-				LOCTEXT("OxygenCautionAirFilter", "Set the air pump to run all the time (Equipment panel): it drives the sponge filter, whose flow stirs the surface. Feed less."),
+				WithFeeder(LOCTEXT("OxygenCautionAirFilter", "Set the air pump to run all the time (Equipment panel): it drives the sponge filter, whose flow stirs the surface. Feed less."), false),
 				LOCTEXT("OxygenDangerAirFilter", "Change some water now (fresh water carries oxygen) and set the air pump to run all the time (Equipment panel)."))
 			: bSpongeShortOfAir && !(Filter.FlowFraction < LowFlowFraction)
 			? LowerAction(P.Band,
-				LOCTEXT("OxygenCautionMoreAir", "Give the sponge filter more air (a stronger air pump, Equipment panel): it lifts more water and stirs the surface more. Feed less."),
+				WithFeeder(LOCTEXT("OxygenCautionMoreAir", "Give the sponge filter more air (a stronger air pump, Equipment panel): it lifts more water and stirs the surface more. Feed less."), false),
 				LOCTEXT("OxygenDangerMoreAir", "Change some water now (fresh water carries oxygen) and give the sponge filter more air (a stronger air pump, Equipment panel)."))
 			: bAirIdle
 			? LowerAction(P.Band,
-				LOCTEXT("OxygenCautionAir", "Set the air pump to run at night (Equipment panel), restore filter flow (rinse clogged mechanical media) and feed less."),
+				WithFeeder(LOCTEXT("OxygenCautionAir", "Set the air pump to run at night (Equipment panel), restore filter flow (rinse clogged mechanical media) and feed less."), false),
 				LOCTEXT("OxygenDangerAir", "Change some water now (fresh water carries oxygen) and set the air pump to run (Equipment panel)."))
 			: LowerAction(P.Band,
-				LOCTEXT("OxygenCaution", "Restore filter flow (rinse clogged mechanical media) and feed less."),
+				WithFeeder(LOCTEXT("OxygenCaution", "Restore filter flow (rinse clogged mechanical media) and feed less."), false),
 				LOCTEXT("OxygenDanger", "Change some water now (fresh water carries oxygen) and restore filter flow."));
 		View.Parameters.Add(MoveTemp(P));
 	}
@@ -630,8 +647,8 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 				: bCloudy && !bGreen ? FText::Format(LOCTEXT("ClarityCloudy", "The water is cloudy with suspended particles. {0}"), How)
 				: FText::Format(LOCTEXT("ClarityBoth", "Both suspended particles and floating algae cloud the water. {0}"), How);
 			Action = bGreen && !bCloudy ? FText::Format(LOCTEXT("ClarityGreenAction", "Change some water and {0}: floating algae live on the water's nitrogen, and the filter cannot catch them."), MorePlants)
-				: bCloudy && !bGreen ? LOCTEXT("ClarityAction", "Feed less; if the mechanical media is clogging, rinse it in tank water.")
-				: FText::Format(LOCTEXT("ClarityBothAction", "Feed less and rinse clogging mechanical media for the particles; change some water and {0} for the algae."), MorePlants);
+				: bCloudy && !bGreen ? WithFeeder(LOCTEXT("ClarityAction", "Feed less; if the mechanical media is clogging, rinse it in tank water."), false)
+				: WithFeeder(FText::Format(LOCTEXT("ClarityBothAction", "Feed less and rinse clogging mechanical media for the particles; change some water and {0} for the algae."), MorePlants), false);
 			if (bTinted)
 			{
 				Explanation = FText::Format(LOCTEXT("ClarityAlsoTinted", "{0} Dissolved organics also tint it yellow-brown."), Explanation);

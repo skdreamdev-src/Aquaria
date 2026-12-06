@@ -9,6 +9,7 @@
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Scape/AquariaScapePlacement.h"
+#include "Tank/AquariaFeederLayout.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaHeaterLayout.h"
 #include "Tank/AquariaLightAirLayout.h"
@@ -271,6 +272,31 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 		OutErrors.Add(TEXT("AirPumpMode must be Off, Always or LightsOff."));
 	}
 
+	// Feeder (M15): optional; its drum on the back rim must keep clear of the other equipment.
+	if (const UAquariaFeederDefinition* Feeder = Setup.FeederModel)
+	{
+		const FString FeederName = Feeder->GetEquipmentId().IsNone() ? Feeder->GetName() : Feeder->GetEquipmentId().ToString();
+		TArray<FString> FeederErrors;
+		const bool bFeederValid = Feeder->Validate(FeederErrors);
+		for (const FString& Error : FeederErrors)
+		{
+			OutErrors.Add(FString::Printf(TEXT("Feeder %s: %s"), *FeederName, *Error));
+		}
+		const FAquariaFilterLayout FilterLayout = UAquariaFilterComponent::ComputeLayout(Geometry, FilterModel);
+		const FAquariaLightLayout LightLayout = AquariaLightLayout::Compute(Geometry, Setup.LightModel);
+		const FAquariaHeaterLayout HeaterLayout = AquariaHeaterLayout::Compute(Geometry, Heater);
+		const FAquariaAirPumpLayout AirLayout = AquariaAirPumpLayout::Compute(Geometry, Setup.AirPumpModel, &FilterLayout);
+		AquariaFeederLayout::CheckFits(Geometry, *Feeder, &LightLayout, &FilterLayout, &HeaterLayout, &AirLayout, OutErrors);
+		if (bFeederValid && !Feeder->SuitsTankVolume(Geometry.GetWaterVolumeL()))
+		{
+			OutWarnings.Add(FString::Printf(TEXT("Feeder %s suits tanks of %g..%g L; the tank holds %.0f L."), *FeederName, Feeder->MinTankVolumeL, Feeder->MaxTankVolumeL, Geometry.GetWaterVolumeL()));
+		}
+		if (Setup.EquipmentCatalog && Setup.EquipmentCatalog->FindFeeder(Feeder->GetEquipmentId()) != Feeder)
+		{
+			OutWarnings.Add(FString::Printf(TEXT("Feeder %s is not in equipment catalog %s, so once replaced it cannot be put back."), *FeederName, *Setup.EquipmentCatalog->GetName()));
+		}
+	}
+
 	if (!Setup.EquipmentCatalog)
 	{
 		OutWarnings.Add(TEXT("No equipment catalog (EquipmentCatalog) is assigned, so the equipment cannot be swapped."));
@@ -422,6 +448,11 @@ FGuid AquariaTankSetup::MakeAirPumpId(const FGuid& TankId)
 	return AquariaIds::Derive(TankId, TEXT("air_pump"), 0);
 }
 
+FGuid AquariaTankSetup::MakeFeederId(const FGuid& TankId)
+{
+	return AquariaIds::Derive(TankId, TEXT("feeder"), 0);
+}
+
 double AquariaTankSetup::GetHeatLossWPerK(const FAquariaTankGeometry& Geometry, const FAquariaSimTuning& Tuning)
 {
 	return FAquariaTankSimulator::GetHeatLossWPerK(Geometry.InteriorWidthCm, Geometry.InteriorDepthCm, Geometry.WaterLevelCm, Tuning);
@@ -463,6 +494,17 @@ TArray<FAquariaAirPumpState> AquariaTankSetup::BuildAirPumps(const FGuid& TankId
 		FAquariaTankSimulator::InstallAirPump(Scratch, Setup.AirPumpModel->Spec, MakeAirPumpId(TankId), Setup.AirPumpMode);
 	}
 	return Scratch.AirPumps;
+}
+
+TArray<FAquariaFeederState> AquariaTankSetup::BuildFeeders(const FGuid& TankId, const FAquariaTankSetup& Setup)
+{
+	FAquariaTankState Scratch;
+	if (Setup.FeederModel)
+	{
+		FAquariaTankSimulator::InstallFeeder(Scratch, Setup.FeederModel->Spec, MakeFeederId(TankId), Setup.FeederModel->DefaultFeedingHours,
+			Setup.FeederModel->DefaultPortionMg, Setup.bFeederPowered);
+	}
+	return Scratch.Feeders;
 }
 
 FGuid AquariaTankSetup::MakeFishId(const FGuid& TankId, FName SpeciesId, int32 Ordinal)
@@ -514,6 +556,8 @@ FAquariaTankState AquariaTankSetup::BuildInitialState(const FGuid& TankId, const
 	Tank.Lights = BuildLights(TankId, Setup);
 	Tank.bAirPumpsFromSetup = false;
 	Tank.AirPumps = BuildAirPumps(TankId, Setup);
+	Tank.bFeedersFromSetup = false;
+	Tank.Feeders = BuildFeeders(TankId, Setup);
 
 	FAquariaFilterState& Filter = FAquariaTankSimulator::InstallFilter(Tank, FilterModel.Spec, MakeFilterId(TankId));
 	FAquariaTankSimulator::SetBacterialMaturity(Filter, Setup.InitialAobMaturity, Setup.InitialNobMaturity);

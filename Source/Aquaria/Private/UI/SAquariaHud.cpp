@@ -334,9 +334,9 @@ namespace AquariaHudImpl
 
 FString FAquariaHudAction::GetKey() const
 {
-	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f|%s|%.6f|%.6f|%d"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
+	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f|%s|%.6f|%.6f|%d|%d|%.6f|%.6f"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
 		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction, *DefinitionId.ToString(), static_cast<int32>(Command),
-		*ItemId.ToString(), *HeaterId.ToString(), SetpointC, *EquipmentId.ToString(), OnHour, OffHour, static_cast<int32>(AirMode));
+		*ItemId.ToString(), *HeaterId.ToString(), SetpointC, *EquipmentId.ToString(), OnHour, OffHour, static_cast<int32>(AirMode), FeedingIndex, DeltaHours, PortionMg);
 }
 
 FAquariaHudAction FAquariaHudAction::MakeSetLightTimer(const FGuid& InLightId, double InOnHour, double InOffHour)
@@ -381,6 +381,67 @@ FAquariaHudAction FAquariaHudAction::MakeReplaceAirPump(const FGuid& InAirPumpId
 	FAquariaHudAction Action;
 	Action.Kind = EKind::ReplaceAirPump;
 	Action.EquipmentId = InAirPumpId;
+	Action.DefinitionId = InModelId;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeMoveFeedingTime(const FGuid& InFeederId, int32 InFeedingIndex, double InDeltaHours)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::MoveFeedingTime;
+	Action.EquipmentId = InFeederId;
+	Action.FeedingIndex = InFeedingIndex;
+	Action.DeltaHours = InDeltaHours;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeAddFeedingTime(const FGuid& InFeederId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::AddFeedingTime;
+	Action.EquipmentId = InFeederId;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeRemoveFeedingTime(const FGuid& InFeederId, int32 InFeedingIndex)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::RemoveFeedingTime;
+	Action.EquipmentId = InFeederId;
+	Action.FeedingIndex = InFeedingIndex;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeSetFeederPortion(const FGuid& InFeederId, double InPortionMg)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::SetFeederPortion;
+	Action.EquipmentId = InFeederId;
+	Action.PortionMg = InPortionMg;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeToggleFeeder(const FGuid& InFeederId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ToggleFeeder;
+	Action.EquipmentId = InFeederId;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeRefillFeeder(const FGuid& InFeederId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::RefillFeeder;
+	Action.EquipmentId = InFeederId;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeReplaceFeeder(const FGuid& InFeederId, FName InModelId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ReplaceFeeder;
+	Action.EquipmentId = InFeederId;
 	Action.DefinitionId = InModelId;
 	return Action;
 }
@@ -864,6 +925,27 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 		break;
 	case EKind::ReplaceFilter:
 		if (Callbacks.ReplaceFilter) { Callbacks.ReplaceFilter(Action.FilterId, Action.DefinitionId); }
+		break;
+	case EKind::MoveFeedingTime:
+		if (Callbacks.MoveFeedingTime) { Callbacks.MoveFeedingTime(Action.EquipmentId, Action.FeedingIndex, Action.DeltaHours); }
+		break;
+	case EKind::AddFeedingTime:
+		if (Callbacks.AddFeedingTime) { Callbacks.AddFeedingTime(Action.EquipmentId); }
+		break;
+	case EKind::RemoveFeedingTime:
+		if (Callbacks.RemoveFeedingTime) { Callbacks.RemoveFeedingTime(Action.EquipmentId, Action.FeedingIndex); }
+		break;
+	case EKind::SetFeederPortion:
+		if (Callbacks.SetFeederPortion) { Callbacks.SetFeederPortion(Action.EquipmentId, Action.PortionMg); }
+		break;
+	case EKind::ToggleFeeder:
+		if (Callbacks.ToggleFeeder) { Callbacks.ToggleFeeder(Action.EquipmentId); }
+		break;
+	case EKind::RefillFeeder:
+		if (Callbacks.RefillFeeder) { Callbacks.RefillFeeder(Action.EquipmentId); }
+		break;
+	case EKind::ReplaceFeeder:
+		if (Callbacks.ReplaceFeeder) { Callbacks.ReplaceFeeder(Action.EquipmentId, Action.DefinitionId); }
 		break;
 	}
 	if (Action.bNeedsConfirmation)
@@ -1554,6 +1636,107 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 		if (!Pump.Notes.IsEmpty())
 		{
 			AddToCard(MakeText(Pump.Notes, 9, DimText), 6.0f);
+		}
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CardBox], 6.0f);
+	}
+
+	// Automatic feeders (M15): when they feed, how much, the hopper, and swaps.
+	if (!View.Feeders.IsEmpty())
+	{
+		Add(MakeSectionTitle(LOCTEXT("FeedersTitle", "Feeding")), 8.0f);
+	}
+	for (const FAquariaFeederView& Feeder : View.Feeders)
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		auto AddToCard = [&CardBox](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+		};
+		AddToCard(MakeText(Feeder.Title, 12, Text, true), 0.0f);
+		AddToCard(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top)[MakeBadge(Feeder.Band, BandLabel(Feeder.Band))]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Feeder.Status, 10)], 6.0f);
+		AddToCard(MakeText(Feeder.Schedule, 10), 6.0f);
+
+		// Per feeding time: an hour earlier, an hour later, or not at all; each offered only if the
+		// times stay far enough apart.
+		const double Step = AquariaEquipmentView::FeedingStepHours;
+		for (int32 Index = 0; Index < Feeder.Times.Num(); ++Index)
+		{
+			const FAquariaFeedingTimeView& Time = Feeder.Times[Index];
+			AddToCard(SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.0f, 0.0f, 8.0f, 0.0f))[MakeText(Time.Time, 10, Text, true)]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 4.0f, 0.0f))
+				[
+					BuildActionButton(FText::Format(LOCTEXT("FeedingEarlier", "To {0}"), AquariaPlantView::HourText(Time.Hour - Step)),
+						LOCTEXT("FeedingEarlierTip", "Feed an hour earlier."), FAquariaHudAction::MakeMoveFeedingTime(Feeder.FeederId, Index, -Step), false, Time.bCanMoveEarlier)
+				]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 4.0f, 0.0f))
+				[
+					BuildActionButton(FText::Format(LOCTEXT("FeedingLater", "To {0}"), AquariaPlantView::HourText(Time.Hour + Step)),
+						LOCTEXT("FeedingLaterTip", "Feed an hour later."), FAquariaHudAction::MakeMoveFeedingTime(Feeder.FeederId, Index, Step), false, Time.bCanMoveLater)
+				]
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					BuildActionButton(LOCTEXT("FeedingRemove", "Remove"), LOCTEXT("FeedingRemoveTip", "Stop feeding at this time."),
+						FAquariaHudAction::MakeRemoveFeedingTime(Feeder.FeederId, Index))
+				], 4.0f);
+		}
+
+		TSharedRef<SWrapBox> Controls = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+		Controls->AddSlot()
+		[
+			BuildActionButton(Feeder.bCanAddFeeding ? FText::Format(LOCTEXT("FeedingAdd", "Add {0}"), AquariaPlantView::HourText(Feeder.AddHour)) : LOCTEXT("FeedingAddNone", "Add a feeding"),
+				LOCTEXT("FeedingAddTip", "Add a feeding at the free hour farthest from the others."), FAquariaHudAction::MakeAddFeedingTime(Feeder.FeederId), false, Feeder.bCanAddFeeding)
+		];
+		Controls->AddSlot()
+		[
+			Feeder.bPowered
+				? BuildActionButton(LOCTEXT("FeederOff", "Switch off"), LOCTEXT("FeederOffTip", "Switch the feeder off: feed the fish by hand while it is off."),
+					FAquariaHudAction::MakeToggleFeeder(Feeder.FeederId))
+				: BuildActionButton(LOCTEXT("FeederOn", "Switch on"), LOCTEXT("FeederOnTip", "Switch the feeder on: it feeds at its times."),
+					FAquariaHudAction::MakeToggleFeeder(Feeder.FeederId), true)
+		];
+		AddToCard(Controls, 6.0f);
+
+		AddToCard(MakeText(Feeder.Portion, 10), 6.0f);
+		TSharedRef<SWrapBox> Portion = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+		Portion->AddSlot()
+		[
+			BuildActionButton(FText::Format(LOCTEXT("PortionLower", "{0} a feeding"), AquariaEquipmentView::FoodText(Feeder.LoweredPortionMg)),
+				LOCTEXT("PortionLowerTip", "Drop less food a feeding: less left over to rot."), FAquariaHudAction::MakeSetFeederPortion(Feeder.FeederId, Feeder.LoweredPortionMg), false, Feeder.bCanLowerPortion)
+		];
+		Portion->AddSlot()
+		[
+			BuildActionButton(FText::Format(LOCTEXT("PortionRaise", "{0} a feeding"), AquariaEquipmentView::FoodText(Feeder.RaisedPortionMg)),
+				LOCTEXT("PortionRaiseTip", "Drop more food a feeding."), FAquariaHudAction::MakeSetFeederPortion(Feeder.FeederId, Feeder.RaisedPortionMg), false, Feeder.bCanRaisePortion)
+		];
+		AddToCard(Portion, 4.0f);
+
+		AddToCard(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Feeder.Hopper, 10)]
+			+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))
+			[
+				BuildActionButton(LOCTEXT("Refill", "Refill"), LOCTEXT("RefillTip", "Fill the hopper with food."), FAquariaHudAction::MakeRefillFeeder(Feeder.FeederId), false, Feeder.bCanRefill)
+			], 6.0f);
+		AddToCard(MakeText(Feeder.Record, 9, DimText));
+
+		if (!Feeder.Swaps.IsEmpty())
+		{
+			AddToCard(MakeSectionTitle(LOCTEXT("OtherFeedersTitle", "Other feeders")));
+			TSharedRef<SWrapBox> Swaps = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+			for (const FAquariaEquipmentSwapView& Swap : Feeder.Swaps)
+			{
+				Swaps->AddSlot()
+				[
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceFeeder(Feeder.FeederId, Swap.ModelId), false, Swap.bFits)
+				];
+			}
+			AddToCard(Swaps, 4.0f);
+		}
+		if (!Feeder.Notes.IsEmpty())
+		{
+			AddToCard(MakeText(Feeder.Notes, 9, DimText), 6.0f);
 		}
 		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CardBox], 6.0f);
 	}

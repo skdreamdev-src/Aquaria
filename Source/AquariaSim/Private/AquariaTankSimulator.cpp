@@ -41,6 +41,69 @@ namespace AquariaTankSimulatorImpl
 		Slot.ChemicalEfficiency = FMath::Clamp(Medium.ChemicalEfficiency, 0.0, 1.0);
 	}
 
+	/** Step 0b (M15): the feedings the tank's switched-on feeders give in [now, now + DtSeconds) on the clock. */
+	void FeedFromFeeders(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double DtSeconds, FAquariaStepReport& Report)
+	{
+		// The end is reckoned exactly as the next step reckons its start (the step adds DtSeconds to
+		// SimTimeSeconds), so a feeding on the boundary falls in one step, never both or neither.
+		const double StartHours = StartHourOfDay + Tank.SimTimeSeconds / SecondsPerHour;
+		const double EndHours = StartHourOfDay + (Tank.SimTimeSeconds + DtSeconds) / SecondsPerHour;
+		if (!FMath::IsFinite(StartHours) || !FMath::IsFinite(EndHours))
+		{
+			return;
+		}
+
+		// Every feeding due in the step, given in time order (a long step can hold several of one
+		// feeder's), so the hopper runs out on the latest; feeders in their order at the same moment.
+		struct FDueFeeding
+		{
+			int32 FeederIndex = INDEX_NONE;
+			double Hour = 0.0;
+			double SimSeconds = 0.0;
+		};
+		TArray<FDueFeeding> Due;
+		for (int32 FeederIndex = 0; FeederIndex < Tank.Feeders.Num(); ++FeederIndex)
+		{
+			const FAquariaFeederState& Feeder = Tank.Feeders[FeederIndex];
+			if (!Feeder.bPowered)
+			{
+				continue;
+			}
+			for (const double Hour : Feeder.FeedingHours)
+			{
+				// The days k on which Hour + 24k falls in [StartHours, EndHours).
+				const int64 FirstDay = static_cast<int64>(FMath::CeilToDouble((StartHours - Hour) / 24.0));
+				const int64 EndDay = static_cast<int64>(FMath::CeilToDouble((EndHours - Hour) / 24.0));
+				for (int64 Day = FirstDay; Day < EndDay; ++Day)
+				{
+					Due.Add({ FeederIndex, Hour, (Hour + 24.0 * static_cast<double>(Day) - StartHourOfDay) * SecondsPerHour });
+				}
+			}
+		}
+		Due.StableSort([](const FDueFeeding& A, const FDueFeeding& B) { return A.SimSeconds < B.SimSeconds; });
+
+		for (const FDueFeeding& Each : Due)
+		{
+			// Feed changes the fish, the water and the ledger, never the feeders: Feeder stays valid.
+			FAquariaFeederState& Feeder = Tank.Feeders[Each.FeederIndex];
+			FAquariaFeederFeeding& Feeding = Report.FeederFeedings.AddDefaulted_GetRef();
+			Feeding.FeederId = Feeder.FeederId;
+			Feeding.Hour = Each.Hour;
+			Feeding.SimSeconds = Each.SimSeconds;
+			const double Portion = FMath::Min(FMath::Max(Feeder.PortionMg, 0.0), FMath::Max(Feeder.FoodInHopperMg, 0.0));
+			if (!(Portion > 0.0))
+			{
+				Feeding.bMissed = true;
+				++Feeder.FeedingsMissed;
+				continue;
+			}
+			Feeder.FoodInHopperMg = FMath::Max(Feeder.FoodInHopperMg - Portion, 0.0);
+			Feeder.FoodDispensedMg += Portion;
+			++Feeder.FeedingsGiven;
+			FAquariaTankSimulator::Feed(Tank, Tuning, Portion, &Feeding.Result);
+		}
+	}
+
 	/** A filter's flow (L/h) weighted by how much its return stirs the surface (M14), for the gas exchange. */
 	double AgitatingLph(const FAquariaFilterState& Filter, double FlowLph)
 	{
@@ -388,6 +451,12 @@ namespace AquariaTankSimulatorImpl
 		{
 			SanitizeNonNegative(Heater.EnergyUsedWh, Corrections);
 		}
+		for (FAquariaFeederState& Feeder : Tank.Feeders)
+		{
+			// Food in the hopper is outside the tank: a correction adds no nitrogen to the water.
+			SanitizeNonNegative(Feeder.FoodInHopperMg, Corrections);
+			SanitizeNonNegative(Feeder.FoodDispensedMg, Corrections);
+		}
 		for (FAquariaLightState& Light : Tank.Lights)
 		{
 			SanitizeNonNegative(Light.EnergyUsedWh, Corrections);
@@ -592,6 +661,11 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		// Air-driven filters (M14) flow on the air the running pumps push (their flow is set in step 4).
 		UpdateAirDrivenFilters(Tank, LightLevel, Tuning);
 	}
+
+	// 0b. Automatic feeders (M15): each feeding hour the clock reaches in [start, end) of the step
+	//     feeds at the step's start, through Feed, as a player's feeding does; an empty hopper
+	//     misses it. Bounded steps keep a feeding at most a step early.
+	FeedFromFeeders(Tank, Tuning, DtSeconds, Report);
 
 	// 1. Fish: stress and health (judged on the water at the start of the step), hunger, ammonia
 	//    excretion (meal-driven and basal), respiration demand. A fish whose health reaches 0 dies:
@@ -1336,6 +1410,172 @@ bool FAquariaTankSimulator::IsUsableAirPump(const FAquariaAirPumpSpec& Model, co
 	Within(TEXT("PowerW"), Model.PowerW, 0.0, FAquariaAirPumpSpec::MaxPowerW);
 	Within(TEXT("AirflowLph"), Model.AirflowLph, 0.0, FAquariaAirPumpSpec::MaxAirflowLph);
 	return OutErrors.Num() == ErrorsBefore;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Automatic feeders (M15)
+
+TArray<double> FAquariaTankSimulator::MakeFeedingSchedule(const TArray<double>& Hours, int32 MaxFeedings)
+{
+	TArray<double> Sorted = Hours.FilterByPredicate([](double Hour) { return FMath::IsFinite(Hour) && Hour >= 0.0 && Hour < 24.0; });
+	Sorted.Sort();
+	TArray<double> Kept;
+	// The same rule IsValidFeedingSchedule checks, rounding included.
+	constexpr double Gap = FAquariaFeederSpec::MinFeedingGapHours - FAquariaFeederSpec::FeedingGapToleranceHours;
+	for (const double Hour : Sorted)
+	{
+		if (Kept.Num() >= MaxFeedings)
+		{
+			break;
+		}
+		// Ascending, so the last kept is the nearest before it; around midnight, the first kept.
+		if (!Kept.IsEmpty() && (Hour - Kept.Last() < Gap || Kept[0] + 24.0 - Hour < Gap))
+		{
+			continue;
+		}
+		Kept.Add(Hour);
+	}
+	return Kept;
+}
+
+bool FAquariaTankSimulator::IsValidFeedingSchedule(const TArray<double>& Hours, int32 MaxFeedings, const FString& Where, TArray<FString>& OutErrors)
+{
+	const int32 ErrorsBefore = OutErrors.Num();
+	if (Hours.Num() > FMath::Max(MaxFeedings, 0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("%s: %d feedings a day; it gives at most %d."), *Where, Hours.Num(), FMath::Max(MaxFeedings, 0)));
+	}
+	constexpr double Gap = FAquariaFeederSpec::MinFeedingGapHours;
+	for (int32 Index = 0; Index < Hours.Num(); ++Index)
+	{
+		const double Hour = Hours[Index];
+		if (!FMath::IsFinite(Hour) || Hour < 0.0 || Hour >= 24.0)
+		{
+			OutErrors.Add(FString::Printf(TEXT("%s: feeding hour %g is not on the clock (0..24, 24 excluded)."), *Where, Hour));
+		}
+		else if (Index > 0 && !(Hour - Hours[Index - 1] >= Gap - FAquariaFeederSpec::FeedingGapToleranceHours))
+		{
+			OutErrors.Add(FString::Printf(TEXT("%s: feeding hours must rise, at least %g h apart (%g after %g)."), *Where, Gap, Hour, Hours[Index - 1]));
+		}
+	}
+	if (OutErrors.Num() == ErrorsBefore && Hours.Num() > 1 && !(Hours[0] + 24.0 - Hours.Last() >= Gap - FAquariaFeederSpec::FeedingGapToleranceHours))
+	{
+		OutErrors.Add(FString::Printf(TEXT("%s: the last feeding (%g) and the first (%g) must stand at least %g h apart around midnight."), *Where, Hours.Last(), Hours[0], Gap));
+	}
+	return OutErrors.Num() == ErrorsBefore;
+}
+
+bool FAquariaTankSimulator::IsUsableFeeder(const FAquariaFeederSpec& Model, const FString& Where, TArray<FString>& OutErrors)
+{
+	const int32 ErrorsBefore = OutErrors.Num();
+	auto Fail = [&](const FString& Message) { OutErrors.Add(FString::Printf(TEXT("%s: %s"), *Where, *Message)); };
+	if (Model.ModelId.IsNone())
+	{
+		Fail(TEXT("ModelId is missing."));
+	}
+	if (!FMath::IsFinite(Model.HopperCapacityMg) || !(Model.HopperCapacityMg > 0.0) || Model.HopperCapacityMg > FAquariaFeederSpec::MaxHopperCapacityMg)
+	{
+		Fail(FString::Printf(TEXT("HopperCapacityMg must be above 0 and at most %g (is %g)."), FAquariaFeederSpec::MaxHopperCapacityMg, Model.HopperCapacityMg));
+	}
+	if (!FMath::IsFinite(Model.MinPortionMg) || !FMath::IsFinite(Model.MaxPortionMg) || !(Model.MinPortionMg > 0.0) || Model.MaxPortionMg < Model.MinPortionMg
+		|| Model.MaxPortionMg > FAquariaFeederSpec::MaxPortionLimitMg)
+	{
+		Fail(FString::Printf(TEXT("portions must satisfy 0 < MinPortionMg <= MaxPortionMg <= %g (are %g and %g)."), FAquariaFeederSpec::MaxPortionLimitMg, Model.MinPortionMg, Model.MaxPortionMg));
+	}
+	if (Model.MaxFeedingsPerDay < 1 || Model.MaxFeedingsPerDay > FAquariaFeederSpec::MaxFeedingsLimit)
+	{
+		Fail(FString::Printf(TEXT("MaxFeedingsPerDay must be within 1..%d (is %d)."), FAquariaFeederSpec::MaxFeedingsLimit, Model.MaxFeedingsPerDay));
+	}
+	return OutErrors.Num() == ErrorsBefore;
+}
+
+FAquariaFeederState& FAquariaTankSimulator::InstallFeeder(FAquariaTankState& Tank, const FAquariaFeederSpec& Model, const FGuid& FeederId, const TArray<double>& Hours, double PortionMg, bool bPowered)
+{
+	auto Finite = [](double Value, double Fallback) { return FMath::IsFinite(Value) ? Value : Fallback; };
+	FAquariaFeederState& Feeder = Tank.Feeders.AddDefaulted_GetRef();
+	Feeder.FeederId = FeederId.IsValid() ? FeederId : FGuid::NewGuid();
+	Feeder.ModelId = Model.ModelId;
+	Feeder.HopperCapacityMg = FMath::Clamp(Finite(Model.HopperCapacityMg, 0.0), 0.0, FAquariaFeederSpec::MaxHopperCapacityMg);
+	Feeder.MinPortionMg = FMath::Clamp(Finite(Model.MinPortionMg, 0.0), 0.0, FAquariaFeederSpec::MaxPortionLimitMg);
+	Feeder.MaxPortionMg = FMath::Clamp(Finite(Model.MaxPortionMg, 0.0), Feeder.MinPortionMg, FAquariaFeederSpec::MaxPortionLimitMg);
+	Feeder.MaxFeedingsPerDay = FMath::Clamp(Model.MaxFeedingsPerDay, 0, FAquariaFeederSpec::MaxFeedingsLimit);
+	Feeder.FoodInHopperMg = Feeder.HopperCapacityMg;
+	Feeder.PortionMg = FMath::Clamp(Finite(PortionMg, Feeder.MinPortionMg), Feeder.MinPortionMg, Feeder.MaxPortionMg);
+	Feeder.FeedingHours = MakeFeedingSchedule(Hours, Feeder.MaxFeedingsPerDay);
+	Feeder.bPowered = bPowered;
+	Feeder.InstalledAtSimSeconds = Tank.SimTimeSeconds;
+	return Feeder;
+}
+
+bool FAquariaTankSimulator::SetFeederSchedule(FAquariaTankState& Tank, const FGuid& FeederId, const TArray<double>& Hours)
+{
+	FAquariaFeederState* Feeder = Tank.FindFeeder(FeederId);
+	if (!Feeder)
+	{
+		return false;
+	}
+	TArray<double> Sorted = Hours;
+	Sorted.Sort();
+	TArray<FString> Errors;
+	if (!IsValidFeedingSchedule(Sorted, Feeder->MaxFeedingsPerDay, TEXT("SetFeederSchedule"), Errors))
+	{
+		return false;
+	}
+	Feeder->FeedingHours = MoveTemp(Sorted);
+	return true;
+}
+
+bool FAquariaTankSimulator::SetFeederPortion(FAquariaTankState& Tank, const FGuid& FeederId, double PortionMg)
+{
+	FAquariaFeederState* Feeder = Tank.FindFeeder(FeederId);
+	if (!Feeder || !FMath::IsFinite(PortionMg) || PortionMg < Feeder->MinPortionMg - UE_KINDA_SMALL_NUMBER || PortionMg > Feeder->MaxPortionMg + UE_KINDA_SMALL_NUMBER)
+	{
+		return false;
+	}
+	Feeder->PortionMg = FMath::Clamp(PortionMg, Feeder->MinPortionMg, Feeder->MaxPortionMg);
+	return true;
+}
+
+bool FAquariaTankSimulator::SetFeederPowered(FAquariaTankState& Tank, const FGuid& FeederId, bool bPowered)
+{
+	FAquariaFeederState* Feeder = Tank.FindFeeder(FeederId);
+	if (!Feeder)
+	{
+		return false;
+	}
+	Feeder->bPowered = bPowered;
+	return true;
+}
+
+double FAquariaTankSimulator::RefillFeeder(FAquariaTankState& Tank, const FGuid& FeederId)
+{
+	FAquariaFeederState* Feeder = Tank.FindFeeder(FeederId);
+	if (!Feeder)
+	{
+		return -1.0;
+	}
+	const double Added = FMath::Max(Feeder->HopperCapacityMg - FMath::Max(Feeder->FoodInHopperMg, 0.0), 0.0);
+	Feeder->FoodInHopperMg = Feeder->HopperCapacityMg;
+	return Added;
+}
+
+bool FAquariaTankSimulator::ReplaceFeeder(FAquariaTankState& Tank, const FGuid& FeederId, const FAquariaFeederSpec& Model)
+{
+	FAquariaFeederState* Feeder = Tank.FindFeeder(FeederId);
+	TArray<FString> Errors;
+	if (!Feeder || !IsUsableFeeder(Model, TEXT("Feeder"), Errors))
+	{
+		for (const FString& Error : Errors)
+		{
+			UE_LOG(LogAquariaSim, Warning, TEXT("ReplaceFeeder: %s"), *Error);
+		}
+		return false;
+	}
+	FAquariaTankState Scratch;
+	Scratch.SimTimeSeconds = Tank.SimTimeSeconds;
+	FAquariaFeederState Replacement = InstallFeeder(Scratch, Model, Feeder->FeederId, Feeder->FeedingHours, Feeder->PortionMg, Feeder->bPowered);
+	*Feeder = MoveTemp(Replacement);
+	return true;
 }
 
 FAquariaHeaterState& FAquariaTankSimulator::InstallHeater(FAquariaTankState& Tank, const FAquariaHeaterSpec& Model, const FGuid& HeaterId, double SetpointC)

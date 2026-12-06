@@ -106,6 +106,13 @@ namespace AquariaHudTests
 			Callbacks.SetAirPumpMode = [this](const FGuid& AirPumpId, EAquariaAirPumpMode Mode) { Calls.Add(FString::Printf(TEXT("air %s %d"), *AirPumpId.ToString(), static_cast<int32>(Mode))); };
 			Callbacks.ReplaceAirPump = [this](const FGuid& AirPumpId, FName ModelId) { Calls.Add(FString::Printf(TEXT("swap air %s %s"), *AirPumpId.ToString(), *ModelId.ToString())); };
 			Callbacks.ReplaceFilter = [this](const FGuid& FilterId, FName ModelId) { Calls.Add(FString::Printf(TEXT("swap filter %s %s"), *FilterId.ToString(), *ModelId.ToString())); };
+			Callbacks.MoveFeedingTime = [this](const FGuid& FeederId, int32 Index, double DeltaHours) { Calls.Add(FString::Printf(TEXT("move feeding %s %d %.2f"), *FeederId.ToString(), Index, DeltaHours)); };
+			Callbacks.AddFeedingTime = [this](const FGuid& FeederId) { Calls.Add(TEXT("add feeding ") + FeederId.ToString()); };
+			Callbacks.RemoveFeedingTime = [this](const FGuid& FeederId, int32 Index) { Calls.Add(FString::Printf(TEXT("remove feeding %s %d"), *FeederId.ToString(), Index)); };
+			Callbacks.SetFeederPortion = [this](const FGuid& FeederId, double PortionMg) { Calls.Add(FString::Printf(TEXT("portion %s %.1f"), *FeederId.ToString(), PortionMg)); };
+			Callbacks.ToggleFeeder = [this](const FGuid& FeederId) { Calls.Add(TEXT("feeder ") + FeederId.ToString()); };
+			Callbacks.RefillFeeder = [this](const FGuid& FeederId) { Calls.Add(TEXT("refill ") + FeederId.ToString()); };
+			Callbacks.ReplaceFeeder = [this](const FGuid& FeederId, FName ModelId) { Calls.Add(FString::Printf(TEXT("swap feeder %s %s"), *FeederId.ToString(), *ModelId.ToString())); };
 			return Callbacks;
 		}
 
@@ -628,6 +635,89 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	State.Equipment.NoLights = FText::FromString(TEXT("No light: plants cannot grow."));
 	Hud->SetState(State);
 	TestTrue(TEXT("Without a light the panel says so"), AnyContains(Hud->CollectTexts(), TEXT("No light: plants cannot grow.")));
+
+	// The feeder card (M15): its times with earlier / later / remove, adding one, the portion, the
+	// hopper and refill, the switch and swaps.
+	{
+		const FGuid FeederId(0xFE, 0xED, 0, 1);
+		FAquariaFeederView Feeder;
+		Feeder.FeederId = FeederId;
+		Feeder.ModelId = TEXT("feeder.compact");
+		Feeder.Title = FText::FromString(TEXT("Automatic feeder"));
+		Feeder.Band = EAquariaWaterBand::Safe;
+		Feeder.Status = FText::FromString(TEXT("Next feeding at 18:00: 300 mg."));
+		Feeder.bPowered = true;
+		FAquariaFeedingTimeView Morning;
+		Morning.Hour = 11.0;
+		Morning.Time = FText::FromString(TEXT("11:00"));
+		Morning.bCanMoveEarlier = true;
+		Morning.bCanMoveLater = false;
+		FAquariaFeedingTimeView Evening;
+		Evening.Hour = 18.0;
+		Evening.Time = FText::FromString(TEXT("18:00"));
+		Evening.bCanMoveEarlier = true;
+		Evening.bCanMoveLater = true;
+		Feeder.Times = { Morning, Evening };
+		Feeder.Schedule = FText::FromString(TEXT("Feeds at 11:00 and 18:00: 2 of at most 4 feedings a day."));
+		Feeder.bCanAddFeeding = true;
+		Feeder.AddHour = 8.0;
+		Feeder.Portion = FText::FromString(TEXT("300 mg a feeding, 600 mg a day: about 75% of what the fish eat in a day (800 mg)."));
+		Feeder.PortionMg = 300.0;
+		Feeder.RaisedPortionMg = 350.0;
+		Feeder.LoweredPortionMg = 250.0;
+		Feeder.bCanRaisePortion = false;
+		Feeder.bCanLowerPortion = true;
+		Feeder.Hopper = FText::FromString(TEXT("Hopper: 8.4 g of 10 g, about 14 days at this schedule."));
+		Feeder.HopperFill = 0.84;
+		Feeder.bCanRefill = true;
+		Feeder.Record = FText::FromString(TEXT("Given 4 feedings (1.2 g)."));
+		FAquariaEquipmentSwapView Large;
+		Large.ModelId = TEXT("feeder.large");
+		Large.Label = FText::FromString(TEXT("Swap for: Large automatic feeder"));
+		Large.Consequence = FText::FromString(TEXT("Holds 30 g."));
+		Feeder.Swaps = { Large };
+		State.Equipment.Feeders = { Feeder };
+		Hud->SetState(State);
+		Texts = Hud->CollectTexts();
+		TestTrue(TEXT("The equipment panel shows the feeder's card"), AnyContains(Texts, TEXT("Feeding")) && AnyContains(Texts, TEXT("Automatic feeder"))
+			&& AnyContains(Texts, TEXT("Next feeding at 18:00: 300 mg.")) && AnyContains(Texts, TEXT("Feeds at 11:00 and 18:00")) && AnyContains(Texts, TEXT("about 75% of what the fish eat"))
+			&& AnyContains(Texts, TEXT("Hopper: 8.4 g of 10 g")) && AnyContains(Texts, TEXT("Given 4 feedings")) && AnyContains(Texts, TEXT("Other feeders")));
+		const TSharedPtr<SButton> MorningEarlier = FindButton(Hud, TEXT("To 10:00"));
+		const TSharedPtr<SButton> MorningLater = FindButton(Hud, TEXT("To 12:00"));
+		const TSharedPtr<SButton> EveningLater = FindButton(Hud, TEXT("To 19:00"));
+		TestTrue(TEXT("Each time offers an hour either way, greyed out where the times would come too close"), MorningEarlier.IsValid() && MorningEarlier->IsEnabled()
+			&& MorningLater.IsValid() && !MorningLater->IsEnabled() && EveningLater.IsValid() && EveningLater->IsEnabled());
+		TestTrue(TEXT("A step asks the game to move that feeding"), Hud->HandleAction(FAquariaHudAction::MakeMoveFeedingTime(FeederId, 1, 1.0))
+			&& Recorder.Calls.Last() == FString::Printf(TEXT("move feeding %s 1 1.00"), *FeederId.ToString()));
+		TestTrue(TEXT("Remove asks the game to remove that feeding"), FindButton(Hud, TEXT("Remove")).IsValid() && Hud->HandleAction(FAquariaHudAction::MakeRemoveFeedingTime(FeederId, 0))
+			&& Recorder.Calls.Last() == FString::Printf(TEXT("remove feeding %s 0"), *FeederId.ToString()));
+		const TSharedPtr<SButton> Add = FindButton(Hud, TEXT("Add 08:00"));
+		TestTrue(TEXT("Adding offers the free hour, and asks the game"), Add.IsValid() && Add->IsEnabled() && Hud->HandleAction(FAquariaHudAction::MakeAddFeedingTime(FeederId))
+			&& Recorder.Calls.Last() == TEXT("add feeding ") + FeederId.ToString());
+		const TSharedPtr<SButton> Less = FindButton(Hud, TEXT("250 mg a feeding"));
+		const TSharedPtr<SButton> More = FindButton(Hud, TEXT("350 mg a feeding"));
+		TestTrue(TEXT("The portion steps down, and up only where it may"), Less.IsValid() && Less->IsEnabled() && More.IsValid() && !More->IsEnabled());
+		TestTrue(TEXT("...asking the game for the new portion"), Hud->HandleAction(FAquariaHudAction::MakeSetFeederPortion(FeederId, 250.0))
+			&& Recorder.Calls.Last() == FString::Printf(TEXT("portion %s 250.0"), *FeederId.ToString()));
+		const TSharedPtr<SButton> Refill = FindButton(Hud, TEXT("Refill"));
+		TestTrue(TEXT("Refill is offered and asks the game"), Refill.IsValid() && Refill->IsEnabled() && Hud->HandleAction(FAquariaHudAction::MakeRefillFeeder(FeederId))
+			&& Recorder.Calls.Last() == TEXT("refill ") + FeederId.ToString());
+		TestTrue(TEXT("A feeder that is on offers Switch off, without asking first"), FindButton(Hud, TEXT("Switch off")).IsValid()
+			&& Hud->HandleAction(FAquariaHudAction::MakeToggleFeeder(FeederId)) && Recorder.Calls.Last() == TEXT("feeder ") + FeederId.ToString());
+		const TSharedPtr<SButton> SwapFeeder = FindButton(Hud, TEXT("Swap for: Large automatic feeder"));
+		TestTrue(TEXT("A feeder swap is offered and asks the game for that model"), SwapFeeder.IsValid() && SwapFeeder->IsEnabled()
+			&& Hud->HandleAction(FAquariaHudAction::MakeReplaceFeeder(FeederId, TEXT("feeder.large"))) && Recorder.Calls.Last() == FString::Printf(TEXT("swap feeder %s feeder.large"), *FeederId.ToString()));
+		State.Equipment.Feeders[0].bPowered = false;
+		State.Equipment.Feeders[0].bCanRefill = false;
+		State.Equipment.Feeders[0].bCanAddFeeding = false;
+		Hud->SetState(State);
+		TestTrue(TEXT("A feeder that is off offers Switch on"), FindButton(Hud, TEXT("Switch on")).IsValid() && !FindButton(Hud, TEXT("Switch off")).IsValid());
+		TestTrue(TEXT("A full hopper is not refilled, and no feeding is added where none may be"), !FindButton(Hud, TEXT("Refill"))->IsEnabled()
+			&& FindButton(Hud, TEXT("Add a feeding")).IsValid() && !FindButton(Hud, TEXT("Add a feeding"))->IsEnabled());
+		TestTrue(TEXT("The actions are told apart for confirmation"), FAquariaHudAction::MakeMoveFeedingTime(FeederId, 0, 1.0).GetKey() != FAquariaHudAction::MakeMoveFeedingTime(FeederId, 1, 1.0).GetKey()
+			&& FAquariaHudAction::MakeMoveFeedingTime(FeederId, 0, 1.0).GetKey() != FAquariaHudAction::MakeMoveFeedingTime(FeederId, 0, -1.0).GetKey()
+			&& FAquariaHudAction::MakeSetFeederPortion(FeederId, 250.0).GetKey() != FAquariaHudAction::MakeSetFeederPortion(FeederId, 350.0).GetKey());
+	}
 	State.Equipment = FAquariaEquipmentView();
 	State.Panel = EAquariaHudPanel::Water;
 

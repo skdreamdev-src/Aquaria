@@ -235,6 +235,24 @@ public:
 	/** Puts an air pump of another model in one pump's place (FAquariaTankSimulator::ReplaceAirPump) and broadcasts OnTankChanged. False, changing nothing, if refused. */
 	bool ReplaceAirPump(const FGuid& TankId, const FGuid& AirPumpId, const FAquariaAirPumpSpec& Model);
 
+	/** Gives a tank marked to take its feeders from its setup those feeders (FAquariaSimulation::SetFeeders, M15) and broadcasts OnTankChanged. False if refused. */
+	bool SetFeeders(const FGuid& TankId, const TArray<FAquariaFeederState>& Feeders);
+
+	/** Sets when one feeder feeds and broadcasts OnTankChanged. False, changing nothing, for an unknown tank or feeder or an unusable schedule. */
+	bool SetFeederSchedule(const FGuid& TankId, const FGuid& FeederId, const TArray<double>& Hours);
+
+	/** Sets one feeder's portion (mg) and broadcasts OnTankChanged. False, changing nothing, for an unknown tank or feeder or a portion outside its range. */
+	bool SetFeederPortion(const FGuid& TankId, const FGuid& FeederId, double PortionMg);
+
+	/** Switches one feeder on or off and broadcasts OnTankChanged. False for an unknown tank or feeder. */
+	bool SetFeederPowered(const FGuid& TankId, const FGuid& FeederId, bool bPowered);
+
+	/** Fills one feeder's hopper and broadcasts OnTankChanged. Returns the food added (mg), negative for an unknown tank or feeder. */
+	double RefillFeeder(const FGuid& TankId, const FGuid& FeederId);
+
+	/** Puts a feeder of another model in one feeder's place (FAquariaTankSimulator::ReplaceFeeder) and broadcasts OnTankChanged. False, changing nothing, if refused. */
+	bool ReplaceFeeder(const FGuid& TankId, const FGuid& FeederId, const FAquariaFeederSpec& Model);
+
 	/**
 	 * Puts a filter of another model in one filter's place (FAquariaTankSimulator::ReplaceFilter:
 	 * same id and switch, new media, the bacteria moved over) and broadcasts OnTankChanged (M14).

@@ -644,6 +644,205 @@ bool FAquariaEquipmentLightAirViewTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEquipmentFeederViewTest, "Aquaria.UI.Panels.EquipmentViewFeeder", AquariaTest::Flags)
+
+bool FAquariaEquipmentFeederViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	const FAquariaSimTuning Tuning;
+	const AquariaTest::FTestEquipment Equipment;
+	auto Warnings = [](const FAquariaEquipmentView& View) { return FText::Join(FText::FromString(TEXT(" | ")), View.Warnings).ToString(); };
+
+	// The helpers: moving, removing and adding feeding times, stepping the portion, the texts.
+	using namespace AquariaEquipmentView;
+	TestTrue(TEXT("A feeding an hour earlier"), MoveFeedingHour({ 11.0, 18.0 }, 0, -1.0, 4) == TArray<double>({ 10.0, 18.0 }));
+	TestTrue(TEXT("...or later"), MoveFeedingHour({ 11.0, 18.0 }, 1, 1.0, 4) == TArray<double>({ 11.0, 19.0 }));
+	TestTrue(TEXT("...wraps around midnight, sorted again"), MoveFeedingHour({ 0.5, 12.0 }, 0, -1.0, 4) == TArray<double>({ 12.0, 23.5 }));
+	TestTrue(TEXT("Onto another feeding is refused"), MoveFeedingHour({ 11.0, 12.0 }, 0, 1.0, 4).IsEmpty());
+	TestTrue(TEXT("...as is an index off the list"), MoveFeedingHour({ 11.0, 18.0 }, 2, 1.0, 4).IsEmpty());
+	TestTrue(TEXT("...or more feedings than the model gives"), MoveFeedingHour({ 8.0, 12.0, 18.0 }, 0, 1.0, 2).IsEmpty());
+	TestTrue(TEXT("Removing a feeding"), RemoveFeedingHour({ 11.0, 18.0 }, 0) == TArray<double>({ 18.0 }) && RemoveFeedingHour({ 11.0, 18.0 }, 5) == TArray<double>({ 11.0, 18.0 }));
+	double Hour = -1.0;
+	TestTrue(TEXT("With no feeding set, one is added at 11:00"), FindFeedingToAdd({}, 4, Hour) && Hour == 11.0);
+	TestTrue(TEXT("...otherwise at the whole hour farthest from the others (the earliest of equals: 08:00, 3 h from 11:00)"), FindFeedingToAdd({ 11.0, 18.0 }, 4, Hour) && Hour == 8.0);
+	TestFalse(TEXT("None beyond what the model gives"), FindFeedingToAdd({ 11.0, 18.0 }, 2, Hour));
+	TestFalse(TEXT("...nor when no whole hour from 08:00 to 21:00 stands 1 h from the others"),
+		FindFeedingToAdd({ 7.5, 9.0, 10.5, 12.0, 13.5, 15.0, 16.5, 18.0, 19.5, 21.0 }, 12, Hour));
+	TestTrue(TEXT("A portion steps by 50 mg"), StepPortion(300.0, 1, 50.0, 600.0) == 350.0 && StepPortion(300.0, -1, 50.0, 600.0) == 250.0);
+	TestTrue(TEXT("...from between steps, to the next step first"), StepPortion(55.0, 1, 50.0, 600.0) == 100.0 && StepPortion(580.0, 1, 50.0, 600.0) == 600.0
+		&& StepPortion(80.0, -1, 50.0, 600.0) == 50.0);
+	TestTrue(TEXT("...within the model's range"), StepPortion(600.0, 1, 50.0, 600.0) == 600.0 && StepPortion(50.0, -1, 50.0, 600.0) == 50.0 && StepPortion(120.0, -1, 100.0, 600.0) == 100.0);
+	TestTrue(TEXT("Food in mg below a gram, in g from one"), FoodText(300.0).ToString() == TEXT("300 mg") && FoodText(8400.0).ToString() == TEXT("8.4 g")
+		&& FoodText(999.6).ToString() == TEXT("1 g") && FoodText(-5.0).ToString() == TEXT("0 mg"));
+	TestTrue(TEXT("Feeding times for a sentence"), FeedingTimesText({}).IsEmpty() && FeedingTimesText({ 11.0 }).ToString() == TEXT("11:00")
+		&& FeedingTimesText({ 8.0, 12.5, 18.0 }).ToString() == TEXT("08:00, 12:30 and 18:00"));
+
+	// A clean 200 L tank at 09:00 with two fish of 12.5 g (they eat 2% of their mass a day: 500 mg)
+	// and the compact test feeder, on, 200 mg at 11:00 and 18:00 (400 mg a day).
+	FAquariaTankState Tank = MakeCleanTank(*Model);
+	FAquariaTankSimulator::AddFish(Tank, FGuid(9, 0, 0, 1), TEXT("species.test_large"), 12.5, 0.2);
+	FAquariaTankSimulator::AddFish(Tank, FGuid(9, 0, 0, 2), TEXT("species.test_large"), 12.5, 0.2);
+	const FGuid FeederId(7, 7, 7, 3);
+	FAquariaTankSimulator::InstallFeeder(Tank, Equipment.CompactFeeder->Spec, FeederId, { 11.0, 18.0 }, 200.0, true);
+	FAquariaEquipmentViewInput Input;
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Catalog = Equipment.Catalog.Get();
+	Input.FeederModels = { Equipment.CompactFeeder.Get() };
+
+	FAquariaEquipmentView View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("A feeder that feeds what the fish eat needs no attention (%s)"), *Warnings(View)), View.Band == EAquariaWaterBand::Safe && View.Warnings.IsEmpty());
+	if (!TestEqual(TEXT("One feeder card"), View.Feeders.Num(), 1))
+	{
+		return false;
+	}
+	{
+		const FAquariaFeederView& Card = View.Feeders[0];
+		TestTrue(TEXT("The card is found by the feeder's id"), View.FindFeeder(FeederId) == &View.Feeders[0] && Card.ModelId == FName(TEXT("feeder.test_compact")));
+		TestEqual(TEXT("It is named by its definition"), Card.Title.ToString(), FString(TEXT("Test feeder 10 g")));
+		TestEqual(TEXT("Its next feeding"), Card.Status.ToString(), FString(TEXT("Next feeding at 11:00: 200 mg.")));
+		TestEqual(TEXT("Its times"), Card.Schedule.ToString(), FString(TEXT("Feeds at 11:00 and 18:00: 2 of at most 4 feedings a day.")));
+		TestTrue(TEXT("...each movable an hour either way"), Card.Times.Num() == 2 && Card.Times[0].Time.ToString() == TEXT("11:00") && Card.Times[0].Hour == 11.0
+			&& Card.Times[0].bCanMoveEarlier && Card.Times[0].bCanMoveLater && Card.Times[1].bCanMoveEarlier && Card.Times[1].bCanMoveLater);
+		TestTrue(TEXT("A feeding can be added at 08:00"), Card.bCanAddFeeding && Card.AddHour == 8.0);
+		TestEqual(TEXT("Its portion against what the fish eat"), Card.Portion.ToString(), FString(TEXT("200 mg a feeding, 400 mg a day: about 80% of what the fish eat in a day (500 mg).")));
+		TestTrue(TEXT("...a step either way"), Card.PortionMg == 200.0 && Card.RaisedPortionMg == 250.0 && Card.LoweredPortionMg == 150.0 && Card.bCanRaisePortion && Card.bCanLowerPortion);
+		TestEqual(TEXT("Its hopper, in days"), Card.Hopper.ToString(), FString(TEXT("Hopper: 10 g of 10 g, about 25 days at this schedule.")));
+		TestTrue(TEXT("...full, so not refilled"), Card.HopperFill == 1.0 && !Card.bCanRefill);
+		TestEqual(TEXT("Its record"), Card.Record.ToString(), FString(TEXT("Given 0 feedings (0 mg).")));
+		TestTrue(TEXT("...switched on, safe, with its notes"), Card.bPowered && Card.Band == EAquariaWaterBand::Safe && Contains(Card.Notes, TEXT("Test notes")));
+		if (TestEqual(TEXT("The other feeder is offered"), Card.Swaps.Num(), 1))
+		{
+			TestTrue(FString::Printf(TEXT("...with what it holds and gives, and what it keeps (%s)"), *Card.Swaps[0].Consequence.ToString()), Card.Swaps[0].bFits
+				&& Card.Swaps[0].ModelId == FName(TEXT("feeder.test_large")) && Card.Swaps[0].Label.ToString() == TEXT("Swap for: Test feeder 30 g")
+				&& Card.Swaps[0].Consequence.ToString() == TEXT("Holds 30 g; 100 mg to 1.5 g a feeding, up to 6 feedings a day. It comes full. It keeps the feeding times."));
+		}
+	}
+
+	// After the morning feeding the next is in the evening; after the evening one, tomorrow morning.
+	Tank.SimTimeSeconds = 3.0 * AquariaUnits::SecondsPerHour;
+	TestEqual(TEXT("At 12:00 the next is at 18:00"), AquariaEquipmentView::Build(Input).Feeders[0].Status.ToString(), FString(TEXT("Next feeding at 18:00: 200 mg.")));
+	Tank.SimTimeSeconds = 11.0 * AquariaUnits::SecondsPerHour;
+	TestEqual(TEXT("At 20:00 it is 11:00 tomorrow"), AquariaEquipmentView::Build(Input).Feeders[0].Status.ToString(), FString(TEXT("Next feeding at 11:00: 200 mg.")));
+	Tank.SimTimeSeconds = 0.0;
+
+	// Overfeeding: 600 mg twice a day is more than 1.25 x what the fish eat.
+	FAquariaFeederState& Feeder = Tank.Feeders[0];
+	Feeder.PortionMg = 600.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("Overfeeding is a warning (%s)"), *Warnings(View)), View.Band == EAquariaWaterBand::Caution && View.Warnings.Num() == 1
+		&& View.Warnings[0].ToString() == TEXT("Test feeder 10 g drops 1.2 g a day, more than the fish eat (500 mg): what they leave rots in the water. Lower its portion or remove a feeding.")
+		&& View.Feeders[0].Band == EAquariaWaterBand::Caution);
+	TestTrue(TEXT("...at the most it gives, only lower"), !View.Feeders[0].bCanRaisePortion && View.Feeders[0].bCanLowerPortion && View.Feeders[0].LoweredPortionMg == 550.0);
+	Feeder.PortionMg = 300.0;
+	TestTrue(TEXT("600 mg a day (120% of the ration) is not yet overfeeding"), AquariaEquipmentView::Build(Input).Warnings.IsEmpty());
+
+	// The hopper: under a day left, the last of it, empty.
+	Feeder.PortionMg = 200.0;
+	Feeder.FoodInHopperMg = 300.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("Under a day of food is a warning (%s)"), *Warnings(View)), View.Warnings.Num() == 1
+		&& View.Warnings[0].ToString() == TEXT("Test feeder 10 g's hopper holds less than a day of food: refill it.") && View.Feeders[0].Band == EAquariaWaterBand::Caution);
+	TestEqual(TEXT("...and counted in feedings"), View.Feeders[0].Hopper.ToString(), FString(TEXT("Hopper: 300 mg of 10 g, about 2 feedings at this schedule.")));
+	TestTrue(TEXT("...refillable"), View.Feeders[0].bCanRefill && FMath::IsNearlyEqual(View.Feeders[0].HopperFill, 0.03, 1e-9));
+	Feeder.FoodInHopperMg = 1000.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("Under three days left is low on the card, but not a warning (%s)"), *Warnings(View)), View.Warnings.IsEmpty()
+		&& View.Feeders[0].Band == EAquariaWaterBand::Caution && View.Feeders[0].Hopper.ToString() == TEXT("Hopper: 1 g of 10 g, about 2 days at this schedule."));
+	Feeder.FoodInHopperMg = 150.0;
+	TestEqual(TEXT("Less than a portion left: the next feeding is short"), AquariaEquipmentView::Build(Input).Feeders[0].Status.ToString(),
+		FString(TEXT("Next feeding at 11:00: only 150 mg left in the hopper.")));
+	Feeder.FoodInHopperMg = 0.0;
+	Feeder.FeedingsGiven = 3;
+	Feeder.FoodDispensedMg = 600.0;
+	Feeder.FeedingsMissed = 2;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("An empty hopper is a warning (%s)"), *Warnings(View)), View.Warnings.Num() == 1
+		&& View.Warnings[0].ToString() == TEXT("Test feeder 10 g's hopper is empty: it misses its feedings. Refill it."));
+	TestEqual(TEXT("...the card says it misses its feedings"), View.Feeders[0].Status.ToString(), FString(TEXT("Hopper empty: it misses its feedings until you refill it.")));
+	TestEqual(TEXT("...and its record counts them"), View.Feeders[0].Record.ToString(), FString(TEXT("Given 3 feedings (600 mg); missed 2 while the hopper was empty.")));
+
+	// Switched off, it neither feeds nor warns.
+	Feeder.bPowered = false;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("Switched off, an empty feeder needs no attention (%s)"), *Warnings(View)), View.Warnings.IsEmpty()
+		&& View.Feeders[0].Status.ToString() == TEXT("Switched off: it does not feed.") && !View.Feeders[0].bPowered && View.Feeders[0].Band == EAquariaWaterBand::Safe);
+	Feeder.bPowered = true;
+	Feeder.FoodInHopperMg = Feeder.HopperCapacityMg;
+
+	// No feeding times.
+	Feeder.FeedingHours.Reset();
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("Without times it says so, and offers one at 11:00"), View.Feeders[0].Status.ToString() == TEXT("No feeding times set: it does not feed.")
+		&& View.Feeders[0].Schedule.ToString() == TEXT("No feeding times set (it gives up to 4 a day).") && View.Feeders[0].bCanAddFeeding && View.Feeders[0].AddHour == 11.0);
+	TestEqual(TEXT("...and its portion alone"), View.Feeders[0].Portion.ToString(), FString(TEXT("200 mg a feeding.")));
+	TestTrue(TEXT("...needing no attention"), View.Warnings.IsEmpty());
+
+	// Four times a day, the most it gives: none can be added; times 1 h apart cannot move together.
+	Feeder.FeedingHours = { 8.0, 9.0, 13.0, 18.0 };
+	View = AquariaEquipmentView::Build(Input);
+	TestFalse(TEXT("At four a day no feeding can be added"), View.Feeders[0].bCanAddFeeding);
+	TestTrue(TEXT("08:00 can go earlier but not later onto 09:00"), View.Feeders[0].Times[0].bCanMoveEarlier && !View.Feeders[0].Times[0].bCanMoveLater);
+
+	// No fish to eat it.
+	FAquariaTankState Empty = Tank;
+	Empty.Fish.Reset();
+	Empty.Feeders[0].FeedingHours = { 11.0, 18.0 };
+	Input.Tank = &Empty;
+	TestEqual(TEXT("With no fish its food is all left over"), AquariaEquipmentView::Build(Input).Feeders[0].Portion.ToString(),
+		FString(TEXT("200 mg a feeding, 400 mg a day, and there are no fish to eat it.")));
+	Input.Tank = &Tank;
+
+	// Swaps: one that does not fit, and one that gives fewer feedings and smaller portions.
+	const TStrongObjectPtr<UAquariaFeederDefinition> Twice = AquariaTest::MakeFeeder(TEXT("feeder.test_twice"), 5000.0, 20.0, 400.0, 2, 100.0, 4.0, 6.0, 300.0, 900.0);
+	Equipment.Catalog->Equipment.Add(Twice.Get());
+	Input.FeederFitProblems.Add(TEXT("feeder.test_large"), FText::FromString(TEXT("It would be within 1 cm of the light bar.")));
+	Feeder.FeedingHours = { 8.0, 12.0, 16.0, 20.0 };
+	Feeder.PortionMg = 600.0;
+	View = AquariaEquipmentView::Build(Input);
+	if (TestEqual(TEXT("Both other feeders are offered"), View.Feeders[0].Swaps.Num(), 2))
+	{
+		const FAquariaEquipmentSwapView& Large = View.Feeders[0].Swaps[0];
+		const FAquariaEquipmentSwapView& Small = View.Feeders[0].Swaps[1];
+		TestTrue(TEXT("One that does not fit is greyed out, saying why"), !Large.bFits && Large.Consequence.ToString() == TEXT("It would be within 1 cm of the light bar."));
+		TestTrue(FString::Printf(TEXT("One that gives less says what it keeps (%s)"), *Small.Consequence.ToString()), Small.bFits
+			&& Small.Consequence.ToString() == TEXT("Holds 5 g; 20 mg to 400 mg a feeding, up to 2 feedings a day. It comes full. It keeps only the feedings at 08:00 and 12:00.")
+			TEXT(" Its portion becomes 400 mg (this one: 600 mg). It is made for tanks of 300 to 900 L; this one holds 200 L."));
+	}
+	Equipment.Catalog->Equipment.Remove(Twice.Get());
+	Input.FeederFitProblems.Reset();
+	Feeder.FeedingHours = { 11.0, 18.0 };
+	Feeder.PortionMg = 200.0;
+
+	// The water panel's "feed less" names the feeder while it feeds, and says to switch it off when
+	// feeding should stop.
+	const FAquariaWaterGuidance Guidance;
+	FAquariaWaterViewInput WaterInput;
+	WaterInput.Tank = &Tank;
+	WaterInput.Tuning = &Tuning;
+	WaterInput.Guidance = &Guidance;
+	auto AmmoniaAction = [&](double Reading)
+	{
+		SetReadings(Tank, Reading, 0.0, 10.0);
+		const FAquariaWaterView Water = AquariaWaterView::Build(WaterInput);
+		const FAquariaWaterParameterView* Ammonia = Water.Find(EAquariaWaterReading::Ammonia);
+		return Ammonia ? Ammonia->Action.ToString() : FString();
+	};
+	FString Action = AmmoniaAction(0.5);
+	TestEqual(TEXT("Ammonia: feed less, and the feeder's portion is how"), Action,
+		FString(TEXT("Feed less and change about 25% of the water. The automatic feeder drops 400 mg a day: lower its portion or remove a feeding (Equipment panel).")));
+	Action = AmmoniaAction(1.2);
+	TestEqual(TEXT("Dangerous ammonia: skip feeding, and switch the feeder off"), Action,
+		FString(TEXT("Change half of the water now and skip feeding until ammonia falls. Switch the automatic feeder off meanwhile (Equipment panel): it keeps feeding otherwise.")));
+	Feeder.bPowered = false;
+	TestEqual(TEXT("A feeder switched off is not named"), AmmoniaAction(0.5), FString(TEXT("Feed less and change about 25% of the water.")));
+	Feeder.bPowered = true;
+	Feeder.FoodInHopperMg = 0.0;
+	TestEqual(TEXT("...nor one with nothing to drop"), AmmoniaAction(0.5), FString(TEXT("Feed less and change about 25% of the water.")));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaWaterViewTest, "Aquaria.UI.Panels.WaterView", AquariaTest::Flags)
 
 bool FAquariaWaterViewTest::RunTest(const FString& Parameters)

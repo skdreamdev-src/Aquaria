@@ -327,6 +327,31 @@ namespace AquariaSaveCodecImpl
 		return Json;
 	}
 
+	TSharedRef<FJsonObject> WriteFeeder(const FAquariaFeederState& Feeder)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("feeder_id"), IdText(Feeder.FeederId));
+		Json->SetStringField(TEXT("model_id"), Feeder.ModelId.ToString());
+		Json->SetNumberField(TEXT("hopper_capacity_mg"), Feeder.HopperCapacityMg);
+		Json->SetNumberField(TEXT("min_portion_mg"), Feeder.MinPortionMg);
+		Json->SetNumberField(TEXT("max_portion_mg"), Feeder.MaxPortionMg);
+		Json->SetNumberField(TEXT("max_feedings_per_day"), Feeder.MaxFeedingsPerDay);
+		Json->SetNumberField(TEXT("food_in_hopper_mg"), Feeder.FoodInHopperMg);
+		Json->SetNumberField(TEXT("portion_mg"), Feeder.PortionMg);
+		TArray<TSharedPtr<FJsonValue>> Hours;
+		for (const double Hour : Feeder.FeedingHours)
+		{
+			Hours.Add(MakeShared<FJsonValueNumber>(Hour));
+		}
+		Json->SetArrayField(TEXT("feeding_hours"), MoveTemp(Hours));
+		Json->SetBoolField(TEXT("powered"), Feeder.bPowered);
+		Json->SetNumberField(TEXT("feedings_given"), Feeder.FeedingsGiven);
+		Json->SetNumberField(TEXT("feedings_missed"), Feeder.FeedingsMissed);
+		Json->SetNumberField(TEXT("food_dispensed_mg"), Feeder.FoodDispensedMg);
+		Json->SetNumberField(TEXT("installed_at_sim_seconds"), Feeder.InstalledAtSimSeconds);
+		return Json;
+	}
+
 	TSharedRef<FJsonObject> WriteTank(const FAquariaTankState& Tank)
 	{
 		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
@@ -386,6 +411,13 @@ namespace AquariaSaveCodecImpl
 			AirPumps.Add(ObjectValue(WriteAirPump(Pump)));
 		}
 		Json->SetArrayField(TEXT("air_pumps"), MoveTemp(AirPumps));
+		Json->SetBoolField(TEXT("feeders_from_setup"), Tank.bFeedersFromSetup);
+		TArray<TSharedPtr<FJsonValue>> Feeders;
+		for (const FAquariaFeederState& Feeder : Tank.Feeders)
+		{
+			Feeders.Add(ObjectValue(WriteFeeder(Feeder)));
+		}
+		Json->SetArrayField(TEXT("feeders"), MoveTemp(Feeders));
 		Json->SetBoolField(TEXT("scape_from_setup"), Tank.bScapeFromSetup);
 		TArray<TSharedPtr<FJsonValue>> Scape;
 		for (const FAquariaScapeItemState& Item : Tank.ScapeItems)
@@ -525,6 +557,27 @@ namespace AquariaSaveCodecImpl
 				return FVector::ZeroVector;
 			}
 			return FVector(Items[0]->AsNumber(), Items[1]->AsNumber(), Items[2]->AsNumber());
+		}
+
+		/** A list of numbers, of any length. */
+		TArray<double> Numbers(const TCHAR* Key) const
+		{
+			const TSharedPtr<FJsonValue> Value = Field(Key, EJson::Array, TEXT("a list of numbers"));
+			TArray<double> Result;
+			if (!Value.IsValid())
+			{
+				return Result;
+			}
+			for (const TSharedPtr<FJsonValue>& Item : Value->AsArray())
+			{
+				if (!Item.IsValid() || Item->Type != EJson::Number)
+				{
+					Fail(Key, TEXT("must be a list of numbers."));
+					return TArray<double>();
+				}
+				Result.Add(Item->AsNumber());
+			}
+			return Result;
 		}
 
 		/** Calls Read with a reader for the object in Key. Returns false if it is missing or not an object. */
@@ -779,6 +832,25 @@ namespace AquariaSaveCodecImpl
 			Pump.EnergyUsedWh = Item.Number(TEXT("energy_used_wh"));
 			Pump.InstalledAtSimSeconds = Item.Number(TEXT("installed_at_sim_seconds"));
 		});
+		Tank.bFeedersFromSetup = In.Bool(TEXT("feeders_from_setup"));
+		In.Each(TEXT("feeders"), [&Tank](const FReader& Item)
+		{
+			FAquariaFeederState& Feeder = Tank.Feeders.AddDefaulted_GetRef();
+			Feeder.FeederId = Item.Id(TEXT("feeder_id"));
+			Feeder.ModelId = Item.Name(TEXT("model_id"));
+			Feeder.HopperCapacityMg = Item.Number(TEXT("hopper_capacity_mg"));
+			Feeder.MinPortionMg = Item.Number(TEXT("min_portion_mg"));
+			Feeder.MaxPortionMg = Item.Number(TEXT("max_portion_mg"));
+			Feeder.MaxFeedingsPerDay = Item.Integer(TEXT("max_feedings_per_day"));
+			Feeder.FoodInHopperMg = Item.Number(TEXT("food_in_hopper_mg"));
+			Feeder.PortionMg = Item.Number(TEXT("portion_mg"));
+			Feeder.FeedingHours = Item.Numbers(TEXT("feeding_hours"));
+			Feeder.bPowered = Item.Bool(TEXT("powered"));
+			Feeder.FeedingsGiven = Item.Integer(TEXT("feedings_given"));
+			Feeder.FeedingsMissed = Item.Integer(TEXT("feedings_missed"));
+			Feeder.FoodDispensedMg = Item.Number(TEXT("food_dispensed_mg"));
+			Feeder.InstalledAtSimSeconds = Item.Number(TEXT("installed_at_sim_seconds"));
+		});
 		Tank.bScapeFromSetup = In.Bool(TEXT("scape_from_setup"));
 		In.Each(TEXT("scape"), [&Tank](const FReader& Item)
 		{
@@ -854,6 +926,10 @@ namespace AquariaSaveCodecImpl
 			for (const FAquariaAirPumpState& Pump : Tank.AirPumps)
 			{
 				Claim(Pump.AirPumpId, Where);
+			}
+			for (const FAquariaFeederState& Feeder : Tank.Feeders)
+			{
+				Claim(Feeder.FeederId, Where);
 			}
 		}
 	}
@@ -1147,6 +1223,25 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 					Filter->AsObject()->SetNumberField(TEXT("driving_air_lph"), 0.0);
 				}
 			}
+		}
+		return true;
+	} });
+	Steps.Add({ 10, TEXT("automatic feeders (version 10 saves held none): every tank takes its setup's feeders."), [](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			if (!Tank.IsValid() || Tank->Type != EJson::Object)
+			{
+				continue; // the reader reports what is missing
+			}
+			Tank->AsObject()->SetBoolField(TEXT("feeders_from_setup"), true);
+			Tank->AsObject()->SetArrayField(TEXT("feeders"), TArray<TSharedPtr<FJsonValue>>());
 		}
 		return true;
 	} });

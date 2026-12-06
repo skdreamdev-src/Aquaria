@@ -6,12 +6,14 @@
 #include "Fish/AquariaFishSchoolSim.h"
 #include "Scape/AquariaScapeHistory.h"
 #include "Scape/AquariaScapePlacement.h"
+#include "Tank/AquariaFeederLayout.h"
 #include "Tank/AquariaHeaterLayout.h"
 #include "Tank/AquariaLightAirLayout.h"
 #include "Tank/AquariaTankSetup.h"
 #include "AquariaTankActor.generated.h"
 
 class UAquariaAirPumpDefinition;
+class UAquariaFeederDefinition;
 class UAquariaFilterComponent;
 class UAquariaHeaterDefinition;
 class UAquariaLightDefinition;
@@ -204,6 +206,31 @@ public:
 	 */
 	bool ReplaceAirPump(FName ModelId, FText& OutReason);
 
+	/** The feeder definition with this model id: the equipment catalog's, else Setup.FeederModel if it is that model; or null. */
+	const UAquariaFeederDefinition* FindFeederDefinition(FName ModelId) const;
+
+	/** The feeder drawn (M15): the live state's first feeder while the tank runs (null without one), otherwise Setup.FeederModel. */
+	const UAquariaFeederDefinition* GetInstalledFeederModel() const;
+
+	/** Where the installed feeder goes (empty without one). */
+	FAquariaFeederLayout GetFeederLayout() const;
+
+	/**
+	 * Whether a feeder of this model could take the installed one's place: its drum fits on the back
+	 * rim, AquariaFeederLayout::ClearanceCm from the light, the filter, the heater and the air pump
+	 * (AquariaFeederLayout::GetFitProblems). OutReason says why not.
+	 */
+	bool CanFitFeeder(const UAquariaFeederDefinition& Model, FText& OutReason) const;
+
+	/**
+	 * Swaps the installed feeder for one of this model (FAquariaTankSimulator::ReplaceFeeder: same
+	 * id, switch and schedule, filled). False, changing nothing, if refused (OutReason says why).
+	 */
+	bool ReplaceFeeder(FName ModelId, FText& OutReason);
+
+	/** Where the installed feeder's food meets the water, tank-local cm; the hand-feeding point without a feeder. */
+	FVector GetFeederDropPointLocal() const;
+
 	/** The filter model with this model id: the equipment catalog's, else the filter component's starting model if it is that model; or null. */
 	const UAquariaFilterModelDefinition* FindFilterDefinition(FName ModelId) const;
 
@@ -302,6 +329,9 @@ public:
 
 	/** The air pump's drawn parts (stone, airline, pump body). */
 	const UInstancedStaticMeshComponent* GetAirPumpPartsMesh() const { return AirPumpPartsMesh; }
+
+	/** The feeder's drawn parts (drum and clamp, M15). */
+	const UInstancedStaticMeshComponent* GetFeederPartsMesh() const { return FeederPartsMesh; }
 
 	/** The rising bubbles, drawn while an air pump runs. */
 	const UInstancedStaticMeshComponent* GetBubblesMesh() const { return BubblesMesh; }
@@ -411,6 +441,14 @@ private:
 	/** The model ids of the light and air pump that should be drawn now (NAME_None for none). */
 	FName GetInstalledLightModelId() const;
 	FName GetInstalledAirPumpModelId() const;
+	/** A state that still takes its feeders from the setup (an old save) gets Setup's (M15). */
+	void TakeFeedersFromSetupIfNeeded();
+	/** Draws the installed feeder's parts and remembers which model it drew. */
+	void DrawFeeder();
+	/** The model id of the feeder that should be drawn now (NAME_None for none). */
+	FName GetInstalledFeederModelId() const;
+	/** True when the installed feeder (if any) keeps AquariaFeederLayout::ClearanceCm from these drawn parts of other equipment. */
+	bool IsClearOfFeeder(const TArray<FAquariaSwimObstacle>& Parts) const;
 	/** Draws the installed heater's placeholder parts and remembers which model it drew. */
 	void DrawHeater();
 	/** The names of the aquascape items within AquariaHeaterLayout::ClearanceCm of a heater with these obstacles. */
@@ -540,6 +578,10 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UInstancedStaticMeshComponent> AirPumpPartsMesh;
 
+	/** The automatic feeder's drum and clamp, as cylinders (M15). */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UInstancedStaticMeshComponent> FeederPartsMesh;
+
 	/** A column of bubbles above the air stone while the pump runs (placeholder spheres). */
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UInstancedStaticMeshComponent> BubblesMesh;
@@ -591,6 +633,8 @@ private:
 	/** The light and air pump models last drawn, so a swap or a load redraws them. */
 	FName DrawnLightModelId;
 	FName DrawnAirPumpModelId;
+	/** The feeder model last drawn, so a swap or a load redraws it. */
+	FName DrawnFeederModelId;
 	/** See GetDrawnLightLevel; and whether bubbles were last drawn. */
 	double DrawnLightLevel = -1.0;
 	bool bDrawnBubbles = false;
