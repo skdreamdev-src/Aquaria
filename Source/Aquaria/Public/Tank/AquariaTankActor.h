@@ -138,6 +138,10 @@ private:
 	void StartSimulation();
 	void StopSimulation(bool bRemoveState);
 	void HandleTankFed(const FGuid& FedTankId, const FAquariaFeedResult& Result);
+	/** A save replaced the tank's state: the fish shown are rebuilt from it. */
+	void HandleTankReplaced(const FGuid& ReplacedTankId);
+	/** (Re)starts the visible fish from the live state's fish. */
+	void StartFishSchool(const FAquariaTankState& State);
 	UAquariaSimulationSubsystem* GetSimulationSubsystem() const;
 
 	/**
@@ -221,6 +225,7 @@ private:
 	FGuid ActiveTankId;
 	bool bUsingSessionId = false;
 	FDelegateHandle TankFedHandle;
+	FDelegateHandle TankReplacedHandle;
 	TArray<FString> ConfigurationErrors;
 	TArray<FString> ConfigurationWarnings;
 };

@@ -79,6 +79,12 @@ public:
 	/** Hides or shows the whole UI. */
 	void ToggleUI();
 
+	/** Saves the aquarium (F5). Returns false if nothing was saved. */
+	bool QuickSave();
+
+	/** The load key (F9): the first press asks, a second press loads. Returns true if this press loaded. */
+	bool QuickLoad();
+
 	const FAquariaInputSet& GetInputSet() const { return InputSet; }
 
 protected:
@@ -100,6 +106,8 @@ private:
 	void HandleSelect();
 	void HandleCyclePanel();
 	void HandleToggleUI();
+	void HandleQuickSave();
+	void HandleQuickLoad();
 	void HandleTimeScalePreset(int32 Index);
 
 	/** Real seconds since the last frame, for key-held camera moves (independent of simulation speed). */

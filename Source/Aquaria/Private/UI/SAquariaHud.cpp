@@ -523,7 +523,7 @@ void SAquariaHud::Rebuild()
 		ShownPanel = EAquariaHudPanel::None;
 	}
 
-	const bool bFeedback = !State.bHidden && !State.Feedback.IsEmpty();
+	const bool bFeedback = (!State.bHidden || State.bFeedbackWhenHidden) && !State.Feedback.IsEmpty();
 	FeedbackSlot->SetVisibility(bFeedback ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed);
 	FeedbackSlot->SetContent(bFeedback
 		? StaticCastSharedRef<SWidget>(SNew(SBorder)
@@ -612,6 +612,12 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 		break;
 	case EKind::ChangeWater:
 		if (Callbacks.ChangeWater) { Callbacks.ChangeWater(Action.Fraction); }
+		break;
+	case EKind::Save:
+		if (Callbacks.Save) { Callbacks.Save(); }
+		break;
+	case EKind::Load:
+		if (Callbacks.Load) { Callbacks.Load(); }
 		break;
 	}
 	if (Action.bNeedsConfirmation)
@@ -753,6 +759,14 @@ TSharedRef<SWidget> SAquariaHud::BuildToolbar()
 			FText::Format(LOCTEXT("SpeedButtonTip", "Simulation speed {0} (key {1})."), State.SpeedLabels[Index], FText::AsNumber(Index + 1)),
 			Speed, Index == State.SpeedPreset));
 	}
+
+	FAquariaHudAction Save;
+	Save.Kind = FAquariaHudAction::EKind::Save;
+	Add(BuildActionButton(LOCTEXT("SaveButton", "Save"), LOCTEXT("SaveButtonTip", "Save the aquarium (F5). The previous save is kept as a backup."), Save), 16.0f);
+	FAquariaHudAction Load;
+	Load.Kind = FAquariaHudAction::EKind::Load;
+	Load.bNeedsConfirmation = true;
+	Add(BuildActionButton(LOCTEXT("LoadButton", "Load"), LOCTEXT("LoadButtonTip", "Load the last save (F9). Anything since then is lost."), Load));
 
 	FAquariaHudAction Hide;
 	Hide.Kind = FAquariaHudAction::EKind::HideUI;

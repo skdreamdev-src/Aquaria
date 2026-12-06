@@ -2,8 +2,8 @@
 // subsystem's ownership and clock rules, a tank's start / feed / stop cycle, what happens with a
 // missing filter or a duplicated tank id, tank identity (also through the editor's own copy, cut,
 // paste, duplicate, undo and saves, across editor worlds and streaming sublevels), the camera
-// pawn's framing and moves, and the player controller's key bindings and debug HUD plumbing.
-// Content comes from transient definitions.
+// pawn's framing and moves, the player controller's key bindings and debug HUD plumbing, and
+// saving and loading the world (M4). Content comes from transient definitions.
 
 #include "AquariaTestHelpers.h"
 
@@ -23,7 +23,14 @@
 #include "Fish/AquariaFishSchoolComponent.h"
 #include "InputAction.h"
 #include "Materials/Material.h"
+#include "HAL/FileManager.h"
+#include "HAL/PlatformProcess.h"
 #include "Misc/DataValidation.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Save/AquariaSaveCodec.h"
+#include "Save/AquariaSaveStorage.h"
+#include "Save/AquariaSaveSubsystem.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankActor.h"
@@ -121,6 +128,14 @@ namespace AquariaWorldTests
 		{
 			*Property->ContainerPtrToValuePtr<FGuid>(&Tank) = Id;
 		}
+	}
+
+	/** The world's simulation as save text, with a fixed save time so two captures compare. */
+	FString SimulationText(const UAquariaSimulationSubsystem& Simulation)
+	{
+		FAquariaSaveData Data = Simulation.CaptureSaveData();
+		Data.SavedAtUtc = FDateTime(2000, 1, 1);
+		return AquariaSaveCodec::ToJsonString(Data);
 	}
 
 	TSet<FGuid> FishIdsOf(const AAquariaTankActor& Tank)
@@ -2569,6 +2584,285 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("The refresh timer brought the clock up to date"), Hud->GetHudState().Clock.EqualTo(ClockBefore));
 
 	World.End(*this);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Save and load
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSaveAndLoadTest, "Aquaria.World.SaveAndLoad", AquariaTest::Flags)
+
+bool FAquariaSaveAndLoadTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AddExpectedMessagePlain(TEXT("the latest save could not be used; its backup was loaded."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+	AddExpectedMessagePlain(TEXT("Load of slot quick failed"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("Save to slot quick refused: no tank is running."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("runs under a temporary id in this world and cannot be loaded into."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("is already used by"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("runs under a temporary id this session and will not be saved"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	// Before the HUD exists: it looks for a save when it starts.
+	Saves->SetDirectoryOverride(Directory);
+	TestEqual(TEXT("Saves go to the test folder"), Saves->GetDirectory(), Directory);
+	const FAquariaSaveStorage Storage(Directory);
+	const FString Slot = UAquariaSaveSubsystem::QuickSlot;
+	auto Contents = [](const FString& Path)
+	{
+		FString Loaded;
+		return FFileHelper::LoadFileToString(Loaded, *Path) ? Loaded : FString(TEXT("<no file>"));
+	};
+
+	// With no tank running, there is nothing to save, and nothing is written.
+	{
+		FAquariaSaveResult Empty;
+		TestFalse(TEXT("A world with no running tank is not saved"), Saves->SaveGame(Slot, Empty));
+		TestTrue(TEXT("...saying why"), ContainsText(Empty.Errors, TEXT("There is no running aquarium to save")));
+		TestFalse(TEXT("...and no file is written"), Saves->HasSave(Slot));
+	}
+
+	const FContent Content;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!Tank || !TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	const FGuid TankId = Tank->GetActiveTankId();
+	auto Feedback = [&Hud]()
+	{
+		Hud->RefreshNow();
+		return Hud->GetHudState().Feedback.ToString();
+	};
+
+	// No save yet.
+	TestFalse(TEXT("With no save, the HUD offers none"), Feedback().Contains(TEXT("is available")));
+	TestFalse(TEXT("Loading with no save does nothing"), Hud->LoadGame());
+	TestTrue(TEXT("...and says to save first"), Feedback().Contains(TEXT("There is no saved aquarium yet")));
+	TestFalse(TEXT("F9 with no save does nothing"), Controller->QuickLoad());
+	TestTrue(TEXT("...and says to save first"), Feedback().Contains(TEXT("There is no saved aquarium yet")));
+
+	// Live a little, then save (paused, at 600x, so the clock's state is not the default).
+	FAquariaFeedResult Feeding;
+	Simulation->SetTimeScale(3600.0);
+	Simulation->FeedTank(TankId, 40.0, Feeding);
+	World.Tick(2.0);
+	Simulation->SetTimeScale(600.0);
+	Simulation->SetPaused(true);
+	const FString SavedText = SimulationText(*Simulation);
+	TestTrue(TEXT("F5 saves"), Controller->QuickSave());
+	TestTrue(TEXT("...and says when the aquarium was saved"), Feedback().Contains(TEXT("Saved the aquarium at")));
+	TestTrue(TEXT("The save is on disk, with no backup yet"), Storage.HasMain(Slot) && !Storage.HasBackup(Slot));
+	FString FirstFile;
+	TArray<FString> Errors;
+	TestTrue(TEXT("The save file reads"), Storage.Read(Slot, false, FirstFile, Errors));
+	{
+		FAquariaSaveData FileData;
+		TArray<FString> Notes;
+		TestTrue(TEXT("The file holds the viewed tank"), AquariaSaveCodec::FromJsonString(FirstFile, FAquariaSaveMigrator::MakeDefault(), FileData, Notes, Errors)
+			&& FileData.Tanks.Num() == 1 && FileData.Tanks[0].TankId == TankId && FileData.bPaused && FileData.TimeScale == 600.0);
+	}
+
+	// Change everything the save covers: water, food, time, speed, pause.
+	Simulation->SetPaused(false);
+	Simulation->SetTimeScale(3600.0);
+	TestTrue(TEXT("A water change works"), Hud->ChangeWater(0.5));
+	World.Tick(1.0);
+	Simulation->FeedTank(TankId, 60.0, Feeding);
+	const UAquariaFishSchoolComponent* School = Tank->GetFishSchool();
+	TestTrue(TEXT("Food is in the water"), School && (School->GetSchool().GetPellets().Num() > 0 || School->GetSchool().GetQueuedPelletCount() > 0));
+	const FAquariaTankState* State = Simulation->FindTank(TankId);
+	const FGuid Selected = State && State->Fish.Num() > 0 ? State->Fish[0].FishId : FGuid();
+	Hud->SelectFish(Selected);
+	const FString ChangedText = SimulationText(*Simulation);
+	TestNotEqual(TEXT("The aquarium has changed since the save"), ChangedText, SavedText);
+	TestTrue(TEXT("The HUD has recorded readings"), Hud->FindWaterHistory(TankId) && Hud->FindWaterHistory(TankId)->GetSamples().Num() > 0);
+	TestNotNull(TEXT("The simulation has a step report"), Simulation->FindLastReport(TankId));
+
+	int32 Replaced = 0;
+	const FDelegateHandle ReplacedHandle = Simulation->OnTankReplaced.AddLambda([&Replaced, TankId](const FGuid& Id) { Replaced += Id == TankId ? 1 : 0; });
+
+	// F9 asks first; a key bounce does not confirm; a deliberate second press loads.
+	TestFalse(TEXT("The first F9 only asks"), Controller->QuickLoad());
+	TestTrue(TEXT("...naming what would be lost"), Feedback().Contains(TEXT("Press F9 again to load the aquarium saved at")));
+	TestFalse(TEXT("A second F9 at once (a key bounce) does not load"), Controller->QuickLoad());
+	TestEqual(TEXT("...and nothing changed"), SimulationText(*Simulation), ChangedText);
+	FPlatformProcess::Sleep(0.45f);
+	TestTrue(TEXT("A second F9 loads"), Controller->QuickLoad());
+	TestEqual(TEXT("The aquarium is exactly as saved"), SimulationText(*Simulation), SavedText);
+	TestTrue(TEXT("...with the saved speed and pause"), Simulation->IsPaused() && Simulation->GetTimeScale() == 600.0);
+	TestEqual(TEXT("The tank was replaced once"), Replaced, 1);
+	TestTrue(TEXT("The tank actor still owns it"), Simulation->FindTankOwner(TankId) == Tank && Tank->IsRunningInSimulation());
+	TestNull(TEXT("The step report of the old state is gone"), Simulation->FindLastReport(TankId));
+	TestTrue(TEXT("The trends start again"), !Hud->FindWaterHistory(TankId) || Hud->FindWaterHistory(TankId)->GetSamples().Num() <= 1);
+	State = Simulation->FindTank(TankId);
+	TestTrue(TEXT("The fish school restarted from the saved fish (the food dropped since is gone)"), School && State && School->IsRunning()
+		&& School->GetSchool().GetPellets().Num() == 0 && School->GetSchool().GetQueuedPelletCount() == 0 && School->GetSchool().GetFish().Num() == State->Fish.Num());
+	TestEqual(TEXT("The selected fish stays selected (it is in the save)"), Hud->GetSelectedFish(), Selected);
+	TestTrue(TEXT("The player is told"), Feedback().Contains(TEXT("Loaded the aquarium saved at")));
+
+	// A load to a later time, with one fish fewer: the trends start again, and the selected fish,
+	// which is not in that save, is no longer selected.
+	Simulation->SetTimeScale(3600.0);
+	Simulation->SetPaused(false);
+	World.Tick(2.0);
+	TestTrue(TEXT("The trends have readings again"), Hud->FindWaterHistory(TankId) && Hud->FindWaterHistory(TankId)->GetSamples().Num() >= 2);
+	{
+		FAquariaSaveData Fewer = Simulation->CaptureSaveData();
+		if (TestTrue(TEXT("The tank has fish"), Fewer.Tanks.Num() == 1 && Fewer.Tanks[0].Fish.Num() > 1))
+		{
+			Fewer.Tanks[0].SimTimeSeconds += 86400.0;
+			const FGuid Dropped = Fewer.Tanks[0].Fish[0].FishId;
+			Fewer.Tanks[0].Fish.RemoveAt(0);
+			Hud->SelectFish(Dropped);
+			TestEqual(TEXT("A fish is selected"), Hud->GetSelectedFish(), Dropped);
+			Errors.Reset();
+			TestTrue(TEXT("Write a later save with that fish missing"), Storage.Write(TEXT("fewer"), AquariaSaveCodec::ToJsonString(Fewer), [](const FString&) { return EAquariaSaveFileState::Usable; }, Errors));
+			FAquariaLoadResult FewerResult;
+			TestTrue(TEXT("It loads"), Saves->LoadGame(TEXT("fewer"), FewerResult));
+			TestTrue(TEXT("The trends start again, though the loaded time is later"), !Hud->FindWaterHistory(TankId) || Hud->FindWaterHistory(TankId)->GetSamples().Num() <= 1);
+			TestFalse(TEXT("The fish that is not in the save is no longer selected"), Hud->GetSelectedFish().IsValid());
+			State = Simulation->FindTank(TankId);
+			TestTrue(TEXT("The school shows the saved fish"), State && School && School->GetSchool().GetFish().Num() == State->Fish.Num() && School->GetSchool().FindFishIndex(Dropped) == INDEX_NONE);
+		}
+	}
+
+	// A damaged latest save: the backup (the save before it) is loaded instead.
+	Simulation->SetPaused(false);
+	World.Tick(1.0);
+	const FString SecondText = SimulationText(*Simulation);
+	TestNotEqual(TEXT("Time has passed since the first save"), SecondText, SavedText);
+	TestTrue(TEXT("A second save works"), Hud->SaveGame());
+	TestTrue(TEXT("...and the first save becomes the backup"), Storage.HasBackup(Slot));
+	TestTrue(TEXT("Damage the latest save"), FFileHelper::SaveStringToFile(TEXT("{ \"format\": \"aquaria.save\", "), *Storage.GetSlotPath(Slot)));
+	TestTrue(TEXT("Loading falls back to the backup"), Hud->LoadGame());
+	TestEqual(TEXT("...which is the first save"), SimulationText(*Simulation), SavedText);
+	TestTrue(TEXT("...and the player is told"), Feedback().Contains(TEXT("(the backup: the latest save is damaged)")));
+
+	// A save from a newer game over a good backup: the backup is loaded, the player is told why,
+	// and the next save keeps the newer file apart instead of deleting it.
+	const FString NewerFile = FirstFile.Replace(TEXT("\"schema_version\": 1"), TEXT("\"schema_version\": 99"));
+	TestNotEqual(TEXT("The version was raised"), NewerFile, FirstFile);
+	TestTrue(TEXT("Write a newer game's save over the latest"), FFileHelper::SaveStringToFile(NewerFile, *Storage.GetSlotPath(Slot)));
+	TestTrue(TEXT("Loading falls back to the backup"), Hud->LoadGame());
+	TestEqual(TEXT("...which is the first save"), SimulationText(*Simulation), SavedText);
+	TestTrue(TEXT("...saying the latest save is from a newer version"), Feedback().Contains(TEXT("(the backup: the latest save was made by a newer version of the game)")));
+	TestTrue(TEXT("Saving works"), Hud->SaveGame());
+	TestEqual(TEXT("...and keeps the newer game's save apart"), Contents(Storage.GetNewerPath(Slot)), NewerFile);
+	TestEqual(TEXT("...with the backup unchanged"), Contents(Storage.GetBackupPath(Slot)), FirstFile);
+
+	// A save from a newer game with no backup is refused, and nothing changes.
+	TestTrue(TEXT("Write a save from a newer game, with no backup"), FFileHelper::SaveStringToFile(NewerFile, *Storage.GetSlotPath(Slot)) && IFileManager::Get().Delete(*Storage.GetBackupPath(Slot)));
+	Simulation->SetPaused(false);
+	World.Tick(1.0);
+	const FString BeforeRefusal = SimulationText(*Simulation);
+	TestFalse(TEXT("A save from a newer game is not loaded"), Hud->LoadGame());
+	TestTrue(TEXT("...and the player is told why"), Feedback().Contains(TEXT("newer version of the game")));
+	TestEqual(TEXT("...and nothing changed"), SimulationText(*Simulation), BeforeRefusal);
+
+	// A tank running under a temporary id (a duplicated id) is neither saved nor loaded into.
+	AAquariaTankActor* Copy = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 400.0, 81.0)), true, TankId);
+	if (Copy)
+	{
+		const FGuid TemporaryId = Copy->GetActiveTankId();
+		TestTrue(TEXT("The copy runs under a temporary id"), TemporaryId.IsValid() && TemporaryId != TankId && Simulation->FindTank(TemporaryId));
+		TestFalse(TEXT("...which is not saved"), Simulation->IsTankSaved(TemporaryId));
+		TestTrue(TEXT("Saving still works"), Hud->SaveGame());
+		const FAquariaSaveData Data = Simulation->CaptureSaveData();
+		TestTrue(TEXT("...and holds only the tank with its own id"), Data.Tanks.Num() == 1 && Data.Tanks[0].TankId == TankId);
+		const double CopyTime = Simulation->FindTank(TemporaryId)->SimTimeSeconds;
+		FAquariaLoadResult Result;
+		TestTrue(TEXT("Loading works"), Saves->LoadGame(Slot, Result));
+		TestTrue(TEXT("...and leaves the copy as it was"), Result.Report.KeptTanks.Contains(TemporaryId) && Result.Report.ReplacedTanks.Contains(TankId)
+			&& Simulation->FindTank(TemporaryId) && Simulation->FindTank(TemporaryId)->SimTimeSeconds == CopyTime);
+		// Only a hand-made file can name a temporary id; it is refused.
+		FAquariaSaveData Crafted = Simulation->CaptureSaveData();
+		Crafted.Tanks.Add(*Simulation->FindTank(TemporaryId));
+		FAquariaLoadReport CraftedReport;
+		TestFalse(TEXT("A save naming the temporary id is refused"), Simulation->ApplySaveData(Crafted, CraftedReport));
+		TestTrue(TEXT("...saying why"), ContainsText(CraftedReport.Errors, TEXT("runs under a temporary id")));
+		Copy->Destroy();
+	}
+
+	// A HUD starting with a save on disk offers it.
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* NewHud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (TestTrue(TEXT("A new HUD starts"), NewHud && NewHud != Hud))
+	{
+		Hud = NewHud;
+		TestTrue(TEXT("...and offers the save"), Feedback().Contains(TEXT("is available: Load (F9).")));
+	}
+
+	Simulation->OnTankReplaced.Remove(ReplacedHandle);
+	World.End(*this);
+
+	// A new session: the save on disk holds progress this session has not seen, so saving over it
+	// asks first.
+	AquariaTest::FWorld Next;
+	if (!Next.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSaveSubsystem* NextSaves = Next.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	AAquariaTankActor* NextTank = SpawnTank(*this, Next.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	AAquariaPlayerController* NextController = Next.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* NextPawn = Next.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (TestNotNull(TEXT("The new world has the save subsystem"), NextSaves) && NextTank && TestNotNull(TEXT("The controller spawns"), NextController) && TestNotNull(TEXT("The pawn spawns"), NextPawn))
+	{
+		NextSaves->SetDirectoryOverride(Directory);
+		NextController->ClientSetHUD(AAquariaHUD::StaticClass());
+		Hud = Cast<AAquariaHUD>(NextController->GetHUD());
+		NextController->Possess(NextPawn);
+		if (TestNotNull(TEXT("The new session has the HUD"), Hud))
+		{
+			TestTrue(TEXT("The new session is offered the save"), Feedback().Contains(TEXT("is available: Load (F9).")));
+			const FString Before = Contents(Storage.GetSlotPath(Slot));
+			TestFalse(TEXT("The first save of a new session only asks"), NextController->QuickSave());
+			TestTrue(TEXT("...saying the save on disk was not loaded"), Feedback().Contains(TEXT("was not loaded in this session")));
+			TestFalse(TEXT("A second press at once (a key bounce) does not save"), NextController->QuickSave());
+			TestEqual(TEXT("...and the save is unchanged"), Contents(Storage.GetSlotPath(Slot)), Before);
+			FPlatformProcess::Sleep(0.45f);
+			TestTrue(TEXT("A deliberate second press saves"), NextController->QuickSave());
+			TestTrue(TEXT("...keeping the earlier save as the backup"), Contents(Storage.GetBackupPath(Slot)) == Before && Contents(Storage.GetSlotPath(Slot)) != Before);
+			TestTrue(TEXT("Once this session has saved, saving does not ask"), NextController->QuickSave());
+
+			// Showcase mode hides the UI, but not what saving and loading say.
+			NextController->ToggleUI();
+			TestFalse(TEXT("With the UI hidden, F9 still asks first"), NextController->QuickLoad());
+			Hud->RefreshNow();
+			TestTrue(TEXT("...and its question is shown, alone"), Hud->GetHudState().bHidden && Hud->GetHudWidget().IsValid()
+				&& ContainsText(Hud->GetHudWidget()->CollectTexts(), TEXT("Press F9 again")) && !ContainsText(Hud->GetHudWidget()->CollectTexts(), TEXT("Hide UI")));
+			TestTrue(TEXT("Feeding works with the UI hidden"), NextController->FeedFocusedTank());
+			Hud->RefreshNow();
+			TestFalse(TEXT("Other feedback stays hidden"), ContainsText(Hud->GetHudWidget()->CollectTexts(), TEXT("Fed ")));
+			NextController->ToggleUI();
+		}
+	}
+	Next.End(*this);
 	return true;
 }
 

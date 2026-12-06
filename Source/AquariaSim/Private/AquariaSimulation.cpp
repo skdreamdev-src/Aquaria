@@ -19,6 +19,19 @@ bool FAquariaSimulation::AddTank(FAquariaTankState&& Tank)
 	return true;
 }
 
+bool FAquariaSimulation::ReplaceTank(FAquariaTankState&& Tank)
+{
+	FAquariaTankState* Existing = Tank.TankId.IsValid() ? Tanks.Find(Tank.TankId) : nullptr;
+	if (!Existing)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("ReplaceTank: tank %s is not registered; nothing replaced."), *Tank.TankId.ToString());
+		return false;
+	}
+	LastReports.Remove(Tank.TankId);
+	*Existing = MoveTemp(Tank);
+	return true;
+}
+
 const FAquariaTankState* FAquariaSimulation::FindOrAddTank(const FGuid& TankId, TFunctionRef<FAquariaTankState()> MakeInitial, bool& bOutAdded)
 {
 	bOutAdded = false;

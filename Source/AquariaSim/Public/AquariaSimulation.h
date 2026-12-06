@@ -47,6 +47,13 @@ struct AQUARIASIM_API FAquariaSimulation
 	/** Removes a tank. Returns false if it was not registered. */
 	bool RemoveTank(const FGuid& TankId);
 
+	/**
+	 * Replaces the whole state of a registered tank (loading a save), and forgets its last step
+	 * report, which described the old state. Returns false, changing nothing, if the id is
+	 * invalid or not registered.
+	 */
+	bool ReplaceTank(FAquariaTankState&& Tank);
+
 	const FAquariaTankState* FindTank(const FGuid& TankId) const;
 	bool ContainsTank(const FGuid& TankId) const;
 	int32 GetTankCount() const;

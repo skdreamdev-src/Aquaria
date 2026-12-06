@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "UI/AquariaConfirmGate.h"
 #include "UI/AquariaDebugHUD.h"
 #include "UI/AquariaWaterHistory.h"
 #include "UI/SAquariaHud.h"
@@ -61,8 +62,24 @@ public:
 	/** Replaces Fraction (0..1] of the viewed tank's water. Returns false if nothing was done. */
 	bool ChangeWater(double Fraction);
 
-	/** Shows the result of an action for FeedbackSeconds. */
-	void ShowFeedback(const FText& Text);
+	/**
+	 * Saves the world into the quick slot and shows the result. Returns false if nothing was
+	 * saved. A save on disk that this session neither made nor loaded holds progress it has not
+	 * seen: the first request then only says so, and a second within a few seconds saves.
+	 */
+	bool SaveGame();
+
+	/** Loads the quick slot and shows the result (the toolbar asks to confirm first). Returns false if nothing was loaded. */
+	bool LoadGame();
+
+	/**
+	 * The quick-load key: the first press only says what would be loaded; a second press within
+	 * a few seconds loads it. Returns true if this press loaded the save.
+	 */
+	bool RequestLoadByKey();
+
+	/** Shows the result of an action for FeedbackSeconds; with bEvenWhenUIHidden also in showcase mode. */
+	void ShowFeedback(const FText& Text, bool bEvenWhenUIHidden = false);
 
 	/** Rebuilds the UI state now and shows it (the timer does this when something changed). */
 	void RefreshNow();
@@ -91,6 +108,9 @@ private:
 	void HandleUIStepped(const FGuid& TankId, const FAquariaStepReport& Report);
 	void HandleUIChanged(const FGuid& TankId);
 	void HandleUIFed(const FGuid& TankId, const FAquariaFeedResult& Result);
+	void HandleUIReplaced(const FGuid& TankId);
+	/** Says, once at the start, that a saved game can be loaded. */
+	void ShowSaveHint();
 	void RecordWater(const FGuid& TankId);
 	void CreateHudWidget();
 	void RemoveHudWidget();
@@ -102,6 +122,7 @@ private:
 	bool bUIHidden = false;
 	FGuid SelectedFish;
 	FText Feedback;
+	bool bFeedbackWhenHidden = false;
 	double FeedbackShownAtSeconds = 0.0;
 	bool bUIDirty = true;
 	TMap<FGuid, FAquariaWaterHistory> WaterHistories;
@@ -110,4 +131,7 @@ private:
 	FDelegateHandle UIChangedHandle;
 	FDelegateHandle UIFedHandle;
 	FDelegateHandle UIClockHandle;
+	FDelegateHandle UIReplacedHandle;
+	FAquariaConfirmGate LoadKeyGate;
+	FAquariaConfirmGate SaveGate;
 };

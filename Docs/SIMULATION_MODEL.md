@@ -55,7 +55,7 @@ These factors come from molar masses. The ammonia display basis is a one-line ch
   - Diagnostics: the sanitize correction.
   - Invariant: *Δ system N = Δ (sources − sinks)*, where system N = water + trapped debris + fish pending excretion.
 
-Filter model values are copied into the filter state at installation, which keeps `Step()` free of content lookups. M4 (save/load) will decide whether to refresh them from data assets on load.
+Filter model values are copied into the filter state at installation, which keeps `Step()` free of content lookups. They are saved with the filter and not refreshed from the data assets on load (M4): a saved filter keeps the values it was installed with, so tuning a model's data never changes an aquarium in progress. Replacing a filter with a newer model is a player action for Phase 4.
 
 ## 4. Time
 `FAquariaSimClock` (defaults are placeholders):
@@ -251,7 +251,7 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
 - Plants (nutrient uptake, including nitrate), algae, alkalinity and pH drift: Phase 3.
 - Heater, lights, oxygenation, pump and media wear, equipment faults: Phase 4.
 - Fish health, stress, ammonia and nitrite toxicity, compatibility: Phase 3. M3 shows the readings against the bands in §8.1 and each fish's needs, but the bands don't harm fish yet.
-- Save/load of all of this state (versioned, stable IDs already in place): M4.
+- Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
 
 ## 10. Test coverage (Filtration spec §12)
 | Spec test | Automation test |
@@ -269,7 +269,7 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
 | 13 Cleaning restores mechanical capacity | `Aquaria.Sim.Filter.CleaningRestoresMechanicalCapacity` |
 | 14 Aggressive cleaning harms bacteria | `Aquaria.Sim.Bio.AggressiveCleaningReducesBacteria` |
 | 15 Water changes dilute | `Aquaria.Sim.Water.WaterChangeDilutes` |
-| 16 Save/load | M4 |
+| 16 Save/load | `Aquaria.Save.Codec.RoundTripIsExact`, `Aquaria.Save.Codec.RejectsBadFiles`, `Aquaria.Save.Migration`, `Aquaria.Save.Storage`, `Aquaria.Sim.Save.StateValidation`, `Aquaria.World.SaveAndLoad` |
 
 Additional tests:
 - Frame-rate independence and bounded catch-up.

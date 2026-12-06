@@ -1,0 +1,409 @@
+// M4 save tests: the JSON layout (exact round trip, strict reading), migrations between layout
+// versions, and the files on disk (atomic write, backup, damaged saves). The world-level save
+// and load is tested in AquariaWorldTests (Aquaria.World.SaveAndLoad).
+
+#include "AquariaTestHelpers.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "AquariaSimIds.h"
+#include "AquariaSimTuning.h"
+#include "AquariaTankSimulator.h"
+#include "AquariaTankState.h"
+#include "Dom/JsonObject.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Save/AquariaSaveCodec.h"
+#include "Save/AquariaSaveStorage.h"
+
+namespace AquariaSaveTests
+{
+	/** A tank that has lived for two days: fed, partly changed, a medium rinsed. Values with long fractions on purpose. */
+	FAquariaTankState MakeLivedInTank(const FGuid& TankId)
+	{
+		const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+		const FAquariaSimTuning Tuning;
+		FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(TankId, 226.8, 25.3, 7.1);
+		FAquariaFilterState& Filter = FAquariaTankSimulator::InstallFilter(Tank, Model->Spec, AquariaIds::Derive(TankId, TEXT("filter")));
+		FAquariaTankSimulator::SetBacterialMaturity(Filter, 0.37, 0.19);
+		for (int32 Index = 0; Index < 7; ++Index)
+		{
+			FAquariaTankSimulator::AddFish(Tank, AquariaIds::Derive(TankId, TEXT("fish/species.test"), Index), TEXT("species.test"), 0.4 + 0.013 * Index, 0.3 + 0.07 * Index);
+		}
+		for (int32 Step = 0; Step < 2 * 1440; ++Step)
+		{
+			if (Step % 480 == 0)
+			{
+				FAquariaTankSimulator::Feed(Tank, Tuning, 23.7);
+			}
+			FAquariaTankSimulator::Step(Tank, Tuning, 60.0);
+		}
+		FAquariaTankSimulator::ApplyWaterChange(Tank, Tuning, 0.3);
+		const FAquariaFilterState& Installed = Tank.Filters[0];
+		FAquariaTankSimulator::CleanMedia(Tank, Tuning, Installed.FilterId, Installed.MediaSlots[0].SlotId, EAquariaMediaCleaning::GentleRinseInTankWater);
+		return Tank;
+	}
+
+	FAquariaSaveData MakeSave()
+	{
+		FAquariaSaveData Data;
+		Data.SchemaVersion = AquariaSave::CurrentSchemaVersion;
+		Data.SavedAtUtc = FDateTime(2026, 12, 5, 14, 30, 15, 250);
+		Data.GameVersion = TEXT("0.0.1");
+		Data.MapName = TEXT("/Game/Maps/Test");
+		Data.TimeScale = 600.0;
+		Data.bPaused = true;
+		Data.AccumulatedSeconds = 17.123456789012345;
+		Data.Tanks.Add(MakeLivedInTank(FGuid(0x11111111, 0x22222222, 0x33333333, 0x44444444)));
+		Data.Tanks.Add(MakeLivedInTank(FGuid(0x55555555, 0x66666666, 0x77777777, 0x88888888)));
+		return Data;
+	}
+
+	bool AnyContains(const TArray<FString>& Messages, const TCHAR* Fragment)
+	{
+		return Messages.ContainsByPredicate([Fragment](const FString& Message) { return Message.Contains(Fragment); });
+	}
+
+	/** Reads the text of a save back into data (current layout, default migrations). */
+	bool Decode(const FString& Text, FAquariaSaveData& OutData, TArray<FString>& OutErrors)
+	{
+		TArray<FString> Notes;
+		return AquariaSaveCodec::FromJsonString(Text, FAquariaSaveMigrator::MakeDefault(), OutData, Notes, OutErrors);
+	}
+
+	/** Applies an edit to the save's JSON text (as a hand edit or a damaged file would) and decodes it. */
+	bool DecodeEdited(const FAquariaSaveData& Data, TFunctionRef<void(FJsonObject&)> Edit, TArray<FString>& OutErrors)
+	{
+		const TSharedRef<FJsonObject> Root = AquariaSaveCodec::ToJson(Data);
+		Edit(*Root);
+		FAquariaSaveData Out;
+		return AquariaSaveCodec::FromJson(*Root, Out, OutErrors);
+	}
+
+	FJsonObject& FirstTank(FJsonObject& Root)
+	{
+		return *Root.GetArrayField(TEXT("tanks"))[0]->AsObject();
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSaveRoundTripTest, "Aquaria.Save.Codec.RoundTripIsExact", AquariaTest::Flags)
+
+bool FAquariaSaveRoundTripTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSaveTests;
+	const FAquariaSaveData Data = MakeSave();
+	const FString Text = AquariaSaveCodec::ToJsonString(Data);
+	TestTrue(TEXT("The save says what it is and its layout version"), Text.Contains(TEXT("\"format\": \"aquaria.save\"")) && Text.Contains(TEXT("\"schema_version\": 1")));
+	TestTrue(TEXT("Ids are written as GUID strings"), Text.Contains(TEXT("\"tank_id\": \"11111111-2222-2222-3333-333344444444\"")));
+	TestTrue(TEXT("The process is written as a word"), Text.Contains(TEXT("\"process\": \"mechanical\"")));
+
+	FAquariaSaveData Read;
+	TArray<FString> Errors;
+	if (!TestTrue(TEXT("The save reads back"), Decode(Text, Read, Errors)))
+	{
+		AddInfo(FString::Join(Errors, TEXT("\n")));
+		return false;
+	}
+	TestEqual(TEXT("Writing what was read gives the same text: every field survived"), AquariaSaveCodec::ToJsonString(Read), Text);
+	TestTrue(TEXT("Numbers survive to the last bit"), Read.AccumulatedSeconds == Data.AccumulatedSeconds
+		&& Read.Tanks[0].Water.AmmoniaMgN == Data.Tanks[0].Water.AmmoniaMgN
+		&& Read.Tanks[1].Filters[0].MediaSlots[1].NobMaturity == Data.Tanks[1].Filters[0].MediaSlots[1].NobMaturity
+		&& Read.Tanks[0].Ledger.RetainedByFishMgN == Data.Tanks[0].Ledger.RetainedByFishMgN);
+	TestTrue(TEXT("The header survives"), Read.SavedAtUtc == Data.SavedAtUtc && Read.GameVersion == Data.GameVersion && Read.MapName == Data.MapName
+		&& Read.TimeScale == Data.TimeScale && Read.bPaused == Data.bPaused);
+	TestTrue(TEXT("Each filter belongs to the tank it is saved in"), Read.Tanks[1].Filters[0].TankId == Read.Tanks[1].TankId);
+	TestTrue(TEXT("Fish keep their ids and order"), Read.Tanks[0].Fish.Num() == 7 && Read.Tanks[0].Fish[3].FishId == Data.Tanks[0].Fish[3].FishId);
+
+	// The loaded state simulates on exactly as the original would.
+	FAquariaTankState Original = Data.Tanks[0];
+	FAquariaTankState Loaded = Read.Tanks[0];
+	const FAquariaSimTuning Tuning;
+	for (int32 Step = 0; Step < 720; ++Step)
+	{
+		FAquariaTankSimulator::Step(Original, Tuning, 60.0);
+		FAquariaTankSimulator::Step(Loaded, Tuning, 60.0);
+	}
+	FAquariaSaveData After;
+	After.Tanks = { Original };
+	FAquariaSaveData AfterLoaded;
+	AfterLoaded.Tanks = { Loaded };
+	TestEqual(TEXT("Twelve more hours from the loaded state match twelve more hours from the original"), AquariaSaveCodec::ToJsonString(AfterLoaded), AquariaSaveCodec::ToJsonString(After));
+
+	const FAquariaSaveSummary Summary = AquariaSaveCodec::Summarize(Read, TEXT("quick"), false);
+	TestTrue(TEXT("The summary names the slot, time and tanks"), Summary.Slot == TEXT("quick") && Summary.TankCount == 2 && Summary.SimTimeSeconds == Read.Tanks[0].SimTimeSeconds);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSaveRejectsBadFilesTest, "Aquaria.Save.Codec.RejectsBadFiles", AquariaTest::Flags)
+
+bool FAquariaSaveRejectsBadFilesTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSaveTests;
+	const FAquariaSaveData Data = MakeSave();
+	TArray<FString> Errors;
+	FAquariaSaveData Out;
+
+	TestFalse(TEXT("Text that is not JSON is refused"), Decode(TEXT("{ \"format\": \"aquaria.save\", "), Out, Errors));
+	TestTrue(TEXT("...saying it is not valid JSON"), AnyContains(Errors, TEXT("not valid JSON")));
+	Errors.Reset();
+	TestFalse(TEXT("Other JSON is not taken for a save"), Decode(TEXT("{ \"species\": [] }"), Out, Errors));
+	TestTrue(TEXT("...saying so"), AnyContains(Errors, TEXT("this is not an AQUARIA save")));
+
+	struct FCase
+	{
+		const TCHAR* Name;
+		TFunction<void(FJsonObject&)> Edit;
+		const TCHAR* Expected;
+	};
+	const FCase Cases[] = {
+		{ TEXT("missing field"), [](FJsonObject& Root) { FirstTank(Root).GetObjectField(TEXT("water"))->RemoveField(TEXT("ph")); }, TEXT("tanks[0].water.ph: is missing.") },
+		{ TEXT("number as text"), [](FJsonObject& Root) { FirstTank(Root).SetStringField(TEXT("sim_time_seconds"), TEXT("12")); }, TEXT("tanks[0].sim_time_seconds: must be a number.") },
+		{ TEXT("bad id"), [](FJsonObject& Root) { FirstTank(Root).SetStringField(TEXT("tank_id"), TEXT("not-an-id")); }, TEXT("is not an id") },
+		{ TEXT("zero id"), [](FJsonObject& Root) { FirstTank(Root).SetStringField(TEXT("tank_id"), TEXT("00000000-0000-0000-0000-000000000000")); }, TEXT("tanks[0].tank_id") },
+		{ TEXT("unknown process"), [](FJsonObject& Root)
+			{
+				FirstTank(Root).GetArrayField(TEXT("filters"))[0]->AsObject()->GetArrayField(TEXT("media"))[0]->AsObject()->SetStringField(TEXT("process"), TEXT("magical"));
+			}, TEXT("\"magical\" is not mechanical, biological or chemical") },
+		{ TEXT("whole number with a fraction"), [](FJsonObject& Root) { FirstTank(Root).SetNumberField(TEXT("invalid_value_corrections"), 1.5); }, TEXT("must be a whole number") },
+		{ TEXT("negative amount"), [](FJsonObject& Root) { FirstTank(Root).GetObjectField(TEXT("water"))->SetNumberField(TEXT("nitrate_mg_n"), -4.0); }, TEXT("NitrateMgN must be a number of at least 0") },
+		{ TEXT("hunger out of range"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("fish"))[0]->AsObject()->SetNumberField(TEXT("hunger"), 3.0); }, TEXT("Hunger must be within 0..1") },
+		{ TEXT("list that is not a list"), [](FJsonObject& Root) { FirstTank(Root).SetStringField(TEXT("fish"), TEXT("many")); }, TEXT("tanks[0].fish: must be a list.") },
+		{ TEXT("item that is not an object"), [](FJsonObject& Root)
+			{
+				TArray<TSharedPtr<FJsonValue>> Fish = FirstTank(Root).GetArrayField(TEXT("fish"));
+				Fish.Add(MakeShared<FJsonValueNumber>(4.0));
+				FirstTank(Root).SetArrayField(TEXT("fish"), Fish);
+			}, TEXT("tanks[0].fish[7]: must be an object.") },
+		{ TEXT("id too long for a name"), [](FJsonObject& Root)
+			{
+				FirstTank(Root).GetArrayField(TEXT("fish"))[0]->AsObject()->SetStringField(TEXT("species_id"), FString::ChrN(2000, TEXT('a')));
+			}, TEXT("tanks[0].fish[0].species_id: is 2000 characters long") },
+		{ TEXT("value error names the tank's place"), [](FJsonObject& Root) { FirstTank(Root).GetObjectField(TEXT("water"))->SetNumberField(TEXT("temperature_c"), 80.0); }, TEXT("tanks[0]: Tank ") },
+		{ TEXT("bad time scale"), [](FJsonObject& Root) { Root.GetObjectField(TEXT("clock"))->SetNumberField(TEXT("time_scale"), 0.0); }, TEXT("clock.time_scale: must be greater than 0") },
+		{ TEXT("bad date"), [](FJsonObject& Root) { Root.SetStringField(TEXT("saved_at_utc"), TEXT("yesterday")); }, TEXT("is not an ISO 8601 date") },
+		{ TEXT("other version"), [](FJsonObject& Root) { Root.SetNumberField(TEXT("schema_version"), 2); }, TEXT("this reader expects 1") },
+		{ TEXT("id shared by two tanks"), [](FJsonObject& Root)
+			{
+				const TArray<TSharedPtr<FJsonValue>>& Tanks = Root.GetArrayField(TEXT("tanks"));
+				const FString FishId = Tanks[0]->AsObject()->GetArrayField(TEXT("fish"))[0]->AsObject()->GetStringField(TEXT("fish_id"));
+				Tanks[1]->AsObject()->GetArrayField(TEXT("fish"))[0]->AsObject()->SetStringField(TEXT("fish_id"), FishId);
+			}, TEXT("is used by tanks[0] and by tanks[1]") },
+	};
+	for (const FCase& Case : Cases)
+	{
+		Errors.Reset();
+		const bool bRead = DecodeEdited(Data, Case.Edit, Errors);
+		TestTrue(FString::Printf(TEXT("Refused: %s (got: %s)"), Case.Name, *FString::Join(Errors, TEXT(" | "))), !bRead && AnyContains(Errors, Case.Expected));
+	}
+
+	// A value the JSON reader accepts but no simulation produces.
+	{
+		FString Text = AquariaSaveCodec::ToJsonString(Data);
+		const int32 Start = Text.Find(TEXT("\"ph\": "));
+		const int32 End = Start == INDEX_NONE ? INDEX_NONE : Text.Find(TEXT(","), ESearchCase::CaseSensitive, ESearchDir::FromStart, Start);
+		if (TestTrue(TEXT("The pH is in the file"), End != INDEX_NONE))
+		{
+			Text = Text.Left(Start) + TEXT("\"ph\": NaN") + Text.Mid(End);
+			Errors.Reset();
+			TestFalse(TEXT("A NaN in the file is refused"), Decode(Text, Out, Errors));
+			TestTrue(TEXT("...naming the value"), AnyContains(Errors, TEXT("Ph must be within 0..14")));
+		}
+	}
+
+	// Unknown fields are ignored: a hand-added note does not break a save.
+	Errors.Reset();
+	TestTrue(TEXT("Unknown fields are ignored"), DecodeEdited(Data, [](FJsonObject& Root) { Root.SetStringField(TEXT("note"), TEXT("my best tank")); }, Errors));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSaveMigrationTest, "Aquaria.Save.Migration", AquariaTest::Flags)
+
+bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSaveTests;
+	TArray<FString> Errors;
+	TestTrue(TEXT("The game's migrations are complete for its current version"), FAquariaSaveMigrator::MakeDefault().Validate(Errors));
+	TestEqual(TEXT("The game reads its current layout"), FAquariaSaveMigrator::MakeDefault().GetCurrentVersion(), AquariaSave::CurrentSchemaVersion);
+
+	// A made-up history: version 1 had "old_name", version 2 renamed it, version 3 added "added".
+	TArray<FString> Order;
+	TArray<FAquariaSaveMigrationStep> Steps;
+	Steps.Add({ 1, TEXT("renames old_name to new_name"), [&Order](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		Order.Add(TEXT("1"));
+		FString Value;
+		if (!Root.TryGetStringField(TEXT("old_name"), Value))
+		{
+			OutErrors.Add(TEXT("old_name is missing"));
+			return false;
+		}
+		Root.RemoveField(TEXT("old_name"));
+		Root.SetStringField(TEXT("new_name"), Value);
+		return true;
+	} });
+	Steps.Add({ 2, TEXT("adds added"), [&Order](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		Order.Add(TEXT("2"));
+		Root.SetNumberField(TEXT("added"), 42.0);
+		return true;
+	} });
+	const FAquariaSaveMigrator Migrator(3, Steps);
+	Errors.Reset();
+	TestTrue(TEXT("A complete history validates"), Migrator.Validate(Errors));
+
+	FJsonObject Old;
+	Old.SetNumberField(TEXT("schema_version"), 1);
+	Old.SetStringField(TEXT("old_name"), TEXT("value"));
+	TArray<FString> Applied;
+	Errors.Reset();
+	TestTrue(TEXT("A version 1 save is brought up to version 3"), Migrator.Migrate(Old, Applied, Errors));
+	TestEqual(TEXT("...one step at a time, in order"), FString::Join(Order, TEXT(",")), FString(TEXT("1,2")));
+	int32 Version = 0;
+	TestTrue(TEXT("...ending at version 3"), AquariaSaveCodec::ReadSchemaVersion(Old, Version) && Version == 3);
+	TestTrue(TEXT("...with every change made"), Old.GetStringField(TEXT("new_name")) == TEXT("value") && !Old.HasField(TEXT("old_name")) && Old.GetNumberField(TEXT("added")) == 42.0);
+	TestTrue(TEXT("...and reported"), Applied.Num() == 2 && Applied[0].Contains(TEXT("from version 1 to 2")));
+
+	FJsonObject Middle;
+	Middle.SetNumberField(TEXT("schema_version"), 2);
+	Order.Reset();
+	Applied.Reset();
+	TestTrue(TEXT("A version 2 save runs only the later step"), Migrator.Migrate(Middle, Applied, Errors) && FString::Join(Order, TEXT(",")) == TEXT("2"));
+
+	FJsonObject Current;
+	Current.SetNumberField(TEXT("schema_version"), 3);
+	Order.Reset();
+	TestTrue(TEXT("A current save is left alone"), Migrator.Migrate(Current, Applied, Errors) && Order.IsEmpty());
+
+	FJsonObject Newer;
+	Newer.SetNumberField(TEXT("schema_version"), 4);
+	Errors.Reset();
+	TestFalse(TEXT("A save from a newer game is refused"), Migrator.Migrate(Newer, Applied, Errors));
+	TestTrue(TEXT("...saying so"), AnyContains(Errors, TEXT("newer version of the game")));
+
+	FJsonObject Broken;
+	Broken.SetNumberField(TEXT("schema_version"), 1);
+	Errors.Reset();
+	TestFalse(TEXT("A failing step stops the upgrade"), Migrator.Migrate(Broken, Applied, Errors));
+	TestTrue(TEXT("...with its reason"), AnyContains(Errors, TEXT("old_name is missing")) && AnyContains(Errors, TEXT("migration from save version 1 failed")));
+
+	FJsonObject NoVersion;
+	Errors.Reset();
+	TestFalse(TEXT("A save without a version is refused"), Migrator.Migrate(NoVersion, Applied, Errors));
+
+	const FAquariaSaveMigrator Gap(3, { Steps[1] });
+	Errors.Reset();
+	TestFalse(TEXT("A history with a missing step does not validate"), Gap.Validate(Errors));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSaveStorageTest, "Aquaria.Save.Storage", AquariaTest::Flags)
+
+bool FAquariaSaveStorageTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSaveTests;
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	const FAquariaSaveStorage Storage(Directory);
+	IFileManager& Files = IFileManager::Get();
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+
+	FString Reason;
+	TestTrue(TEXT("A plain slot name is valid"), FAquariaSaveStorage::IsValidSlotName(TEXT("quick_1-a")));
+	TestFalse(TEXT("An empty slot name is not"), FAquariaSaveStorage::IsValidSlotName(TEXT("")));
+	TestFalse(TEXT("A slot name cannot leave the save folder"), FAquariaSaveStorage::IsValidSlotName(TEXT("../evil"), &Reason));
+	TestTrue(TEXT("...and the reason says why"), Reason.Contains(TEXT("letters, digits")));
+	for (const TCHAR* Device : { TEXT("CON"), TEXT("nul"), TEXT("Aux"), TEXT("PRN"), TEXT("COM1"), TEXT("lpt9") })
+	{
+		TestFalse(FString::Printf(TEXT("%s, a Windows device name, is not a slot name"), Device), FAquariaSaveStorage::IsValidSlotName(Device, &Reason) || !Reason.Contains(TEXT("reserves")));
+	}
+	TestTrue(TEXT("Names that only start like a device name are fine"), FAquariaSaveStorage::IsValidSlotName(TEXT("CONSOLE")) && FAquariaSaveStorage::IsValidSlotName(TEXT("COM10")) && FAquariaSaveStorage::IsValidSlotName(TEXT("COM0")));
+
+	// The storage asks what a file is: here "good..." can be loaded, "newer..." comes from a newer
+	// game, and anything else is damaged.
+	auto Classify = [](const FString& Candidate)
+	{
+		return Candidate.StartsWith(TEXT("good")) ? EAquariaSaveFileState::Usable
+			: Candidate.StartsWith(TEXT("newer")) ? EAquariaSaveFileState::FromNewerGame : EAquariaSaveFileState::Damaged;
+	};
+	auto Contents = [](const FString& Path)
+	{
+		FString Loaded;
+		return FFileHelper::LoadFileToString(Loaded, *Path) ? Loaded : FString(TEXT("<no file>"));
+	};
+	const FString Slot = TEXT("slot");
+	const FString Main = Storage.GetSlotPath(Slot);
+	const FString Backup = Storage.GetBackupPath(Slot);
+	auto Kept = [&Directory, &Slot](const TCHAR* Suffix) { return FPaths::Combine(Directory, Slot + Suffix); };
+	TArray<FString> Errors;
+	FString Text;
+
+	TestFalse(TEXT("Nothing to read before the first save"), Storage.Read(Slot, false, Text, Errors));
+	TestTrue(TEXT("The first save is written"), Storage.Write(Slot, TEXT("good 1"), Classify, Errors));
+	TestTrue(TEXT("...as the latest save"), Storage.HasMain(Slot) && Storage.Read(Slot, false, Text, Errors) && Text == TEXT("good 1"));
+	TestFalse(TEXT("...with no backup yet"), Storage.HasBackup(Slot));
+	TestFalse(TEXT("No temporary file is left"), Files.FileExists(*(Main + TEXT(".tmp"))));
+
+	TestTrue(TEXT("The second save is written"), Storage.Write(Slot, TEXT("good 2"), Classify, Errors));
+	TestTrue(TEXT("...the first becomes the backup"), Storage.Read(Slot, true, Text, Errors) && Text == TEXT("good 1"));
+	TestTrue(TEXT("...and the second is the latest"), Contents(Main) == TEXT("good 2"));
+	TestFalse(TEXT("No set-aside backup is left"), Files.FileExists(*(Backup + TEXT(".old"))));
+
+	// A damaged latest save must not push the last good save out of the backup.
+	TestTrue(TEXT("Damage the latest save"), FFileHelper::SaveStringToFile(TEXT("garbage"), *Main));
+	TestTrue(TEXT("Saving over a damaged save works"), Storage.Write(Slot, TEXT("good 3"), Classify, Errors));
+	TestEqual(TEXT("...the backup still holds the last good save"), Contents(Backup), FString(TEXT("good 1")));
+	TestEqual(TEXT("...the damaged file is kept apart"), Contents(Storage.GetDamagedPath(Slot)), FString(TEXT("garbage")));
+	TestEqual(TEXT("...and the new save is the latest"), Contents(Main), FString(TEXT("good 3")));
+
+	TestTrue(TEXT("Damage the latest save again"), FFileHelper::SaveStringToFile(TEXT("garbage 2"), *Main));
+	TestTrue(TEXT("Saving over it works"), Storage.Write(Slot, TEXT("good 4"), Classify, Errors));
+	TestTrue(TEXT("...and keeps both damaged files"), Contents(Storage.GetDamagedPath(Slot)) == TEXT("garbage") && Contents(Kept(TEXT(".damaged-2.json"))) == TEXT("garbage 2"));
+
+	// A save from a newer game is kept apart, never taken for the backup or overwritten.
+	TestTrue(TEXT("Put a save from a newer game in place"), FFileHelper::SaveStringToFile(TEXT("newer 1"), *Main));
+	TestTrue(TEXT("Saving over it works"), Storage.Write(Slot, TEXT("good 5"), Classify, Errors));
+	TestEqual(TEXT("...the newer save is kept apart"), Contents(Storage.GetNewerPath(Slot)), FString(TEXT("newer 1")));
+	TestEqual(TEXT("...the backup still holds the last good save"), Contents(Backup), FString(TEXT("good 1")));
+
+	// A backup this game cannot use is kept apart before a good save takes its place.
+	TestTrue(TEXT("Put a newer game's save in the backup"), FFileHelper::SaveStringToFile(TEXT("newer 2"), *Backup));
+	TestTrue(TEXT("Saving works"), Storage.Write(Slot, TEXT("good 6"), Classify, Errors));
+	TestEqual(TEXT("...the newer backup is kept apart"), Contents(Kept(TEXT(".newer-2.json"))), FString(TEXT("newer 2")));
+	TestTrue(TEXT("...the first newer save is still there"), Contents(Storage.GetNewerPath(Slot)) == TEXT("newer 1"));
+	TestTrue(TEXT("...and the previous save is the backup"), Contents(Backup) == TEXT("good 5") && Contents(Main) == TEXT("good 6"));
+
+	// When the previous save cannot be moved (here it is held open), nothing changes: the old
+	// backup, set aside first, is put back.
+	{
+		const TUniquePtr<FArchive> Holder(Files.CreateFileReader(*Main));
+		TestNotNull(TEXT("Hold the latest save open"), Holder.Get());
+		Errors.Reset();
+		TestFalse(TEXT("Saving fails while the latest save cannot be moved"), Storage.Write(Slot, TEXT("good 7"), Classify, Errors));
+		TestTrue(TEXT("...saying nothing changed"), AnyContains(Errors, TEXT("the previous save and its backup are unchanged")));
+	}
+	TestTrue(TEXT("...the latest save and the backup are as they were"), Contents(Main) == TEXT("good 6") && Contents(Backup) == TEXT("good 5"));
+	TestFalse(TEXT("...and nothing is left behind"), Files.FileExists(*(Backup + TEXT(".old"))) || Files.FileExists(*(Main + TEXT(".tmp"))));
+
+	Errors.Reset();
+	TestFalse(TEXT("An invalid slot name is refused when writing"), Storage.Write(TEXT("a/b"), TEXT("good"), Classify, Errors));
+	TestTrue(TEXT("...saying why"), AnyContains(Errors, TEXT("letters, digits")));
+
+	// A real save through the game's own classifier.
+	const FString Save = AquariaSaveCodec::ToJsonString(MakeSave());
+	const FAquariaSaveMigrator Migrator = FAquariaSaveMigrator::MakeDefault();
+	TestTrue(TEXT("A real save is usable"), AquariaSaveCodec::Classify(Save, Migrator) == EAquariaSaveFileState::Usable);
+	TestTrue(TEXT("A newer game's save is told apart"), AquariaSaveCodec::Classify(Save.Replace(TEXT("\"schema_version\": 1"), TEXT("\"schema_version\": 7")), Migrator) == EAquariaSaveFileState::FromNewerGame);
+	TestTrue(TEXT("A broken save is damaged"), AquariaSaveCodec::Classify(Save.Left(Save.Len() / 2), Migrator) == EAquariaSaveFileState::Damaged);
+	TestTrue(TEXT("Another program's JSON is damaged, whatever its version"), AquariaSaveCodec::Classify(TEXT("{ \"schema_version\": 7 }"), Migrator) == EAquariaSaveFileState::Damaged);
+	Errors.Reset();
+	TestTrue(TEXT("A save is written"), Storage.Write(TEXT("real"), Save, [&Migrator](const FString& Candidate) { return AquariaSaveCodec::Classify(Candidate, Migrator); }, Errors));
+	TestTrue(TEXT("...and reads back byte for byte"), Storage.Read(TEXT("real"), false, Text, Errors) && Text == Save);
+
+	TestTrue(TEXT("Every file of a slot can be deleted, those kept apart included"), Storage.DeleteSlot(Slot) && !Storage.HasMain(Slot) && !Storage.HasBackup(Slot)
+		&& !Files.FileExists(*Storage.GetDamagedPath(Slot)) && !Files.FileExists(*Kept(TEXT(".damaged-2.json")))
+		&& !Files.FileExists(*Storage.GetNewerPath(Slot)) && !Files.FileExists(*Kept(TEXT(".newer-2.json"))));
+	TestTrue(TEXT("...leaving other slots alone"), Storage.HasMain(TEXT("real")));
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS

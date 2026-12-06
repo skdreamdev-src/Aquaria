@@ -106,6 +106,8 @@ Validate references and required ranges in editor or automated tests.
 - Test save/load after each major persistent feature.
 - Consider a backup save slot and graceful recovery from corrupt data.
 
+Implemented in M4: see §11, *Save and load*.
+
 ## 9. UI architecture
 *As built in M3: see §11 (`AAquariaHUD`, the view builders and `SAquariaHud`). Keyboard navigation is by hotkeys for now: the HUD's buttons don't take focus, so they can't be reached by Tab.*
 - Widgets observe view-model/state providers.
@@ -124,14 +126,14 @@ Validate references and required ranges in editor or automated tests.
 - Avoid per-frame full-world scans.
 - Use Unreal Insights and built-in profiling tools before optimization.
 
-## 11. Implemented structure (as of M3)
+## 11. Implemented structure (as of M4)
 Sections 1–10 are the original proposal. This section records what exists.
 
 ### Modules
 | Module | Depends on | Holds |
 |---|---|---|
-| `AquariaSim` | Core, CoreUObject | The deterministic simulation: units, tuning, state structs, the fixed-step clock, the tank simulator and the multi-tank host. No actors, rendering or UI; tested without a world. |
-| `Aquaria` | Engine, InputCore, EnhancedInput, AquariaSim (EngineSettings, Json, Slate and SlateCore privately; in editor builds also UnrealEd, privately, for the tank identity's editor hooks and the editor-only tests, and MeshDescription for the tests) | Everything in the world: tank, filter visual, fish, camera, input, the HUD and its panels, data assets, and the presentation and content tests. |
+| `AquariaSim` | Core, CoreUObject | The deterministic simulation: units, tuning, state structs, the fixed-step clock, the tank simulator, the multi-tank host and the strict state validation a load uses. No actors, rendering, files or UI; tested without a world. |
+| `Aquaria` | Engine, InputCore, EnhancedInput, AquariaSim (EngineSettings, Json, Slate and SlateCore privately; in editor builds also UnrealEd, privately, for the tank identity's editor hooks and the editor-only tests, and MeshDescription for the tests) | Everything in the world: tank, filter visual, fish, camera, input, the HUD and its panels, saving and loading, data assets, and the presentation and content tests. |
 
 ### Class map
 **Simulation core (`AquariaSim`)**
@@ -140,6 +142,8 @@ Sections 1–10 are the original proposal. This section records what exists.
 - `FAquariaWaterGuidance` and `FAquariaWaterAssessment`: the Safe/Caution/Danger thresholds (`SIMULATION_MODEL.md` §8.1) and the rating of one tank's water against them and the species it holds. Clarity is rated apart from chemistry.
 - `FAquariaFiltration::GetBacterialMaturity`: each bacterial stage's maturity (ammonia- and nitrite-oxidising), weighted by capacity, so the UI can say which stage is behind.
 - `AquariaIds`: stable child ids derived from a parent id and a name: the filter; its media slots, named by their medium; the starting fish, named by their species.
+- `AquariaStateValidation::ValidateTank`: the checks a loaded tank state must pass. Ids present and unique (fish, filters, and media slots across all filters); each filter assigned to its tank; volume above 0, temperature 0–50 °C, pH 0–14; every amount and ledger entry a finite number of at least 0; hunger, pump condition, media resistance and bacterial maturity within 0–1; species, model and media ids set; a known filtration process. It reports every problem, each with its place ("Tank …, fish 3 (…): Hunger must be within 0..1 (is 1.5)").
+- `FAquariaSimulation::ReplaceTank`: replaces a registered tank's state (a load) and drops its last step report, which described the old state. It never adds a tank.
 - `FAquariaSpeciesSimSpec`: what the simulation needs from a species. Body mass is used now; water ranges are validated and will drive fish health later.
 
 **World integration (`Aquaria`)**
@@ -147,10 +151,13 @@ Sections 1–10 are the original proposal. This section records what exists.
   - Owns the `FAquariaSimulation` and feeds it real frame time.
   - Broadcasts `OnTankStepped` (once per tank, with that tank's step report), `OnTankFed`, `OnTankChanged` and `OnClockChanged`.
   - `ChangeWater` and `CleanFilterMedia` apply maintenance and broadcast `OnTankChanged` when something changed.
-  - Tank state is acquired and released by an owner; a second live owner of the same id is refused.
+  - Tank state is acquired and released by an owner; a second live owner of the same id is refused. A tank acquired under a temporary session id is marked unsaved (`IsTankSaved`).
+  - `CaptureSaveData` and `ApplySaveData` turn the simulation into an `FAquariaSaveData` and back; `OnTankReplaced` tells views that a tank's state was swapped by a load. See *Save and load*.
+- `UAquariaSaveSubsystem`: saves and loads a world's simulation in named slots (game and PIE worlds). It uses `AquariaSaveCodec` and `FAquariaSaveMigrator` (the JSON layout and its versions) and `FAquariaSaveStorage` (the files).
 - `AAquariaTankActor`: a view of one tank's state. It does not tick.
   - Builds the placeholder glass, water, substrate, stand and rocks from its `FAquariaTankSetup`.
   - In BeginPlay it validates the setup, acquires its state (building the starting state if the simulation has none) and starts the fish. In EndPlay it releases the state.
+  - The fish school is built from the live state's fish, not from the setup's stocking, so a loaded tank shows the fish it was saved with. When a load replaces the state (`OnTankReplaced`), the school is rebuilt.
 - `UAquariaFilterComponent`: the tank's filter model and its compact placeholder visual: a canister on the stand's shelf, thin intake and return pipes at the back, hoses behind the tank. The filter's state lives in the simulation.
   - The layout's checks run in setup validation. Sizes within 1e-6 cm of a limit pass (`AquariaTankFit::ToleranceCm`): sums of decimal sizes carry floating-point error. Each rejection names the size needed, rounded up to 0.01 cm from 0.4 of that tolerance below the need (`AquariaTankFit::RoundUpForMessage`), so the size as read always passes and floating-point error just above a hundredth doesn't push the name to the next one. Messages print sizes to the nearest 0.000001 cm (`AquariaTankFit::FormatCm`). A rejected size is more than the tolerance short of the need, so at least 0.6 of the tolerance below the size named, more than the printing's rounding of half a millionth: it never reads as the size named (one within half a millionth of passing can read as a size that passes). The stand message also lists the parts of the height it names; for a canister height 0.4 to 0.5 millionth above a hundredth, which prints rounded down, those parts add up to the hundredth below the one named. They reject:
     - a canister narrower than 2 x (3 x 0.8 + 0.5) / 0.75 = about 7.733 cm (the message rounds this up to 7.74), whose pump head can't take the intake and return hoses side by side (`CheckCanisterSize`, `GetMinCanisterAcrossCm`);
@@ -165,12 +172,12 @@ Sections 1–10 are the original proposal. This section records what exists.
   - Drawn with instanced meshes.
   - Hunger and eating are decided by the simulation; the feed result says which fish eat.
 - `AAquariaCameraPawn` with `FAquariaOrbitCamera`: frames the nearest tank. Orbit, pan and zoom have limits that keep the camera outside the glass and above the floor.
-- `AAquariaPlayerController` with `FAquariaInputSet`: Enhanced Input actions and mapping context created in code (no input assets). Commands: feed the focused tank, pause, speed presets, reset view, the debug overlay, select the fish under the cursor (left click), cycle the panels (Tab) and hide the UI (H).
+- `AAquariaPlayerController` with `FAquariaInputSet`: Enhanced Input actions and mapping context created in code (no input assets). Commands: feed the focused tank, pause, speed presets, reset view, the debug overlay, select the fish under the cursor (left click), cycle the panels (Tab), hide the UI (H), save (F5) and load (F9, two presses).
   - Picking deprojects the cursor and asks the fish school for the nearest fish along the ray (`UAquariaFishSchoolComponent::FindFishAlongWorldRay`, which works in tank-local space), up to `MaxPickDistanceCm`.
 - `AAquariaHUD` (derived from `AAquariaDebugHUD`): hosts the Slate UI and owns what it shows.
   - Builds an `FAquariaHudState` from the simulation and pushes it to the widget. It rebuilds only when a simulation event (step, feeding, maintenance, clock) has marked the UI out of date, at most every `RefreshIntervalSeconds` (0.25 s real time), so a fast simulation never rebuilds widgets every frame.
   - Records each tank's recent water readings (`FAquariaWaterHistory`) for trends and sparklines. Presentation only, never saved.
-  - Carries out the panels' actions: water changes and media cleaning go to the subsystem; feeding, pause and speed go through the player controller, as their keys do. Each action's result is shown in a feedback line.
+  - Carries out the panels' actions: water changes and media cleaning go to the subsystem; feeding, pause and speed go through the player controller, as their keys do; save and load go to the save subsystem. Each action's result is shown in a feedback line.
   - The M2 debug overlay is still there behind F3, hidden by default.
 - View builders, pure functions tested without a world: `FAquariaWaterView` (each reading's value, target, band, trend, cause and suggested action), `FAquariaFiltrationView` (each filter's status, flow, turnover, power, media condition and cleaning choices with their consequences, and what the filter is doing to the water per day), and `FAquariaFishView` (the fish list, and one fish's identity, needs, profile and care notes). `AquariaUIFormat` holds the shared number, band and trend formatting.
 - `SAquariaHud`: the Slate widget. A status strip (top left), a toolbar (bottom), one detail panel at a time (right, closed by default so the aquarium stays dominant) and a feedback line.
@@ -197,6 +204,45 @@ Sections 1–10 are the original proposal. This section records what exists.
 3. Each frame, the subsystem advances the clock. Whole fixed steps run on every tank, followed by one `OnTankStepped(TankId, report)` broadcast per tank, carrying that tank's report for the frame.
 4. The HUD marks its UI out of date on those events (and on `OnTankChanged`, `OnTankFed` and `OnClockChanged`), records a water sample on steps and maintenance (at most one per 10 game minutes), and rebuilds the widget's state on its next refresh tick. The tank actor passes each `OnTankFed` result to its fish school, which shows the fish that ate chasing pellets.
 5. A panel action calls back into the HUD, which calls the subsystem (water change, media cleaning) or the controller (feed, pause, speed). The subsystem's event marks the UI out of date again, so the panel shows the result.
+6. Saving captures every saved tank and the clock into an `FAquariaSaveData`, which the codec writes as JSON. Loading reads, upgrades and checks a save, then `ApplySaveData` replaces the tanks' states and the clock, and broadcasts `OnTankReplaced`, `OnTankChanged` and `OnClockChanged`; the tank actors rebuild their fish and the HUD refreshes.
+
+### Save and load
+- **Where.** `Saved/SaveGames/Aquaria/` (`FAquariaSaveStorage::GetDefaultDirectory`). There is one slot for now, `quick`, used by F5, F9 and the toolbar. Slot names are 1–32 letters, digits, `_` or `-`, and never a name Windows reserves for a device (CON, PRN, AUX, NUL, COM1–9, LPT1–9), so they are always safe file names. A packaged game keeps `Saved` beside the game unless it runs as installed or with `-SaveToUserDir`; packaging (Phase 6) decides which.
+- **Files of a slot.**
+  - `<slot>.json`: the latest save.
+  - `<slot>.backup.json`: the save before it.
+  - `<slot>.damaged.json`: a file that could not be read when a new save would have replaced it, kept for diagnosis.
+  - `<slot>.newer.json`: a save made by a newer version of the game, kept for that version.
+  - A file kept apart never overwrites another: later ones are `<slot>.damaged-2.json`, `<slot>.newer-2.json` and so on.
+- **Writing.** Saving never deletes a file this game can't read.
+  - A world with no running tank isn't saved: an empty save would push the last real save into the backup.
+  - The game decodes the text it is about to write as a load would, and refuses to save a state it could not load again. The previous save is then unchanged.
+  - The new save is written to `<slot>.json.tmp` and read back, and nothing is replaced unless it matches exactly.
+  - If the previous latest save can be loaded, it becomes the backup. The backup it replaces is overwritten only if it can be loaded too; otherwise it is kept apart. The old backup is renamed aside first and put back if the move fails, since the engine's replacing move deletes the destination before renaming.
+  - If the previous latest save can't be loaded (damaged, or from a newer game), it is kept apart and the backup (the last good save) stays.
+  - Only then does the new file take the latest save's place.
+- **Format.** JSON written field by field with snake_case keys (`AquariaSaveCodec`), never by reflection, so renaming a C++ member never silently changes the file.
+  - Root: `format` (`"aquaria.save"`), `schema_version`, `saved_at_utc` (ISO 8601), `game_version`, `map`, `clock` (`time_scale`, `paused`, `accumulated_seconds`) and `tanks`.
+  - Each tank: its id, simulation time, invalid-value correction count, `water`, the nitrogen `ledger`, `fish` and `filters`, each filter with its `media`.
+  - Numbers are written with 17 significant digits, so a save read back is the exact same state with the same future (`Aquaria.Save.Codec.RoundTripIsExact` simulates 12 more hours from both). Ids are lowercase hyphenated GUIDs. The filtration process is a word (`mechanical`, `biological`, `chemical`). A filter's tank id isn't stored: it is the tank it is saved in.
+- **Reading is strict.** Every field must be there with the right type, ids must parse, each tank must pass `AquariaStateValidation::ValidateTank`, and ids must be unique across the whole save. Every problem is reported with its place: shape problems by their path in the file (`tanks[0].water.ph: is missing.`), value problems by their tank, part and value (`tanks[0]: Tank 1a2b3c4d, water: Ph must be within 0..14 (is 15)`). An id too long for an engine name (1024 characters or more) is refused before it becomes one. NaN and infinite values, which the engine's JSON reader accepts, are refused by the validation. Unknown fields are ignored, so a note added by hand doesn't break a save.
+- **Versions.** `AquariaSave::CurrentSchemaVersion` is 1. `FAquariaSaveMigrator` upgrades an older save one version at a time, on its JSON, before it is read; each step run is listed in the load notes. A save from a newer game is refused, never guessed at. To change the layout: raise the version, add the step from the previous version to `FAquariaSaveMigrator::MakeDefault`, and add a test that loads a file in the old layout. `Validate` checks that there is one step for each version.
+- **Loading.** The latest save is read; if it can't be used (unreadable, invalid or from a newer game), the backup is loaded instead and the player is told which of these it was. `ApplySaveData` checks the whole save against this world first and changes nothing unless all of it is valid. It replaces state in place, without reloading the level:
+  - A tank in the save and in the world has its state replaced (`FAquariaSimulation::ReplaceTank`). Its actor rebuilds the fish school from the loaded fish: pellets in the water vanish and the fish start from new positions.
+  - A tank in the save but not in the world (a sublevel not loaded, or a tank since removed from the map) is registered and simulated, so a tank with that id finds its state when it appears. It stays in later saves.
+  - A tank in the world but not in the save keeps its current state, and the load notes say so.
+  - A tank running under a temporary id (see *Identity rules*) is never saved, and a save naming that id is refused.
+  - The clock's speed, pause and step remainder are restored; the remainder is kept below one step.
+  - Events: `OnTankReplaced` and `OnTankChanged` for each loaded tank, then `OnClockChanged`. The HUD starts the water history of each replaced tank again and drops a selected fish that is no longer there.
+  - A save made in another map loads by tank id, with a note.
+- **Not saved.** Presentation, rebuilt on load: fish positions and pellets, the camera, the UI (panel, selection, feedback), the water history and step reports. The tank's geometry, setup and filter model come from the level and the data assets. A filter's model values are copied into its state at installation and saved with it, so changing a filter model's data later doesn't change a saved filter.
+- **For the player.**
+  - F5 or the toolbar's Save button saves.
+  - A save on disk that this session neither made nor loaded holds progress the session hasn't seen, so the first save asks, and a second request 0.4 to 5 s later saves; the old save stays as the backup. `UAquariaSaveSubsystem::IsSlotFromThisSession` tracks this per world.
+  - F9 asks first and loads on a second press 0.4 to 5 s later (a key bounce doesn't confirm); the toolbar's Load button takes two clicks the same way.
+  - Nothing loads by itself: when the HUD starts with a save on disk, it offers it ("A saved aquarium from Day 2, 05:30 is available: Load (F9).").
+  - What saving and loading say is shown even in showcase mode (H), where other feedback stays hidden, so a question like F9's is never asked invisibly.
+- **Logs.** A save or load that works logs at Log level. A save refused because no tank runs, a failed load, and a load from the backup are Warnings. A save refused as invalid, or failed on disk, is an Error.
 
 ### Identity rules
 - `TankId` is saved with the actor, and also in copy-paste text. It isn't an editable property: the Details panel doesn't show it, "Reset to Blueprint Default" doesn't touch it, and code and editor scripts read it with `GetTankId()` (`get_tank_id()` in Python). It isn't transacted, so undo never brings back an old id. Undoing a delete brings the same tank object back, with its id.
@@ -221,12 +267,12 @@ Sections 1–10 are the original proposal. This section records what exists.
 - A PIE duplicate keeps the id, because the PIE world runs the same tank.
 - A tank spawned by a Child Actor Component gets a new id each time it is spawned (when its parent is built, loaded or played), so its state can't be kept from one session to the next. Validation warns about it; place tanks in the level directly.
 - Data validation (`IsDataValid`) reports a tank with no id, or one whose id another tank in the world also uses.
-- If two tanks in one world still share an id at play time, the second runs under a temporary id for that session, logs an error, and will not be saved (M4).
+- If two tanks in one world still share an id at play time, the second runs under a temporary id for that session and logs an error. It is not saved, and a load can't write into it.
 - Filter, media-slot and starting-fish ids are derived from the `TankId`, never from array positions alone. A media slot's id comes from its medium and a fish's from its species, each with an ordinal among the slots or fish of the same name, so reordering a filter model's slots or a tank's stocking keeps the ids.
-- **Open for M4 (save/load):** these cases need a save identity beyond `TankId`, such as a per-instance qualifier:
-  - Every Level Instance of a level that holds a tank loads the same `TankId`.
+- **Still open: a save identity beyond `TankId`.** M4 matches saved tanks to the world by `TankId` alone. These cases need more, such as a per-instance qualifier:
+  - Every Level Instance of a level that holds a tank loads the same `TankId`. The first instance gets the saved state; the others run under temporary ids and aren't saved.
   - World Partition cooking duplicates actors; check that cooked tanks keep their ids. The startup map isn't a World Partition map.
-  - Every tank spawned by a Child Actor Component (see above).
+  - Every tank spawned by a Child Actor Component (see above). Its id changes each session, so its saved state never finds it again: a load registers that state as a tank with no actor, which stays in later saves.
   - A tank cut from map A and pasted into map B keeps its id. If A is then closed without saving, A's file and B hold the same id. `IsDataValid` checks one world at a time, so it can't see this. (If A is closed unsaved before the paste, the paste makes a copy.)
   - The transient buffer level is tested through the editor's own Cut of a selection that spans two levels (`Aquaria.World.TankIdentityInTheEditor`); Move to Level itself isn't driven, but it uses the same copy and delete.
   - With one file per actor (World Partition), a saved deletion reaches the tank's own file by deleting it. The tests cover that path by giving tanks packages of their own (`SetPackageExternal`), saving those into their own files with the editor's SavePackage command, and doing what saving the level does to a deleted tank's file: broadcasting the deletion event, then deleting the file. The editor's own save of a one-file-per-actor level isn't driven. The editor reports the file as deleted before it deletes it, and the deletion can still fail (source control can't open the file for delete, or the user declines to delete a read-only file): the level has then stopped counting while its file still holds the tank, so a paste keeps the id.

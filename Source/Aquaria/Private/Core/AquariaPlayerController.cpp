@@ -45,6 +45,8 @@ void AAquariaPlayerController::SetupInputComponent()
 	Input->BindAction(InputSet.Select, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleSelect);
 	Input->BindAction(InputSet.CyclePanel, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleCyclePanel);
 	Input->BindAction(InputSet.ToggleUI, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleToggleUI);
+	Input->BindAction(InputSet.QuickSave, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleQuickSave);
+	Input->BindAction(InputSet.QuickLoad, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleQuickLoad);
 	for (int32 Index = 0; Index < InputSet.TimeScalePresets.Num(); ++Index)
 	{
 		Input->BindAction(InputSet.TimeScalePresets[Index], ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleTimeScalePreset, Index);
@@ -165,6 +167,18 @@ void AAquariaPlayerController::ToggleUI()
 	}
 }
 
+bool AAquariaPlayerController::QuickSave()
+{
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD());
+	return Hud && Hud->SaveGame();
+}
+
+bool AAquariaPlayerController::QuickLoad()
+{
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD());
+	return Hud && Hud->RequestLoadByKey();
+}
+
 double AAquariaPlayerController::GetRealDeltaSeconds() const
 {
 	const UWorld* World = GetWorld();
@@ -254,6 +268,16 @@ void AAquariaPlayerController::HandleCyclePanel()
 void AAquariaPlayerController::HandleToggleUI()
 {
 	ToggleUI();
+}
+
+void AAquariaPlayerController::HandleQuickSave()
+{
+	QuickSave();
+}
+
+void AAquariaPlayerController::HandleQuickLoad()
+{
+	QuickLoad();
 }
 
 void AAquariaPlayerController::HandleTimeScalePreset(int32 Index)

@@ -48,7 +48,7 @@ namespace AquariaInputSetImpl
 bool FAquariaInputSet::IsComplete() const
 {
 	bool bComplete = Context && OrbitHold && PanHold && OrbitDrag && PanDrag && Zoom && PanKeys && OrbitKeys
-		&& Feed && TogglePause && ResetView && ToggleOverlay && Select && CyclePanel && ToggleUI && TimeScalePresets.Num() == NumTimeScalePresets;
+		&& Feed && TogglePause && ResetView && ToggleOverlay && Select && CyclePanel && ToggleUI && QuickSave && QuickLoad && TimeScalePresets.Num() == NumTimeScalePresets;
 	for (const TObjectPtr<UInputAction>& Action : TimeScalePresets)
 	{
 		bComplete = bComplete && Action;
@@ -83,6 +83,8 @@ FAquariaInputSet FAquariaInputSet::Create(UObject* Outer)
 	Set.Select = MakeAction(Outer, TEXT("IA_Select"), EInputActionValueType::Boolean);
 	Set.CyclePanel = MakeAction(Outer, TEXT("IA_CyclePanel"), EInputActionValueType::Boolean);
 	Set.ToggleUI = MakeAction(Outer, TEXT("IA_ToggleUI"), EInputActionValueType::Boolean);
+	Set.QuickSave = MakeAction(Outer, TEXT("IA_QuickSave"), EInputActionValueType::Boolean);
+	Set.QuickLoad = MakeAction(Outer, TEXT("IA_QuickLoad"), EInputActionValueType::Boolean);
 	for (int32 Index = 0; Index < NumTimeScalePresets; ++Index)
 	{
 		Set.TimeScalePresets.Add(MakeAction(Outer, *FString::Printf(TEXT("IA_TimeScale%d"), Index + 1), EInputActionValueType::Boolean));
@@ -118,6 +120,8 @@ FAquariaInputSet FAquariaInputSet::Create(UObject* Outer)
 	MapPressed(Context, Set.Select, EKeys::LeftMouseButton);
 	MapPressed(Context, Set.CyclePanel, EKeys::Tab);
 	MapPressed(Context, Set.ToggleUI, EKeys::H);
+	MapPressed(Context, Set.QuickSave, EKeys::F5);
+	MapPressed(Context, Set.QuickLoad, EKeys::F9);
 
 	const FKey SpeedKeys[NumTimeScalePresets] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four };
 	for (int32 Index = 0; Index < NumTimeScalePresets; ++Index)

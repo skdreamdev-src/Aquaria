@@ -1,7 +1,11 @@
 #include "Simulation/AquariaSimulationSubsystem.h"
 
 #include "Aquaria.h"
+#include "AquariaStateValidation.h"
 #include "AquariaTankSimulator.h"
+#include "Engine/World.h"
+#include "GeneralProjectSettings.h"
+#include "Save/AquariaSaveCodec.h"
 
 bool UAquariaSimulationSubsystem::SupportsWorldType(EWorldType::Type WorldType)
 {
@@ -41,7 +45,9 @@ void UAquariaSimulationSubsystem::Deinitialize()
 	OnTankStepped.Clear();
 	OnTankChanged.Clear();
 	OnClockChanged.Clear();
+	OnTankReplaced.Clear();
 	Owners.Reset();
+	UnsavedTanks.Reset();
 	Super::Deinitialize();
 }
 
@@ -61,7 +67,7 @@ bool UAquariaSimulationSubsystem::IsTickable() const
 	return Simulation.GetTankCount() > 0;
 }
 
-const FAquariaTankState* UAquariaSimulationSubsystem::AcquireTank(const FGuid& TankId, const UObject* Owner, TFunctionRef<FAquariaTankState()> MakeInitial)
+const FAquariaTankState* UAquariaSimulationSubsystem::AcquireTank(const FGuid& TankId, const UObject* Owner, TFunctionRef<FAquariaTankState()> MakeInitial, bool bSaved)
 {
 	if (!TankId.IsValid() || !Owner)
 	{
@@ -84,6 +90,14 @@ const FAquariaTankState* UAquariaSimulationSubsystem::AcquireTank(const FGuid& T
 		return nullptr;
 	}
 	Owners.Add(TankId, Owner);
+	if (bSaved)
+	{
+		UnsavedTanks.Remove(TankId);
+	}
+	else
+	{
+		UnsavedTanks.Add(TankId);
+	}
 	OnTankChanged.Broadcast(TankId);
 	// Adding a tank may have moved the others: look the state up again after the broadcast.
 	return Simulation.FindTank(TankId);
@@ -100,8 +114,113 @@ bool UAquariaSimulationSubsystem::ReleaseTank(const FGuid& TankId, const UObject
 	if (bRemoveState)
 	{
 		Simulation.RemoveTank(TankId);
+		UnsavedTanks.Remove(TankId);
 	}
 	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::IsTankSaved(const FGuid& TankId) const
+{
+	return Simulation.ContainsTank(TankId) && !UnsavedTanks.Contains(TankId);
+}
+
+FAquariaSaveData UAquariaSimulationSubsystem::CaptureSaveData() const
+{
+	FAquariaSaveData Data;
+	Data.SchemaVersion = AquariaSave::CurrentSchemaVersion;
+	Data.SavedAtUtc = FDateTime::UtcNow();
+	Data.GameVersion = GetDefault<UGeneralProjectSettings>()->ProjectVersion;
+	if (const UWorld* World = GetWorld())
+	{
+		Data.MapName = UWorld::RemovePIEPrefix(World->GetOutermost()->GetName());
+	}
+	Data.TimeScale = Simulation.Clock.TimeScale;
+	Data.bPaused = Simulation.Clock.bPaused;
+	Data.AccumulatedSeconds = Simulation.Clock.AccumulatedSeconds;
+	for (const FGuid& TankId : Simulation.GetTankIds())
+	{
+		if (!UnsavedTanks.Contains(TankId))
+		{
+			Data.Tanks.Add(*Simulation.FindTank(TankId));
+		}
+	}
+	return Data;
+}
+
+bool UAquariaSimulationSubsystem::ApplySaveData(const FAquariaSaveData& Data, FAquariaLoadReport& OutReport)
+{
+	// Check everything before changing anything: a load either happens completely or not at all.
+	TSet<FGuid> SavedIds;
+	for (const FAquariaTankState& Tank : Data.Tanks)
+	{
+		AquariaStateValidation::ValidateTank(Tank, OutReport.Errors);
+		bool bDuplicate = false;
+		SavedIds.Add(Tank.TankId, &bDuplicate);
+		if (bDuplicate)
+		{
+			OutReport.Errors.Add(FString::Printf(TEXT("Tank %s is in the save more than once."), *Tank.TankId.ToString()));
+		}
+		if (UnsavedTanks.Contains(Tank.TankId))
+		{
+			OutReport.Errors.Add(FString::Printf(TEXT("Tank %s runs under a temporary id in this world and cannot be loaded into."), *Tank.TankId.ToString()));
+		}
+	}
+	if (!FMath::IsFinite(Data.TimeScale) || Data.TimeScale <= 0.0)
+	{
+		OutReport.Errors.Add(FString::Printf(TEXT("The saved time scale %g is not a positive number."), Data.TimeScale));
+	}
+	if (!FMath::IsFinite(Data.AccumulatedSeconds) || Data.AccumulatedSeconds < 0.0)
+	{
+		OutReport.Errors.Add(FString::Printf(TEXT("The saved clock remainder %g s is not a number of at least 0."), Data.AccumulatedSeconds));
+	}
+	if (OutReport.Errors.Num() > 0)
+	{
+		for (const FString& Error : OutReport.Errors)
+		{
+			UE_LOG(LogAquaria, Warning, TEXT("Load refused: %s"), *Error);
+		}
+		return false;
+	}
+
+	TArray<FGuid> Loaded;
+	for (const FAquariaTankState& Tank : Data.Tanks)
+	{
+		FAquariaTankState Copy = Tank;
+		if (Simulation.ContainsTank(Tank.TankId))
+		{
+			Simulation.ReplaceTank(MoveTemp(Copy));
+			OutReport.ReplacedTanks.Add(Tank.TankId);
+		}
+		else
+		{
+			Simulation.AddTank(MoveTemp(Copy));
+			OutReport.AddedTanks.Add(Tank.TankId);
+			OutReport.Notes.Add(FString::Printf(TEXT("Tank %s from the save has no tank in this world; its state is kept, and simulated, for when one uses it."), *Tank.TankId.ToString()));
+		}
+		Loaded.Add(Tank.TankId);
+	}
+	for (const FGuid& TankId : Simulation.GetTankIds())
+	{
+		if (!SavedIds.Contains(TankId))
+		{
+			OutReport.KeptTanks.Add(TankId);
+			OutReport.Notes.Add(FString::Printf(TEXT("Tank %s is not in the save; it keeps its current state."), *TankId.ToString()));
+		}
+	}
+
+	// The remainder is always less than one step, whatever the step length was when it was saved.
+	Simulation.Clock.TimeScale = Data.TimeScale;
+	Simulation.Clock.bPaused = Data.bPaused;
+	Simulation.Clock.AccumulatedSeconds = FMath::Clamp(Data.AccumulatedSeconds, 0.0, FMath::Max(Simulation.Clock.StepSeconds, 0.0) * (1.0 - UE_DOUBLE_KINDA_SMALL_NUMBER));
+
+	for (const FGuid& TankId : Loaded)
+	{
+		OnTankReplaced.Broadcast(TankId);
+		OnTankChanged.Broadcast(TankId);
+	}
+	OnClockChanged.Broadcast();
+	UE_LOG(LogAquaria, Log, TEXT("Loaded %d tank(s): %d replaced, %d added; %d kept their state."), Loaded.Num(), OutReport.ReplacedTanks.Num(), OutReport.AddedTanks.Num(), OutReport.KeptTanks.Num());
 	return true;
 }
 

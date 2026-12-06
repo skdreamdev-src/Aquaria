@@ -10,6 +10,7 @@
 #include "Fish/AquariaFishSchoolComponent.h"
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/PlatformTime.h"
+#include "Save/AquariaSaveSubsystem.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankActor.h"
@@ -41,9 +42,11 @@ void AAquariaHUD::BeginPlay()
 		UIChangedHandle = Simulation->OnTankChanged.AddUObject(this, &AAquariaHUD::HandleUIChanged);
 		UIFedHandle = Simulation->OnTankFed.AddUObject(this, &AAquariaHUD::HandleUIFed);
 		UIClockHandle = Simulation->OnClockChanged.AddUObject(this, &AAquariaHUD::MarkUIDirty);
+		UIReplacedHandle = Simulation->OnTankReplaced.AddUObject(this, &AAquariaHUD::HandleUIReplaced);
 	}
 	CreateHudWidget();
 	GetWorldTimerManager().SetTimer(RefreshTimer, this, &AAquariaHUD::HandleRefreshTimer, FMath::Max(RefreshIntervalSeconds, 0.05f), true);
+	ShowSaveHint();
 	RefreshNow();
 }
 
@@ -56,7 +59,9 @@ void AAquariaHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		Simulation->OnTankChanged.Remove(UIChangedHandle);
 		Simulation->OnTankFed.Remove(UIFedHandle);
 		Simulation->OnClockChanged.Remove(UIClockHandle);
+		Simulation->OnTankReplaced.Remove(UIReplacedHandle);
 	}
+	UIReplacedHandle.Reset();
 	UISteppedHandle.Reset();
 	UIChangedHandle.Reset();
 	UIFedHandle.Reset();
@@ -114,6 +119,14 @@ void AAquariaHUD::CreateHudWidget()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ChangeWater(Fraction); }
 	};
+	Callbacks.Save = [WeakThis]()
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->SaveGame(); }
+	};
+	Callbacks.Load = [WeakThis]()
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->LoadGame(); }
+	};
 
 	HudWidget = SNew(SAquariaHud, MoveTemp(Callbacks));
 
@@ -143,6 +156,7 @@ void AAquariaHUD::HandleRefreshTimer()
 	if (!Feedback.IsEmpty() && FPlatformTime::Seconds() - FeedbackShownAtSeconds > FeedbackSeconds)
 	{
 		Feedback = FText::GetEmpty();
+		bFeedbackWhenHidden = false;
 		bUIDirty = true;
 	}
 	if (bUIDirty)
@@ -199,9 +213,183 @@ void AAquariaHUD::HandleUIFed(const FGuid& TankId, const FAquariaFeedResult& Res
 	MarkUIDirty();
 }
 
-void AAquariaHUD::ShowFeedback(const FText& Text)
+void AAquariaHUD::HandleUIReplaced(const FGuid& TankId)
+{
+	// The recorded readings belong to the state before the load: start the trends again.
+	WaterHistories.Remove(TankId);
+	if (SelectedFish.IsValid())
+	{
+		const UAquariaSimulationSubsystem* Simulation = GetSimulation();
+		const FAquariaTankState* Tank = Simulation ? Simulation->FindTank(TankId) : nullptr;
+		const AAquariaTankActor* Viewed = GetViewedTank();
+		if (Tank && Viewed && Viewed->GetActiveTankId() == TankId
+			&& !Tank->Fish.ContainsByPredicate([this](const FAquariaFishState& Fish) { return Fish.FishId == SelectedFish; }))
+		{
+			SelectedFish.Invalidate();
+		}
+	}
+	MarkUIDirty();
+}
+
+namespace AquariaHUDImpl
+{
+	/** The first message of a list, or a fallback. */
+	FText FirstOf(const TArray<FString>& Messages, const FText& Fallback)
+	{
+		for (const FString& Message : Messages)
+		{
+			if (!Message.TrimStartAndEnd().IsEmpty() && !Message.EndsWith(TEXT(":")))
+			{
+				return FText::FromString(Message.TrimStartAndEnd());
+			}
+		}
+		return Fallback;
+	}
+
+	FText GameTime(double SimTimeSeconds)
+	{
+		return FText::FromString(AquariaDebugText::FormatGameTime(SimTimeSeconds));
+	}
+
+	/** Why the latest save was not used, as the end of a sentence ("the latest save ..."). */
+	FText WhyNotLatest(EAquariaSaveFileState State)
+	{
+		return State == EAquariaSaveFileState::FromNewerGame
+			? LOCTEXT("LatestNewer", "the latest save was made by a newer version of the game")
+			: LOCTEXT("LatestDamaged", "the latest save is damaged");
+	}
+}
+
+void AAquariaHUD::ShowSaveHint()
+{
+	using namespace AquariaHUDImpl;
+	const UWorld* World = GetWorld();
+	UAquariaSaveSubsystem* Saves = World ? World->GetSubsystem<UAquariaSaveSubsystem>() : nullptr;
+	if (!Saves || !Saves->HasSave(UAquariaSaveSubsystem::QuickSlot))
+	{
+		return;
+	}
+	FAquariaSaveSummary Summary;
+	TArray<FString> Errors;
+	if (!Saves->PeekSave(UAquariaSaveSubsystem::QuickSlot, Summary, Errors))
+	{
+		ShowFeedback(Summary.LatestState == EAquariaSaveFileState::FromNewerGame
+			? LOCTEXT("SaveHintNewer", "The saved aquarium was made by a newer version of the game, which this one cannot load. Saving here keeps that file apart; it is not deleted.")
+			: LOCTEXT("SaveHintDamaged", "A saved aquarium exists but cannot be read. Saving here keeps that file apart as a damaged copy; it is not deleted."));
+	}
+	else if (Summary.bFromBackup)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SaveHintBackup", "A saved aquarium from {0} is available: Load (F9). It is the backup: {1}."), GameTime(Summary.SimTimeSeconds), WhyNotLatest(Summary.LatestState)));
+	}
+	else
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SaveHint", "A saved aquarium from {0} is available: Load (F9)."), GameTime(Summary.SimTimeSeconds)));
+	}
+}
+
+bool AAquariaHUD::SaveGame()
+{
+	using namespace AquariaHUDImpl;
+	const UWorld* World = GetWorld();
+	UAquariaSaveSubsystem* Saves = World ? World->GetSubsystem<UAquariaSaveSubsystem>() : nullptr;
+	const FString& Slot = UAquariaSaveSubsystem::QuickSlot;
+	if (Saves && Saves->HasSave(Slot) && !Saves->IsSlotFromThisSession(Slot) && !SaveGate.Request(TEXT("save"), FPlatformTime::Seconds()))
+	{
+		// The save on disk was left by an earlier session: saving over it needs a second request.
+		FAquariaSaveSummary Summary;
+		TArray<FString> Errors;
+		if (Saves->PeekSave(Slot, Summary, Errors))
+		{
+			ShowFeedback(FText::Format(LOCTEXT("SaveAsk", "The saved aquarium from {0} was not loaded in this session. Save again (F5) to replace it (it is kept as the backup), or load it (F9)."),
+				GameTime(Summary.SimTimeSeconds)), true);
+		}
+		else
+		{
+			ShowFeedback(FText::Format(LOCTEXT("SaveAskUnreadable", "The save on disk cannot be loaded: {0}. Save again (F5) to replace it; that file is kept apart, not deleted."),
+				WhyNotLatest(Summary.LatestState)), true);
+		}
+		return false;
+	}
+	FAquariaSaveResult Result;
+	if (!Saves || !Saves->SaveGame(Slot, Result))
+	{
+		SaveGate.Reset();
+		ShowFeedback(FText::Format(LOCTEXT("SaveFailed", "Not saved: {0}"), FirstOf(Result.Errors, LOCTEXT("SaveNoWorld", "saving is not available here."))), true);
+		return false;
+	}
+	SaveGate.Reset();
+	LoadKeyGate.Reset();
+	ShowFeedback(FText::Format(LOCTEXT("Saved", "Saved the aquarium at {0}."), GameTime(Result.Summary.SimTimeSeconds)), true);
+	return true;
+}
+
+bool AAquariaHUD::LoadGame()
+{
+	using namespace AquariaHUDImpl;
+	LoadKeyGate.Reset();
+	const UWorld* World = GetWorld();
+	UAquariaSaveSubsystem* Saves = World ? World->GetSubsystem<UAquariaSaveSubsystem>() : nullptr;
+	if (Saves && !Saves->HasSave(UAquariaSaveSubsystem::QuickSlot))
+	{
+		ShowFeedback(LOCTEXT("LoadNoSave", "There is no saved aquarium yet: save first (F5)."), true);
+		return false;
+	}
+	FAquariaLoadResult Result;
+	if (!Saves || !Saves->LoadGame(UAquariaSaveSubsystem::QuickSlot, Result))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("LoadFailed", "Nothing loaded: {0}"), FirstOf(Result.Errors, LOCTEXT("LoadNoWorld", "loading is not available here."))), true);
+		return false;
+	}
+	SaveGate.Reset();
+	ShowFeedback(Result.bFromBackup
+		? FText::Format(LOCTEXT("LoadedBackup", "Loaded the aquarium saved at {0} (the backup: {1})."), GameTime(Result.Summary.SimTimeSeconds), WhyNotLatest(Result.Summary.LatestState))
+		: FText::Format(LOCTEXT("Loaded", "Loaded the aquarium saved at {0}."), GameTime(Result.Summary.SimTimeSeconds)), true);
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::RequestLoadByKey()
+{
+	using namespace AquariaHUDImpl;
+	const double Now = FPlatformTime::Seconds();
+	if (LoadKeyGate.Request(TEXT("load"), Now))
+	{
+		return LoadGame();
+	}
+	if (!LoadKeyGate.IsArmed(TEXT("load"), Now))
+	{
+		return false;
+	}
+	const UWorld* World = GetWorld();
+	UAquariaSaveSubsystem* Saves = World ? World->GetSubsystem<UAquariaSaveSubsystem>() : nullptr;
+	FAquariaSaveSummary Summary;
+	TArray<FString> Errors;
+	if (!Saves || !Saves->HasSave(UAquariaSaveSubsystem::QuickSlot))
+	{
+		LoadKeyGate.Reset();
+		ShowFeedback(LOCTEXT("LoadNoSave", "There is no saved aquarium yet: save first (F5)."), true);
+	}
+	else if (!Saves->PeekSave(UAquariaSaveSubsystem::QuickSlot, Summary, Errors))
+	{
+		LoadKeyGate.Reset();
+		ShowFeedback(FText::Format(LOCTEXT("LoadUnreadable", "The save cannot be loaded: {0}"), FirstOf(Errors, FText::GetEmpty())), true);
+	}
+	else if (Summary.bFromBackup)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("LoadAskBackup", "Press F9 again to load the aquarium saved at {0} (the backup: {1}). Anything since then is lost."),
+			GameTime(Summary.SimTimeSeconds), WhyNotLatest(Summary.LatestState)), true);
+	}
+	else
+	{
+		ShowFeedback(FText::Format(LOCTEXT("LoadAsk", "Press F9 again to load the aquarium saved at {0}. Anything since then is lost."), GameTime(Summary.SimTimeSeconds)), true);
+	}
+	return false;
+}
+
+void AAquariaHUD::ShowFeedback(const FText& Text, bool bEvenWhenUIHidden)
 {
 	Feedback = Text;
+	bFeedbackWhenHidden = bEvenWhenUIHidden;
 	FeedbackShownAtSeconds = FPlatformTime::Seconds();
 	MarkUIDirty();
 }
@@ -299,6 +487,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	State.Panel = Panel;
 	State.bHidden = bUIHidden;
 	State.Feedback = Feedback;
+	State.bFeedbackWhenHidden = bFeedbackWhenHidden;
 	State.ControlsHint = FText::FromString(AquariaDebugText::GetControlsHelp());
 	for (const double Preset : AAquariaPlayerController::TimeScalePresets)
 	{

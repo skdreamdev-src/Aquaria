@@ -44,6 +44,8 @@ struct AQUARIA_API FAquariaHudState
 	bool bHidden = false;
 	/** The result of the player's last action (empty when there is none to show). */
 	FText Feedback;
+	/** Show Feedback even in showcase mode (saving and loading, whose outcome must be seen). */
+	bool bFeedbackWhenHidden = false;
 	/** Configuration problems of the tank in view (shown as alerts). */
 	TArray<FText> Problems;
 	/** The keys, in one short line. */
@@ -62,7 +64,9 @@ struct AQUARIA_API FAquariaHudAction
 		HideUI,
 		SelectFish,
 		CleanMedia,
-		ChangeWater
+		ChangeWater,
+		Save,
+		Load
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -95,12 +99,14 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(const FGuid&)> SelectFish;
 	TFunction<void(const FGuid& /*FilterId*/, const FGuid& /*SlotId*/, EAquariaMediaCleaning)> CleanMedia;
 	TFunction<void(double /*Fraction*/)> ChangeWater;
+	TFunction<void()> Save;
+	TFunction<void()> Load;
 };
 
 /**
  * The game's UI over the aquarium, in Slate (no assets needed, so it builds and tests headless):
  *  - a compact status strip (top left): water, filter, fish and clock chips, each opening its panel;
- *  - a toolbar (bottom): panels, feeding, pause, speed and hide-UI;
+ *  - a toolbar (bottom): panels, feeding, pause, speed, save, load and hide-UI;
  *  - one detail panel at a time on the right (water quality, filtration or fish), closed by default
  *    so the aquarium stays dominant;
  *  - a feedback line for the result of the last action.

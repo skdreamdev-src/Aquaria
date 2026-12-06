@@ -1,0 +1,650 @@
+#include "Save/AquariaSaveCodec.h"
+
+#include "AquariaStateValidation.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+
+namespace AquariaSaveCodecImpl
+{
+	// -----------------------------------------------------------------------------------------
+	// Writing
+
+	FString IdText(const FGuid& Id)
+	{
+		return Id.ToString(EGuidFormats::DigitsWithHyphensLower);
+	}
+
+	const TCHAR* ProcessText(EAquariaFilterProcess Process)
+	{
+		switch (Process)
+		{
+		case EAquariaFilterProcess::Mechanical: return TEXT("mechanical");
+		case EAquariaFilterProcess::Biological: return TEXT("biological");
+		case EAquariaFilterProcess::Chemical: return TEXT("chemical");
+		}
+		return TEXT("unknown");
+	}
+
+	bool ParseProcess(const FString& Text, EAquariaFilterProcess& OutProcess)
+	{
+		for (const EAquariaFilterProcess Process : { EAquariaFilterProcess::Mechanical, EAquariaFilterProcess::Biological, EAquariaFilterProcess::Chemical })
+		{
+			if (Text == ProcessText(Process))
+			{
+				OutProcess = Process;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	TSharedPtr<FJsonValue> ObjectValue(const TSharedRef<FJsonObject>& Object)
+	{
+		return MakeShared<FJsonValueObject>(Object);
+	}
+
+	TSharedRef<FJsonObject> WriteWater(const FAquariaWaterState& Water)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetNumberField(TEXT("volume_l"), Water.VolumeL);
+		Json->SetNumberField(TEXT("temperature_c"), Water.TemperatureC);
+		Json->SetNumberField(TEXT("ph"), Water.Ph);
+		Json->SetNumberField(TEXT("ammonia_mg_n"), Water.AmmoniaMgN);
+		Json->SetNumberField(TEXT("nitrite_mg_n"), Water.NitriteMgN);
+		Json->SetNumberField(TEXT("nitrate_mg_n"), Water.NitrateMgN);
+		Json->SetNumberField(TEXT("dissolved_oxygen_mg"), Water.DissolvedOxygenMg);
+		Json->SetNumberField(TEXT("suspended_degradable_mg"), Water.SuspendedDegradableMg);
+		Json->SetNumberField(TEXT("suspended_inert_mg"), Water.SuspendedInertMg);
+		Json->SetNumberField(TEXT("suspended_organic_n_mg_n"), Water.SuspendedOrganicNMgN);
+		return Json;
+	}
+
+	TSharedRef<FJsonObject> WriteLedger(const FAquariaNitrogenLedger& Ledger)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetNumberField(TEXT("added_as_food_mg_n"), Ledger.AddedAsFoodMgN);
+		Json->SetNumberField(TEXT("basal_excretion_mg_n"), Ledger.BasalExcretionMgN);
+		Json->SetNumberField(TEXT("added_by_source_water_mg_n"), Ledger.AddedBySourceWaterMgN);
+		Json->SetNumberField(TEXT("retained_by_fish_mg_n"), Ledger.RetainedByFishMgN);
+		Json->SetNumberField(TEXT("removed_by_water_change_mg_n"), Ledger.RemovedByWaterChangeMgN);
+		Json->SetNumberField(TEXT("removed_by_maintenance_mg_n"), Ledger.RemovedByMaintenanceMgN);
+		Json->SetNumberField(TEXT("sanitize_correction_mg_n"), Ledger.SanitizeCorrectionMgN);
+		return Json;
+	}
+
+	TSharedRef<FJsonObject> WriteFish(const FAquariaFishState& Fish)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("fish_id"), IdText(Fish.FishId));
+		Json->SetStringField(TEXT("species_id"), Fish.SpeciesId.ToString());
+		Json->SetNumberField(TEXT("body_mass_g"), Fish.BodyMassG);
+		Json->SetNumberField(TEXT("hunger"), Fish.Hunger);
+		Json->SetNumberField(TEXT("pending_excretion_mg_n"), Fish.PendingExcretionMgN);
+		return Json;
+	}
+
+	TSharedRef<FJsonObject> WriteMedium(const FAquariaMediaSlotState& Slot)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("slot_id"), IdText(Slot.SlotId));
+		Json->SetStringField(TEXT("media_id"), Slot.MediaId.ToString());
+		Json->SetStringField(TEXT("process"), ProcessText(Slot.Process));
+		Json->SetNumberField(TEXT("debris_capacity_mg"), Slot.DebrisCapacityMg);
+		Json->SetNumberField(TEXT("bio_capacity_mg_n_per_day"), Slot.BioCapacityMgNPerDay);
+		Json->SetNumberField(TEXT("chemical_capacity"), Slot.ChemicalCapacity);
+		Json->SetNumberField(TEXT("debris_degradable_mg"), Slot.DebrisDegradableMg);
+		Json->SetNumberField(TEXT("debris_inert_mg"), Slot.DebrisInertMg);
+		Json->SetNumberField(TEXT("debris_organic_n_mg_n"), Slot.DebrisOrganicNMgN);
+		Json->SetNumberField(TEXT("aob_maturity"), Slot.AobMaturity);
+		Json->SetNumberField(TEXT("nob_maturity"), Slot.NobMaturity);
+		Json->SetNumberField(TEXT("installed_at_sim_seconds"), Slot.InstalledAtSimSeconds);
+		return Json;
+	}
+
+	TSharedRef<FJsonObject> WriteFilter(const FAquariaFilterState& Filter)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("filter_id"), IdText(Filter.FilterId));
+		Json->SetStringField(TEXT("model_id"), Filter.ModelId.ToString());
+		Json->SetNumberField(TEXT("nominal_flow_lph"), Filter.NominalFlowLph);
+		Json->SetNumberField(TEXT("power_w"), Filter.PowerW);
+		Json->SetNumberField(TEXT("rated_tank_volume_l"), Filter.RatedTankVolumeL);
+		Json->SetNumberField(TEXT("media_resistance_factor"), Filter.MediaResistanceFactor);
+		Json->SetBoolField(TEXT("powered"), Filter.bPowered);
+		Json->SetNumberField(TEXT("pump_condition"), Filter.PumpCondition);
+		Json->SetNumberField(TEXT("current_flow_lph"), Filter.CurrentFlowLph);
+		Json->SetNumberField(TEXT("energy_used_wh"), Filter.EnergyUsedWh);
+		TArray<TSharedPtr<FJsonValue>> Media;
+		for (const FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+		{
+			Media.Add(ObjectValue(WriteMedium(Slot)));
+		}
+		Json->SetArrayField(TEXT("media"), MoveTemp(Media));
+		return Json;
+	}
+
+	TSharedRef<FJsonObject> WriteTank(const FAquariaTankState& Tank)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("tank_id"), IdText(Tank.TankId));
+		Json->SetNumberField(TEXT("sim_time_seconds"), Tank.SimTimeSeconds);
+		Json->SetNumberField(TEXT("invalid_value_corrections"), Tank.InvalidValueCorrections);
+		Json->SetObjectField(TEXT("water"), WriteWater(Tank.Water));
+		Json->SetObjectField(TEXT("ledger"), WriteLedger(Tank.Ledger));
+		TArray<TSharedPtr<FJsonValue>> Fish;
+		for (const FAquariaFishState& One : Tank.Fish)
+		{
+			Fish.Add(ObjectValue(WriteFish(One)));
+		}
+		Json->SetArrayField(TEXT("fish"), MoveTemp(Fish));
+		TArray<TSharedPtr<FJsonValue>> Filters;
+		for (const FAquariaFilterState& Filter : Tank.Filters)
+		{
+			Filters.Add(ObjectValue(WriteFilter(Filter)));
+		}
+		Json->SetArrayField(TEXT("filters"), MoveTemp(Filters));
+		return Json;
+	}
+
+	// -----------------------------------------------------------------------------------------
+	// Reading
+
+	/** Reads the fields of one JSON object, recording each problem with its place in the file. */
+	struct FReader
+	{
+		const FJsonObject& Object;
+		FString Path;
+		TArray<FString>& Errors;
+
+		void Fail(const FString& Key, const FString& Message) const
+		{
+			Errors.Add(FString::Printf(TEXT("%s%s%s: %s"), *Path, Path.IsEmpty() ? TEXT("") : TEXT("."), *Key, *Message));
+		}
+
+		TSharedPtr<FJsonValue> Field(const TCHAR* Key, EJson Type, const TCHAR* TypeName) const
+		{
+			const TSharedPtr<FJsonValue> Value = Object.TryGetField(Key);
+			if (!Value.IsValid())
+			{
+				Fail(Key, TEXT("is missing."));
+				return nullptr;
+			}
+			if (Value->Type != Type)
+			{
+				Fail(Key, FString::Printf(TEXT("must be %s."), TypeName));
+				return nullptr;
+			}
+			return Value;
+		}
+
+		/** A JSON number. The value check (finite, in range) is AquariaStateValidation's job. */
+		double Number(const TCHAR* Key) const
+		{
+			const TSharedPtr<FJsonValue> Value = Field(Key, EJson::Number, TEXT("a number"));
+			return Value.IsValid() ? Value->AsNumber() : 0.0;
+		}
+
+		int32 Integer(const TCHAR* Key) const
+		{
+			const TSharedPtr<FJsonValue> Value = Field(Key, EJson::Number, TEXT("a whole number"));
+			if (!Value.IsValid())
+			{
+				return 0;
+			}
+			const double Number = Value->AsNumber();
+			if (!FMath::IsFinite(Number) || Number != FMath::FloorToDouble(Number) || Number < MIN_int32 || Number > MAX_int32)
+			{
+				Fail(Key, TEXT("must be a whole number."));
+				return 0;
+			}
+			return static_cast<int32>(Number);
+		}
+
+		bool Bool(const TCHAR* Key) const
+		{
+			const TSharedPtr<FJsonValue> Value = Field(Key, EJson::Boolean, TEXT("true or false"));
+			return Value.IsValid() && Value->AsBool();
+		}
+
+		FString String(const TCHAR* Key) const
+		{
+			const TSharedPtr<FJsonValue> Value = Field(Key, EJson::String, TEXT("a string"));
+			return Value.IsValid() ? Value->AsString() : FString();
+		}
+
+		FName Name(const TCHAR* Key) const
+		{
+			const FString Text = String(Key);
+			// An FName holds fewer than NAME_SIZE characters; a longer one asserts in development
+			// builds. Content ids are short, so a long one is a damaged or hand-edited file.
+			if (Text.Len() >= NAME_SIZE)
+			{
+				Fail(Key, FString::Printf(TEXT("is %d characters long; an id has at most %d."), Text.Len(), NAME_SIZE - 1));
+				return NAME_None;
+			}
+			return FName(*Text);
+		}
+
+		FGuid Id(const TCHAR* Key) const
+		{
+			const TSharedPtr<FJsonValue> Value = Field(Key, EJson::String, TEXT("an id string"));
+			if (!Value.IsValid())
+			{
+				return FGuid();
+			}
+			FGuid Id;
+			if (!FGuid::ParseExact(Value->AsString(), EGuidFormats::DigitsWithHyphens, Id) || !Id.IsValid())
+			{
+				Fail(Key, FString::Printf(TEXT("\"%s\" is not an id (expected 8-4-4-4-12 hexadecimal digits)."), *Value->AsString()));
+				return FGuid();
+			}
+			return Id;
+		}
+
+		/** Calls Read with a reader for the object in Key. Returns false if it is missing or not an object. */
+		template <typename FunctionType>
+		bool Child(const TCHAR* Key, FunctionType&& Read) const
+		{
+			const TSharedPtr<FJsonValue> Value = Field(Key, EJson::Object, TEXT("an object"));
+			if (!Value.IsValid())
+			{
+				return false;
+			}
+			const FReader ChildReader{ *Value->AsObject(), Path.IsEmpty() ? FString(Key) : FString::Printf(TEXT("%s.%s"), *Path, Key), Errors };
+			Read(ChildReader);
+			return true;
+		}
+
+		/** Calls Read with a reader for each object in the array in Key. */
+		template <typename FunctionType>
+		void Each(const TCHAR* Key, FunctionType&& Read) const
+		{
+			const TSharedPtr<FJsonValue> Value = Field(Key, EJson::Array, TEXT("a list"));
+			if (!Value.IsValid())
+			{
+				return;
+			}
+			const TArray<TSharedPtr<FJsonValue>>& Items = Value->AsArray();
+			for (int32 Index = 0; Index < Items.Num(); ++Index)
+			{
+				const FString ItemPath = FString::Printf(TEXT("%s%s%s[%d]"), *Path, Path.IsEmpty() ? TEXT("") : TEXT("."), Key, Index);
+				if (!Items[Index].IsValid() || Items[Index]->Type != EJson::Object)
+				{
+					Errors.Add(FString::Printf(TEXT("%s: must be an object."), *ItemPath));
+					continue;
+				}
+				const FReader ItemReader{ *Items[Index]->AsObject(), ItemPath, Errors };
+				Read(ItemReader);
+			}
+		}
+	};
+
+	void ReadWater(const FReader& In, FAquariaWaterState& Water)
+	{
+		Water.VolumeL = In.Number(TEXT("volume_l"));
+		Water.TemperatureC = In.Number(TEXT("temperature_c"));
+		Water.Ph = In.Number(TEXT("ph"));
+		Water.AmmoniaMgN = In.Number(TEXT("ammonia_mg_n"));
+		Water.NitriteMgN = In.Number(TEXT("nitrite_mg_n"));
+		Water.NitrateMgN = In.Number(TEXT("nitrate_mg_n"));
+		Water.DissolvedOxygenMg = In.Number(TEXT("dissolved_oxygen_mg"));
+		Water.SuspendedDegradableMg = In.Number(TEXT("suspended_degradable_mg"));
+		Water.SuspendedInertMg = In.Number(TEXT("suspended_inert_mg"));
+		Water.SuspendedOrganicNMgN = In.Number(TEXT("suspended_organic_n_mg_n"));
+	}
+
+	void ReadLedger(const FReader& In, FAquariaNitrogenLedger& Ledger)
+	{
+		Ledger.AddedAsFoodMgN = In.Number(TEXT("added_as_food_mg_n"));
+		Ledger.BasalExcretionMgN = In.Number(TEXT("basal_excretion_mg_n"));
+		Ledger.AddedBySourceWaterMgN = In.Number(TEXT("added_by_source_water_mg_n"));
+		Ledger.RetainedByFishMgN = In.Number(TEXT("retained_by_fish_mg_n"));
+		Ledger.RemovedByWaterChangeMgN = In.Number(TEXT("removed_by_water_change_mg_n"));
+		Ledger.RemovedByMaintenanceMgN = In.Number(TEXT("removed_by_maintenance_mg_n"));
+		Ledger.SanitizeCorrectionMgN = In.Number(TEXT("sanitize_correction_mg_n"));
+	}
+
+	void ReadMedium(const FReader& In, FAquariaMediaSlotState& Slot)
+	{
+		Slot.SlotId = In.Id(TEXT("slot_id"));
+		Slot.MediaId = In.Name(TEXT("media_id"));
+		const FString Process = In.String(TEXT("process"));
+		if (In.Object.HasTypedField(TEXT("process"), EJson::String) && !ParseProcess(Process, Slot.Process))
+		{
+			In.Fail(TEXT("process"), FString::Printf(TEXT("\"%s\" is not mechanical, biological or chemical."), *Process));
+		}
+		Slot.DebrisCapacityMg = In.Number(TEXT("debris_capacity_mg"));
+		Slot.BioCapacityMgNPerDay = In.Number(TEXT("bio_capacity_mg_n_per_day"));
+		Slot.ChemicalCapacity = In.Number(TEXT("chemical_capacity"));
+		Slot.DebrisDegradableMg = In.Number(TEXT("debris_degradable_mg"));
+		Slot.DebrisInertMg = In.Number(TEXT("debris_inert_mg"));
+		Slot.DebrisOrganicNMgN = In.Number(TEXT("debris_organic_n_mg_n"));
+		Slot.AobMaturity = In.Number(TEXT("aob_maturity"));
+		Slot.NobMaturity = In.Number(TEXT("nob_maturity"));
+		Slot.InstalledAtSimSeconds = In.Number(TEXT("installed_at_sim_seconds"));
+	}
+
+	void ReadFilter(const FReader& In, const FGuid& TankId, FAquariaFilterState& Filter)
+	{
+		Filter.FilterId = In.Id(TEXT("filter_id"));
+		// A filter is saved inside its tank, so the tank it belongs to is never stored twice.
+		Filter.TankId = TankId;
+		Filter.ModelId = In.Name(TEXT("model_id"));
+		Filter.NominalFlowLph = In.Number(TEXT("nominal_flow_lph"));
+		Filter.PowerW = In.Number(TEXT("power_w"));
+		Filter.RatedTankVolumeL = In.Number(TEXT("rated_tank_volume_l"));
+		Filter.MediaResistanceFactor = In.Number(TEXT("media_resistance_factor"));
+		Filter.bPowered = In.Bool(TEXT("powered"));
+		Filter.PumpCondition = In.Number(TEXT("pump_condition"));
+		Filter.CurrentFlowLph = In.Number(TEXT("current_flow_lph"));
+		Filter.EnergyUsedWh = In.Number(TEXT("energy_used_wh"));
+		In.Each(TEXT("media"), [&Filter](const FReader& Item) { ReadMedium(Item, Filter.MediaSlots.AddDefaulted_GetRef()); });
+	}
+
+	void ReadTank(const FReader& In, FAquariaTankState& Tank)
+	{
+		Tank.TankId = In.Id(TEXT("tank_id"));
+		Tank.SimTimeSeconds = In.Number(TEXT("sim_time_seconds"));
+		Tank.InvalidValueCorrections = In.Integer(TEXT("invalid_value_corrections"));
+		In.Child(TEXT("water"), [&Tank](const FReader& Child) { ReadWater(Child, Tank.Water); });
+		In.Child(TEXT("ledger"), [&Tank](const FReader& Child) { ReadLedger(Child, Tank.Ledger); });
+		In.Each(TEXT("fish"), [&Tank](const FReader& Item)
+		{
+			FAquariaFishState& Fish = Tank.Fish.AddDefaulted_GetRef();
+			Fish.FishId = Item.Id(TEXT("fish_id"));
+			Fish.SpeciesId = Item.Name(TEXT("species_id"));
+			Fish.BodyMassG = Item.Number(TEXT("body_mass_g"));
+			Fish.Hunger = Item.Number(TEXT("hunger"));
+			Fish.PendingExcretionMgN = Item.Number(TEXT("pending_excretion_mg_n"));
+		});
+		In.Each(TEXT("filters"), [&Tank](const FReader& Item) { ReadFilter(Item, Tank.TankId, Tank.Filters.AddDefaulted_GetRef()); });
+	}
+
+	/** Every id in the save must be unique across all tanks, not only within one. */
+	void CheckIdsUniqueAcrossTanks(const TArray<FAquariaTankState>& Tanks, TArray<FString>& OutErrors)
+	{
+		TMap<FGuid, FString> Owners;
+		auto Claim = [&Owners, &OutErrors](const FGuid& Id, const FString& Where)
+		{
+			if (!Id.IsValid())
+			{
+				return;
+			}
+			if (const FString* Existing = Owners.Find(Id))
+			{
+				if (*Existing != Where)
+				{
+					OutErrors.Add(FString::Printf(TEXT("Id %s is used by %s and by %s."), *IdText(Id), **Existing, *Where));
+				}
+				return;
+			}
+			Owners.Add(Id, Where);
+		};
+		for (int32 Index = 0; Index < Tanks.Num(); ++Index)
+		{
+			const FAquariaTankState& Tank = Tanks[Index];
+			const FString Where = FString::Printf(TEXT("tanks[%d]"), Index);
+			Claim(Tank.TankId, Where);
+			for (const FAquariaFishState& Fish : Tank.Fish)
+			{
+				Claim(Fish.FishId, Where);
+			}
+			for (const FAquariaFilterState& Filter : Tank.Filters)
+			{
+				Claim(Filter.FilterId, Where);
+				for (const FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+				{
+					Claim(Slot.SlotId, Where);
+				}
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// FAquariaSaveMigrator
+
+FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
+{
+	// Add one step per layout change here, oldest first, e.g.
+	// { 1, TEXT("Adds ..."), [](FJsonObject& Root, TArray<FString>& OutErrors) { ...; return true; } }
+	return FAquariaSaveMigrator(AquariaSave::CurrentSchemaVersion, {});
+}
+
+FAquariaSaveMigrator::FAquariaSaveMigrator(int32 InCurrentVersion, TArray<FAquariaSaveMigrationStep> InSteps)
+	: CurrentVersion(InCurrentVersion)
+	, Steps(MoveTemp(InSteps))
+{
+}
+
+bool FAquariaSaveMigrator::Validate(TArray<FString>& OutErrors) const
+{
+	const int32 ErrorsBefore = OutErrors.Num();
+	if (CurrentVersion < 1)
+	{
+		OutErrors.Add(FString::Printf(TEXT("The current save version must be at least 1 (is %d)."), CurrentVersion));
+	}
+	if (Steps.Num() != FMath::Max(CurrentVersion - 1, 0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("Versions 1 to %d need %d migration steps; there are %d."), CurrentVersion, FMath::Max(CurrentVersion - 1, 0), Steps.Num()));
+	}
+	for (int32 Index = 0; Index < Steps.Num(); ++Index)
+	{
+		if (Steps[Index].FromVersion != Index + 1)
+		{
+			OutErrors.Add(FString::Printf(TEXT("Migration step %d upgrades version %d; it should upgrade version %d."), Index + 1, Steps[Index].FromVersion, Index + 1));
+		}
+		if (!Steps[Index].Apply)
+		{
+			OutErrors.Add(FString::Printf(TEXT("Migration step from version %d has no function."), Steps[Index].FromVersion));
+		}
+	}
+	return OutErrors.Num() == ErrorsBefore;
+}
+
+bool FAquariaSaveMigrator::Migrate(FJsonObject& Root, TArray<FString>& OutApplied, TArray<FString>& OutErrors) const
+{
+	int32 Version = 0;
+	if (!AquariaSaveCodec::ReadSchemaVersion(Root, Version))
+	{
+		OutErrors.Add(TEXT("schema_version: is missing or not a whole number."));
+		return false;
+	}
+	if (Version < 1)
+	{
+		OutErrors.Add(FString::Printf(TEXT("schema_version: %d is not a save version."), Version));
+		return false;
+	}
+	if (Version > CurrentVersion)
+	{
+		OutErrors.Add(FString::Printf(TEXT("The save was made by a newer version of the game (save version %d; this game reads up to %d)."), Version, CurrentVersion));
+		return false;
+	}
+	while (Version < CurrentVersion)
+	{
+		const FAquariaSaveMigrationStep* Step = Steps.FindByPredicate([Version](const FAquariaSaveMigrationStep& Candidate) { return Candidate.FromVersion == Version; });
+		if (!Step || !Step->Apply)
+		{
+			OutErrors.Add(FString::Printf(TEXT("There is no migration from save version %d."), Version));
+			return false;
+		}
+		if (!Step->Apply(Root, OutErrors))
+		{
+			OutErrors.Add(FString::Printf(TEXT("The migration from save version %d failed."), Version));
+			return false;
+		}
+		++Version;
+		Root.SetNumberField(TEXT("schema_version"), Version);
+		OutApplied.Add(FString::Printf(TEXT("Upgraded the save from version %d to %d: %s"), Version - 1, Version, *Step->Description));
+	}
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// AquariaSaveCodec
+
+TSharedRef<FJsonObject> AquariaSaveCodec::ToJson(const FAquariaSaveData& Data)
+{
+	using namespace AquariaSaveCodecImpl;
+	TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+	Root->SetStringField(TEXT("format"), AquariaSave::FormatTag);
+	Root->SetNumberField(TEXT("schema_version"), Data.SchemaVersion);
+	Root->SetStringField(TEXT("saved_at_utc"), Data.SavedAtUtc.ToIso8601());
+	Root->SetStringField(TEXT("game_version"), Data.GameVersion);
+	Root->SetStringField(TEXT("map"), Data.MapName);
+
+	TSharedRef<FJsonObject> Clock = MakeShared<FJsonObject>();
+	Clock->SetNumberField(TEXT("time_scale"), Data.TimeScale);
+	Clock->SetBoolField(TEXT("paused"), Data.bPaused);
+	Clock->SetNumberField(TEXT("accumulated_seconds"), Data.AccumulatedSeconds);
+	Root->SetObjectField(TEXT("clock"), Clock);
+
+	TArray<TSharedPtr<FJsonValue>> Tanks;
+	for (const FAquariaTankState& Tank : Data.Tanks)
+	{
+		Tanks.Add(ObjectValue(WriteTank(Tank)));
+	}
+	Root->SetArrayField(TEXT("tanks"), MoveTemp(Tanks));
+	return Root;
+}
+
+FString AquariaSaveCodec::ToJsonString(const FAquariaSaveData& Data)
+{
+	FString Text;
+	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
+	FJsonSerializer::Serialize(ToJson(Data), Writer);
+	return Text;
+}
+
+bool AquariaSaveCodec::ReadSchemaVersion(const FJsonObject& Root, int32& OutVersion)
+{
+	const TSharedPtr<FJsonValue> Value = Root.TryGetField(TEXT("schema_version"));
+	if (!Value.IsValid() || Value->Type != EJson::Number)
+	{
+		return false;
+	}
+	const double Number = Value->AsNumber();
+	if (!FMath::IsFinite(Number) || Number != FMath::FloorToDouble(Number) || Number < MIN_int32 || Number > MAX_int32)
+	{
+		return false;
+	}
+	OutVersion = static_cast<int32>(Number);
+	return true;
+}
+
+bool AquariaSaveCodec::FromJson(const FJsonObject& Root, FAquariaSaveData& OutData, TArray<FString>& OutErrors)
+{
+	using namespace AquariaSaveCodecImpl;
+	const int32 ErrorsBefore = OutErrors.Num();
+	OutData = FAquariaSaveData();
+	const FReader In{ Root, FString(), OutErrors };
+
+	if (In.String(TEXT("format")) != AquariaSave::FormatTag && Root.HasTypedField(TEXT("format"), EJson::String))
+	{
+		In.Fail(TEXT("format"), FString::Printf(TEXT("must be \"%s\": this is not an AQUARIA save."), AquariaSave::FormatTag));
+	}
+	OutData.SchemaVersion = In.Integer(TEXT("schema_version"));
+	if (Root.HasTypedField(TEXT("schema_version"), EJson::Number) && OutData.SchemaVersion != AquariaSave::CurrentSchemaVersion)
+	{
+		In.Fail(TEXT("schema_version"), FString::Printf(TEXT("is %d; this reader expects %d (upgrade the save first)."), OutData.SchemaVersion, AquariaSave::CurrentSchemaVersion));
+	}
+	const FString SavedAt = In.String(TEXT("saved_at_utc"));
+	if (Root.HasTypedField(TEXT("saved_at_utc"), EJson::String) && !FDateTime::ParseIso8601(*SavedAt, OutData.SavedAtUtc))
+	{
+		In.Fail(TEXT("saved_at_utc"), FString::Printf(TEXT("\"%s\" is not an ISO 8601 date."), *SavedAt));
+	}
+	OutData.GameVersion = In.String(TEXT("game_version"));
+	OutData.MapName = In.String(TEXT("map"));
+	In.Child(TEXT("clock"), [&OutData](const FReader& Clock)
+	{
+		OutData.TimeScale = Clock.Number(TEXT("time_scale"));
+		OutData.bPaused = Clock.Bool(TEXT("paused"));
+		OutData.AccumulatedSeconds = Clock.Number(TEXT("accumulated_seconds"));
+		if (Clock.Object.HasTypedField(TEXT("time_scale"), EJson::Number) && (!FMath::IsFinite(OutData.TimeScale) || OutData.TimeScale <= 0.0))
+		{
+			Clock.Fail(TEXT("time_scale"), FString::Printf(TEXT("must be greater than 0 (is %g)."), OutData.TimeScale));
+		}
+		if (Clock.Object.HasTypedField(TEXT("accumulated_seconds"), EJson::Number) && (!FMath::IsFinite(OutData.AccumulatedSeconds) || OutData.AccumulatedSeconds < 0.0))
+		{
+			Clock.Fail(TEXT("accumulated_seconds"), FString::Printf(TEXT("must be at least 0 (is %g)."), OutData.AccumulatedSeconds));
+		}
+	});
+	In.Each(TEXT("tanks"), [&OutData](const FReader& Item) { ReadTank(Item, OutData.Tanks.AddDefaulted_GetRef()); });
+
+	if (OutErrors.Num() == ErrorsBefore)
+	{
+		// The values are checked once the shape is right, so each problem is reported once.
+		for (int32 Index = 0; Index < OutData.Tanks.Num(); ++Index)
+		{
+			TArray<FString> TankErrors;
+			AquariaStateValidation::ValidateTank(OutData.Tanks[Index], TankErrors);
+			for (const FString& Error : TankErrors)
+			{
+				OutErrors.Add(FString::Printf(TEXT("tanks[%d]: %s"), Index, *Error));
+			}
+		}
+		CheckIdsUniqueAcrossTanks(OutData.Tanks, OutErrors);
+	}
+	return OutErrors.Num() == ErrorsBefore;
+}
+
+bool AquariaSaveCodec::FromJsonString(const FString& Text, const FAquariaSaveMigrator& Migrator, FAquariaSaveData& OutData, TArray<FString>& OutNotes, TArray<FString>& OutErrors)
+{
+	TSharedPtr<FJsonObject> Root;
+	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
+	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+	{
+		OutErrors.Add(FString::Printf(TEXT("The file is not valid JSON (%s)."), *Reader->GetErrorMessage()));
+		return false;
+	}
+	if (!Root->HasTypedField(TEXT("format"), EJson::String) || Root->GetStringField(TEXT("format")) != AquariaSave::FormatTag)
+	{
+		OutErrors.Add(FString::Printf(TEXT("format: must be \"%s\": this is not an AQUARIA save."), AquariaSave::FormatTag));
+		return false;
+	}
+	if (!Migrator.Migrate(*Root, OutNotes, OutErrors))
+	{
+		return false;
+	}
+	return FromJson(*Root, OutData, OutErrors);
+}
+
+EAquariaSaveFileState AquariaSaveCodec::Classify(const FString& Text, const FAquariaSaveMigrator& Migrator)
+{
+	{
+		FAquariaSaveData Ignored;
+		TArray<FString> IgnoredNotes;
+		TArray<FString> IgnoredErrors;
+		if (FromJsonString(Text, Migrator, Ignored, IgnoredNotes, IgnoredErrors))
+		{
+			return EAquariaSaveFileState::Usable;
+		}
+	}
+	TSharedPtr<FJsonObject> Root;
+	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
+	int32 Version = 0;
+	if (FJsonSerializer::Deserialize(Reader, Root) && Root.IsValid()
+		&& Root->HasTypedField(TEXT("format"), EJson::String) && Root->GetStringField(TEXT("format")) == AquariaSave::FormatTag
+		&& ReadSchemaVersion(*Root, Version) && Version > Migrator.GetCurrentVersion())
+	{
+		return EAquariaSaveFileState::FromNewerGame;
+	}
+	return EAquariaSaveFileState::Damaged;
+}
+
+FAquariaSaveSummary AquariaSaveCodec::Summarize(const FAquariaSaveData& Data, const FString& Slot, bool bFromBackup, EAquariaSaveFileState LatestState)
+{
+	FAquariaSaveSummary Summary;
+	Summary.Slot = Slot;
+	Summary.SchemaVersion = Data.SchemaVersion;
+	Summary.SavedAtUtc = Data.SavedAtUtc;
+	Summary.MapName = Data.MapName;
+	Summary.TankCount = Data.Tanks.Num();
+	Summary.SimTimeSeconds = Data.Tanks.Num() > 0 ? Data.Tanks[0].SimTimeSeconds : 0.0;
+	Summary.bFromBackup = bFromBackup;
+	Summary.LatestState = bFromBackup ? LatestState : EAquariaSaveFileState::Usable;
+	return Summary;
+}

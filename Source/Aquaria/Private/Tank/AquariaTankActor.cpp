@@ -779,7 +779,7 @@ void AAquariaTankActor::StartSimulation()
 		const FString Message = FString::Printf(TEXT("Tank id %s is already in use; this tank runs under a temporary id this session and will not be saved."), *TankId.ToString());
 		UE_LOG(LogAquaria, Error, TEXT("%s: %s"), *GetName(), *Message);
 		ConfigurationWarnings.Add(Message);
-		State = Simulation->AcquireTank(Id, this, [this, &Id, &Model]() { return AquariaTankSetup::BuildInitialState(Id, Setup, Model); });
+		State = Simulation->AcquireTank(Id, this, [this, &Id, &Model]() { return AquariaTankSetup::BuildInitialState(Id, Setup, Model); }, false);
 		bUsingSessionId = State != nullptr;
 	}
 	if (!State)
@@ -789,8 +789,14 @@ void AAquariaTankActor::StartSimulation()
 		return;
 	}
 	ActiveTankId = Id;
+	StartFishSchool(*State);
+	TankFedHandle = Simulation->OnTankFed.AddUObject(this, &AAquariaTankActor::HandleTankFed);
+	TankReplacedHandle = Simulation->OnTankReplaced.AddUObject(this, &AAquariaTankActor::HandleTankReplaced);
+}
 
-	// The fish come from the live state (which a save may provide later), not from Setup.
+void AAquariaTankActor::StartFishSchool(const FAquariaTankState& State)
+{
+	// The fish come from the live state (which a save may have provided), not from Setup.
 	FAquariaFishSchoolSetup SchoolSetup;
 	SchoolSetup.SwimBounds = Setup.Geometry.GetWaterBox();
 	SchoolSetup.FoodArea = Setup.Geometry.GetWaterBox();
@@ -805,7 +811,7 @@ void AAquariaTankActor::StartSimulation()
 		}
 	}
 	int32 UnknownSpecies = 0;
-	for (const FAquariaFishState& Fish : State->Fish)
+	for (const FAquariaFishState& Fish : State.Fish)
 	{
 		if (const int32* Index = SpeciesIndex.Find(Fish.SpeciesId))
 		{
@@ -816,14 +822,29 @@ void AAquariaTankActor::StartSimulation()
 			++UnknownSpecies;
 		}
 	}
+	// A loaded save can change which fish there are: the warning describes the fish of now.
+	const TCHAR* UnknownSpeciesWarning = TEXT("fish belong to species this tank has no definition for; they are simulated but not shown.");
+	ConfigurationWarnings.RemoveAll([UnknownSpeciesWarning](const FString& Warning) { return Warning.EndsWith(UnknownSpeciesWarning); });
 	if (UnknownSpecies > 0)
 	{
-		const FString Message = FString::Printf(TEXT("%d fish belong to species this tank has no definition for; they are simulated but not shown."), UnknownSpecies);
+		const FString Message = FString::Printf(TEXT("%d %s"), UnknownSpecies, UnknownSpeciesWarning);
 		UE_LOG(LogAquaria, Warning, TEXT("%s: %s"), *GetName(), *Message);
 		ConfigurationWarnings.Add(Message);
 	}
 	FishSchool->StartSchool(SchoolSetup);
-	TankFedHandle = Simulation->OnTankFed.AddUObject(this, &AAquariaTankActor::HandleTankFed);
+}
+
+void AAquariaTankActor::HandleTankReplaced(const FGuid& ReplacedTankId)
+{
+	if (ReplacedTankId != ActiveTankId || !FishSchool)
+	{
+		return;
+	}
+	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	if (const FAquariaTankState* State = Simulation ? Simulation->FindTank(ActiveTankId) : nullptr)
+	{
+		StartFishSchool(*State);
+	}
 }
 
 void AAquariaTankActor::StopSimulation(bool bRemoveState)
@@ -831,6 +852,7 @@ void AAquariaTankActor::StopSimulation(bool bRemoveState)
 	if (UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem())
 	{
 		Simulation->OnTankFed.Remove(TankFedHandle);
+		Simulation->OnTankReplaced.Remove(TankReplacedHandle);
 		if (ActiveTankId.IsValid())
 		{
 			// A temporary id is never reused, so its state goes with the tank.
@@ -838,6 +860,7 @@ void AAquariaTankActor::StopSimulation(bool bRemoveState)
 		}
 	}
 	TankFedHandle.Reset();
+	TankReplacedHandle.Reset();
 	ActiveTankId.Invalidate();
 	bUsingSessionId = false;
 	if (FishSchool)

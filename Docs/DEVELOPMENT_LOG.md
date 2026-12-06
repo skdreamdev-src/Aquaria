@@ -4,6 +4,70 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-05 — M4: Save and load (completes Phase 1)
+
+### Decisions
+- **JSON, written field by field** (`AquariaSaveCodec`), not `USaveGame` or reflection. The file is readable and diffable, a renamed C++ member can't silently change it, and old layouts can be upgraded on the JSON before it is read. Numbers carry 17 significant digits, so a loaded state is bit-for-bit the saved one and simulates on identically.
+- **Versioned with migrations.** `schema_version` is 1. `FAquariaSaveMigrator` upgrades one version at a time; a save from a newer game is refused, never guessed at.
+- **Strict reading, every problem reported.** A missing or mistyped field, a bad id, a value outside its range (NaN included), or an id used twice anywhere in the save refuses the whole file, with each problem's place in it. Unknown fields are ignored. The range checks are `AquariaStateValidation` in the simulation module, so the rules sit beside the state they protect.
+- **Never lose a good save, and never delete a file the game can't read.** A save is written to a temporary file and read back before it replaces anything. The previous save becomes the backup only if it can be loaded; otherwise it is kept apart (`<slot>.damaged.json`, or `<slot>.newer.json` for a newer game's save) and the good backup stays. A backup that can't be loaded is kept apart too before it would be replaced. The game refuses to write an empty save or a state it could not load again.
+- **Load falls back to the backup** when the latest save can't be used, and says so.
+- **Load replaces state in place**, without reloading the level: a load is quick, and tanks that exist in the world keep their actors. Tanks in the save but not in the world are kept and simulated (a sublevel not loaded yet will find its state); tanks in the world but not in the save keep theirs. Nothing changes unless the whole save is valid.
+- **Identity is the tank id** and the ids derived from it. A tank running under a temporary id (a duplicated id) is never saved, and a save can't write into it.
+- **Filter model values are saved with the filter** and not refreshed from the data assets on load, so tuning content never changes an aquarium in progress.
+- **Not saved:** fish positions and pellets, the camera, the UI, the water history and step reports. They are presentation and are rebuilt.
+- **For the player:** one quick slot. F5 or the toolbar saves; over a save this session neither made nor loaded, it asks first. F9 or the toolbar's Load asks first and loads on a second press 0.4 to 5 s later, since loading loses everything since the save. Nothing loads by itself; the HUD offers an existing save when it starts. What saving and loading say is shown even with the UI hidden.
+
+### Completed
+- **`AquariaSim`:** `AquariaStateValidation::ValidateTank`; `FAquariaSimulation::ReplaceTank`.
+- **`Aquaria`:**
+  - `Save/`: `FAquariaSaveData`, `AquariaSaveCodec` and `FAquariaSaveMigrator`, `FAquariaSaveStorage`, `UAquariaSaveSubsystem`.
+  - The simulation subsystem's `CaptureSaveData`, `ApplySaveData`, `OnTankReplaced` and `IsTankSaved`.
+  - The tank actor builds its fish from the live state and rebuilds them when a load replaces it.
+  - The HUD's Save and Load (toolbar buttons and feedback), the F5 and F9 inputs, and the start-up offer of an existing save.
+- **7 new automation tests, 101 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | State validation and replacing a tank (`Aquaria.Sim.Save.*`, `Aquaria.Sim.Host.ReplaceTank`) | 2 |
+  | Codec round trip and bad files, migrations, files on disk (`Aquaria.Save.*`) | 4 |
+  | Save and load in a world: F5, F9 twice, backup fallback, newer-version refusal, temporary-id tanks, the start-up offer (`Aquaria.World.SaveAndLoad`) | 1 |
+
+  The input test checks the two new keys; the HUD widget test checks the Save and Load buttons.
+- **Docs:** `TECHNICAL_ARCHITECTURE.md` §8 and §11 (*Save and load*, identity rules), `SIMULATION_MODEL.md` §3, §9 and §10.
+
+### Review
+An independent review read the M4 changes. It found the codec complete, the validation consistent with every state the simulator can produce, `ApplySaveData` all-or-nothing, and the delegate lifetimes and expected-log counts correct. It raised one important finding and five minor ones; all were confirmed in the code and fixed:
+- **An empty save could replace a good one.** With no tank running (a setup broken by a content change), F5 wrote an empty save and pushed the real one into the backup; a second F5 lost it. Saving now refuses when no tank runs. A save on disk that the session neither made nor loaded (a new session that saves before loading) now asks before it is replaced.
+- **A newer game's save was called "damaged"** and could be overwritten later. Saves are now classified (usable, damaged, from a newer game); the messages say which, and files that can't be loaded are kept apart under names that never overwrite each other, also when they sit in the backup.
+- **A failed rename could lose the backup** while the message said nothing changed: the engine's replacing move deletes the destination first. The old backup is now renamed aside and put back on failure (tested by holding the latest save open).
+- **A hand-edited id of 1024 characters or more crashed development builds** when it became an engine name, on load, on save and at every start. It is now refused with a message.
+- **With the UI hidden, F9's question was invisible**, so a second press could load without warning. Save and load feedback now shows in showcase mode.
+- **Tests that could pass with the feature broken:** the trend reset was only tested by loading an earlier time, which resets anyway. It is now also tested by loading a later save with one fish fewer, which also covers dropping the selected fish. The refusal of a save naming a temporary id is now tested with a hand-made save.
+- Nits fixed: the read-back comparison is case-sensitive; value errors name their tank's place in the file; slot names can't be Windows device names. One nit is left as a known issue (ids are unique per kind, not across kinds).
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, after the review fixes.
+- Full automation suite: **101 of 101 passed**, with no warnings (`succeededWithWarnings` 0) and no error lines in the run's log. The save tests write to their own folders under `Saved/Automation/SaveTests` and remove them.
+- Not verified: anything on screen. The Save and Load buttons, their confirmations and the feedback line are tested headless.
+
+### Known issues
+- **Nothing rendered has been seen** (as in M3): the Save and Load buttons and the feedback line are tested headless only. This machine's GPU (Intel UHD 630, deny-listed driver, over RDP) can't run the game's view.
+- **Save identity beyond `TankId`** is still open: Level Instances, tanks spawned by Child Actor Components, and a tank cut from one map into another (`TECHNICAL_ARCHITECTURE.md` §11, *Identity rules*). A child-actor tank's saved state never finds its tank again and stays in later saves as a tank with no actor.
+- **One slot**, no save browser, no autosave. A save menu belongs with the settings and front-end work in Phase 6.
+- **Where a packaged game saves** (beside the game, or in the user's local app data) is decided at packaging, Phase 6.
+- Files kept apart (`.damaged`, `.newer`) are never cleaned up by the game; they only build up when files are damaged or a newer version shared the save folder.
+- Ids must be unique within their kind and across tanks; a fish id equal to a filter id in the same tank passes. Nothing looks ids up across kinds, so this is harmless today.
+- **Open from earlier milestones:**
+  - Move the repository to a short path such as `D:\Dev\Aquaria`; the longest path is 217 of Windows' 260 characters.
+  - The 75% framing goal meets the 2.4:1 slice tank at 61% of a 16:9 view (76% at 21:9, 55% at 16:10, 46% at 4:3).
+  - The M2 bound on how many pellets each fish is shown holds only while every fish is equally hungry. Once hunger differs between fish (Phase 3), no fixed bound holds; the total stays within half a pellet of the food eaten.
+
+### Next
+- Phase 2: aquascaping and tank editing (substrate, rocks, driftwood, plants placed and saved by stable id), starting with M5.
+
+---
+
 ## 2026-12-05 — M3: Water, filtration and fish panels
 
 ### Decisions

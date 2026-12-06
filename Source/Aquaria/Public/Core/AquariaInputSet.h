@@ -11,8 +11,8 @@ class UInputMappingContext;
  * assets to keep in sync for the slice. Rebinding and gamepad support come with the settings UI.
  *
  * Mouse: right button + drag orbits, middle button + drag pans, wheel zooms.
- * Keys: WASD pan, Q/E orbit, F feed, P or Space pause, 1-4 simulation speed, R reset view,
- * F3 debug overlay.
+ * Keys: WASD pan, Q/E orbit, F feed, P or Space pause, 1-4 simulation speed, Tab panels,
+ * H hide UI, F5 save, F9 load (press twice), R reset view, F3 debug overlay.
  */
 USTRUCT()
 struct AQUARIA_API FAquariaInputSet
@@ -73,6 +73,14 @@ struct AQUARIA_API FAquariaInputSet
 	/** H: hide or show the whole UI (showcase mode). */
 	UPROPERTY()
 	TObjectPtr<UInputAction> ToggleUI;
+
+	/** F5: save the aquarium. */
+	UPROPERTY()
+	TObjectPtr<UInputAction> QuickSave;
+
+	/** F9: load the last save (a second press confirms). */
+	UPROPERTY()
+	TObjectPtr<UInputAction> QuickLoad;
 
 	/** Keys 1-4, one action per entry of AAquariaPlayerController::TimeScalePresets. */
 	UPROPERTY()

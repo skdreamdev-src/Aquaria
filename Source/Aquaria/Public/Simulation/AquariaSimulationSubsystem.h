@@ -4,6 +4,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "Templates/Function.h"
 #include "AquariaSimulation.h"
+#include "Save/AquariaSaveData.h"
 #include "AquariaSimulationSubsystem.generated.h"
 
 /** A tank was fed: (TankId, what the simulation decided). Every feeding path broadcasts this. */
@@ -17,6 +18,9 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAquariaOnTankChanged, const FGuid& /*TankId
 
 /** The clock's pause state or time scale changed. */
 DECLARE_MULTICAST_DELEGATE(FAquariaOnClockChanged);
+
+/** A tank's whole state was replaced (a save was loaded): views rebuild what they show from it. */
+DECLARE_MULTICAST_DELEGATE_OneParam(FAquariaOnTankReplaced, const FGuid& /*TankId*/);
 
 /**
  * Runs the AQUARIA simulation for one game world: owns every tank's live state (an
@@ -48,9 +52,29 @@ public:
 	 * Returns the live state of a tank for Owner. If no state exists for TankId, registers the
 	 * state MakeInitial builds. Returns null, changing nothing, if TankId is invalid, Owner is
 	 * null, or another live object already owns this id (two actors with the same id).
+	 * With bSaved false the tank is left out of saves (a tank running under a temporary id).
 	 * The pointer is valid only until a tank is added or removed; do not keep it.
 	 */
-	const FAquariaTankState* AcquireTank(const FGuid& TankId, const UObject* Owner, TFunctionRef<FAquariaTankState()> MakeInitial);
+	const FAquariaTankState* AcquireTank(const FGuid& TankId, const UObject* Owner, TFunctionRef<FAquariaTankState()> MakeInitial, bool bSaved = true);
+
+	/** Whether a registered tank goes into saves (false for tanks under a temporary id). */
+	bool IsTankSaved(const FGuid& TankId) const;
+
+	/**
+	 * Everything a save holds for this world: every registered tank that is saved (sorted by id),
+	 * the clock settings, the time, the game version and the map.
+	 */
+	FAquariaSaveData CaptureSaveData() const;
+
+	/**
+	 * Loads Data into the simulation: replaces the state of each saved tank that is registered,
+	 * registers saved tanks this world does not have yet (kept for when a tank uses them), and
+	 * leaves tanks the save does not hold as they are; then sets the clock. Every tank is
+	 * validated first: if any is invalid, nothing changes and false is returned with the reasons
+	 * in OutReport.Errors. Broadcasts OnTankReplaced and OnTankChanged for every loaded tank, and
+	 * OnClockChanged.
+	 */
+	bool ApplySaveData(const FAquariaSaveData& Data, FAquariaLoadReport& OutReport);
 
 	/**
 	 * Ends Owner's use of a tank. With bRemoveState the tank's state is deleted (the tank was
@@ -113,6 +137,7 @@ public:
 	FAquariaOnTankStepped OnTankStepped;
 	FAquariaOnTankChanged OnTankChanged;
 	FAquariaOnClockChanged OnClockChanged;
+	FAquariaOnTankReplaced OnTankReplaced;
 
 protected:
 	// UWorldSubsystem
@@ -126,4 +151,7 @@ private:
 
 	/** Which object uses each registered tank. A stale entry no longer blocks a new owner. */
 	TMap<FGuid, TWeakObjectPtr<const UObject>> Owners;
+
+	/** Registered tanks left out of saves (running under a temporary id). */
+	TSet<FGuid> UnsavedTanks;
 };

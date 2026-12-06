@@ -82,6 +82,8 @@ namespace AquariaHudTests
 				Calls.Add(FString::Printf(TEXT("clean %s %s %d"), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method)));
 			};
 			Callbacks.ChangeWater = [this](double Fraction) { Calls.Add(FString::Printf(TEXT("water %.2f"), Fraction)); };
+			Callbacks.Save = [this]() { Calls.Add(TEXT("save")); };
+			Callbacks.Load = [this]() { Calls.Add(TEXT("load")); };
 			return Callbacks;
 		}
 	};
@@ -156,6 +158,26 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The toolbar has the panels, feeding, pause, speeds and hide"), AnyContains(Texts, TEXT("Filtration")) && AnyContains(Texts, TEXT("Feed"))
 		&& AnyContains(Texts, TEXT("Pause")) && AnyContains(Texts, TEXT("10 min/s")) && AnyContains(Texts, TEXT("Hide UI")));
 	TestFalse(TEXT("No panel is open by default"), AnyContains(Texts, TEXT("Readings")));
+
+	// Saving takes one click; loading, which loses everything since the save, takes two.
+	const TSharedPtr<SButton> SaveButton = FindButton(Hud, TEXT("Save"));
+	if (TestTrue(TEXT("The toolbar has a Save button"), SaveButton.IsValid()))
+	{
+		SaveButton->SimulateClick();
+		TestTrue(TEXT("...which saves at once"), Recorder.Calls.Num() == 1 && Recorder.Calls.Last() == TEXT("save"));
+	}
+	FAquariaHudAction LoadAction;
+	LoadAction.Kind = FAquariaHudAction::EKind::Load;
+	LoadAction.bNeedsConfirmation = true;
+	const TSharedPtr<SButton> LoadButton = FindButton(Hud, TEXT("Load"));
+	if (TestTrue(TEXT("The toolbar has a Load button"), LoadButton.IsValid()))
+	{
+		LoadButton->SimulateClick();
+		TestTrue(TEXT("The first click on Load only asks"), Recorder.Calls.Num() == 1 && Hud->IsArmed(LoadAction));
+		TestTrue(TEXT("...and its button asks for confirmation"), AnyContains(Hud->CollectTexts(), TEXT("Confirm: Load")));
+		TestTrue(TEXT("The second click loads"), Hud->HandleAction(LoadAction) && Recorder.Calls.Num() == 2 && Recorder.Calls.Last() == TEXT("load"));
+	}
+	Recorder.Calls.Reset();
 
 	// Refreshes: new values are written into the widgets shown; new structure, highlights or
 	// actions rebuild them, so no button keeps an old action or look.
