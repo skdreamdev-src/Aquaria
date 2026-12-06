@@ -104,6 +104,8 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 	WaterCheck.Positive(TEXT("VolumeL"), Water.VolumeL);
 	WaterCheck.Within(TEXT("TemperatureC"), Water.TemperatureC, 0.0, MaxTemperatureC);
 	WaterCheck.Within(TEXT("Ph"), Water.Ph, 0.0, 14.0);
+	WaterCheck.Within(TEXT("AlkalinityMgCaCO3 per litre"), Water.GetAlkalinityMgPerL(), MinAlkalinityMgPerL, MaxAlkalinityMgPerL);
+	WaterCheck.NonNegative(TEXT("InorganicCarbonMgCO2"), Water.InorganicCarbonMgCO2);
 	WaterCheck.NonNegative(TEXT("AmmoniaMgN"), Water.AmmoniaMgN);
 	WaterCheck.NonNegative(TEXT("NitriteMgN"), Water.NitriteMgN);
 	WaterCheck.NonNegative(TEXT("NitrateMgN"), Water.NitrateMgN);

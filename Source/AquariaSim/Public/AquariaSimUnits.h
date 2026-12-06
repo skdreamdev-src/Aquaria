@@ -13,6 +13,9 @@
  *    units (NH3, NO2-, NO3-) only for display. Conversion is 1:1 in nitrogen, which keeps the
  *    nitrogen cycle mass-balanced by construction.
  *  - Dissolved oxygen and particulate solids: milligrams (mg).
+ *  - Carbonate hardness (alkalinity): milligrams as CaCO3, shown in dKH. Dissolved inorganic
+ *    carbon (free CO2, bicarbonate and carbonate): milligrams as CO2. pH is derived from the two
+ *    (AquariaCarbonate.h).
  */
 namespace AquariaUnits
 {
@@ -38,6 +41,33 @@ namespace AquariaUnits
 	inline constexpr double NitrogenToAmmoniaNH3 = MolarMassNH3 / MolarMassN;
 	inline constexpr double NitrogenToNitriteNO2 = MolarMassNO2 / MolarMassN;
 	inline constexpr double NitrogenToNitrateNO3 = MolarMassNO3 / MolarMassN;
+
+	// Carbonate chemistry (M10). Factual.
+	inline constexpr double MolarMassCaCO3 = 100.087;
+	inline constexpr double MolarMassCO2 = 44.009;
+	inline constexpr double MolarMassO2 = 31.998;
+
+	/**
+	 * Carbonate hardness (KH, alkalinity) is stored as mg of CaCO3 and shown in degrees: one
+	 * degree (dKH) is 17.848 mg/L of CaCO3 (10 mg/L of CaO). Factual.
+	 */
+	inline constexpr double MgCaCO3PerLPerDkh = 17.848;
+
+	/** Alkalinity, mg as CaCO3, in one milliequivalent: half the molar mass of CaCO3. Factual. */
+	inline constexpr double MgCaCO3PerMilliequivalent = MolarMassCaCO3 / 2.0;
+
+	/**
+	 * Alkalinity gained when 1 mg N becomes ammonium, mg as CaCO3: one equivalent per mole of
+	 * nitrogen (~3.57). Nitrification (ammonium -> nitrite) uses twice this; plants and algae
+	 * taking up ammonium use it once, taking up nitrate gives it back. Standard stoichiometry.
+	 */
+	inline constexpr double AlkalinityPerNitrogen = MgCaCO3PerMilliequivalent / MolarMassN;
+
+	/** CO2 (mg) per mg O2 for the same number of molecules (respiration and photosynthesis, scaled by a respiratory quotient). */
+	inline constexpr double CarbonDioxidePerOxygen = MolarMassCO2 / MolarMassO2;
+
+	/** Inorganic carbon (mg as CO2) that comes with each mg (as CaCO3) of alkalinity added as sodium bicarbonate: one mole per equivalent. */
+	inline constexpr double CarbonPerBicarbonateAlkalinity = MolarMassCO2 / MgCaCO3PerMilliequivalent;
 
 	// Oxygen consumed by nitrification, mg O2 per mg N oxidized. Standard textbook stoichiometry.
 	inline constexpr double OxygenPerAmmoniaNitrogen = 3.43; // NH4+ -> NO2-

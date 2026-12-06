@@ -289,8 +289,9 @@ namespace AquariaFishViewImpl
 		{
 			const double Factor = FAquariaFishHealth::GetAmmoniaToxicityFactor(Water.Ph, Water.TemperatureC);
 			Fact.Value = FMath::Abs(Factor - 1.0) > NotableToxicityChange
-				? FText::Format(LOCTEXT("StressAmmoniaFactor", "{0} · {1} mg/L of ammonia; at pH {2} and {3} °C it is {4}x as harmful as at pH 7 and 25 °C"),
-					Share, Compact(G::GetAmmoniaMgPerL(Water), 2), Number(Water.Ph, 1), Number(Water.TemperatureC, 1), Compact(Factor, 1))
+				? FText::Format(LOCTEXT("StressAmmoniaFactor", "{0} · {1} mg/L of ammonia; at pH {2} and {3} °C it is {4}x as harmful as at pH {5} and {6} °C"),
+					Share, Compact(G::GetAmmoniaMgPerL(Water), 2), Number(Water.Ph, 1), Number(Water.TemperatureC, 1), Compact(Factor, 1),
+					Compact(FAquariaFishHealth::ReferencePh, 1), Compact(FAquariaFishHealth::ReferenceTemperatureC, 0))
 				: FText::Format(LOCTEXT("StressAmmonia", "{0} · {1} mg/L of ammonia"), Share, Compact(G::GetAmmoniaMgPerL(Water), 2));
 			break;
 		}
@@ -675,7 +676,7 @@ FAquariaFishDetailView AquariaFishView::BuildDetail(const FAquariaFishViewInput&
 	}
 	if (Definition && IsConcern(Needs.Ph))
 	{
-		View.Suggestions.Add(FText::Format(LOCTEXT("SuggestPh", "The pH is {0}; this species tolerates {1}-{2}."),
+		View.Suggestions.Add(FText::Format(LOCTEXT("SuggestPh", "The pH is {0}; this species tolerates {1}-{2}. The water panel says what moves it."),
 			ShownPh, Compact(Definition->Sim.Ph.Min, 1), Compact(Definition->Sim.Ph.Max, 1)));
 	}
 	if (IsConcern(Needs.Hunger))

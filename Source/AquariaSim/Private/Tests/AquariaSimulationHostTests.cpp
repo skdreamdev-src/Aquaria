@@ -239,13 +239,13 @@ bool FAquariaHostRegistryTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("... and without building a new state"), Builds, 0);
 
 	const FGuid IdB = FGuid::NewGuid();
-	const FAquariaTankState* Added = Sim.FindOrAddTank(IdB, [&Builds, IdB]() { ++Builds; return FAquariaTankSimulator::MakeTank(IdB, 100.0, 25.0, 7.0); }, bAdded);
+	const FAquariaTankState* Added = Sim.FindOrAddTank(IdB, [&Builds, IdB]() { ++Builds; return FAquariaTankSimulator::MakeTank(IdB, 100.0, 25.0, 7.0, 2.0); }, bAdded);
 	TestTrue(TEXT("FindOrAdd registers a new tank"), Added != nullptr && bAdded && Builds == 1 && Sim.ContainsTank(IdB));
 
 	AddExpectedMessagePlain(TEXT("the initial state has id"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
 	const FGuid IdC = FGuid::NewGuid();
 	TestNull(TEXT("A built state with another id is refused"),
-		Sim.FindOrAddTank(IdC, []() { return FAquariaTankSimulator::MakeTank(FGuid::NewGuid(), 100.0, 25.0, 7.0); }, bAdded));
+		Sim.FindOrAddTank(IdC, []() { return FAquariaTankSimulator::MakeTank(FGuid::NewGuid(), 100.0, 25.0, 7.0, 2.0); }, bAdded));
 	TestFalse(TEXT("... and not registered"), Sim.ContainsTank(IdC));
 
 	TArray<FGuid> Expected = { IdA, IdB };

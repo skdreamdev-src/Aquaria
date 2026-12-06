@@ -66,6 +66,9 @@ public:
 	/** Replaces Fraction (0..1] of the viewed tank's water. Returns false if nothing was done. */
 	bool ChangeWater(double Fraction);
 
+	/** Doses the viewed tank's water with buffer (raises its KH). Returns false if nothing was added. */
+	bool AddBuffer();
+
 	/** Trims the plant of an aquascape item of the viewed tank. Returns false if nothing was cut. */
 	bool TrimPlant(const FGuid& ItemId);
 

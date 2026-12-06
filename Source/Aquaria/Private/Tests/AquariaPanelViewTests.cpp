@@ -9,6 +9,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AquariaCarbonate.h"
 #include "AquariaFiltration.h"
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
@@ -32,7 +33,7 @@ namespace AquariaPanelTests
 	/** A 200 L tank at 25 °C, pH 7, with clean water, a mature filter and no fish. */
 	FAquariaTankState MakeCleanTank(const UAquariaFilterModelDefinition& Model)
 	{
-		FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0);
+		FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0, 2.0);
 		FAquariaFilterState& Filter = FAquariaTankSimulator::InstallFilter(Tank, Model.Spec, FGuid(5, 6, 7, 8));
 		FAquariaTankSimulator::SetBacterialMaturity(Filter, 0.9, 0.9);
 		Filter.CurrentFlowLph = 650.0;
@@ -161,7 +162,8 @@ bool FAquariaWaterViewTest::RunTest(const FString& Parameters)
 	Input.Guidance = &Guidance;
 	View = AquariaWaterView::Build(Input);
 	TestTrue(TEXT("A tank is shown"), View.bHasTank);
-	TestEqual(TEXT("Six chemistry readings"), View.Parameters.Num(), 6);
+	TestEqual(TEXT("Seven chemistry readings"), View.Parameters.Num(), 7);
+	TestTrue(TEXT("...KH right after pH"), View.Parameters.Num() == 7 && View.Parameters[1].Reading == EAquariaWaterReading::Ph && View.Parameters[2].Reading == EAquariaWaterReading::Kh);
 	TestTrue(TEXT("Clean water is good"), View.Overall == EAquariaWaterBand::Safe);
 	TestTrue(TEXT("...with nothing to do"), View.NextAction.IsEmpty());
 	TestTrue(TEXT("The label names the verdict in words"), Contains(View.OverallLabel, TEXT("Good")));
@@ -243,6 +245,77 @@ bool FAquariaWaterViewTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("...with an action"), !Temperature->Action.IsEmpty());
 	}
 
+	// pH and KH (M10): the pH follows the KH and the CO2; low KH is a warning before the pH falls.
+	Input.Species.Reset();
+	if (const FAquariaWaterParameterView* Kh = View.Find(EAquariaWaterReading::Kh))
+	{
+		TestTrue(TEXT("The KH has a reading in dKH"), Kh->Value.ToString() == TEXT("2.00 dKH") && Kh->Band == EAquariaWaterBand::Safe && Kh->Action.IsEmpty());
+		TestTrue(TEXT("...a target"), Contains(Kh->Target, TEXT("Keep above 0.5 dKH")));
+		TestTrue(TEXT("...and says what uses it up and what brings it back"), Contains(Kh->Explanation, TEXT("bacteria make acid")) && Contains(Kh->Explanation, TEXT("Water changes bring it back")));
+	}
+	if (const FAquariaWaterParameterView* Ph = View.Find(EAquariaWaterReading::Ph))
+	{
+		TestTrue(TEXT("The pH explanation names the KH and the CO2, with its value"), Contains(Ph->Explanation, TEXT("follows the KH"))
+			&& Contains(Ph->Explanation, *FString::Printf(TEXT("now %.1f mg/L"), AquariaCarbonate::GetFreeCarbonDioxideMgPerL(Tank.Water))));
+		TestTrue(TEXT("...and, without plants, no day and night swing"), Contains(Ph->Explanation, TEXT("surface movement")) && !Contains(Ph->Explanation, TEXT("night")));
+	}
+	{
+		FAquariaTankState Soft = Tank;
+		AquariaCarbonate::SetKhAndPh(Soft.Water, 0.4, 6.8);
+		Input.Tank = &Soft;
+		View = AquariaWaterView::Build(Input);
+		const FAquariaWaterParameterView* Kh = View.Find(EAquariaWaterReading::Kh);
+		TestTrue(TEXT("0.4 dKH is a caution, with water change and buffer as the action"), Kh && Kh->Band == EAquariaWaterBand::Caution && Contains(Kh->Action, TEXT("add buffer")));
+		TestTrue(TEXT("...and is the verdict's next action"), View.Overall == EAquariaWaterBand::Caution && Contains(View.Summary, TEXT("KH")) && Contains(View.NextAction, TEXT("add buffer")));
+		Soft.Water.AlkalinityMgCaCO3 = -0.05 * AquariaUnits::MgCaCO3PerLPerDkh * Soft.Water.VolumeL;
+		View = AquariaWaterView::Build(Input);
+		TestEqual(TEXT("Acid water's slightly negative alkalinity reads 0, as on a test kit"), View.Find(EAquariaWaterReading::Kh)->Value.ToString(), FString(TEXT("0.00 dKH")));
+		AquariaCarbonate::SetKhAndPh(Soft.Water, 0.2, 5.8);
+		View = AquariaWaterView::Build(Input);
+		const FAquariaWaterParameterView* Ph = View.Find(EAquariaWaterReading::Ph);
+		TestTrue(TEXT("KH used up and the pH crashed: both danger"), View.Overall == EAquariaWaterBand::Danger && Ph && Ph->Band == EAquariaWaterBand::Danger
+			&& View.Find(EAquariaWaterReading::Kh)->Band == EAquariaWaterBand::Danger);
+		TestTrue(TEXT("...the pH's action brings the KH back"), Ph && Contains(Ph->Action, TEXT("add buffer: the KH is used up")));
+		AquariaCarbonate::SetKhAndPh(Soft.Water, 4.0, 6.2);
+		View = AquariaWaterView::Build(Input);
+		Ph = View.Find(EAquariaWaterReading::Ph);
+		TestTrue(TEXT("Acid water with plenty of KH: too much CO2 for a running filter's tank, or soft-water fish"), Ph && Ph->Band != EAquariaWaterBand::Safe && Contains(Ph->Action, TEXT("Add buffer")));
+		Soft.Filters[0].bPowered = false;
+		Soft.Filters[0].CurrentFlowLph = 0.0;
+		View = AquariaWaterView::Build(Input);
+		Ph = View.Find(EAquariaWaterReading::Ph);
+		TestTrue(TEXT("...with the filter stopped, CO2 builds up: get it running"), Ph && Contains(Ph->Action, TEXT("Get the filter running")));
+		Soft.Filters[0].bPowered = true;
+		Soft.Filters[0].CurrentFlowLph = 0.3 * Soft.Filters[0].NominalFlowLph;
+		View = AquariaWaterView::Build(Input);
+		Ph = View.Find(EAquariaWaterReading::Ph);
+		TestTrue(TEXT("...with the filter clogged to 30% of its flow: restore the flow"), Ph && Contains(Ph->Action, TEXT("Restore filter flow")) && Contains(Ph->Action, TEXT("30%")));
+		FAquariaTankState Unfiltered = Soft;
+		Unfiltered.Filters.Reset();
+		Input.Tank = &Unfiltered;
+		View = AquariaWaterView::Build(Input);
+		Ph = View.Find(EAquariaWaterReading::Ph);
+		TestTrue(TEXT("...with no filter at all: buffer, not a filter to get running"), Ph && Contains(Ph->Action, TEXT("no filter moving the surface")) && !Contains(Ph->Action, TEXT("Get the filter running")));
+		Input.Tank = &Soft;
+		AquariaCarbonate::SetKhAndPh(Soft.Water, 6.0, 8.8);
+		View = AquariaWaterView::Build(Input);
+		Ph = View.Find(EAquariaWaterReading::Ph);
+		TestTrue(TEXT("Too alkaline with extra KH: stop adding buffer"), Ph && Ph->Band == EAquariaWaterBand::Danger && Contains(Ph->Action, TEXT("stop adding buffer")));
+		// Alkaline with no extra KH: a water change would raise the KH toward the source water's
+		// and the pH with it, so the advice names the cause instead.
+		AquariaCarbonate::SetKhAndPh(Soft.Water, Tuning.SourceWaterKhDkh, 8.3);
+		View = AquariaWaterView::Build(Input);
+		Ph = View.Find(EAquariaWaterReading::Ph);
+		TestTrue(TEXT("Alkaline at the source water's KH: no buffer or water change advice"), Ph && Ph->Band == EAquariaWaterBand::Caution
+			&& Contains(Ph->Action, TEXT("Keep species that suit this pH")) && !Contains(Ph->Action, TEXT("change")) && !Contains(Ph->Action, TEXT("buffer")));
+		FAquariaTankSimulator::AddPlant(Soft, FGuid(9, 9, 9, 9), FAquariaPlantSpec(), 1.0, 1.0);
+		View = AquariaWaterView::Build(Input);
+		Ph = View.Find(EAquariaWaterReading::Ph);
+		TestTrue(TEXT("...with plants, it names their CO2 uptake in the light"), Ph && Contains(Ph->Action, TEXT("Plants take up CO2")) && !Contains(Ph->Action, TEXT("change")));
+		TestTrue(TEXT("...and the explanation, the day and night swing"), Ph && Contains(Ph->Explanation, TEXT("rises by day and dips at night")));
+		Input.Tank = &Tank;
+	}
+
 	// Trends come from the history.
 	FAquariaWaterHistory History;
 	FAquariaTankState Earlier = Tank;
@@ -259,6 +332,10 @@ bool FAquariaWaterViewTest::RunTest(const FString& Parameters)
 	{
 		TestTrue(TEXT("Ammonia up 0.2 mg/L in 3 hours is rising"), Ammonia->Trend == EAquariaTrend::Rising);
 		TestEqual(TEXT("The recent values come along for the trend line"), Ammonia->History.Num(), 2);
+	}
+	if (const FAquariaWaterParameterView* Kh = View.Find(EAquariaWaterReading::Kh))
+	{
+		TestTrue(TEXT("The KH is sampled too"), Kh->History.Num() == 2 && FMath::IsNearlyEqual(Kh->History.Last(), Tank.Water.GetKhDkh(), 1e-9));
 	}
 	return true;
 }
@@ -480,11 +557,11 @@ bool FAquariaFishViewTest::RunTest(const FString& Parameters)
 	Tank.Fish[2].HarmCause = EAquariaStressor::None;
 
 	// Ammonia is more toxic in alkaline water: the cause says so.
-	Tank.Water.Ph = 7.5;
+	Tank.Water.Ph = 8.0;
 	SetReadings(Tank, 1.0, 0.0, 0.0);
 	Detail = AquariaFishView::BuildDetail(Input, FGuid(1, 0, 0, 1));
 	const FAquariaFishFact* Ammonia = Detail.Condition.FindByPredicate([](const FAquariaFishFact& F) { return F.Label.ToString() == TEXT("Stress: Ammonia"); });
-	TestTrue(TEXT("The ammonia cause gives the reading and how pH raises its harm"), Ammonia && Contains(Ammonia->Value, TEXT("1 mg/L of ammonia")) && Contains(Ammonia->Value, TEXT("as harmful as at pH 7")));
+	TestTrue(TEXT("The ammonia cause gives the reading and how pH raises its harm"), Ammonia && Contains(Ammonia->Value, TEXT("1 mg/L of ammonia")) && Contains(Ammonia->Value, TEXT("as harmful as at pH 7.5 and 25 °C")));
 	TestTrue(TEXT("...and it is the largest cause, listed first"), Detail.Condition.Num() >= 3 && Detail.Condition[2].Label.ToString() == TEXT("Stress: Ammonia"));
 	Tank.Water.Ph = 7.0;
 	SetReadings(Tank, 0.0, 0.0, 0.0);
@@ -714,7 +791,10 @@ bool FAquariaPlantViewTest::RunTest(const FString& Parameters)
 	using namespace AquariaPanelTests;
 	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
 	const AquariaTest::FTestScape Scape;
-	const FAquariaSimTuning Tuning;
+	// CO2 is set aside (plants take almost none to grow at their best) until its own check below,
+	// so the percentages here follow light, nitrogen and temperature alone.
+	FAquariaSimTuning Tuning;
+	Tuning.PlantCarbonDioxideHalfSaturationMgPerL = 1e-9;
 	const double Day = AquariaUnits::SecondsPerDay;
 	const double Hour = AquariaUnits::SecondsPerHour;
 	auto Find = [](const FAquariaPlantsView& View, const FGuid& ItemId) -> const FAquariaPlantEntryView*
@@ -865,6 +945,27 @@ bool FAquariaPlantViewTest::RunTest(const FString& Parameters)
 	Tank.FindPlant(FernA.ItemId)->PlantedAtSimSeconds = Tank.SimTimeSeconds - Hour;
 	View = AquariaPlantView::Build(Input);
 	TestEqual(TEXT("A plant set an hour ago is newly planted"), Find(View, FernA.ItemId)->Status.ToString(), FString(TEXT("Newly planted: settling in")));
+
+	// CO2 (M10): with the game's half-saturation, water holding little free CO2 (KH 2 at pH 8.6:
+	// about 0.2 mg/L) holds a plant back more than anything else, nitrogen being plentiful. That is
+	// normal in a tank without added CO2 and nothing to fix, so the detail names it but the plant
+	// does not count as needing care.
+	{
+		const FAquariaSimTuning WithCarbon;
+		Input.Tuning = &WithCarbon;
+		SetReadings(Tank, 0.0, 0.0, 200.0);
+		const double Ph = Tank.Water.Ph;
+		AquariaCarbonate::SetKhAndPh(Tank.Water, 2.0, 8.6);
+		View = AquariaPlantView::Build(Input);
+		if (const FAquariaPlantEntryView* A = Find(View, FernA.ItemId))
+		{
+			TestTrue(TEXT("In water with little CO2 a plant still needs no care"), A->Band == EAquariaWaterBand::Safe && !Contains(A->Status, TEXT("CO2")));
+			TestTrue(TEXT("...and its detail names what holds it back"), Contains(A->Detail, TEXT("held back most by the little CO2 in the water")));
+		}
+		AquariaCarbonate::SetKhAndPh(Tank.Water, 2.0, Ph);
+		SetReadings(Tank, 0.0, 0.0, 10.0);
+		Input.Tuning = &Tuning;
+	}
 
 	// Without a catalog, names come from the definition ids.
 	Input.Catalog = nullptr;

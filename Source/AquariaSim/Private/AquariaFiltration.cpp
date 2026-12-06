@@ -86,9 +86,15 @@ double FAquariaFiltration::PhFactor(double Ph, const FAquariaSimTuning& Tuning)
 	{
 		return 1.0;
 	}
+	if (Ph <= Tuning.NitrificationStoppedPh)
+	{
+		return 0.0;
+	}
 	if (Ph <= Tuning.NitrificationInhibitedPh)
 	{
-		return Tuning.NitrificationLowPhFactor;
+		// Below the inhibited pH the bacteria slow on to a stop.
+		const double Span = Tuning.NitrificationInhibitedPh - Tuning.NitrificationStoppedPh;
+		return Span > 0.0 ? Tuning.NitrificationLowPhFactor * (Ph - Tuning.NitrificationStoppedPh) / Span : 0.0;
 	}
 	const double Alpha = (Ph - Tuning.NitrificationInhibitedPh) / (Tuning.NitrificationOptimalPhMin - Tuning.NitrificationInhibitedPh);
 	return FMath::Lerp(Tuning.NitrificationLowPhFactor, 1.0, Alpha);

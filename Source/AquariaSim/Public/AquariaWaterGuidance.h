@@ -70,6 +70,18 @@ struct AQUARIASIM_API FAquariaWaterGuidance
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Oxygen")
 	double OxygenDangerMgPerL = 3.0;
 
+	/**
+	 * Carbonate hardness below which the band becomes Caution, dKH: little buffer is left, so acid
+	 * from the filter's bacteria starts to pull the pH down (M10). KH does not harm fish itself.
+	 * Set for the soft-water slice tank, which starts at 1 dKH and is topped up by water changes.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Buffering")
+	double KhCautionDkh = 0.5;
+
+	/** Carbonate hardness below which the band becomes Danger, dKH: the buffer is nearly gone and the pH can crash within days. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Buffering")
+	double KhDangerDkh = 0.25;
+
 	/** How far outside a species' tolerated temperature range the band is Caution before it becomes Danger, degC. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ranges")
 	double TemperatureMarginC = 2.0;
@@ -109,6 +121,12 @@ struct AQUARIASIM_API FAquariaWaterGuidance
 	static double GetAmmoniaMgPerL(const FAquariaWaterState& Water);
 	static double GetNitriteMgPerL(const FAquariaWaterState& Water);
 	static double GetNitrateMgPerL(const FAquariaWaterState& Water);
+
+	/**
+	 * KH as a test kit reads it, dKH: acid water can hold a slightly negative alkalinity (more
+	 * strong acid than buffer), which reads 0. Not-a-number stays not-a-number.
+	 */
+	static double GetTestKitKhDkh(const FAquariaWaterState& Water);
 };
 
 /** Every water reading of a tank judged against the guidance and the species it holds. */
@@ -135,12 +153,17 @@ struct AQUARIASIM_API FAquariaWaterAssessment
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Assessment")
 	EAquariaWaterBand Oxygen = EAquariaWaterBand::Unknown;
 
+	/** Carbonate hardness: how much buffer is left against the pH falling (M10). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Assessment")
+	EAquariaWaterBand Kh = EAquariaWaterBand::Unknown;
+
 	/** Appearance only (Safe or Caution); not part of Chemistry. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Assessment")
 	EAquariaWaterBand Clarity = EAquariaWaterBand::Unknown;
 
 	/**
 	 * The worst of the chemical readings and temperature: what the water means for the fish.
+	 * KH counts although it harms no fish itself: once it runs out, the pH crashes.
 	 * Clarity is left out on purpose: clear water can still be toxic, and cloudy water need not be.
 	 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Assessment")

@@ -259,9 +259,17 @@ struct AQUARIASIM_API FAquariaStepReport
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	double AlgaeGrowthMg = 0.0;
 
-	/** Nitrogen (ammonia and nitrate) taken up by growing algae. */
+	/** Nitrogen (ammonia and nitrate) taken up by growing algae: AlgaeAmmoniaUptakeMgN + AlgaeNitrateUptakeMgN. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	double AlgaeNitrogenUptakeMgN = 0.0;
+
+	/** Ammonia nitrogen taken up by growing algae (it costs the water alkalinity, as plants' does). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double AlgaeAmmoniaUptakeMgN = 0.0;
+
+	/** Nitrate nitrogen taken up by growing algae (it gives the water alkalinity, as plants' does). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double AlgaeNitrateUptakeMgN = 0.0;
 
 	/** Oxygen released by algae growing in the light. (Their respiration counts in OxygenConsumedMg.) */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
@@ -274,6 +282,27 @@ struct AQUARIASIM_API FAquariaStepReport
 	/** Ammonia nitrogen released by dead fish rotting (also counted in AmmoniaFromDecayMgN). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	double AmmoniaFromDeadFishMgN = 0.0;
+
+	/**
+	 * Net change of the water's alkalinity (KH) from the nitrogen cycle, mg as CaCO3 (M10):
+	 * ammonium formed (excretion, decomposition) raises it, nitrification lowers it twice as much,
+	 * plants and algae taking up ammonium lower it and taking up nitrate raise it. Below 0 while
+	 * the buffer is being used up.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double AlkalinityChangeMg = 0.0;
+
+	/** CO2 released by respiration and decomposition, mg. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double CarbonDioxideRespiredMg = 0.0;
+
+	/** CO2 taken up by plants and algae growing in the light, mg. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double CarbonDioxideFixedMg = 0.0;
+
+	/** Net CO2 gained from surface exchange with the room's air (negative when CO2 leaves the water), mg. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double CarbonDioxideExchangedMg = 0.0;
 
 	/** Fish that died during the period, in order (each is now in FAquariaTankState::DeadFish). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")

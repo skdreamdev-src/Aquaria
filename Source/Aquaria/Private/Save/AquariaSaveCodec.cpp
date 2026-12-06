@@ -1,5 +1,6 @@
 #include "Save/AquariaSaveCodec.h"
 
+#include "AquariaCarbonate.h"
 #include "AquariaStateValidation.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -93,6 +94,8 @@ namespace AquariaSaveCodecImpl
 		Json->SetNumberField(TEXT("volume_l"), Water.VolumeL);
 		Json->SetNumberField(TEXT("temperature_c"), Water.TemperatureC);
 		Json->SetNumberField(TEXT("ph"), Water.Ph);
+		Json->SetNumberField(TEXT("alkalinity_mg_caco3"), Water.AlkalinityMgCaCO3);
+		Json->SetNumberField(TEXT("inorganic_carbon_mg_co2"), Water.InorganicCarbonMgCO2);
 		Json->SetNumberField(TEXT("ammonia_mg_n"), Water.AmmoniaMgN);
 		Json->SetNumberField(TEXT("nitrite_mg_n"), Water.NitriteMgN);
 		Json->SetNumberField(TEXT("nitrate_mg_n"), Water.NitrateMgN);
@@ -436,6 +439,8 @@ namespace AquariaSaveCodecImpl
 		Water.VolumeL = In.Number(TEXT("volume_l"));
 		Water.TemperatureC = In.Number(TEXT("temperature_c"));
 		Water.Ph = In.Number(TEXT("ph"));
+		Water.AlkalinityMgCaCO3 = In.Number(TEXT("alkalinity_mg_caco3"));
+		Water.InorganicCarbonMgCO2 = In.Number(TEXT("inorganic_carbon_mg_co2"));
 		Water.AmmoniaMgN = In.Number(TEXT("ammonia_mg_n"));
 		Water.NitriteMgN = In.Number(TEXT("nitrite_mg_n"));
 		Water.NitrateMgN = In.Number(TEXT("nitrate_mg_n"));
@@ -759,6 +764,34 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 				(*Ledger)->SetNumberField(TEXT("added_by_dead_fish_mg_n"), 0.0);
 				(*Ledger)->SetNumberField(TEXT("removed_with_dead_fish_mg_n"), 0.0);
 			}
+		}
+		return true;
+	} });
+	Steps.Add({ 5, FString::Printf(TEXT("carbonate chemistry (version 5 saves held none): every tank's water gets a KH of %g dKH and the dissolved CO2 that keeps its saved pH."), AquariaSave::MigratedKhDkh),
+		[](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			const TSharedPtr<FJsonObject>* Water = nullptr;
+			if (!Tank.IsValid() || Tank->Type != EJson::Object || !Tank->AsObject()->TryGetObjectField(TEXT("water"), Water) || !Water || !Water->IsValid())
+			{
+				continue; // the reader reports what is missing
+			}
+			double VolumeL = 0.0;
+			double TemperatureC = 0.0;
+			double Ph = 0.0;
+			const bool bReadable = (*Water)->TryGetNumberField(TEXT("volume_l"), VolumeL)
+				&& (*Water)->TryGetNumberField(TEXT("temperature_c"), TemperatureC) && (*Water)->TryGetNumberField(TEXT("ph"), Ph);
+			const double AlkalinityMgPerL = AquariaSave::MigratedKhDkh * AquariaUnits::MgCaCO3PerLPerDkh;
+			const double Volume = bReadable && FMath::IsFinite(VolumeL) ? FMath::Max(VolumeL, 0.0) : 0.0;
+			(*Water)->SetNumberField(TEXT("alkalinity_mg_caco3"), AlkalinityMgPerL * Volume);
+			(*Water)->SetNumberField(TEXT("inorganic_carbon_mg_co2"), bReadable ? AquariaCarbonate::InorganicCarbonForPh(AlkalinityMgPerL, Ph, TemperatureC) * Volume : 0.0);
 		}
 		return true;
 	} });

@@ -1,6 +1,6 @@
 # AQUARIA — Simulation Model
 
-Status: **M9** (simulation core M1; plants M7; algae M8; fish health M9). Code lives in `Source/AquariaSim/`. Tests are in `Source/AquariaSim/Private/Tests/`.
+Status: **M10** (simulation core M1; plants M7; algae M8; fish health M9; pH, KH and CO2 M10). Code lives in `Source/AquariaSim/`. Tests are in `Source/AquariaSim/Private/Tests/`.
 
 The model is a deliberately simplified, explainable ecosystem. It is tuned for clear cause and effect, not laboratory accuracy. Values marked *placeholder* are balancing numbers, not husbandry advice. All of them live in one struct, `FAquariaSimTuning` ([AquariaSimTuning.h](../Source/AquariaSim/Public/AquariaSimTuning.h)).
 
@@ -11,7 +11,7 @@ The model is a deliberately simplified, explainable ecosystem. It is tuned for c
 - **Simulation is separate from presentation.** `AquariaSim` has no actors, rendering or UI. The game module reads its state and reports.
 - **Mass-balanced nitrogen.** Every nitrogen flow is a transfer between pools, or is recorded in a ledger as entering or leaving the system.
 - **No invalid state.** Processes cannot remove more than is present. A final validation pass corrects anything negative or non-finite, logs it, and records it (tests require zero corrections).
-- **Explainable.** Each step returns an `FAquariaStepReport` (ammonia from fish, from decay, ammonia/nitrite oxidized, solids captured, oxygen used/exchanged, plant growth, uptake, oxygen and shed leaves, fish deaths and ammonia from rotting bodies) so the UI can say *why* a value changed.
+- **Explainable.** Each step returns an `FAquariaStepReport` (ammonia from fish, from decay, ammonia/nitrite oxidized, solids captured, oxygen used/exchanged, plant growth, uptake, oxygen and shed leaves, fish deaths and ammonia from rotting bodies, the alkalinity change and CO2 respired, fixed and exchanged) so the UI can say *why* a value changed.
 
 ## 2. Internal basis and units
 | Quantity | Internal unit | Notes |
@@ -25,6 +25,9 @@ The model is a deliberately simplified, explainable ecosystem. It is tuned for c
 | Plants, plant litter | mg dry mass | Each plant also holds its nitrogen (mg N) |
 | Light | 0..1 of the tank light's full intensity | Placeholder schedule, see §4 |
 | Fish stress, health | 0..1 | Stress 0 calm .. 1; health 1 full .. 0 dead (M9) |
+| Alkalinity (KH) | **mg as CaCO3**, total in tank (M10) | Shown in dKH: mg/L ÷ 17.848 |
+| Dissolved inorganic carbon | **mg as CO2**, total in tank (M10) | CO2 + bicarbonate + carbonate, each counted as the CO2 it holds |
+| pH | derived (M10) | Solved from alkalinity, inorganic carbon and temperature at the end of each step (§5.1) |
 
 **Why nitrogen mass:** ammonia → nitrite → nitrate is then exactly 1:1, so mass balance is exact and testable. Compound units are for display only ([AquariaSimUnits.h](../Source/AquariaSim/Public/AquariaSimUnits.h)):
 - Total ammonia (NH3 + NH4+) is shown **as NH3**: × 1.2159.
@@ -33,12 +36,15 @@ The model is a deliberately simplified, explainable ecosystem. It is tuned for c
 
 These factors come from molar masses. The ammonia display basis is a one-line change.
 
+**Carbonate basis (M10):** alkalinity is kept as mg CaCO3 (1 meq = 50.04 mg), the unit test kits and hobby literature use, and carbon as mg CO2, the gas fish breathe out and plants take up. Converting between nitrogen and protons is then one constant: 1 mg N carries 1 meq per 14.007 mg, which is `AlkalinityPerNitrogen` = 3.573 mg CaCO3.
+
 ## 3. State
 - **`FAquariaTankState`:**
   - Stable `TankId`, water, fish, filters, nitrogen ledger and simulated time.
   - A diagnostic counter of invalid-value corrections.
 - **`FAquariaWaterState`:**
-  - Volume, temperature, pH, and the masses of ammonia, nitrite, nitrate and dissolved oxygen.
+  - Volume, temperature, and the masses of ammonia, nitrite, nitrate and dissolved oxygen.
+  - Alkalinity and dissolved inorganic carbon (M10). The pH is derived from them, with the temperature, at the end of every step and after every player action that changes them. It is stored, and saved, so readers need no solver, but it is never set on its own.
   - Suspended degradable and inert particulates, and suspended organic N.
   - Floating algae (M8): their dry mass and the nitrogen they hold. They are kept apart from the particulates because filter sponges cannot catch them.
   - **Clarity (particulates and floating algae) is tracked separately from dissolved chemistry.**
@@ -85,7 +91,7 @@ The order follows Technical Architecture §5 and avoids double counting.
 
 1. **Fish.**
    - **Stress and health** (M9), judged on the water at the start of the step. Each stressor is 0..1:
-     - ammonia: total ammonia as NH3 × the toxicity factor, ramping from `FishAmmoniaStressStartMgPerL` (0.25) to full at `FishAmmoniaStressFullMgPerL` (2.0). Only free ammonia (NH3) is toxic, and its share of total ammonia rises steeply with pH and temperature: the factor is that share ÷ its share at pH 7 and 25 °C (Emerson et al.: pKa = 0.09018 + 2729.92/T in kelvin). It is 0.63 at pH 6.8 and about 9.5 at pH 8;
+     - ammonia: total ammonia as NH3 × the toxicity factor, ramping from `FishAmmoniaStressStartMgPerL` (0.25) to full at `FishAmmoniaStressFullMgPerL` (2.0). Only free ammonia (NH3) is toxic, and its share of total ammonia rises steeply with pH and temperature: the factor is that share ÷ its share at pH 7.5 and 25 °C (Emerson et al.: pKa = 0.09018 + 2729.92/T in kelvin). It is 0.32 at pH 7, 0.20 at pH 6.8 and about 3.0 at pH 8. The reference was pH 7 until M10, when the pH started to follow the water: a well-aerated soft-water tank settles near pH 7.2–7.5, where the old reference made every slice reading about three times as harmful as the thresholds intend (a balancing choice, `FAquariaFishHealth::ReferencePh`);
      - nitrite (as NO2): 0.25 to 2.0 mg/L; nitrate (as NO3): 40 to 200 mg/L, a slow chronic stress;
      - oxygen: from below 5 mg/L to full at 2 mg/L;
      - temperature and pH: 0 inside the species' tolerated range, full 4 °C or 1 pH unit outside it;
@@ -99,24 +105,27 @@ The order follows Technical Architecture §5 and avoids double counting.
    - Hunger += `HungerRisePerDay`·Δt.
    - Pending excretion is released as ammonia with time constant τ (`ExcretionTimeConstantHours`): released = pending·(1 − e^(−Δt/τ)).
    - Basal excretion: `BasalExcretionMgNPerGramPerDay` × body mass × Δt. This is a ledger source.
+   - Excreted ammonia becomes ammonium, taking up a proton: alkalinity rises by 3.573 mg CaCO3 per mg N (M10).
    - Respiration oxygen demand: `FishOxygenUseMgPerGramPerHour` × mass × Δt.
 2. **Decomposition.**
    - Degradable particulates decay in the water *and in filter media*: fraction 1 − e^(−k·Δt), with k = `OrganicDecayPerDay`.
-   - The organic N they hold becomes ammonia.
+   - The organic N they hold becomes ammonia, raising the alkalinity by 3.573 mg CaCO3 per mg N, as excretion does (also for litter and dead fish below).
    - Plant litter rots at its own rate, `PlantLitterDecayPerDay` (0.1), all of it (no inert share); its nitrogen becomes ammonia.
    - Dead fish (M9) rot at `DeadFishDecayPerDay` (0.5): that share of each body's remaining mass and nitrogen per day, the nitrogen as ammonia. A body rotted down to `DeadFishGoneFraction` (5%) of its dry mass is gone, the rest rotting at once (the report lists it as rotted away). A 2 g fish left in the tank releases its 60 mg N within about 6 days.
    - Oxygen demand: `DecayOxygenUseMgPerMg` × mass decomposed.
    - *Trapped waste keeps releasing ammonia until the media are cleaned.*
 3. **Plants** (M7) **and algae** (M8). Plants, per plant, with M its dry mass and F its full-grown dry mass:
-   - **Growth** (dry mg) = `MaxGrowthPerDay` × light × temperature × nitrogen × room × M × Δt, where each factor runs from 0 (stops growth) to 1:
+   - **Growth** (dry mg) = `MaxGrowthPerDay` × light × temperature × nitrogen × CO2 × room × M × Δt, where each factor runs from 0 (stops growth) to 1:
      - light = L/(L + `LightHalfSaturation`) while the light is on (L its level), 0 while it is off;
      - temperature = 1 within the plant's range, falling linearly to 0 over `PlantTemperatureFalloffC` (5 °C) outside it;
      - nitrogen = N/(N + `PlantNitrogenHalfSaturationMgNPerL`), with N = ammonia + nitrate in mg N/L (0.2 mg N/L gives half speed);
+     - CO2 (M10) = C/(C + `PlantCarbonDioxideHalfSaturationMgPerL`), with C the free CO2 in mg/L and a half-saturation of 2 mg/L, the low end of published values for submerged plants (2–9 mg/L). In the slice tank (2–4 mg/L of CO2 from the fishes' breathing) plants grow at roughly half to two-thirds of their best rate, as in a tank without added CO2, and cannot strip the water of CO2 fast enough to push the light hours' pH far up;
      - room = 1 − M/(`PlantMaxFullness` × F), with `PlantMaxFullness` 2.0, so growth slows as a plant fills in and stops at twice full size.
-   - **Uptake** = growth × the plant's `NitrogenFraction`, taken from ammonia first and then nitrate. When the water holds less than all the plants need, every plant's growth is scaled down by the same share, so no pool goes negative.
+   - **Uptake** = growth × the plant's `NitrogenFraction`, taken from ammonia first and then nitrate. When the water holds less than all the plants need, every plant's growth is scaled down by the same share, so no pool goes negative. Taking up ammonium releases a proton and taking up nitrate takes one up: the alkalinity changes by 3.573 mg CaCO3 per mg N, down for ammonium and up for nitrate (algae alike).
    - **Oxygen:** growth releases `PlantOxygenPerDryMassMg` (1.2) mg O2 per mg grown, added to the water; respiration uses `PlantRespirationMgO2PerGramPerHour` (0.3) mg O2 per g of plant per hour, day and night, and joins the oxygen demand of step 5.
+   - **CO2** (M10): photosynthesis (plants and algae) takes one CO2 per O2 it releases, 44.009/31.998 mg CO2 per mg O2 × `RespiratoryQuotient` (1.0), from the water's inorganic carbon and never more than it holds.
    - **Shedding** = (`PlantLeafTurnoverPerDay` (0.01) × M + `PlantOvergrowthSheddingPerDay` (0.05) × max(M − F, 0)) × Δt, from the mass before this step's growth. Shed leaves take their share of the plant's nitrogen and settle on the substrate as litter (step 2). They do not cloud the water or reach the filter.
-   - An untrimmed plant in good conditions overgrows until growth meets shedding: about 1.44 × full size for a fast plant (`MaxGrowthPerDay` 0.3), whose growth from half to full size takes about 15 days.
+   - An untrimmed plant in good conditions (plenty of nitrogen and CO2) overgrows until growth meets shedding: about 1.44 × full size for a fast plant (`MaxGrowthPerDay` 0.3), whose growth from half to full size takes about 15 days. Short of CO2 it grows and overgrows less.
 
    Algae (M8) come in two pools: a **film** on the glass and decor (`AlgaeFilmMg`) and **floating algae** in the water (`SuspendedAlgaeMg`, "green water"). Each grows logistically, with A its mass and C its capacity:
    - **Growth** (dry mg) = max rate × light × nitrogen × plants × (A + seed × C) × (1 − A/C) × Δt, never past C. The seed term stands for spores that are always present, so a clean tank still grows algae.
@@ -144,6 +153,7 @@ The order follows Technical Architecture §5 and avoids double counting.
      - That rate is limited by the ammonia passing through (ammonia·p) and by available oxygen.
      - Nitrite → nitrate works the same way with NOB maturity.
      - Oxygen use is 3.43 mg O2 per mg N for ammonia and 1.14 for nitrite (standard stoichiometry).
+     - Ammonium → nitrite releases two protons per nitrogen: alkalinity falls by 7.146 mg CaCO3 per mg N oxidized (M10). Nitrite → nitrate changes no charge. Net of the ammonium the fish made (+3.573), every mg N that ends as nitrate costs the water 3.573 mg CaCO3 of KH: this is what runs a tank's KH down between water changes.
      - **Nitrate is never removed by nitrification.**
    - **Bacterial growth**, per medium:
      - dM/dt = growth × T·pH × substrate availability × (M + `MaturitySeed`) × (1 − M) − `StarvationDecayPerDay` × M × (1 − availability).
@@ -155,9 +165,24 @@ The order follows Technical Architecture §5 and avoids double counting.
    - Then surface gas exchange relaxes oxygen toward saturation: O2 → Sat − (Sat − O2)·e^(−K·Δt).
      - K = `BaseReaerationPerHour` + `FlowReaerationPerTurnover` × turnovers per hour.
      - Saturation is a standard cubic fit, about 8.2 mg/L at 25 °C.
-6. **Validate.** Advance time, then clamp any negative or non-finite values. Each correction is logged and recorded.
+6. **CO2** (M10).
+   - Respiration and decomposition release CO2 with their oxygen demand: 44.009/31.998 mg CO2 per mg O2 × `RespiratoryQuotient` (1.0). Decomposition without oxygen still releases it.
+   - Then free CO2 moves toward equilibrium with the room's air: exchanged = (Ceq − C) × V × (1 − e^(−k·Δt)), with C the free CO2 in mg/L, Ceq = Henry's constant × `AirCarbonDioxidePpm` (800 ppm, an occupied room; about 1.2 mg/L at 25 °C), and k = `CarbonDioxideExchangeRatio` (0.9) × the oxygen exchange rate of step 5, filter flow included (CO2 diffuses a little slower than O2). Only the free CO2 counts toward the gap; bicarbonate is not a gas. The exchange is clamped so it never takes more carbon than the water holds.
+7. **Validate.** Advance time, then clamp any negative or non-finite values (inorganic carbon included; alkalinity may be slightly negative, see §5.1). Each correction is logged and recorded. Then the pH is solved from the water's new alkalinity and carbon (§5.1).
 
-Factors: T-factor = `NitrificationTemperatureCoefficient`^(T − 25 °C), clamped to 0.05..1.6. The pH factor is 1 at pH ≥ 7.0 and falls linearly to 0.1 at pH ≤ 6.0.
+Factors: T-factor = `NitrificationTemperatureCoefficient`^(T − 25 °C), clamped to 0.05..1.6. The pH factor is 1 at pH ≥ 7.0, falls linearly to 0.1 at pH 6.0 and on to 0 at `NitrificationStoppedPh` (5.0, M10): a tank whose KH has run out acidifies until its bacteria stall.
+
+### 5.1 Carbonate chemistry (M10)
+The pH follows from the charge balance of carbonate water:
+
+alkalinity = C_T × (K1·H + 2·K1·K2) / (H² + K1·H + K1·K2) + Kw/H − H
+
+with H = 10^(−pH), C_T the dissolved inorganic carbon (mol/L), alkalinity in eq/L, and K1, K2 (carbonic acid) and Henry's constant from Plummer and Busenberg (1982), Kw in the Harned and Owen form, all at the water's temperature (clamped to 0–40 °C). The right side rises with the pH, so `AquariaCarbonate::SolvePh` bisects it over pH 0–14 in 64 halvings. Free CO2 = C_T × H² / (H² + K1·H + K1·K2). At 25 °C, pK1 = 6.35: water of 1 dKH holding 2 mg/L of free CO2 is at pH 7.2.
+
+- KH holds the pH up, CO2 pulls it down. Fish, bacteria and rotting waste breathe CO2 out day and night; plants and algae take it up while the light is on; the surface trades it with the air. So a stocked tank sits below the pH its KH would reach at air equilibrium, and a planted tank's pH dips at night and rises in the light (`Aquaria.Sim.Carbonate.DayNightSwing`).
+- Nitrification uses up KH (§5 step 4). Water changes bring KH back (§6); buffer raises it at once. Without either, a soft-water tank's KH runs out within weeks and its pH falls ("old tank syndrome"), stalling its bacteria (§7.3).
+- Alkalinity can go slightly negative in acid water (more strong acid than buffer, below about pH 4.5–5): the charge balance handles it, the panel shows 0 dKH, and saved states may hold −100 to 1000 mg/L.
+- `InorganicCarbonForPh` gives the carbon that holds a pH at an alkalinity, or 0 when even no carbon cannot (water too soft for that pH): tank setups (`AquariaCarbonate::SetKhAndPh`) and the version 5 → 6 save migration use it.
 
 ## 6. Player actions (applied immediately)
 - **Feed(food mg).** Hungry fish eat in proportion to appetite (hunger × `DailyRationFractionOfBodyMass` × body mass). Of the eaten nitrogen:
@@ -172,6 +197,8 @@ Factors: T-factor = `NitrificationTemperatureCoefficient`^(T − 25 °C), clampe
 - **ApplyWaterChange(fraction).**
   - Dilutes every dissolved and suspended pool by the fraction, floating algae included (M8).
   - Replacement water is at tank temperature, oxygen-saturated, and carries `SourceWaterNitrateMgNPerL` of nitrate.
+  - It also has the source water's KH and pH, `SourceWaterKhDkh` (2.0) and `SourceWaterPh` (7.0): soft tap water holding some CO2 (M10, *placeholders*). Its alkalinity and carbon mix in by the fraction, and the pH is solved again at once. Tuning validation refuses a source water whose KH and pH together would need more free CO2 than real water holds (`AquariaCarbonate::MaxPlausibleFreeCarbonDioxideMgPerL`, 100 mg/L); a tank setup that would gets a warning, since its extra CO2 simply escapes.
+- **AddBuffer** (M10) doses sodium bicarbonate: alkalinity rises by `BufferDoseDkh` (0.5 dKH) and the inorganic carbon by one CO2 per equivalent, up to `AquariaCarbonate::MaxBufferedKhDkh` (20 dKH; a smaller dose fills it, and at the limit nothing is added). The pH steadies and rises a little. It removes no nitrogen. The water panel's "Add buffer" button reaches it through `FAquariaSimulation::AddTankBuffer(TankId)`, which refuses an unknown tank with a warning.
 - **CleanMedia(method):**
 
 | Method | Debris removed | Bacteria lost |
@@ -234,36 +261,38 @@ The clogging is intended. Inert waste builds up without maintenance, giving a di
 
 ### 7.1 The M2 slice tank (from the `Aquaria.Scenario.*` tests, default tuning)
 The setup is the startup map's tank as the game builds it:
-- 226.8 L at 25 °C and pH 6.8 (pH 6.8 slows nitrification to 82%).
+- 226.8 L at 25 °C, pH 7.2 and KH 1 dKH: soft water (M10; until then a fixed pH 6.8).
 - 20 fish, 60 g in total.
 - An established compact canister: sponge 40 and rings 400 mg N/day of bacteria, sponge debris capacity 4000 mg.
 - The Feed command four times a day (08:00, 12:00, 16:00 and 20:00 on the game's clock, which starts at 09:00), 300 mg each, which is the full daily ration. Fish eat all of it.
+- A 25% water change every week, at the start of days 6, 13, 20 and 27. Until M10 feeding alone was the kept routine; since the pH follows the KH, soft water left without water changes runs out of KH within weeks (§7.3).
 - No other maintenance.
 
-Design intent for this tank: when kept properly it reads "zero" ammonia and nitrite, meaning below 0.25 mg/L (the first step above zero on typical hobby test kits). Oxygen stays above 5 mg/L. Mistakes show up as numbers on that same scale.
+Design intent for this tank: when kept properly it reads "zero" ammonia and nitrite, meaning below 0.25 mg/L (the first step above zero on typical hobby test kits). Oxygen stays above 5 mg/L. The pH stays within every species' range and the KH out of caution (M10). Mistakes show up as numbers on that same scale.
 
 | Situation | Result |
 |---|---|
-| Kept for 30 days | Ammonia peaks at 0.061 mg/L (as NH3) and nitrite at 0.15 mg/L (as NO2); the lowest oxygen is 5.46 mg/L, just before the light comes on, with the sponge clogged. Nitrate reaches 26 mg/L (as NO3) by day 30 and keeps rising (34 without plants). |
-| Kept for 30 days: the sponge | 49% clogged on day 10, 84% on day 21, full by day 30; flow falls from 700 to 70 L/h. The full sponge stops capturing particulates, so clarity drops to 64% on day 30 while ammonia and nitrite stay safe. |
-| Kept for 30 days: algae (M8) | A light film covers 3% of the glass on day 21 and 10% on day 30; floating algae leave the water 99% clear. With a 30% water change every week, the film reaches 6% by day 30. |
-| Filter unpowered for 3 days | Ammonia reaches 0.60 mg/L as NH3, 10× the powered tank's peak. No nitrification and no capture: clarity falls to 51%. Oxygen is lower without surface agitation. Bacteria fade slowly (97% left). |
-| Power back on | Ammonia is safe again within a day. Nitrite peaks at 0.50 mg/L 0.4 days later and is safe again within a day. |
-| Gentle sponge rinse on day 30 | Flow goes back to 644 L/h and bacteria stay at 82–83%. No ammonia or nitrite spike, and the water is clear within a day. |
-| Tap-water rinse of the rings on day 30 | Filter bacteria drop to 39%. Nitrite rises to 0.36 mg/L, visible on a test kit, and ammonia to 0.14 mg/L (2.3× the untouched tank's). |
+| Kept for 30 days | Ammonia peaks at 0.054 mg/L (as NH3) and nitrite at 0.13 mg/L (as NO2); the lowest oxygen is 5.76 mg/L, just before the light comes on, with the sponge clogged. Nitrate reaches 18 mg/L (as NO3) by day 30 and keeps rising slowly (19 without plants; 31 with neither plants nor water changes). |
+| Kept for 30 days: pH and KH (M10) | pH 6.78–7.46, within every species' range (6.0–7.5); KH 0.71–1.05 dKH (§7.3). |
+| Kept for 30 days: the sponge | 49% clogged on day 10, 83% on day 21, full by day 30; flow falls from 700 to 70 L/h. The full sponge stops capturing particulates, so clarity drops to 66% on day 30 while ammonia and nitrite stay safe. |
+| Kept for 30 days: algae (M8) | A light film covers 4% of the glass on day 21 and 10% on day 30; floating algae leave the water clear. |
+| Filter unpowered for 3 days | Ammonia reaches 0.68 mg/L as NH3, 19× the powered tank's peak. No nitrification and no capture: clarity falls to 51%. Oxygen is lower without surface agitation, and CO2 builds up (3.1–3.4 mg/L). Bacteria fade slowly (97% left). |
+| Power back on | Ammonia is safe again within a day. Nitrite peaks at 0.56 mg/L 0.4 days later and is safe again within a day. |
+| Gentle sponge rinse on day 30 | Flow goes back to 644 L/h and bacteria stay at 82–83%. No ammonia or nitrite spike, and the water is 98% clear within a day. |
+| Tap-water rinse of the rings on day 30 | Filter bacteria drop to 39%. Nitrite rises to 0.29 mg/L, visible on a test kit, and ammonia to 0.11 mg/L (2.0× the untouched tank's). |
 
-The figures are with the slice's 12 plants (M7), planted full-grown and never trimmed: plants take up nitrogen (nitrate is a quarter lower than without them), add oxygen by day and use it at night, and their shed leaves rot into ammonia. Until M7 the feedings counted hours from the start of the game rather than the clock; on the clock they fall in the light hours, when plants take up the ammonia they release.
+The figures are with the slice's 12 plants (M7), planted full-grown and never trimmed: plants take up nitrogen, add oxygen by day and use it at night, take CO2 in the light (M10), and their shed leaves rot into ammonia. Since M10, short of CO2, they grow at about half to two-thirds of their best rate, so nitrate is about a tenth lower than without them (a quarter before). Until M7 the feedings counted hours from the start of the game rather than the clock; on the clock they fall in the light hours, when plants take up the ammonia they release.
 
-**Algae (M8, from `Aquaria.Scenario.SliceTankAlgae`).** The same tank, fed and otherwise untouched unless stated:
+**Algae (M8, from `Aquaria.Scenario.SliceTankAlgae`).** The same tank, fed, given its weekly water change or none as stated, and otherwise untouched. Since M10 the runs without water changes dose buffer whenever the KH falls below 0.75 dKH, so their pH holds and only the nitrate differs (without it their KH would run out, §7.3):
 
 | Situation | Result |
 |---|---|
-| Planted (the slice), fed only | Glass film 10% on day 30; floating algae 99% clear. |
-| Planted, a 30% water change every week | Glass film 6% on day 30. |
-| No plants, fed only | Nitrate 34 mg/L on day 30. Glass film 28% on day 21 (scrub advised from 25%) and 75% on day 30. Floating algae take over once nitrate is high: the water is 96% clear of algae on day 30, 77% on day 45 and 29% on day 60 (green water). |
-| No plants, a 30% water change every week | Nitrate stays near 16–22 mg/L. Glass film 57% on day 30, but the water never turns green (lowest algae clarity 97%). |
-| Recovering from day 60 (green, no plants): replant, rinse the sponge, scrub, and change 50% of the water every week | Floating algae fall from 56% clear to 97% clear in 21 days. Young plants hold the film back less than full-grown ones, so the glass needs scrubbing again (10% → 46% in 21 days), and the sponge clogs again within a week on the scrubbed film and the dead floating algae. |
-| Scrubbing the day-30 bare tank (75% coated) | 459 mg of algae come loose and clarity falls from 61% to 40%. With the sponge rinsed, the water is 95% clear six hours later; with a full sponge, it stays at 43%. |
+| Planted (the slice), no water changes | Nitrate 31 mg/L on day 30. Glass film 16% on day 30; floating algae 99% clear. |
+| Planted, the weekly 25% water change (as kept) | Glass film 10% on day 30. |
+| No plants, no water changes | Nitrate 34 mg/L on day 30. Glass film 28% on day 21 (scrub advised from 25%) and 75% on day 30. Floating algae take over once nitrate is high: the water is 96% clear of algae on day 30, 77% on day 45 and 29% on day 60 (green water). |
+| No plants, the weekly 25% water change | Nitrate 19 mg/L on day 30 and 27 on day 60. Glass film 61% on day 30, but the water never turns green (95% clear of algae on day 60). |
+| Recovering from day 60 (green, no plants): replant, rinse the sponge, scrub, and change 50% of the water every week | Floating algae fall from 56% clear to 96% clear in 21 days. Young plants hold the film back less than full-grown ones, so the glass needs scrubbing again (10% → 50% in 21 days), and the sponge clogs again within a week on the scrubbed film and the dead floating algae. |
+| Scrubbing the day-30 bare tank (75% coated) | 460 mg of algae come loose and clarity falls from 61% to 40%. With the sponge rinsed, the water is 95% clear six hours later; with a full sponge, it stays at 43%. |
 
 The intent: a planted, fed tank grows a little film that a scrub every few weeks keeps down; a bare tank with rising nitrate grows algae fast, and green water is the late sign of nitrogen left to build up. Water changes alone keep the water clear but not the glass; plants are what slow the film.
 
@@ -271,12 +300,39 @@ The intent: a planted, fed tank grows a little film that a scrub every few weeks
 | Situation | Result |
 |---|---|
 | The slice tank kept for 30 days (all §7.1 runs, with or without plants, also the 60-day bare tank turning green) | No fish dies; health stays at 1.00. Stress stays at 0 when kept, and reaches 0.17 in the bare tank by day 60 as nitrate passes 40 mg/L: below the recovery threshold, so it does no harm. |
-| Slice filter unpowered for 3 days | Ammonia reaches 0.60 mg/L as NH3; at pH 6.8 that is 0.38 mg/L of effective ammonia, so stress reaches 0.07 and no fish is harmed. |
-| A new tank cycling with 10 fish, left alone (`Aquaria.Sim.Scenario.NewTankSyndrome`) | All 10 fish die of ammonia poisoning between days 10.7 and 11.3, as ammonia nears its day-14 peak (0.81 mg N/L, about 1.0 mg/L as NH3, at pH 7.2). |
+| Slice filter unpowered for 3 days | Ammonia reaches 0.68 mg/L as NH3; at pH 7.0–7.3 that is about 0.3 mg/L of effective ammonia, so stress reaches 0.06 and no fish is harmed. |
+| The slice fed for 6 weeks without water changes (§7.3) | The KH runs out and the pH falls below 6; the first fish is harmed on day 28 and all 20 die by day 35. |
+| A new tank cycling with 10 fish, left alone (`Aquaria.Sim.Scenario.NewTankSyndrome`) | All 10 fish die of ammonia poisoning between days 10.0 and 10.9, as ammonia nears its day-14 peak (0.81 mg N/L, about 1.0 mg/L as NH3, at pH 7.2–7.8: the test tank's water is 2 dKH). |
 | The same tank, with a 50% water change on any day a test reads ammonia or nitrite at 0.25 mg/L or more | No fish dies and none loses health, at the cost of 49 water changes in 60 days: fish-in cycling is hard work, which is why the slice's filter starts established. |
 | A group of 6, never fed (`Aquaria.Sim.Scenario.Starvation`) | Lowest health 0.57 on day 3; the first fish starves on day 6. |
 
-The intent: a kept tank never harms its fish, a filter outage of a few days is a warning rather than a massacre, and the classic beginner's mistakes (a new tank stocked at once, fish left unfed) kill fish on a timescale the player can see coming in the fish panel and the water readings.
+The intent: a kept tank never harms its fish, a filter outage of a few days is a warning rather than a massacre, and the classic beginner's mistakes (a new tank stocked at once, fish left unfed, water never changed) kill fish on a timescale the player can see coming in the fish panel and the water readings.
+
+### 7.3 pH, KH and CO2 (M10, default tuning)
+| Situation | Result |
+|---|---|
+| The slice kept for 30 days (`Aquaria.Scenario.SliceTankThirtyDays`) | pH 6.78–7.46: lowest at dawn, highest in the afternoon, when the plants have taken CO2 all day. KH 0.71–1.05 dKH: the bacteria use about 0.03 dKH a day and each weekly change brings back about a quarter of the gap to the source water's 2 dKH. Free CO2 1.8–4.3 mg/L at the start of the day, rising as the sponge clogs and the outflow moves the surface less. |
+| The slice fed without water changes (`Aquaria.Scenario.SliceTankNoWaterChanges`) | KH below 0.5 dKH (caution) on day 12 and below 0.25 (danger) on day 17; pH 6.74 on day 14, 6.06 on day 21 and below 6.0 (the corydoras' and gouramis' limit) on day 22. Nitrification slows in the acid water, so ammonia and nitrite climb (0.52 and 0.64 mg/L on day 24). The first fish is harmed on day 28 and all 20 die by day 35; the rotting bodies take the oxygen down to 1 mg/L. The pH bottoms out at 5.15: the stalled bacteria cannot acidify the water much further. The water panel warns 16 days before any fish is harmed. |
+| Rescued at the KH warning (day 12): a 25% water change and one buffer dose, then the weekly change | KH 0.48 → 1.36 dKH, then never below 0.89; pH 6.86–7.54, the buffer's extra KH lifting the afternoon pH just past the neons' and gouramis' 7.5 (caution at most); no fish harmed. |
+| A planted test tank over a day (`Aquaria.Sim.Carbonate.DayNightSwing`) | pH 7.71 when the light comes on, 7.82 when it goes off (CO2 1.36 → 1.07 mg/L), 7.71 again at the next lights-on. |
+| Very soft water (KH 0.5), 10 fish, 60 days (`Aquaria.Sim.Scenario.OldTankSyndrome`) | Left alone, the KH is gone by day 34 and the pH settles at 5.96, nitrifying half as much as the kept tank in the last week (73 against 140 mg N), so ammonia reaches 1.58 mg/L. With a 30% water change every week, the KH never falls below 0.42 and the pH below 7.02. |
+| Ten days of a stocked, planted tank (`Aquaria.Sim.Carbonate.ProtonAndCarbonBalance`) | With and without algae, the alkalinity change matches the nitrogen cycle's protons (algae uptake included) to 2e-10 mg every day, and the inorganic carbon matches respiration − fixation + exchange to 1e-10 mg. |
+
+**Balancing note (M10).**
+- With the old pH 7 ammonia reference, the first M10 slice (pH 7.2–7.9) made ammonia about three times as harmful as before; `NewTankSyndrome` fish died by day 3.3, and daily water changes no longer saved them. The reference moved to pH 7.5 (§5 step 1).
+- With plants taking unlimited carbon, the planted slice's afternoon pH reached 8.8 and killed the neons. The plant CO2 factor (§5 step 3) fixed that; its half-saturation was then swept with the room's CO2 and the source water's KH (kept slice, 30 days):
+
+| Plant CO2 half-saturation | Air CO2 | Source KH | Kept pH | Lowest KH | Plant mass in 30 days | Glass film, day 30 | KH warning, fed only |
+|---|---|---|---|---|---|---|---|
+| 0.5 mg/L | 800 ppm | 2.0 dKH | 6.82–7.67 | 0.77 | +22% | 8% | day 13 |
+| 1.5 mg/L | 800 ppm | 2.0 dKH | 6.79–7.50 | 0.72 | +14% | 10% | day 12 |
+| **2.0 mg/L (chosen)** | 800 ppm | 2.0 dKH | 6.78–7.46 | 0.71 | not swept | 10% | day 12 |
+| 3.0 mg/L | 800 ppm | 2.0 dKH | 6.76–7.41 | 0.68 | +7% | 11% | day 12 |
+| 1.5 mg/L | 1000 ppm | 1.5 dKH | 6.55–7.37 | 0.45 | +15% | 9% | day 13 |
+
+- 2.0 mg/L keeps the afternoon pH under the neons' 7.5 with margin and is the low end of published values; plants still grow visibly. Lower source KH or more CO2 in the room lower the pH as well, but bring the kept tank's KH into caution (0.40–0.49 dKH at a source KH of 1.5).
+- The neon tetra's tolerated pH was raised from 7.0 to 7.5 (captive-bred neons are commonly kept to 7.5; `Data/species.json` notes it): soft water at air equilibrium sits near pH 7.2–7.5, so a limit of 7.0 would have put the slice's own fish in caution every afternoon.
+- The room's CO2 is 800 ppm (an occupied room; outdoor air is about 420): it is the floor the surface exchange pulls the water toward.
 
 **Balancing note (M2).** The first slice content had 15 + 120 mg N/day of bacteria and 2000 mg of sponge capacity.
 - With that content, the established slice tank settled at 0.32 mg/L ammonia and 0.83 mg/L nitrite, which reads like a tank that is still cycling.
@@ -309,10 +365,11 @@ The intent: a kept tank never harms its fish, a filter outage of a few days is a
 - The tank is well mixed, and there is no settling of particulates onto the substrate. Shed plant leaves are the exception: they settle as litter, which is not drawn, not cleanable yet (substrate vacuuming arrives with maintenance) and not removed by water changes.
 - Food is eaten instantly when offered: the simulation decides at the moment of feeding which fish eat how much. The visible pellets and the fish chasing them (M2) only show that outcome and never change the simulation.
 - Fish physiology uses shared tuning values. Species data supplies each fish's body mass, which scales its ration, waste and respiration.
-- Temperature and pH are inputs: no heater, ambient drift, or acidification by nitrification yet.
+- Temperature is an input: no heater or ambient drift yet.
+- The pH (M10) comes from carbonate chemistry alone: alkalinity is all carbonate, hydroxide and protons (no phosphate, borate or humic acids, so driftwood, peat and leaves do not soften or acidify the water), activities equal concentrations (no ionic strength), and there is no general hardness (calcium and magnesium), no mineral dissolution from substrate or rocks, and no sodium from buffer. CO2 is the only gas besides oxygen, every respiration and photosynthesis trades one CO2 per O2 (`RespiratoryQuotient` 1), and the room's CO2 and the source water's KH and pH are fixed. Algae are not limited by CO2. There is no CO2 injection yet (Phase 4 equipment). Fish are not harmed by CO2 itself: the levels a tank without injection reaches (a few mg/L) are harmless, and the panel shows CO2 only in the pH's explanation.
 - Fish health (M9) is one health value and one stress value per fish, driven by the stressors of §5 step 1. There are no diseases, parasites or injuries, no growth or ageing, no breeding, no species-specific sensitivity (every species shares the stress thresholds; species differ by their tolerated ranges, group size, size and temperament) and no acclimatization. Stressors combine as independent probabilities. Harassment depends only on aggression and adult length, not on numbers, hiding places or territory. Nitrate harms slowly and late. Resilience only slows health loss, not recovery. A fish that dies sinks straight down in the view and rests on the bottom or on whatever it lands on, plants included.
 - Nitrogen leaves the tank only through water changes, cleaning, retention in fish tissue, and trimmed or removed plants. There's no denitrification.
-- Plants (M7) are limited by light, temperature, nitrogen and room only: no CO2, phosphate, iron or other nutrients, no plant death or melting, and no propagation or runners. Every plant is lit equally (no shading, no depth), and the light is a fixed daily schedule until lights are equipment. A plant item's obstacles, picking and construction checks use its placed size, not its grown size; it is drawn taller or shorter (√fullness, quantized to 2%, between 30% and 125% and below the water surface). Undoing the removal of a plant replants it young, at `NewPlantFullness`, not at the size it had. A plant's full size scales with the square of its item's scale.
+- Plants (M7) are limited by light, temperature, nitrogen, CO2 (M10) and room only: no bicarbonate use, phosphate, iron or other nutrients, no plant death or melting, and no propagation or runners. Every plant is lit equally (no shading, no depth), and the light is a fixed daily schedule until lights are equipment. A plant item's obstacles, picking and construction checks use its placed size, not its grown size; it is drawn taller or shorter (√fullness, quantized to 2%, between 30% and 125% and below the water surface). Undoing the removal of a plant replants it young, at `NewPlantFullness`, not at the size it had. A plant's full size scales with the square of its item's scale.
 - There's no wear on media or pumps over time. Pump condition and power are set directly, for example by fault events.
 - Decomposition doesn't depend on oxygen.
 - Algae (M8) are two pools, a film and floating algae, with no species (no hair algae, diatoms or cyanobacteria). They depend on light, nitrogen and plant competition only: no temperature effect, no phosphate, no CO2. Film capacity scales with the water's volume, not the glass area. There is no UV clarifier, blackout or algae-eating fish yet: UV and lights as equipment arrive in Phase 4, and the light schedule is not yet a player lever. The film is drawn as a green tint on the side glass and back panel, and floating algae as a green water surface (quantized to 2%). The blockout tank has no front pane, so the view into the tank is never tinted. This is unverified on screen: rendering needs a GPU machine.
@@ -328,16 +385,25 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
 | Dissolved oxygen, mg/L | below 5 | below 3 |
 | Temperature | outside the tolerated range | more than 2 °C outside it |
 | pH | outside the tolerated range | more than 0.5 outside it |
+| KH (M10), dKH | below 0.5 | below 0.25 |
 
 - The simulation stores nitrogen masses; the panel converts them to the units a test kit shows (`GetAmmoniaMgPerL` and its siblings).
+- **KH** (M10) harms no fish itself, but it is the buffer against a pH crash, so it counts toward the overall band: Caution means little buffer is left and the pH can start to fall, Danger that it can crash within days. The thresholds are set for the soft-water slice (it starts at 1 dKH and the kept routine holds it at 0.7–1.05). The pH reading's explanation gives the current free CO2 and says the pH follows the KH and the CO2; its action depends on the cause:
+  - acid water with low KH asks for a water change and buffer;
+  - acid water whose CO2 is trapped asks for the flow back: get a stopped filter running, or rinse a clogged one (below half its flow); with no filter at all, for buffer;
+  - acid water with plenty of KH and a running filter asks for buffer or softer-water species;
+  - alkaline water with KH more than 0.25 dKH above the source water's (buffer added) asks for no more buffer and for water changes, which bring it back down;
+  - alkaline water with less KH than that would only get more KH from a water change, so the action names the cause instead: plants taking up CO2 in the light (it falls back at night), or the source water's KH; either way, species that suit the pH.
+
+  Water changes and buffer report the new KH and pH; every KH the player sees reads as a test kit would (`FAquariaWaterGuidance::GetTestKitKhDkh`: a slightly negative alkalinity reads 0).
 - Temperature and pH are rated against every species in the tank, and the least tolerant species decides. An empty tank uses a general tropical range: 22–28 °C and pH 6.5–8.0.
 - **Clarity is appearance, not chemistry.** It is particle clarity × algae clarity ÷ 100, where particle clarity = 100·e^(−suspended solids per L ÷ `ClaritySolidsScaleMgPerL`) and algae clarity = 100·e^(−floating algae per L ÷ `ClarityAlgaeScaleMgPerL` (4 mg/L)) (M8). The water panel names the cause: green with floating algae when algae clarity alone is below the hazy threshold, cloudy with particles when particle clarity alone is, and both when both or neither alone are. The algae panel uses the same rule (green water from algae clarity below the threshold); its other thresholds (film coverage 5%, 25% and 60%, a green tint below 97% algae clarity, growth slow below 0.05 and fast from 0.15 a day) are presentation constants in `AquariaAlgaeView.h`. It is Caution ("hazy") below 85% and never Danger, and it is left out of the overall water band: clear water can still be toxic, and cloudy water need not be.
 - A reading that is not a number is Unknown. The overall band is the worst reading; it is Unknown only if some reading is unknown and every other one is Safe.
-- Trends compare the newest sample with one at least 2 game hours older (nitrate: 12 hours), within a small tolerance per reading. The panel records a sample every 10 game minutes and keeps the last 24 hours. The history is presentation only and is not saved.
+- Trends compare the newest sample with one at least 2 game hours older (nitrate: 12 hours; KH: 20 hours with a 0.01 dKH tolerance, so the few hundredths a kept tank loses a day show and the light hours' nitrate uptake does not hide them), within a small tolerance per reading. The panel records a sample every 10 game minutes and keeps the last 24 hours. The history is presentation only and is not saved.
 
 ## 9. Deferred, and where it lands
 - Chemical media (targets, capacity, saturation, exhaustion warnings): Phase 4.
-- Plants: done in M7 (growth, light schedule, nitrogen uptake including nitrate, oxygen, shedding, trimming), with the limits listed in §8. Algae: done in M8 (film and floating algae, plant competition, scrubbing, green water), with the limits listed in §8. Fish health and stress: done in M9, with the limits listed in §8. Alkalinity and pH drift (M10): Phase 3.
+- Plants: done in M7 (growth, light schedule, nitrogen uptake including nitrate, oxygen, shedding, trimming), with the limits listed in §8. Algae: done in M8 (film and floating algae, plant competition, scrubbing, green water), with the limits listed in §8. Fish health and stress: done in M9, with the limits listed in §8. Alkalinity, CO2 and pH: done in M10 (the KH buffer used up by nitrification, CO2 from respiration, plants and the air, pH solved from both, buffer dosing), with the limits listed in §8. CO2 injection, general hardness and water conditioners: Phase 4 equipment and content.
 - Heater, lights as equipment (replacing the placeholder schedule), oxygenation, pump and media wear, equipment faults: Phase 4.
 - Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
 - Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
@@ -370,4 +436,5 @@ Additional tests:
 - Whole-system scenarios: nitrogen mass balance (with plants planted, grown, trimmed, resized and removed, and fish dying, rotting away and taken out), validity under stress (including 1-hour steps and 40 fast plants), and the new-tank cycle.
 - Plants (M7), `Aquaria.Sim.Plants.*`: the light schedule; growth needs light, nitrogen and warmth; uptake prefers ammonia and never takes more than the water holds; oxygen by day and night; overgrowth, shedding, litter and trimming; aquascape edits keep plants in step; validation. In the game: `Aquaria.UI.Panels.PlantView` (the plants panel's content), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget and trim actions) and `Aquaria.World.Plants` (planting, drawing growth, trimming through the HUD, undo, and loading a version 2 save).
 - Fish health (M9), `Aquaria.Sim.FishHealth.*`: ammonia toxicity against pH and temperature; each stressor and their combination; stress rising and falling, harm, recovery and resilience; the cause of death when a fish dies after its water is fixed; death, rotting and removal with the nitrogen balanced; the species table and its validation. `Aquaria.Sim.Scenario.NewTankSyndrome` and `Aquaria.Sim.Scenario.Starvation` give the figures in §7.2, and the slice scenarios assert that a kept tank harms no fish. In the game: `Aquaria.UI.Panels.FishView` (the fish panel's condition, causes, compatibility, dead fish and summary), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (the fish chip, dead-fish advice and its Remove action), `Aquaria.Fish.School.DeadFishSinkRollAndStayContained`, `Aquaria.Fish.School.DeadFishLoadedAtRestAreContained`, `Aquaria.Fish.School.WeakFishSwimSlower` and `Aquaria.Fish.BodyPlan.RestingHalfHeightBoundsTheDrawnFish` (dead and weak fish in the view), `Aquaria.World.FishDeathAndRemoval` (the species table from content, a death shown and announced, removal through the HUD, and a save with a dead fish) and `Aquaria.Save.*` (version 5 saves health, stress, dead fish and the species table; older saves load with healthy fish).
+- pH, KH and CO2 (M10), `Aquaria.Sim.Carbonate.*`: the equilibrium constants and solver against reference values; the protons and carbon balancing over ten days with and without algae (the alkalinity matching the nitrogen cycle's protons in both, the algae's ammonium and nitrate uptake reported apart); the direction of every process (nitrification, excretion, plant uptake of ammonium and nitrate, respiration in sealed water); surface exchange toward the air with and without flow; the day-night swing; water changes and buffer (including the limit); nitrification stopping in acid water and tuning validation (including a source water too hard for its pH). `Aquaria.Sim.Scenario.OldTankSyndrome`, `Aquaria.Scenario.SliceTankNoWaterChanges` and `Aquaria.Scenario.SliceTankThirtyDays` give the figures in §7.3. `Aquaria.Sim.Guidance.*` covers the KH bands and `Aquaria.Sim.Save.StateValidation` the alkalinity and carbon checks. In the game: `Aquaria.UI.Panels.WaterView` (the KH reading, the pH's explanation and cause-dependent actions, KH shown as 0 when negative, its history), `Aquaria.UI.Panels.PlantView` (a plant held back by CO2 says so in its growth detail but needs no care), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (the Add buffer button), `Aquaria.World.HudPanelsAndPicking` (buffer and water changes through the HUD report KH and pH), `Aquaria.Content.*` (the setup's KH) and `Aquaria.Save.*` (version 6 saves alkalinity and carbon; version 5 saves load at 1 dKH, keeping their pH).
 - Algae (M8), `Aquaria.Sim.Algae.*`: growth needs light and nitrogen; plants compete; capacity, seed and die-off; nitrogen balance with algae growing, dying and scrubbed; scrubbing; floating algae pass the filter, are diluted by water changes and cloud the water; tuning validation. `Aquaria.Scenario.SliceTankAlgae` gives the figures above. In the game: `Aquaria.UI.Panels.AlgaeView` (the algae panel and the water panel's clarity cause), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget, chip and scrub action), `Aquaria.World.Plants` (algae drawn on load, scrubbing through the HUD) and `Aquaria.Save.*` (version 4 saves algae; version 3 saves load with clean glass).

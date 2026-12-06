@@ -52,9 +52,15 @@ void FAquariaStepReport::Accumulate(const FAquariaStepReport& Other)
 	PlantLitterShedMg += Other.PlantLitterShedMg;
 	AlgaeGrowthMg += Other.AlgaeGrowthMg;
 	AlgaeNitrogenUptakeMgN += Other.AlgaeNitrogenUptakeMgN;
+	AlgaeAmmoniaUptakeMgN += Other.AlgaeAmmoniaUptakeMgN;
+	AlgaeNitrateUptakeMgN += Other.AlgaeNitrateUptakeMgN;
 	AlgaeOxygenProducedMg += Other.AlgaeOxygenProducedMg;
 	AlgaeDiedMg += Other.AlgaeDiedMg;
 	AmmoniaFromDeadFishMgN += Other.AmmoniaFromDeadFishMgN;
+	AlkalinityChangeMg += Other.AlkalinityChangeMg;
+	CarbonDioxideRespiredMg += Other.CarbonDioxideRespiredMg;
+	CarbonDioxideFixedMg += Other.CarbonDioxideFixedMg;
+	CarbonDioxideExchangedMg += Other.CarbonDioxideExchangedMg;
 	Deaths.Append(Other.Deaths);
 	RottedAway.Append(Other.RottedAway);
 	Steps += Other.Steps;

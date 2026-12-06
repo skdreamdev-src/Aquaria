@@ -4,6 +4,76 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M10: pH, KH and CO2 (Phase 3)
+
+### Decisions
+- **The pH is derived, never set.** The water holds its alkalinity (KH, as mg CaCO3) and its dissolved inorganic carbon (as mg CO2); the pH is solved from them and the temperature by the charge balance of carbonate water (Plummer and Busenberg constants, bisection to full precision) at the end of every step and after every action. It is still stored and saved, so the UI and the fish need no solver. A full charge-balance solve was chosen over the bicarbonate shortcut (pH = pK1 + log(HCO3/CO2)) because a tank whose KH runs out leaves the shortcut's range (`SIMULATION_MODEL.md` §5.1).
+- **Every process that moves protons or carbon is accounted for**, in the same units as the nitrogen balance: ammonium from fish and from decay adds KH, nitrification removes twice as much, plant and algae uptake of ammonium removes it and of nitrate adds it, so every mg N that ends as nitrate costs 3.573 mg CaCO3. Respiration and decomposition release one CO2 per O2, photosynthesis fixes one, and the surface trades free CO2 with the room's air at 0.9 × the oxygen exchange rate. A ten-day planted, stocked tank balances both to about 1e-10 mg a day.
+- **Old-tank syndrome is the new failure.** Nitrification slows below pH 7 and now stops at pH 5. A tank fed and never given a water change uses up its KH; its pH falls; its bacteria stall; ammonia and nitrite climb. The slice shows it over five weeks (KH caution on day 12, fish harmed from day 28), with the KH reading warning 16 days ahead.
+- **Balancing assumptions, labelled as such:**
+  - **Soft water.** The slice starts at KH 1 dKH and pH 7.2; the source water is KH 2 dKH at pH 7.0; the room's air holds 800 ppm of CO2.
+  - **"Kept" now includes a weekly 25% water change.** Feeding alone was the kept routine until M10, but soft water without water changes runs out of KH. The slice scenarios now model the kept player as feeding plus the weekly change.
+  - **Ammonia toxicity is referenced to pH 7.5** (was 7.0). With the pH following the water, a well-aerated tank sits near 7.2–7.5, and the old reference made the same readings about three times as harmful as the M3/M9 thresholds intend.
+  - **The neon tetra tolerates pH 7.5** (was 7.0), as captive-bred neons commonly are kept; the source note says so.
+  - **Plants are limited by CO2** (half-saturation 2 mg/L, the low end of published values). Without the limit, the planted slice's afternoon pH reached 8.8. A sweep over this value, the room's CO2 and the source KH chose it (`SIMULATION_MODEL.md` §7.3). Algae are not limited by CO2, a stated simplification.
+- **KH counts toward the water verdict** although it harms no fish: Caution below 0.5 dKH, Danger below 0.25, because a near-empty buffer means a pH crash within days. The panel shows a negative alkalinity (acid water) as 0 dKH, as a test kit would.
+- **CO2 is shown in the pH reading's explanation, not as a reading of its own.** The simulation does not model CO2 harm (the few mg/L a tank without injection reaches are harmless), so a banded CO2 row would claim a judgement the game does not make. The debug overlay shows it.
+- **The pH reading's action follows its cause.**
+  - Acid water with low KH asks for a water change and buffer.
+  - Acid water with trapped CO2 asks for the flow back: a stopped filter running, a clogged one rinsed; with no filter at all, for buffer.
+  - Acid water with plenty of KH asks for buffer or softer-water species.
+  - Alkaline water asks for no more buffer and for water changes only when its KH is above the source water's. Otherwise a water change would raise the KH and the pH with it, so the action names the cause: the plants' CO2 uptake in the light, or the source water's KH.
+- **A plant held back by CO2 needs no care.** Its growth detail names the limit, but it is not a Caution status: a tank without added CO2 is always somewhat CO2-limited in the light, and nothing in the game fixes that.
+- **Add buffer** is a new player action (0.5 dKH of sodium bicarbonate per press, at most up to 20 dKH): a quick fix for KH that does nothing for nitrogen, so water changes stay the routine.
+- **Save version 6** stores alkalinity and carbon. Version 5 saves load at 1 dKH with the carbon that keeps their saved pH.
+
+### Completed
+- **`AquariaSim`:** `AquariaCarbonate` (constants, `SolvePh`, free-CO2 share, `InorganicCarbonForPh`, air equilibrium, `UpdatePh`, `SetKhAndPh`); alkalinity and inorganic carbon in the water state, its validation and sanitizing; proton and carbon terms in steps 1–4, a new step 6 for CO2 and the pH solve in step 7; the plant CO2 factor; `ApplyWaterChange` with source KH and pH; `AddBuffer` in the simulator and the multi-tank host; carbonate tuning with validation; the KH band in the water guidance; the report's alkalinity and CO2 fields; nitrification stopping at pH 5.
+- **`Aquaria`:** setups take an initial KH (validated; a pH the water cannot hold is warned about and reached as closely as it can be); `tank_setup.json` and the importer carry `kh_dkh`; save v6 with its migration; the water panel's KH reading, trend and history, the pH explanation with the current CO2, cause-dependent pH actions, and the Add buffer button (HUD action, HUD actor feedback, subsystem); water changes report the new KH and pH; the plants panel names CO2 when it limits growth; the fish panel's ammonia factor names the reference pH; pH, KH and CO2 in the F3 overlay.
+- **9 new automation tests, 154 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Carbonate chemistry (`Aquaria.Sim.Carbonate.*`): equilibria, proton and carbon balance, process directions, surface exchange, day-night swing, water change and buffer, nitrification in acid water | 7 |
+  | Old-tank syndrome in a test tank (`Aquaria.Sim.Scenario.OldTankSyndrome`) | 1 |
+  | The slice without water changes, and its rescue (`Aquaria.Scenario.SliceTankNoWaterChanges`) | 1 |
+
+  Existing tests now also cover the KH bands, alkalinity and carbon validation, the new save fields (round trip, two bad-file cases, the v5→v6 migration and every older migration's extra step), the setup's KH from content, the water panel's KH and pH guidance, the plants panel's CO2 limit, the Add buffer button and its HUD path, and the kept slice's pH range and KH. The plant tests that isolate other growth factors run with plentiful CO2 (`WithPlentifulCarbon`).
+- **Docs:** `SIMULATION_MODEL.md` (units, state, steps, §5.1 carbonate chemistry, actions, slice and fish figures, new §7.3, simplifications, bands, tests), `TECHNICAL_ARCHITECTURE.md` §11 (carbonate module, save v6).
+
+### Review
+An independent review read the M10 changes. It found no defects in the chemistry, the accounting or the save code:
+- it recomputed the constants against Plummer and Busenberg and Harned and Owen, as well as the units;
+- it checked the sign and size of every alkalinity term, and the paths that rightly have none;
+- it found that the surface exchange cannot overshoot;
+- it found the report fields matching the state changes on every path;
+- it checked water changes, buffer, the nitrification pH factor, save v6 with its migration, and the HUD wiring.
+
+Its findings, all confirmed in the code and fixed:
+- **The advice for alkaline water could make the pH worse.** It always asked for no more buffer and for water changes. Below the source water's 2 dKH, a water change raises the KH, and the afternoon pH with it. That was the case of the rescued slice, whose afternoon pH touches 7.54 at about 1.3 dKH, and of any planted tank never dosed. The water-change advice now needs a KH more than 0.25 dKH above the source water's. Otherwise the action names the plants' CO2 uptake in the light, or the source water's KH (new panel cases).
+- **The plants panel flagged "Short of CO2" (Caution) in a properly kept tank.** In the afternoon the kept slice holds about 1.2 mg/L of free CO2, below the factor-0.5 threshold, so most plants read "need care" for most of the light hours, with nothing to fix it. The status is gone; the growth detail still names the limit.
+- **The KH trend arrow read Steady while the KH was falling.** It used a 12-hour window with a 0.02 dKH tolerance, against a fall of a few hundredths a day. It now uses 20 hours and 0.01 dKH. The slice scenario now records the panel's history: fed without water changes, the arrow pointed down on all 12 days before the KH warning.
+- **Two wrong actions for acid water.** A tank with no filter was told to get "the filter" running, and a running but clogged filter was told to add buffer. They now get buffer and "Restore filter flow" respectively (new panel cases).
+- **The pH explanation claimed a night dip in tanks without plants.** It now names the day and night swing only when there are plants.
+- **HUD messages could show a negative KH** ("KH -0.01 -> 0.49 dKH") in acid water. Every KH the player sees now goes through `FAquariaWaterGuidance::GetTestKitKhDkh`: the panel, its history, and the HUD's water-change and buffer messages. A negative alkalinity reads 0, and not-a-number stays not-a-number (new guidance case).
+- **The balance test checked the algae run less than its name and the docs said.** The report gave algae uptake only as a total, so the algae's ammonium and nitrate charge could not be checked. The report now has `AlgaeAmmoniaUptakeMgN` and `AlgaeNitrateUptakeMgN`. Both runs now match the nitrogen cycle's protons to 2e-10 mg a day, and the split adds up to the total.
+- **The tuning accepted physically impossible source water.** KH 20 at pH 4 would need about 72,000 mg/L of free CO2. Tuning now refuses a source water that would need more than 100 mg/L (`AquariaCarbonate::MaxPlausibleFreeCarbonDioxideMgPerL`), and a tank setup that would gets a warning (new tuning and setup cases; the setup's "cannot hold pH" warning is now tested too). Version 5 saves keep their pH when migrated, as before.
+- Smaller: a comment on `FAquariaFishHealth::ReferencePh` still gave the first M10 run's 7.5–8 pH.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, after the review fixes.
+- Full automation suite: **154 of 154 passed**, after the review fixes and before them. Both runs had one warning, the engine's internet check timing out (`LogHttp`, in `Aquaria.Fish.School.DeadFishSinkRollAndStayContained`), not from the project. No declared test was missing.
+- `ImportContent.py` ran OK after the content changes and again after the review fixes. Each later run changed nothing: every file under `Content` hashed the same.
+- The kept slice: pH 6.78–7.46, KH 0.71–1.05 dKH, no fish harmed. Fed only: KH caution on day 12, first harm on day 28. Rescued at the warning: no fish harmed. Full figures in `SIMULATION_MODEL.md` §7.3.
+- Not verified: anything on screen (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified.** This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver. M10 adds nothing drawn, but every visual from M1 on still needs a GPU machine.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended before content grows deeper.
+- **The 75% framing** holds at 21:9 only (61% at 16:9, 55% at 16:10, 46% at 4:3).
+- **Pellet rounding has no fixed bound** once meals change between feedings (`SIMULATION_MODEL.md` §6.1).
+- **CO2 harm, general hardness and CO2 injection are not modelled** (`SIMULATION_MODEL.md` §8).
+
 ## 2026-12-05 — M9: Fish health, stress and compatibility (Phase 3)
 
 ### Decisions

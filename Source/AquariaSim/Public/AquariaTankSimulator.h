@@ -14,10 +14,12 @@ struct AQUARIASIM_API FAquariaPlantGrowthFactors
 	double Temperature = 0.0;
 	/** From the ammonia and nitrate in the water. */
 	double Nitrogen = 0.0;
+	/** From the free CO2 in the water (M10). */
+	double Carbon = 0.0;
 	/** Room to grow: falls to 0 as the plant nears FAquariaSimTuning::PlantMaxFullness. */
 	double Space = 0.0;
 
-	double GetProduct() const { return Light * Temperature * Nitrogen * Space; }
+	double GetProduct() const { return Light * Temperature * Nitrogen * Carbon * Space; }
 };
 
 /**
@@ -47,8 +49,11 @@ struct AQUARIASIM_API FAquariaAlgaeGrowthFactors
  */
 struct AQUARIASIM_API FAquariaTankSimulator
 {
-	/** A new tank with clean, oxygen-saturated water. */
-	static FAquariaTankState MakeTank(const FGuid& TankId, double VolumeL, double TemperatureC, double Ph);
+	/**
+	 * A new tank with clean, oxygen-saturated water of carbonate hardness KhDkh at pH Ph (its
+	 * inorganic carbon is what gives that pH; see AquariaCarbonate::SetKhAndPh).
+	 */
+	static FAquariaTankState MakeTank(const FGuid& TankId, double VolumeL, double TemperatureC, double Ph, double KhDkh);
 
 	/**
 	 * Installs a filter built from a model definition. An invalid FilterId gets a new random id.
@@ -79,8 +84,18 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	/** Food the tank's fish eat in a day when fully hungry (sum of their daily rations), mg. */
 	static double GetDailyRationMg(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
 
-	/** Replaces Fraction (0..1) of the water with nitrogen-poor, oxygen-saturated source water at tank temperature. */
+	/**
+	 * Replaces Fraction (0..1) of the water with oxygen-saturated source water at tank temperature,
+	 * holding the tuning's source-water nitrate, KH and pH (it brings back carbonate hardness).
+	 */
 	static void ApplyWaterChange(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double Fraction);
+
+	/**
+	 * Doses buffer (sodium bicarbonate), raising the carbonate hardness by Tuning.BufferDoseDkh, or
+	 * less so that it stays at most AquariaCarbonate::MaxBufferedKhDkh (M10). The pH steadies and
+	 * rises a little. Returns the KH added, dKH (0 when the water is already at that limit).
+	 */
+	static double AddBuffer(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
 
 	/** Cleans or replaces one medium. Returns false if the filter or slot does not exist. */
 	static bool CleanMedia(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);

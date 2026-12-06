@@ -15,6 +15,7 @@ FAquariaWaterSample FAquariaWaterSample::FromTank(const FAquariaTankState& Tank,
 	Sample.Values[static_cast<int32>(EAquariaWaterReading::Nitrite)] = FAquariaWaterGuidance::GetNitriteMgPerL(Water);
 	Sample.Values[static_cast<int32>(EAquariaWaterReading::Nitrate)] = FAquariaWaterGuidance::GetNitrateMgPerL(Water);
 	Sample.Values[static_cast<int32>(EAquariaWaterReading::Oxygen)] = Water.GetDissolvedOxygenMgPerL();
+	Sample.Values[static_cast<int32>(EAquariaWaterReading::Kh)] = FAquariaWaterGuidance::GetTestKitKhDkh(Water);
 	Sample.Values[static_cast<int32>(EAquariaWaterReading::Clarity)] = FAquariaTankSimulator::GetClarityPercent(Water, Tuning);
 	return Sample;
 }
@@ -91,6 +92,9 @@ FAquariaWaterHistory::FTrendRule FAquariaWaterHistory::GetTrendRule(EAquariaWate
 	case EAquariaWaterReading::Nitrite:     return { 2.0 * Hour, 0.02 };
 	case EAquariaWaterReading::Nitrate:     return { 12.0 * Hour, 0.1 };
 	case EAquariaWaterReading::Oxygen:      return { 2.0 * Hour, 0.1 };
+	// KH falls by a few hundredths a day in a kept tank; over most of a day, so the light hours'
+	// nitrate uptake (which adds a little) does not hide it, and within the 24 h of history.
+	case EAquariaWaterReading::Kh:          return { 20.0 * Hour, 0.01 };
 	case EAquariaWaterReading::Clarity:     return { 2.0 * Hour, 1.0 };
 	default:                                return { 2.0 * Hour, 0.0 };
 	}

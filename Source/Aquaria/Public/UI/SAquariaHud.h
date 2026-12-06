@@ -93,7 +93,9 @@ struct AQUARIA_API FAquariaHudAction
 		/** Scrub the algae film off the glass. */
 		ScrubGlass,
 		/** Take the dead fish out of the tank. */
-		RemoveDeadFish
+		RemoveDeadFish,
+		/** Dose the water with buffer (raises the KH). */
+		AddBuffer
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -124,6 +126,7 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeTrimAllPlants();
 	static FAquariaHudAction MakeScrubGlass();
 	static FAquariaHudAction MakeRemoveDeadFish();
+	static FAquariaHudAction MakeAddBuffer();
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -146,6 +149,7 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void()> TrimAllPlants;
 	TFunction<void()> ScrubGlass;
 	TFunction<void()> RemoveDeadFish;
+	TFunction<void()> AddBuffer;
 };
 
 /**

@@ -1,5 +1,6 @@
 #include "Tank/AquariaTankSetup.h"
 
+#include "AquariaCarbonate.h"
 #include "AquariaSimIds.h"
 #include "AquariaTankSimulator.h"
 #include "Data/AquariaFilterModelDefinition.h"
@@ -53,6 +54,27 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 	if (!IsWithin(Setup.Ph, 0.0, 14.0))
 	{
 		OutErrors.Add(FString::Printf(TEXT("Ph must be within 0..14 (is %g)."), Setup.Ph));
+	}
+	if (!IsWithin(Setup.KhDkh, 0.0, AquariaCarbonate::MaxBufferedKhDkh))
+	{
+		OutErrors.Add(FString::Printf(TEXT("KhDkh must be within 0..%g (is %g)."), AquariaCarbonate::MaxBufferedKhDkh, Setup.KhDkh));
+	}
+	else if (IsWithin(Setup.Ph, 0.0, 14.0) && IsWithin(Setup.TemperatureC, 0.0, 40.0))
+	{
+		// Water too soft for its pH: even without any CO2 it is more acid.
+		const double ReachedPh = AquariaCarbonate::SolvePh(Setup.KhDkh * AquariaUnits::MgCaCO3PerLPerDkh,
+			AquariaCarbonate::InorganicCarbonForPh(Setup.KhDkh * AquariaUnits::MgCaCO3PerLPerDkh, Setup.Ph, Setup.TemperatureC), Setup.TemperatureC);
+		if (FMath::Abs(ReachedPh - Setup.Ph) > 0.01)
+		{
+			OutWarnings.Add(FString::Printf(TEXT("Water of KH %g cannot hold pH %g; the tank starts at pH %.2f."), Setup.KhDkh, Setup.Ph, ReachedPh));
+		}
+		// Water too hard for its pH: it would need more CO2 than real water holds (it outgasses within days).
+		const double FreeCarbonDioxide = AquariaCarbonate::FreeCarbonDioxideForKhAndPh(Setup.KhDkh, Setup.Ph, Setup.TemperatureC);
+		if (FreeCarbonDioxide > AquariaCarbonate::MaxPlausibleFreeCarbonDioxideMgPerL)
+		{
+			OutWarnings.Add(FString::Printf(TEXT("Water of KH %g at pH %g would need %.0f mg/L of free CO2; real water holds at most about %g, so the pH will climb as it escapes."),
+				Setup.KhDkh, Setup.Ph, FreeCarbonDioxide, AquariaCarbonate::MaxPlausibleFreeCarbonDioxideMgPerL));
+		}
 	}
 	if (!IsWithin(Setup.InitialAobMaturity, 0.0, 1.0) || !IsWithin(Setup.InitialNobMaturity, 0.0, 1.0))
 	{
@@ -249,7 +271,7 @@ TArray<FAquariaScapeItemState> AquariaTankSetup::BuildScapeItems(const FGuid& Ta
 
 FAquariaTankState AquariaTankSetup::BuildInitialState(const FGuid& TankId, const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition& FilterModel)
 {
-	FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(TankId, Setup.Geometry.GetWaterVolumeL(), Setup.TemperatureC, Setup.Ph);
+	FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(TankId, Setup.Geometry.GetWaterVolumeL(), Setup.TemperatureC, Setup.Ph, Setup.KhDkh);
 
 	FAquariaFilterState& Filter = FAquariaTankSimulator::InstallFilter(Tank, FilterModel.Spec, MakeFilterId(TankId));
 	FAquariaTankSimulator::SetBacterialMaturity(Filter, Setup.InitialAobMaturity, Setup.InitialNobMaturity);

@@ -368,6 +368,13 @@ FAquariaHudAction FAquariaHudAction::MakeRemoveDeadFish()
 	return Action;
 }
 
+FAquariaHudAction FAquariaHudAction::MakeAddBuffer()
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::AddBuffer;
+	return Action;
+}
+
 FAquariaHudAction FAquariaHudAction::MakeOpenPanel(EAquariaHudPanel InPanel)
 {
 	FAquariaHudAction Action;
@@ -731,6 +738,9 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 	case EKind::RemoveDeadFish:
 		if (Callbacks.RemoveDeadFish) { Callbacks.RemoveDeadFish(); }
 		break;
+	case EKind::AddBuffer:
+		if (Callbacks.AddBuffer) { Callbacks.AddBuffer(); }
+		break;
 	}
 	if (Action.bNeedsConfirmation)
 	{
@@ -1015,10 +1025,12 @@ TSharedRef<SWidget> SAquariaHud::BuildWaterPanel()
 		Add(MakeText(FText::Format(LOCTEXT("NextAction", "Next: {0}"), Water.NextAction), 10, Advice), 6.0f);
 	}
 
-	const FText ChangeTip = LOCTEXT("WaterChangeTip", "Replaces that share of the water with fresh, dechlorinated water at tank temperature. The old water takes the same share of ammonia, nitrite, nitrate and particles with it; the new water is rich in oxygen and carries only the nitrate of its source.");
+	const FText ChangeTip = LOCTEXT("WaterChangeTip", "Replaces that share of the water with fresh, dechlorinated water at tank temperature. The old water takes the same share of ammonia, nitrite, nitrate and particles with it; the new water is rich in oxygen, brings back the source water's KH, and carries only the nitrate of its source.");
+	const FText BufferTip = LOCTEXT("BufferTip", "Doses sodium bicarbonate, raising the KH by one step. The pH steadies and rises a little. It removes no ammonia, nitrite or nitrate: only water changes do.");
 	Add(SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().AutoWidth()[BuildActionButton(LOCTEXT("Change25", "Change 25% of the water"), ChangeTip, FAquariaHudAction::MakeChangeWater(0.25))]
-		+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[BuildActionButton(LOCTEXT("Change50", "Change 50%"), ChangeTip, FAquariaHudAction::MakeChangeWater(0.5))], 8.0f);
+		+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[BuildActionButton(LOCTEXT("Change50", "Change 50%"), ChangeTip, FAquariaHudAction::MakeChangeWater(0.5))]
+		+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[BuildActionButton(LOCTEXT("AddBuffer", "Add buffer"), BufferTip, FAquariaHudAction::MakeAddBuffer())], 8.0f);
 
 	auto AddReading = [this, &Add](const FAquariaWaterParameterView& P)
 	{

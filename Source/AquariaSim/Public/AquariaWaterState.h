@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AquariaSimUnits.h"
 #include "AquariaWaterState.generated.h"
 
 /**
@@ -19,8 +20,29 @@ struct AQUARIASIM_API FAquariaWaterState
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Water")
 	double TemperatureC = 25.0;
 
+	/**
+	 * Derived (M10): the pH the alkalinity and inorganic carbon give at this temperature
+	 * (AquariaCarbonate::UpdatePh). The simulation recomputes it after every step and every action
+	 * that changes either; set those, not this.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Water")
 	double Ph = 7.2;
+
+	/**
+	 * Carbonate hardness (KH, total alkalinity) of the tank's water, mg as CaCO3 (1 dKH = 17.848
+	 * mg/L). The water's buffer: the more it holds, the less the pH moves. Nitrification uses it
+	 * up; water changes and buffer bring it back. Below 0 the water holds strong acid.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Water|Carbonate")
+	double AlkalinityMgCaCO3 = 0.0;
+
+	/**
+	 * Dissolved inorganic carbon (free CO2, bicarbonate and carbonate) in the tank, mg as CO2.
+	 * Respiration and decomposition add it, photosynthesis takes it, and free CO2 moves toward
+	 * equilibrium with the room's air at the surface.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Water|Carbonate")
+	double InorganicCarbonMgCO2 = 0.0;
 
 	/** Total ammonia nitrogen (NH3-N + NH4+-N) in the tank, mg N. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Water|Nitrogen")
@@ -72,6 +94,10 @@ struct AQUARIASIM_API FAquariaWaterState
 	double GetSuspendedSolidsMg() const { return SuspendedDegradableMg + SuspendedInertMg; }
 	double GetSuspendedSolidsMgPerL() const { return ConcentrationPerL(GetSuspendedSolidsMg()); }
 	double GetSuspendedAlgaeMgPerL() const { return ConcentrationPerL(SuspendedAlgaeMg); }
+	double GetAlkalinityMgPerL() const { return ConcentrationPerL(AlkalinityMgCaCO3); }
+	double GetInorganicCarbonMgPerL() const { return ConcentrationPerL(InorganicCarbonMgCO2); }
+	/** Carbonate hardness, dKH (below 0 when the water holds strong acid). */
+	double GetKhDkh() const { return GetAlkalinityMgPerL() / AquariaUnits::MgCaCO3PerLPerDkh; }
 
 	/** All nitrogen held in the water (dissolved compounds, suspended organic N and floating algae), mg N. */
 	double GetNitrogenMgN() const { return AmmoniaMgN + NitriteMgN + NitrateMgN + SuspendedOrganicNMgN + SuspendedAlgaeNMgN; }

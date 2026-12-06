@@ -322,7 +322,8 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The state belongs to the tank"), State.TankId, TankId);
 	TestEqual(TEXT("Water volume comes from the geometry"), State.Water.VolumeL, Setup.Geometry.GetWaterVolumeL(), 1e-9);
 	TestEqual(TEXT("Water temperature comes from the setup"), State.Water.TemperatureC, 25.0, 1e-12);
-	TestEqual(TEXT("Water pH comes from the setup"), State.Water.Ph, 6.8, 1e-12);
+	TestEqual(TEXT("Water pH comes from the setup"), State.Water.Ph, Setup.Ph, 1e-9);
+	TestEqual(TEXT("Water KH comes from the setup"), State.Water.GetKhDkh(), Setup.KhDkh, 1e-9);
 	TestEqual(TEXT("Every stocked fish exists (6 + 2 + 3)"), State.Fish.Num(), 11);
 
 	if (TestEqual(TEXT("The tank has exactly one filter (filtration is mandatory)"), State.Filters.Num(), 1))
@@ -490,6 +491,17 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	CheckOnly(TEXT("Aquascape items without a catalog"), NoCatalog, *Model, TEXT("No aquascape catalog (ScapeCatalog) is assigned, but the setup places 3 aquascape items"));
 	NoCatalog.Scape.Reset();
 	Check(NoCatalog, Model.Get(), true, TEXT("construction mode offers no items"), true);
+
+	// Water the setup cannot have: too soft for its pH (it starts where it can), or so hard for it
+	// that it would need more CO2 than real water holds. Both still run.
+	FAquariaTankSetup TooSoft = Setup;
+	TooSoft.KhDkh = 0.0;
+	TooSoft.Ph = 8.0;
+	Check(TooSoft, Model.Get(), true, TEXT("cannot hold pH 8"), true);
+	FAquariaTankSetup Fizzy = Setup;
+	Fizzy.KhDkh = 10.0;
+	Fizzy.Ph = 5.5;
+	Check(Fizzy, Model.Get(), true, TEXT("mg/L of free CO2"), true);
 	const TStrongObjectPtr<UAquariaScapeCatalog> BrokenCatalog(NewObject<UAquariaScapeCatalog>(GetTransientPackage()));
 	BrokenCatalog->Items = { Scape.Stone.Get(), Scape.Fern.Get(), nullptr };
 	FAquariaTankSetup BadCatalog = Setup;
@@ -1654,7 +1666,8 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 		&& Setup.Geometry.GlassThicknessCm == Geometry.GetNumberField(TEXT("glass_thickness_cm"))
 		&& Setup.Geometry.StandHeightCm == Geometry.GetNumberField(TEXT("stand_height_cm")));
 	const FJsonObject& Water = *Json.GetObjectField(TEXT("water"));
-	TestTrue(TEXT("Water matches tank_setup.json"), Setup.TemperatureC == Water.GetNumberField(TEXT("temperature_c")) && Setup.Ph == Water.GetNumberField(TEXT("ph")));
+	TestTrue(TEXT("Water matches tank_setup.json"), Setup.TemperatureC == Water.GetNumberField(TEXT("temperature_c")) && Setup.Ph == Water.GetNumberField(TEXT("ph"))
+		&& Setup.KhDkh == Water.GetNumberField(TEXT("kh_dkh")));
 	const FJsonObject& FilterStart = *Json.GetObjectField(TEXT("filter_start"));
 	TestTrue(TEXT("Filter start matches tank_setup.json"),
 		Setup.InitialAobMaturity == FilterStart.GetNumberField(TEXT("initial_aob_maturity")) && Setup.InitialNobMaturity == FilterStart.GetNumberField(TEXT("initial_nob_maturity")));

@@ -1,4 +1,5 @@
 #include "AquariaTankSimulator.h"
+#include "AquariaCarbonate.h"
 #include "AquariaFiltration.h"
 #include "AquariaFishHealth.h"
 #include "AquariaSim.h"
@@ -9,6 +10,13 @@
 namespace AquariaTankSimulatorImpl
 {
 	using namespace AquariaUnits;
+
+	/** Changes the water's alkalinity by Mg (as CaCO3) and reports it. */
+	void ChangeAlkalinity(FAquariaWaterState& Water, double Mg, FAquariaStepReport& Report)
+	{
+		Water.AlkalinityMgCaCO3 += Mg;
+		Report.AlkalinityChangeMg += Mg;
+	}
 
 	/** Moves dry mass into the water's particulate pools; organic N stays bound to the degradable part. */
 	void AddParticulates(FAquariaWaterState& Water, double DryMassMg, double InertFraction, double OrganicNMgN)
@@ -25,14 +33,22 @@ namespace AquariaTankSimulatorImpl
 		return FAquariaFiltration::Saturation(Water.ConcentrationPerL(Water.AmmoniaMgN + Water.NitrateMgN), Tuning.PlantNitrogenHalfSaturationMgNPerL);
 	}
 
-	/** Growth factors of one plant, with the light level and nitrogen factor shared by every plant of the tank. */
-	FAquariaPlantGrowthFactors PlantGrowthFactors(const FAquariaPlantState& Plant, const FAquariaWaterState& Water, double Light, double NitrogenFactor, const FAquariaSimTuning& Tuning)
+	/** Growth factor from the water's free CO2, 0..1. */
+	double PlantCarbonFactor(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning)
+	{
+		return FAquariaFiltration::Saturation(AquariaCarbonate::GetFreeCarbonDioxideMgPerL(Water), Tuning.PlantCarbonDioxideHalfSaturationMgPerL);
+	}
+
+	/** Growth factors of one plant, with the light level and the nitrogen and carbon factors shared by every plant of the tank. */
+	FAquariaPlantGrowthFactors PlantGrowthFactors(const FAquariaPlantState& Plant, const FAquariaWaterState& Water, double Light, double NitrogenFactor, double CarbonFactor,
+		const FAquariaSimTuning& Tuning)
 	{
 		FAquariaPlantGrowthFactors Factors;
 		Factors.Light = FAquariaTankSimulator::GetPlantLightFactor(Light, Plant.Spec);
 		const double Outside = FMath::Max3(Plant.Spec.MinTemperatureC - Water.TemperatureC, Water.TemperatureC - Plant.Spec.MaxTemperatureC, 0.0);
 		Factors.Temperature = FMath::Clamp(1.0 - Outside / FMath::Max(Tuning.PlantTemperatureFalloffC, UE_SMALL_NUMBER), 0.0, 1.0);
 		Factors.Nitrogen = NitrogenFactor;
+		Factors.Carbon = CarbonFactor;
 		const double Limit = Tuning.PlantMaxFullness * Plant.FullDryMassMg;
 		Factors.Space = Limit > 0.0 ? FMath::Clamp(1.0 - Plant.DryMassMg / Limit, 0.0, 1.0) : 0.0;
 		return Factors;
@@ -148,6 +164,8 @@ namespace AquariaTankSimulatorImpl
 			Water.AmmoniaMgN -= AmmoniaOxidized;
 			Water.NitriteMgN += AmmoniaOxidized;
 			Water.DissolvedOxygenMg = FMath::Max(Water.DissolvedOxygenMg - AmmoniaOxidized * OxygenPerAmmoniaNitrogen, 0.0);
+			// NH4+ -> NO2- releases two protons per nitrogen: the buffer is used up.
+			ChangeAlkalinity(Water, -2.0 * AlkalinityPerNitrogen * AmmoniaOxidized, Report);
 			Report.AmmoniaOxidizedMgN += AmmoniaOxidized;
 			Report.OxygenConsumedMg += AmmoniaOxidized * OxygenPerAmmoniaNitrogen;
 
@@ -220,6 +238,13 @@ namespace AquariaTankSimulatorImpl
 		NitrogenAdded += SanitizeNonNegative(Water.SuspendedAlgaeNMgN, Corrections);
 		SanitizeNonNegative(Water.SuspendedAlgaeMg, Corrections);
 		SanitizeNonNegative(Water.DissolvedOxygenMg, Corrections);
+		SanitizeNonNegative(Water.InorganicCarbonMgCO2, Corrections);
+		// Alkalinity may be below 0 (strong acid), but must be a number.
+		if (!FMath::IsFinite(Water.AlkalinityMgCaCO3))
+		{
+			Water.AlkalinityMgCaCO3 = 0.0;
+			++Corrections;
+		}
 		SanitizeNonNegative(Water.SuspendedDegradableMg, Corrections);
 		SanitizeNonNegative(Water.SuspendedInertMg, Corrections);
 
@@ -268,14 +293,14 @@ namespace AquariaTankSimulatorImpl
 	}
 }
 
-FAquariaTankState FAquariaTankSimulator::MakeTank(const FGuid& TankId, double VolumeL, double TemperatureC, double Ph)
+FAquariaTankState FAquariaTankSimulator::MakeTank(const FGuid& TankId, double VolumeL, double TemperatureC, double Ph, double KhDkh)
 {
 	FAquariaTankState Tank;
 	Tank.TankId = TankId.IsValid() ? TankId : FGuid::NewGuid();
 	Tank.Water.VolumeL = FMath::Max(VolumeL, 0.0);
 	Tank.Water.TemperatureC = TemperatureC;
-	Tank.Water.Ph = Ph;
 	Tank.Water.DissolvedOxygenMg = AquariaUnits::OxygenSaturationMgPerL(TemperatureC) * Tank.Water.VolumeL;
+	AquariaCarbonate::SetKhAndPh(Tank.Water, KhDkh, Ph);
 	return Tank;
 }
 
@@ -376,6 +401,8 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		Fish.PendingExcretionMgN -= Released;
 		const double Basal = Tuning.BasalExcretionMgNPerGramPerDay * Fish.BodyMassG * DtDays;
 		Water.AmmoniaMgN += Released + Basal;
+		// Excreted ammonia takes up a proton as ammonium: the water gains alkalinity.
+		ChangeAlkalinity(Water, (Released + Basal) * AlkalinityPerNitrogen, Report);
 		Tank.Ledger.BasalExcretionMgN += Basal;
 		Report.AmmoniaExcretedMgN += Released + Basal;
 
@@ -419,6 +446,7 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		DegradableMg -= DecayedMass;
 		OrganicNMgN -= DecayedN;
 		Water.AmmoniaMgN += DecayedN;
+		ChangeAlkalinity(Water, DecayedN * AlkalinityPerNitrogen, Report);
 		Report.AmmoniaFromDecayMgN += DecayedN;
 		Report.DegradableDecayedMg += DecayedMass;
 		OxygenDemandMg += DecayedMass * Tuning.DecayOxygenUseMgPerMg;
@@ -439,6 +467,7 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		Tank.PlantLitterMg -= DecayedMass;
 		Tank.PlantLitterNMgN -= DecayedN;
 		Water.AmmoniaMgN += DecayedN;
+		ChangeAlkalinity(Water, DecayedN * AlkalinityPerNitrogen, Report);
 		Report.AmmoniaFromDecayMgN += DecayedN;
 		Report.DegradableDecayedMg += DecayedMass;
 		OxygenDemandMg += DecayedMass * Tuning.DecayOxygenUseMgPerMg;
@@ -450,6 +479,7 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		auto Rot = [&](double RottedMg, double RottedN)
 		{
 			Water.AmmoniaMgN += RottedN;
+			ChangeAlkalinity(Water, RottedN * AlkalinityPerNitrogen, Report);
 			Report.AmmoniaFromDecayMgN += RottedN;
 			Report.AmmoniaFromDeadFishMgN += RottedN;
 			OxygenDemandMg += RottedMg * Tuning.DecayOxygenUseMgPerMg;
@@ -473,21 +503,22 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		}
 	}
 
-	// 3. Plants and algae: growth limited by light, nitrogen and room (plants also by temperature,
-	//    algae also by competition from plants), taking nitrogen from the water (ammonia first, then
-	//    nitrate) and releasing oxygen; respiration day and night. Old and overgrown plant leaves and
+	// 3. Plants and algae: growth limited by light, nitrogen and room (plants also by temperature
+	//    and CO2, algae also by competition from plants), taking nitrogen from the water (ammonia first, then
+	//    nitrate) and CO2, and releasing oxygen; respiration day and night. Old and overgrown plant leaves and
 	//    dead algae film settle on the substrate as litter, which rots into ammonia (step 2); dead
 	//    floating algae become particulates.
 	{
 		const double Light = GetLightLevel(Tank, Tuning);
 		const double NitrogenFactor = PlantNitrogenFactor(Water, Tuning);
+		const double CarbonFactor = Tank.Plants.IsEmpty() ? 1.0 : PlantCarbonFactor(Water, Tuning);
 		TArray<double, TInlineAllocator<64>> Growth;
 		Growth.SetNumZeroed(Tank.Plants.Num());
 		double NitrogenNeed = 0.0;
 		for (int32 Index = 0; Index < Tank.Plants.Num(); ++Index)
 		{
 			const FAquariaPlantState& Plant = Tank.Plants[Index];
-			const double Rate = FMath::Max(Plant.Spec.MaxGrowthPerDay, 0.0) * PlantGrowthFactors(Plant, Water, Light, NitrogenFactor, Tuning).GetProduct();
+			const double Rate = FMath::Max(Plant.Spec.MaxGrowthPerDay, 0.0) * PlantGrowthFactors(Plant, Water, Light, NitrogenFactor, CarbonFactor, Tuning).GetProduct();
 			Growth[Index] = FMath::Max(Rate * Plant.DryMassMg * DtDays, 0.0);
 			NitrogenNeed += Growth[Index] * Plant.Spec.NitrogenFraction;
 		}
@@ -505,6 +536,7 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		const double Share = NitrogenNeed > Available && NitrogenNeed > 0.0 ? Available / NitrogenNeed * (1.0 - 1.0e-12) : 1.0;
 
 		double Uptake = 0.0;
+		double PhotosynthesisOxygenMg = 0.0;
 		for (int32 Index = 0; Index < Tank.Plants.Num(); ++Index)
 		{
 			FAquariaPlantState& Plant = Tank.Plants[Index];
@@ -524,6 +556,7 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 
 			const double OxygenMg = Grown * Tuning.PlantOxygenPerDryMassMg;
 			Water.DissolvedOxygenMg += OxygenMg;
+			PhotosynthesisOxygenMg += OxygenMg;
 			Report.PlantGrowthMg += Grown;
 			Report.PlantOxygenProducedMg += OxygenMg;
 			Report.PlantLitterShedMg += Shed;
@@ -565,6 +598,17 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		const double PlantPart = TotalUptake > 0.0 ? Uptake / TotalUptake : 0.0;
 		Report.PlantAmmoniaUptakeMgN += FromAmmonia * PlantPart;
 		Report.PlantNitrateUptakeMgN += FromNitrate * PlantPart;
+		Report.AlgaeAmmoniaUptakeMgN += FromAmmonia * (1.0 - PlantPart);
+		Report.AlgaeNitrateUptakeMgN += FromNitrate * (1.0 - PlantPart);
+		// Taking up ammonium releases a proton, taking up nitrate takes one up (charge balance).
+		ChangeAlkalinity(Water, (FromNitrate - FromAmmonia) * AlkalinityPerNitrogen, Report);
+
+		// Photosynthesis takes CO2 for the oxygen it releases, from the water's inorganic carbon
+		// (plants already grew less for want of free CO2; algae are not limited by it, a simplification).
+		const double CarbonWantedMg = (PhotosynthesisOxygenMg + AlgaeOxygenMg) * CarbonDioxidePerOxygen * FMath::Max(Tuning.RespiratoryQuotient, 0.0);
+		const double CarbonFixedMg = FMath::Clamp(CarbonWantedMg, 0.0, Water.InorganicCarbonMgCO2);
+		Water.InorganicCarbonMgCO2 -= CarbonFixedMg;
+		Report.CarbonDioxideFixedMg += CarbonFixedMg;
 	}
 
 	// 4. Filtration: flow, mechanical capture, biological conversion. Chemical media: Phase 4.
@@ -597,9 +641,28 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 	Water.DissolvedOxygenMg = SaturationMg - (SaturationMg - OxygenBefore) * FMath::Exp(-ExchangePerHour * DtHours);
 	Report.OxygenExchangedMg += Water.DissolvedOxygenMg - OxygenBefore;
 
-	// 6. Advance time and validate.
+	// 6. CO2: respiration and decomposition release it with their oxygen demand (also when oxygen
+	//    runs short: decomposition goes on without it), then free CO2 moves toward equilibrium with
+	//    the room's air, a little slower than oxygen. Bicarbonate stays (it is not a gas).
+	const double CarbonRespiredMg = FMath::Max(OxygenDemandMg, 0.0) * CarbonDioxidePerOxygen * FMath::Max(Tuning.RespiratoryQuotient, 0.0);
+	Water.InorganicCarbonMgCO2 += CarbonRespiredMg;
+	Report.CarbonDioxideRespiredMg += CarbonRespiredMg;
+	{
+		const double FreeMgPerL = AquariaCarbonate::GetFreeCarbonDioxideMgPerL(Water);
+		const double EquilibriumMgPerL = AquariaCarbonate::AirEquilibriumMgPerL(Water.TemperatureC, Tuning.AirCarbonDioxidePpm);
+		const double CarbonExchangePerHour = ExchangePerHour * FMath::Max(Tuning.CarbonDioxideExchangeRatio, 0.0);
+		// Moving a free-CO2 gap's worth of carbon closes the gap at most (bicarbonate buffers part
+		// of it), so the exchange never overshoots the equilibrium.
+		const double ExchangedMg = FMath::Max((EquilibriumMgPerL - FreeMgPerL) * Water.VolumeL * (1.0 - FMath::Exp(-CarbonExchangePerHour * DtHours)),
+			-Water.InorganicCarbonMgCO2);
+		Water.InorganicCarbonMgCO2 += ExchangedMg;
+		Report.CarbonDioxideExchangedMg += ExchangedMg;
+	}
+
+	// 7. Advance time, validate, and settle the pH on the water's new alkalinity and carbon.
 	Tank.SimTimeSeconds += DtSeconds;
 	SanitizeTank(Tank);
+	AquariaCarbonate::UpdatePh(Water);
 	return Report;
 }
 
@@ -721,6 +784,30 @@ void FAquariaTankSimulator::ApplyWaterChange(FAquariaTankState& Tank, const FAqu
 	Water.NitrateMgN += SourceNitrateMgN;
 	Tank.Ledger.AddedBySourceWaterMgN += SourceNitrateMgN;
 	Water.DissolvedOxygenMg = Water.DissolvedOxygenMg * Keep + AquariaUnits::OxygenSaturationMgPerL(Water.TemperatureC) * AddedVolumeL;
+
+	// Alkalinity and inorganic carbon mix with the source water's (its KH and pH set them).
+	const double SourceAlkalinityMgPerL = FMath::Max(Tuning.SourceWaterKhDkh, 0.0) * AquariaUnits::MgCaCO3PerLPerDkh;
+	const double SourceCarbonMgPerL = AquariaCarbonate::InorganicCarbonForPh(SourceAlkalinityMgPerL, Tuning.SourceWaterPh, Water.TemperatureC);
+	Water.AlkalinityMgCaCO3 = Water.AlkalinityMgCaCO3 * Keep + SourceAlkalinityMgPerL * AddedVolumeL;
+	Water.InorganicCarbonMgCO2 = Water.InorganicCarbonMgCO2 * Keep + SourceCarbonMgPerL * AddedVolumeL;
+	AquariaCarbonate::UpdatePh(Water);
+}
+
+double FAquariaTankSimulator::AddBuffer(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+{
+	FAquariaWaterState& Water = Tank.Water;
+	const double Room = AquariaCarbonate::MaxBufferedKhDkh - Water.GetKhDkh();
+	const double AddedDkh = FMath::Min(FMath::Max(Tuning.BufferDoseDkh, 0.0), Room);
+	if (!(AddedDkh > 0.0) || !(Water.VolumeL > 0.0))
+	{
+		return 0.0;
+	}
+	// Sodium bicarbonate: one equivalent of alkalinity and one mole of inorganic carbon per mole.
+	const double AlkalinityMg = AddedDkh * AquariaUnits::MgCaCO3PerLPerDkh * Water.VolumeL;
+	Water.AlkalinityMgCaCO3 += AlkalinityMg;
+	Water.InorganicCarbonMgCO2 += AlkalinityMg * AquariaUnits::CarbonPerBicarbonateAlkalinity;
+	AquariaCarbonate::UpdatePh(Water);
+	return AddedDkh;
 }
 
 bool FAquariaTankSimulator::CleanMedia(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
@@ -918,7 +1005,7 @@ bool FAquariaTankSimulator::CanTrimPlant(const FAquariaPlantState& Plant, const 
 FAquariaPlantGrowthFactors FAquariaTankSimulator::GetPlantGrowthFactors(const FAquariaTankState& Tank, const FAquariaPlantState& Plant, const FAquariaSimTuning& Tuning)
 {
 	using namespace AquariaTankSimulatorImpl;
-	return PlantGrowthFactors(Plant, Tank.Water, GetLightLevel(Tank, Tuning), PlantNitrogenFactor(Tank.Water, Tuning), Tuning);
+	return PlantGrowthFactors(Plant, Tank.Water, GetLightLevel(Tank, Tuning), PlantNitrogenFactor(Tank.Water, Tuning), PlantCarbonFactor(Tank.Water, Tuning), Tuning);
 }
 
 FAquariaPlantState& FAquariaTankSimulator::AddPlant(FAquariaTankState& Tank, const FGuid& ItemId, const FAquariaPlantSpec& Spec, double Scale, double Fullness)

@@ -1,13 +1,17 @@
 // M2 slice scenarios: the startup map's aquarium, built from the real content the way the game
 // builds it, run for weeks of game time by the simulation core and kept the way a diligent player
-// keeps it in the slice (the Feed command four times a day, nothing else). These are balancing
-// tests for the slice content: thresholds state design intent (Docs/SIMULATION_MODEL.md), not
-// husbandry advice, and the measured values are logged in the test report.
+// keeps it in the slice: the Feed command four times a day and a 25% water change every week.
+// (Until M10 feeding alone was enough; since the pH follows the KH, the soft slice water runs out
+// of KH within weeks without water changes, which SliceTankNoWaterChanges shows.) These are
+// balancing tests for the slice content: thresholds state design intent
+// (Docs/SIMULATION_MODEL.md), not husbandry advice, and the measured values are logged in the
+// test report.
 
 #include "AquariaTestHelpers.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AquariaCarbonate.h"
 #include "AquariaFiltration.h"
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
@@ -17,6 +21,7 @@
 #include "Engine/World.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankActor.h"
+#include "UI/AquariaWaterHistory.h"
 #include <limits>
 
 namespace AquariaSliceScenario
@@ -129,6 +134,9 @@ namespace AquariaSliceScenario
 		double NitriteNO2 = 0.0;
 		double NitrateNO3 = 0.0;
 		double OxygenMgPerL = 0.0;
+		double Ph = 0.0;
+		double KhDkh = 0.0;
+		double CarbonDioxideMgPerL = 0.0;
 		double ClarityPercent = 0.0;
 		double FlowLph = 0.0;
 		double CloggingPercent = 0.0;
@@ -143,6 +151,8 @@ namespace AquariaSliceScenario
 		int32 DeadFish = 0;
 		double LowestHealth = 1.0;
 		double HighestStress = 0.0;
+		/** The water panel's KH trend arrow at the end of a day of RunDays (from its history of the run). */
+		EAquariaTrend KhTrend = EAquariaTrend::Unknown;
 	};
 
 	FReading Read(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
@@ -153,6 +163,9 @@ namespace AquariaSliceScenario
 		Reading.NitriteNO2 = NitriteNO2(Tank.Water);
 		Reading.NitrateNO3 = NitrateNO3(Tank.Water);
 		Reading.OxygenMgPerL = Tank.Water.GetDissolvedOxygenMgPerL();
+		Reading.Ph = Tank.Water.Ph;
+		Reading.KhDkh = Tank.Water.GetKhDkh();
+		Reading.CarbonDioxideMgPerL = AquariaCarbonate::GetFreeCarbonDioxideMgPerL(Tank.Water);
 		Reading.ClarityPercent = FAquariaTankSimulator::GetClarityPercent(Tank.Water, Tuning);
 		Reading.GlassAlgaePercent = 100.0 * FAquariaTankSimulator::GetAlgaeFilmCoverage(Tank, Tuning);
 		Reading.GreenAlgaeMgPerL = Tank.Water.GetSuspendedAlgaeMgPerL();
@@ -176,8 +189,8 @@ namespace AquariaSliceScenario
 
 	FString Describe(const FReading& Reading)
 	{
-		return FString::Printf(TEXT("Day %4.1f: ammonia %.3f, nitrite %.3f, nitrate %.1f mg/L | O2 %.2f mg/L | clarity %.0f%% | flow %.0f L/h, clogging %.0f%% | bacteria %.0f%% mature | glass algae %.0f%%, floating algae %.2f mg/L (%.0f%% clear) | fish %d alive, %d dead, health >= %.2f, stress <= %.2f"),
-			Reading.Day, Reading.AmmoniaNH3, Reading.NitriteNO2, Reading.NitrateNO3, Reading.OxygenMgPerL,
+		return FString::Printf(TEXT("Day %4.1f: ammonia %.3f, nitrite %.3f, nitrate %.1f mg/L | O2 %.2f mg/L | pH %.2f, KH %.2f, CO2 %.2f mg/L | clarity %.0f%% | flow %.0f L/h, clogging %.0f%% | bacteria %.0f%% mature | glass algae %.0f%%, floating algae %.2f mg/L (%.0f%% clear) | fish %d alive, %d dead, health >= %.2f, stress <= %.2f"),
+			Reading.Day, Reading.AmmoniaNH3, Reading.NitriteNO2, Reading.NitrateNO3, Reading.OxygenMgPerL, Reading.Ph, Reading.KhDkh, Reading.CarbonDioxideMgPerL,
 			Reading.ClarityPercent, Reading.FlowLph, Reading.CloggingPercent, Reading.MaturityPercent,
 			Reading.GlassAlgaePercent, Reading.GreenAlgaeMgPerL, Reading.GreenClarityPercent,
 			Reading.LivingFish, Reading.DeadFish, Reading.LowestHealth, Reading.HighestStress);
@@ -192,6 +205,10 @@ namespace AquariaSliceScenario
 		double MaxNitriteDay = 0.0;
 		double MinOxygenMgPerL = std::numeric_limits<double>::max();
 		double MinOxygenDay = 0.0;
+		/** The pH's range and the lowest KH at the end of a step. */
+		double MinPh = 14.0;
+		double MaxPh = 0.0;
+		double MinKhDkh = std::numeric_limits<double>::max();
 		/** The lowest health and highest stress any living fish had at the end of a step. */
 		double LowestHealth = 1.0;
 		double HighestStress = 0.0;
@@ -222,6 +239,61 @@ namespace AquariaSliceScenario
 	/** Player care at the start of a day of RunDays (DayIndex counts from 0). */
 	using FDailyCare = TFunction<void(FAquariaTankState& Tank, int32 DayIndex)>;
 
+	/** The kept slice's water change, a share of the water. */
+	constexpr double KeptWaterChangeFraction = 0.25;
+
+	/** The kept slice's care: a water change at the start of every seventh day (days 6, 13, 20...). */
+	FDailyCare WeeklyWaterChange(const FAquariaSimTuning& Tuning, double Fraction = KeptWaterChangeFraction)
+	{
+		return [&Tuning, Fraction](FAquariaTankState& Tank, int32 DayIndex)
+		{
+			if (DayIndex % 7 == 6)
+			{
+				FAquariaTankSimulator::ApplyWaterChange(Tank, Tuning, Fraction);
+			}
+		};
+	}
+
+	/**
+	 * Care without water changes that keeps the KH up with buffer: each day, doses until the KH is
+	 * at least BelowDkh. Runs that study nitrate (algae) use it so that a pH crash does not
+	 * confound them.
+	 */
+	FDailyCare BufferWhenLow(const FAquariaSimTuning& Tuning, double BelowDkh = 0.75)
+	{
+		return [&Tuning, BelowDkh](FAquariaTankState& Tank, int32 /*DayIndex*/)
+		{
+			while (Tank.Water.GetKhDkh() < BelowDkh && FAquariaTankSimulator::AddBuffer(Tank, Tuning) > 0.0)
+			{
+			}
+		};
+	}
+
+	/** The pH range every species of the tank tolerates (min above max when there is none). */
+	FAquariaToleranceRange SharedPhRange(const FAquariaTankState& Tank)
+	{
+		FAquariaToleranceRange Shared(0.0, 14.0, 7.0);
+		for (const FAquariaTankSpecies& Species : Tank.Species)
+		{
+			Shared.Min = FMath::Max(Shared.Min, Species.Sim.Ph.Min);
+			Shared.Max = FMath::Min(Shared.Max, Species.Sim.Ph.Max);
+		}
+		return Shared;
+	}
+
+	/** The first daily reading (0 = the start) that matches, or INDEX_NONE. */
+	int32 FirstDay(const FRun& Run, TFunctionRef<bool(const FReading&)> Matches)
+	{
+		for (int32 DayNumber = 0; DayNumber < Run.Daily.Num(); ++DayNumber)
+		{
+			if (Matches(Run.Daily[DayNumber]))
+			{
+				return DayNumber;
+			}
+		}
+		return INDEX_NONE;
+	}
+
 	/**
 	 * Runs whole days in fixed steps, feeding one portion at each feeding hour (when bFeed) and
 	 * giving Care at the start of every day. Records the extremes of every step and checks the
@@ -231,6 +303,7 @@ namespace AquariaSliceScenario
 	{
 		FRun Run;
 		Run.Daily.Add(Read(Tank, Tuning));
+		FAquariaWaterHistory History;
 		const double SystemStart = Tank.GetSystemNitrogenMgN();
 		const double NetStart = Tank.Ledger.GetNetAddedMgN();
 		const FAquariaNitrogenLedger LedgerStart = Tank.Ledger;
@@ -253,6 +326,7 @@ namespace AquariaSliceScenario
 				for (int32 StepIndex = 0; StepIndex < StepsPerHour; ++StepIndex)
 				{
 					Run.Report.Accumulate(FAquariaTankSimulator::Step(Tank, Tuning, StepSeconds));
+					History.Record(FAquariaWaterSample::FromTank(Tank, Tuning));
 					const double Now = Tank.SimTimeSeconds / Day;
 					if (AmmoniaNH3(Tank.Water) > Run.MaxAmmoniaNH3)
 					{
@@ -264,6 +338,9 @@ namespace AquariaSliceScenario
 						Run.MaxNitriteNO2 = NitriteNO2(Tank.Water);
 						Run.MaxNitriteDay = Now;
 					}
+					Run.MinPh = FMath::Min(Run.MinPh, Tank.Water.Ph);
+					Run.MaxPh = FMath::Max(Run.MaxPh, Tank.Water.Ph);
+					Run.MinKhDkh = FMath::Min(Run.MinKhDkh, Tank.Water.GetKhDkh());
 					if (Tank.Water.GetDissolvedOxygenMgPerL() < Run.MinOxygenMgPerL)
 					{
 						Run.MinOxygenMgPerL = Tank.Water.GetDissolvedOxygenMgPerL();
@@ -279,6 +356,7 @@ namespace AquariaSliceScenario
 			const double Imbalance = FMath::Abs((Tank.GetSystemNitrogenMgN() - SystemStart) - (Tank.Ledger.GetNetAddedMgN() - NetStart));
 			Run.WorstImbalanceMgN = FMath::Max(Run.WorstImbalanceMgN, Imbalance);
 			Run.Daily.Add(Read(Tank, Tuning));
+			Run.Daily.Last().KhTrend = History.GetTrend(EAquariaWaterReading::Kh);
 		}
 		Run.ThroughputMgN = (Tank.Ledger.AddedAsFoodMgN - LedgerStart.AddedAsFoodMgN)
 			+ (Tank.Ledger.BasalExcretionMgN - LedgerStart.BasalExcretionMgN)
@@ -296,8 +374,8 @@ namespace AquariaSliceScenario
 				Test.AddInfo(FString::Printf(TEXT("%s %s"), Label, *Describe(Run.Daily[DayNumber])));
 			}
 		}
-		Test.AddInfo(FString::Printf(TEXT("%s peaks: ammonia %.3f mg/L (day %.2f), nitrite %.3f mg/L (day %.2f), lowest O2 %.2f mg/L (day %.2f); %d feedings, %.0f of %.0f mg eaten; fish: lowest health %.3f, highest stress %.3f, %d died"),
-			Label, Run.MaxAmmoniaNH3, Run.MaxAmmoniaDay, Run.MaxNitriteNO2, Run.MaxNitriteDay, Run.MinOxygenMgPerL, Run.MinOxygenDay,
+		Test.AddInfo(FString::Printf(TEXT("%s peaks: ammonia %.3f mg/L (day %.2f), nitrite %.3f mg/L (day %.2f), lowest O2 %.2f mg/L (day %.2f), pH %.2f-%.2f, lowest KH %.2f; %d feedings, %.0f of %.0f mg eaten; fish: lowest health %.3f, highest stress %.3f, %d died"),
+			Label, Run.MaxAmmoniaNH3, Run.MaxAmmoniaDay, Run.MaxNitriteNO2, Run.MaxNitriteDay, Run.MinOxygenMgPerL, Run.MinOxygenDay, Run.MinPh, Run.MaxPh, Run.MinKhDkh,
 			Run.Feedings, Run.EatenMg, Run.FoodMg, Run.LowestHealth, Run.HighestStress, Run.Report.Deaths.Num()));
 	}
 
@@ -334,8 +412,8 @@ bool FAquariaSliceThirtyDaysTest::RunTest(const FString& Parameters)
 		FAquariaTankSimulator::GetDailyRationMg(Tank, Tuning), FeedPortionMg(Tank, Tuning, Slice),
 		*Filter.ModelId.ToString(), Filter.NominalFlowLph, FAquariaFiltration::GetBioCapacityMgNPerDay(Filter)));
 
-	const FRun Run = RunDays(Tank, Tuning, Slice, 30);
-	LogDays(*this, TEXT("Kept:"), Run, { 0, 1, 2, 3, 5, 7, 10, 14, 21, 30 });
+	const FRun Run = RunDays(Tank, Tuning, Slice, 30, true, WeeklyWaterChange(Tuning));
+	LogDays(*this, TEXT("Kept:"), Run, { 0, 1, 2, 3, 5, 6, 7, 10, 14, 21, 30 });
 	if (!TestEqual(TEXT("A reading for every day"), Run.Daily.Num(), 31))
 	{
 		return false;
@@ -345,6 +423,11 @@ bool FAquariaSliceThirtyDaysTest::RunTest(const FString& Parameters)
 	TestTrue(FString::Printf(TEXT("Ammonia reads zero on a test kit for 30 days (peak %.3f mg/L as NH3)"), Run.MaxAmmoniaNH3), Run.MaxAmmoniaNH3 < SafeAmmoniaNH3MgPerL);
 	TestTrue(FString::Printf(TEXT("Nitrite reads zero on a test kit for 30 days (peak %.3f mg/L as NO2)"), Run.MaxNitriteNO2), Run.MaxNitriteNO2 < SafeNitriteNO2MgPerL);
 	TestTrue(FString::Printf(TEXT("Oxygen stays healthy for 30 days (lowest %.2f mg/L)"), Run.MinOxygenMgPerL), Run.MinOxygenMgPerL > MinHealthyOxygenMgPerL);
+	const FAquariaWaterGuidance Guidance;
+	TestTrue(FString::Printf(TEXT("Weekly water changes keep the KH out of caution (lowest %.2f dKH)"), Run.MinKhDkh), Run.MinKhDkh >= Guidance.KhCautionDkh);
+	const FAquariaToleranceRange SharedPh = SharedPhRange(Slice.Start);
+	TestTrue(FString::Printf(TEXT("The pH stays within every species' range, day and night (%.2f-%.2f, range %.1f-%.1f)"), Run.MinPh, Run.MaxPh, SharedPh.Min, SharedPh.Max),
+		Run.MinPh >= SharedPh.Min && Run.MaxPh <= SharedPh.Max);
 
 	const FReading& Day5 = Run.Daily[5];
 	const FReading& Day10 = Run.Daily[10];
@@ -359,6 +442,81 @@ bool FAquariaSliceThirtyDaysTest::RunTest(const FString& Parameters)
 	TestTrue(FString::Printf(TEXT("Kept fish stay healthy for 30 days (lowest health %.3f, highest stress %.3f)"), Run.LowestHealth, Run.HighestStress),
 		Run.LowestHealth >= 0.99 && Run.HighestStress < 0.25);
 	TestModelHealthy(*this, TEXT("30 days"), Run, Tank);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSliceNoWaterChangesTest, "Aquaria.Scenario.SliceTankNoWaterChanges", AquariaTest::Flags)
+
+bool FAquariaSliceNoWaterChangesTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSliceScenario;
+	FSliceTank Slice;
+	if (!LoadSliceTank(*this, Slice))
+	{
+		return false;
+	}
+	const FAquariaSimTuning Tuning;
+	const FAquariaWaterGuidance Guidance;
+	const FAquariaToleranceRange SharedPh = SharedPhRange(Slice.Start);
+
+	// Fed, never given a water change: the filter's bacteria use up the soft water's KH, and once
+	// it is gone the pH falls ("old tank syndrome"), stalling the bacteria and harming the fish.
+	FAquariaTankState Tank = Slice.Start;
+	const FRun Run = RunDays(Tank, Tuning, Slice, 42);
+	LogDays(*this, TEXT("Fed only:"), Run, { 7, 14, 17, 21, 24, 28, 35, 42 });
+	if (!TestEqual(TEXT("A reading for every day"), Run.Daily.Num(), 43))
+	{
+		return false;
+	}
+	TestModelHealthy(*this, TEXT("Fed only"), Run, Tank);
+	const int32 KhCautionDay = FirstDay(Run, [&Guidance](const FReading& R) { return R.KhDkh < Guidance.KhCautionDkh; });
+	const int32 KhDangerDay = FirstDay(Run, [&Guidance](const FReading& R) { return R.KhDkh < Guidance.KhDangerDkh; });
+	const int32 AcidDay = FirstDay(Run, [&SharedPh](const FReading& R) { return R.Ph < SharedPh.Min; });
+	const int32 HarmDay = FirstDay(Run, [](const FReading& R) { return R.LowestHealth < 0.99 || R.DeadFish > 0; });
+	AddInfo(FString::Printf(TEXT("Fed only: KH below %.2f dKH on day %d, below %.2f on day %d; pH below %.1f on day %d; first fish harmed on day %d; %d of %d fish died"),
+		Guidance.KhCautionDkh, KhCautionDay, Guidance.KhDangerDkh, KhDangerDay, SharedPh.Min, AcidDay, HarmDay, Run.Report.Deaths.Num(), Slice.Start.Fish.Num()));
+
+	TestTrue(TEXT("Without water changes the KH runs low (caution) within three weeks"), KhCautionDay != INDEX_NONE && KhCautionDay <= 21);
+	TestTrue(TEXT("...and the panel warns at least three days before any fish is harmed"), KhCautionDay != INDEX_NONE && (HarmDay == INDEX_NONE || HarmDay >= KhCautionDay + 3));
+	TestTrue(FString::Printf(TEXT("Once the KH is gone the pH crashes (lowest %.2f)"), Run.MinPh), Run.MinPh < SharedPh.Min && AcidDay != INDEX_NONE);
+	TestTrue(TEXT("...after the KH has run out, not before"), AcidDay != INDEX_NONE && KhDangerDay != INDEX_NONE && AcidDay >= KhDangerDay);
+	// Nitrification stalls on the way down (stopping at pH 5), so the bacteria cannot drive the pH
+	// much lower; only the CO2 trapped in the acid water takes it a little further.
+	TestTrue(TEXT("...and bottoms out above pH 4.5"), Run.MinPh > 4.5);
+	TestTrue(TEXT("The crash harms the fish"), HarmDay != INDEX_NONE);
+	if (KhCautionDay == INDEX_NONE)
+	{
+		return true;
+	}
+	// The KH reading's trend arrow shows the slow fall before the band does.
+	int32 FallingDays = 0;
+	for (int32 DayNumber = 1; DayNumber <= KhCautionDay; ++DayNumber)
+	{
+		FallingDays += Run.Daily[DayNumber].KhTrend == EAquariaTrend::Falling ? 1 : 0;
+	}
+	AddInfo(FString::Printf(TEXT("Fed only: the KH arrow pointed down at the end of %d of the %d days before the KH warning"), FallingDays, KhCautionDay));
+	TestTrue(TEXT("When the KH warning appears, its trend arrow points down"), Run.Daily[KhCautionDay].KhTrend == EAquariaTrend::Falling);
+	TestTrue(TEXT("...as it did on most days before"), FallingDays * 2 > KhCautionDay);
+
+	// Rescued at the warning: a 25% water change and one buffer dose, then the weekly change.
+	FAquariaTankState Rescued = Slice.Start;
+	const FRun Before = RunDays(Rescued, Tuning, Slice, KhCautionDay);
+	const double KhAtWarning = Rescued.Water.GetKhDkh();
+	FAquariaTankSimulator::ApplyWaterChange(Rescued, Tuning, KeptWaterChangeFraction);
+	const double AddedDkh = FAquariaTankSimulator::AddBuffer(Rescued, Tuning);
+	AddInfo(FString::Printf(TEXT("Rescue on day %d: KH %.2f dKH, after the water change and %.2f dKH of buffer %.2f dKH, pH %.2f"),
+		KhCautionDay, KhAtWarning, AddedDkh, Rescued.Water.GetKhDkh(), Rescued.Water.Ph));
+	const FRun RescueRun = RunDays(Rescued, Tuning, Slice, 21, true, WeeklyWaterChange(Tuning));
+	LogDays(*this, TEXT("Rescued:"), RescueRun, { 1, 7, 14, 21 });
+	TestModelHealthy(*this, TEXT("Rescued"), RescueRun, Rescued);
+	TestTrue(TEXT("The buffer dose raised the KH"), AddedDkh > 0.0);
+	TestTrue(FString::Printf(TEXT("Rescued, the KH stays out of caution (lowest %.2f dKH)"), RescueRun.MinKhDkh), RescueRun.MinKhDkh >= Guidance.KhCautionDkh);
+	// The buffer's extra KH lifts the light hours' pH a little: it may touch caution, never danger.
+	TestTrue(FString::Printf(TEXT("...the pH never goes beyond caution for any species (%.2f-%.2f)"), RescueRun.MinPh, RescueRun.MaxPh),
+		RescueRun.MinPh >= SharedPh.Min - Guidance.PhMargin && RescueRun.MaxPh <= SharedPh.Max + Guidance.PhMargin);
+	TestTrue(FString::Printf(TEXT("...the fish stay healthy (lowest health %.3f, highest stress %.3f)"), FMath::Min(Before.LowestHealth, RescueRun.LowestHealth), RescueRun.HighestStress),
+		Before.LowestHealth >= 0.99 && RescueRun.LowestHealth >= 0.99 && RescueRun.HighestStress < 0.25);
+	TestEqual(TEXT("...and no fish dies"), Before.Report.Deaths.Num() + RescueRun.Report.Deaths.Num(), 0);
 	return true;
 }
 
@@ -420,8 +578,9 @@ bool FAquariaSliceMaintenanceTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	const FAquariaSimTuning Tuning;
+	// A month of feeding and weekly water changes, the filter left alone.
 	FAquariaTankState Unmaintained = Slice.Start;
-	RunDays(Unmaintained, Tuning, Slice, 30);
+	RunDays(Unmaintained, Tuning, Slice, 30, true, WeeklyWaterChange(Tuning));
 	const FGuid FilterId = Unmaintained.Filters[0].FilterId;
 	const FGuid SpongeId = Unmaintained.Filters[0].MediaSlots[Slice.SpongeSlot].SlotId;
 	const FGuid BioId = Unmaintained.Filters[0].MediaSlots[Slice.BioSlot].SlotId;
@@ -483,13 +642,8 @@ bool FAquariaSliceAlgaeTest::RunTest(const FString& Parameters)
 	const FAquariaWaterGuidance Guidance;
 	const FGuid FilterId = Slice.Start.Filters[0].FilterId;
 	const FGuid SpongeId = Slice.Start.Filters[0].MediaSlots[Slice.SpongeSlot].SlotId;
-	const auto WeeklyWaterChange = [&Tuning](FAquariaTankState& Tank, int32 DayIndex)
-	{
-		if (DayIndex > 0 && DayIndex % 7 == 0)
-		{
-			FAquariaTankSimulator::ApplyWaterChange(Tank, Tuning, 0.3);
-		}
-	};
+	const FDailyCare Weekly = WeeklyWaterChange(Tuning);
+	const FDailyCare Buffered = BufferWhenLow(Tuning);
 	const auto LowestGreenClarity = [](const FRun& Run)
 	{
 		double Lowest = 100.0;
@@ -500,30 +654,30 @@ bool FAquariaSliceAlgaeTest::RunTest(const FString& Parameters)
 		return Lowest;
 	};
 
-	// The slice as a diligent player keeps it (feeding only): its plants hold algae back, but in a
-	// month a film shows on the glass. Its water does not turn green.
+	// The slice fed but never given a water change (buffer keeps its KH up, so its pH holds): its
+	// plants hold algae back, but in a month a film shows on the glass. Its water does not turn green.
 	FAquariaTankState Planted = Slice.Start;
-	const FRun PlantedRun = RunDays(Planted, Tuning, Slice, 30);
-	LogDays(*this, TEXT("Planted, fed only:"), PlantedRun, { 7, 14, 21, 30 });
+	const FRun PlantedRun = RunDays(Planted, Tuning, Slice, 30, true, Buffered);
+	LogDays(*this, TEXT("Planted, no water changes:"), PlantedRun, { 7, 14, 21, 30 });
 
-	// The slice with a 30% water change every week.
+	// The slice as kept, with its weekly water change.
 	FAquariaTankState PlantedChanged = Slice.Start;
-	const FRun PlantedChangedRun = RunDays(PlantedChanged, Tuning, Slice, 30, true, WeeklyWaterChange);
+	const FRun PlantedChangedRun = RunDays(PlantedChanged, Tuning, Slice, 30, true, Weekly);
 	LogDays(*this, TEXT("Planted, weekly water changes:"), PlantedChangedRun, { 14, 30 });
 
-	// The same tank with its plants taken out, fed only, for two months.
+	// The same tank with its plants taken out, without water changes, for two months.
 	FAquariaTankState Bare = Slice.Start;
 	Bare.Plants.Reset();
-	const FRun BareRun = RunDays(Bare, Tuning, Slice, 30);
-	LogDays(*this, TEXT("No plants, fed only:"), BareRun, { 7, 14, 21, 30 });
+	const FRun BareRun = RunDays(Bare, Tuning, Slice, 30, true, Buffered);
+	LogDays(*this, TEXT("No plants, no water changes:"), BareRun, { 7, 14, 21, 30 });
 	const FAquariaTankState BareMonth = Bare;
-	const FRun BareLaterRun = RunDays(Bare, Tuning, Slice, 30);
-	LogDays(*this, TEXT("No plants, fed only:"), BareLaterRun, { 15, 30 });
+	const FRun BareLaterRun = RunDays(Bare, Tuning, Slice, 30, true, Buffered);
+	LogDays(*this, TEXT("No plants, no water changes:"), BareLaterRun, { 15, 30 });
 
-	// Without plants, with a 30% water change every week.
+	// Without plants, with the weekly water change.
 	FAquariaTankState Changed = Slice.Start;
 	Changed.Plants.Reset();
-	const FRun ChangedRun = RunDays(Changed, Tuning, Slice, 60, true, WeeklyWaterChange);
+	const FRun ChangedRun = RunDays(Changed, Tuning, Slice, 60, true, Weekly);
 	LogDays(*this, TEXT("No plants, weekly water changes:"), ChangedRun, { 14, 30, 45, 60 });
 
 	if (!TestTrue(TEXT("A reading for every day"), PlantedRun.Daily.Num() == 31 && PlantedChangedRun.Daily.Num() == 31 && BareRun.Daily.Num() == 31
@@ -544,6 +698,8 @@ bool FAquariaSliceAlgaeTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Weekly water changes slow the film (less nitrate to feed on)"), PlantedChangedRun.Daily[30].GlassAlgaePercent < PlantedFilm);
 	TestTrue(FString::Printf(TEXT("Without plants the glass coats at least 3x faster (%.0f%% on day 30)"), BareRun.Daily[30].GlassAlgaePercent), BareRun.Daily[30].GlassAlgaePercent >= 3.0 * PlantedFilm);
 	TestTrue(TEXT("Without plants or water changes the water stays clear of algae for a month"), BareRun.Daily[30].GreenClarityPercent > 90.0);
+	TestTrue(FString::Printf(TEXT("The buffer kept the KH up in the runs without water changes (lowest %.2f and %.2f dKH)"), PlantedRun.MinKhDkh, BareLaterRun.MinKhDkh),
+		PlantedRun.MinKhDkh >= 0.5 && BareRun.MinKhDkh >= 0.5 && BareLaterRun.MinKhDkh >= 0.5);
 	TestTrue(FString::Printf(TEXT("...but turns green within two months (%.0f%% clear of algae on day 60)"), BareLaterRun.Daily[30].GreenClarityPercent),
 		BareLaterRun.Daily[30].GreenClarityPercent < Guidance.ClarityHazyPercent);
 	TestTrue(FString::Printf(TEXT("Weekly water changes keep a tank without plants from turning green for two months (lowest %.0f%%)"), LowestGreenClarity(ChangedRun)), LowestGreenClarity(ChangedRun) >= 90.0);
@@ -609,3 +765,4 @@ bool FAquariaSliceAlgaeTest::RunTest(const FString& Parameters)
 }
 
 #endif // WITH_DEV_AUTOMATION_TESTS
+

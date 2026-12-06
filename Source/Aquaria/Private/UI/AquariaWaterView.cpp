@@ -1,5 +1,6 @@
 #include "UI/AquariaWaterView.h"
 
+#include "AquariaCarbonate.h"
 #include "AquariaFiltration.h"
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
@@ -59,6 +60,13 @@ namespace AquariaWaterViewImpl
 
 	/** Below this share of nominal flow the explanations call the flow low. */
 	constexpr double LowFlowFraction = 0.5;
+
+	/**
+	 * KH this far above the source water's is extra (from buffer): high pH advice then asks for no
+	 * more buffer and for water changes, which bring it back down. At or below the source water's
+	 * KH, water changes would raise it, so the advice names the cause instead.
+	 */
+	constexpr double KhAboveSourceDkh = 0.25;
 
 	FText Range(const FAquariaToleranceRange& R, int32 Decimals)
 	{
@@ -193,10 +201,80 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		P.Help = LOCTEXT("PhHelp", "How acidic (below 7) or alkaline (above 7) the water is.");
 		P.Value = NumberForBand(Water.Ph, 1, [&](double Value) { return FAquariaWaterAssessment::RatePh(Value, Guidance, Specs); });
 		P.Target = RangeTarget(Species, Guidance.DefaultPh, [](const FAquariaSpeciesSimSpec& S) -> const FAquariaToleranceRange& { return S.Ph; }, FText::GetEmpty(), 1);
-		P.Explanation = LOCTEXT("PhExplanation", "Each species tolerates a pH range, and filter bacteria slow down in acidic water. The pH is fixed in this version.");
+		const double FreeCarbonDioxide = AquariaCarbonate::GetFreeCarbonDioxideMgPerL(Water);
+		P.Explanation = FText::Format(LOCTEXT("PhExplanation", "The pH follows the KH, which holds it up, and the dissolved CO2 (now {0} mg/L), which pulls it down. {1} Filter bacteria slow down in acidic water."),
+			Number(FreeCarbonDioxide, 1),
+			bPlants ? LOCTEXT("PhPlantsUseCarbon", "Fish and bacteria give off CO2 and plants use it while the light is on, so the pH rises by day and dips at night.")
+				: LOCTEXT("PhSurfaceCarbon", "Fish and bacteria give off CO2 and surface movement lets it escape."));
+		// Too acid: KH used up (water change, buffer) or CO2 trapped (flow). Too alkaline: extra KH
+		// from buffer (water changes), or plants taking up CO2 in the light (it eases at night).
+		bool bTooAcid = false;
+		for (const FAquariaSpeciesSimSpec* Spec : Specs)
+		{
+			bTooAcid |= Water.Ph < Spec->Ph.Min;
+		}
+		bTooAcid |= Specs.IsEmpty() && Water.Ph < Guidance.DefaultPh.Min;
+		const bool bLowKh = Assessment.Kh == EAquariaWaterBand::Caution || Assessment.Kh == EAquariaWaterBand::Danger;
+		if (bTooAcid && bLowKh)
+		{
+			P.Action = LowerAction(P.Band,
+				LOCTEXT("PhLowCaution", "Change about 25% of the water: it brings back KH. Add buffer if the KH stays low."),
+				LOCTEXT("PhLowDanger", "Change 25-50% of the water now and add buffer: the KH is used up."));
+		}
+		else if (bTooAcid)
+		{
+			if (!Filter.bHasFilter)
+			{
+				P.Action = LOCTEXT("PhLowNoFilter", "Add buffer to hold the pH up: with no filter moving the surface, CO2 builds up and the water turns acid.");
+			}
+			else if (!Filter.bRunning)
+			{
+				P.Action = LOCTEXT("PhLowNoFlow", "Get the filter running: without surface movement CO2 builds up and the water turns acid.");
+			}
+			else if (Filter.FlowFraction < LowFlowFraction)
+			{
+				P.Action = FText::Format(LOCTEXT("PhLowLowFlow", "Restore filter flow (rinse clogged mechanical media): at {0} of its flow the surface moves less, so CO2 builds up and the water turns acid."),
+					Percent(Filter.FlowFraction));
+			}
+			else
+			{
+				P.Action = LOCTEXT("PhLowSoftWater", "Add buffer: more KH lifts the pH. Or keep species that suit softer water.");
+			}
+		}
+		else if (Water.GetKhDkh() > Tuning.SourceWaterKhDkh + KhAboveSourceDkh)
+		{
+			P.Action = LowerAction(P.Band,
+				FText::Format(LOCTEXT("PhHighCaution", "Stop adding buffer: water changes bring the KH back toward the source water's {0} dKH. Or keep species that suit this pH."), Compact(Tuning.SourceWaterKhDkh, 1)),
+				LOCTEXT("PhHighDanger", "This pH is harmful to some fish here: stop adding buffer and change about 25% of the water."));
+		}
+		else if (bPlants)
+		{
+			P.Action = LowerAction(P.Band,
+				LOCTEXT("PhHighPlantsCaution", "Plants take up CO2 while the light is on, so the pH rises by day and falls back at night. Keep species that suit this pH."),
+				LOCTEXT("PhHighPlantsDanger", "This pH is harmful to some fish here: plants lift it while the light is on. Keep species that suit it."));
+		}
+		else
+		{
+			P.Action = LowerAction(P.Band,
+				LOCTEXT("PhHighSourceCaution", "Keep species that suit this pH: the water's KH, close to the source water's, holds it about here."),
+				LOCTEXT("PhHighSourceDanger", "This pH is harmful to some fish here: keep species that suit it."));
+		}
+		View.Parameters.Add(MoveTemp(P));
+	}
+
+	// KH (carbonate hardness): the buffer that holds the pH up.
+	{
+		FAquariaWaterParameterView P = MakeParameter(EAquariaWaterReading::Kh, Assessment.Kh);
+		P.Label = LOCTEXT("KhLabel", "KH");
+		P.Help = LOCTEXT("KhHelp", "Carbonate hardness: the water's buffer, which holds the pH steady, as a test kit reads it in dKH.");
+		P.Value = FText::Format(LOCTEXT("KhValue", "{0} dKH"), NumberForBand(FAquariaWaterGuidance::GetTestKitKhDkh(Water), 2,
+			[&](double Value) { return FAquariaWaterGuidance::RateBelow(Value, Guidance.KhCautionDkh, Guidance.KhDangerDkh); }));
+		P.Target = FText::Format(LOCTEXT("KhTarget", "Keep above {0} dKH; danger below {1} dKH"), Compact(Guidance.KhCautionDkh, 2), Compact(Guidance.KhDangerDkh, 2));
+		P.Explanation = FText::Format(LOCTEXT("KhExplanation", "The filter's bacteria make acid as they turn ammonia into nitrite, and the KH neutralises it, so a little is used up every day. Water changes bring it back toward the source water's {0} dKH; buffer raises it at once. With little KH left, the pH falls."),
+			Compact(Tuning.SourceWaterKhDkh, 1));
 		P.Action = LowerAction(P.Band,
-			LOCTEXT("PhCaution", "Keep species that suit this pH."),
-			LOCTEXT("PhDanger", "This pH is harmful to some fish here: keep species that suit it."));
+			LOCTEXT("KhCaution", "Change about 25% of the water, or add buffer."),
+			LOCTEXT("KhDanger", "Change 25-50% of the water and add buffer now: once the KH is gone the pH crashes."));
 		View.Parameters.Add(MoveTemp(P));
 	}
 
@@ -338,7 +416,7 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 	View.Overall = Assessment.Chemistry;
 	View.OverallLabel = FText::Format(LOCTEXT("OverallLabel", "Water quality: {0}"), BandLabel(View.Overall));
 	const EAquariaWaterReading Priority[] = { EAquariaWaterReading::Ammonia, EAquariaWaterReading::Nitrite, EAquariaWaterReading::Oxygen,
-		EAquariaWaterReading::Temperature, EAquariaWaterReading::Ph, EAquariaWaterReading::Nitrate };
+		EAquariaWaterReading::Temperature, EAquariaWaterReading::Ph, EAquariaWaterReading::Kh, EAquariaWaterReading::Nitrate };
 	TArray<FText> Worst;
 	for (EAquariaWaterReading Reading : Priority)
 	{

@@ -141,6 +141,17 @@ bool FAquariaSimulation::ChangeTankWater(const FGuid& TankId, double Fraction)
 	return true;
 }
 
+double FAquariaSimulation::AddTankBuffer(const FGuid& TankId)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("AddTankBuffer: tank %s is not registered."), *TankId.ToString());
+		return INDEX_NONE;
+	}
+	return FAquariaTankSimulator::AddBuffer(*Tank, Tuning);
+}
+
 bool FAquariaSimulation::PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item, const FAquariaPlantSpec* Plant)
 {
 	FAquariaTankState* Tank = Tanks.Find(TankId);

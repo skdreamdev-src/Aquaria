@@ -1,5 +1,6 @@
 #include "AquariaSimTuning.h"
 
+#include "AquariaCarbonate.h"
 #include "AquariaStateValidation.h"
 
 namespace AquariaSimTuningValidation
@@ -72,12 +73,40 @@ bool FAquariaSimTuning::Validate(TArray<FString>& OutErrors) const
 	{
 		OutErrors.Add(TEXT("NitrificationInhibitedPh must be lower than NitrificationOptimalPhMin"));
 	}
+	if (!(NitrificationStoppedPh < NitrificationInhibitedPh))
+	{
+		OutErrors.Add(TEXT("NitrificationStoppedPh must be lower than NitrificationInhibitedPh"));
+	}
 
 	CheckFraction(OutErrors, TEXT("GentleRinseDebrisRemoved"), GentleRinseDebrisRemoved);
 	CheckFraction(OutErrors, TEXT("GentleRinseBacteriaLoss"), GentleRinseBacteriaLoss);
 	CheckFraction(OutErrors, TEXT("TapWaterRinseDebrisRemoved"), TapWaterRinseDebrisRemoved);
 	CheckFraction(OutErrors, TEXT("TapWaterRinseBacteriaLoss"), TapWaterRinseBacteriaLoss);
 	CheckNonNegative(OutErrors, TEXT("SourceWaterNitrateMgNPerL"), SourceWaterNitrateMgNPerL);
+
+	auto CheckWithin = [&OutErrors](const TCHAR* Name, double Value, double Min, double Max)
+	{
+		if (!FMath::IsFinite(Value) || Value < Min || Value > Max)
+		{
+			OutErrors.Add(FString::Printf(TEXT("%s must be within %g..%g (is %g)"), Name, Min, Max, Value));
+		}
+	};
+	CheckWithin(TEXT("SourceWaterKhDkh"), SourceWaterKhDkh, 0.0, AquariaCarbonate::MaxBufferedKhDkh);
+	CheckWithin(TEXT("SourceWaterPh"), SourceWaterPh, 4.0, 10.0);
+	if (FMath::IsWithinInclusive(SourceWaterKhDkh, 0.0, AquariaCarbonate::MaxBufferedKhDkh) && FMath::IsWithinInclusive(SourceWaterPh, 4.0, 10.0))
+	{
+		// Each is believable alone; together they can describe water no tap delivers.
+		const double FreeCarbonDioxide = AquariaCarbonate::FreeCarbonDioxideForKhAndPh(SourceWaterKhDkh, SourceWaterPh, 25.0);
+		if (FreeCarbonDioxide > AquariaCarbonate::MaxPlausibleFreeCarbonDioxideMgPerL)
+		{
+			OutErrors.Add(FString::Printf(TEXT("SourceWaterKhDkh %g at SourceWaterPh %g needs %.0f mg/L of free CO2; real water holds at most about %g (raise the pH or lower the KH)"),
+				SourceWaterKhDkh, SourceWaterPh, FreeCarbonDioxide, AquariaCarbonate::MaxPlausibleFreeCarbonDioxideMgPerL));
+		}
+	}
+	CheckWithin(TEXT("AirCarbonDioxidePpm"), AirCarbonDioxidePpm, 0.0, 10000.0);
+	CheckNonNegative(OutErrors, TEXT("CarbonDioxideExchangeRatio"), CarbonDioxideExchangeRatio);
+	CheckWithin(TEXT("RespiratoryQuotient"), RespiratoryQuotient, 0.5, 1.5);
+	CheckWithin(TEXT("BufferDoseDkh"), BufferDoseDkh, 0.01, 5.0);
 
 	CheckNonNegative(OutErrors, TEXT("BaseReaerationPerHour"), BaseReaerationPerHour);
 	CheckNonNegative(OutErrors, TEXT("FlowReaerationPerTurnover"), FlowReaerationPerTurnover);
@@ -96,6 +125,7 @@ bool FAquariaSimTuning::Validate(TArray<FString>& OutErrors) const
 	CheckFraction(OutErrors, TEXT("LightIntensity"), LightIntensity);
 
 	CheckPositive(OutErrors, TEXT("PlantNitrogenHalfSaturationMgNPerL"), PlantNitrogenHalfSaturationMgNPerL);
+	CheckPositive(OutErrors, TEXT("PlantCarbonDioxideHalfSaturationMgPerL"), PlantCarbonDioxideHalfSaturationMgPerL);
 	if (!FMath::IsFinite(PlantMaxFullness) || PlantMaxFullness <= 1.0 || PlantMaxFullness > AquariaStateValidation::MaxPlantFullness)
 	{
 		// A plant may never grow larger than a valid saved state allows.

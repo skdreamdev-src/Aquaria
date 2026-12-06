@@ -131,9 +131,13 @@ struct AQUARIASIM_API FAquariaSimTuning
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Biological")
 	double NitrificationInhibitedPh = 6.0;
 
-	/** Rate multiplier at or below NitrificationInhibitedPh. */
+	/** Rate multiplier at NitrificationInhibitedPh; it falls on to 0 at NitrificationStoppedPh. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Biological")
 	double NitrificationLowPhFactor = 0.1;
+
+	/** pH at and below which nitrification stops (approximate: nitrifiers barely work below ~5.5). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Biological")
+	double NitrificationStoppedPh = 5.0;
 
 	// ---------------------------------------------------------------- Maintenance
 	/** Debris removed by rinsing a medium in old tank water. */
@@ -165,6 +169,35 @@ struct AQUARIASIM_API FAquariaSimTuning
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Oxygen")
 	double FlowReaerationPerTurnover = 0.1;
 
+	// ---------------------------------------------------------------- Carbonate: KH, CO2 and pH (M10)
+	/** Carbonate hardness of the replacement water used for water changes, dKH (scenario-dependent: soft tap water holds 0-3). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Carbonate")
+	double SourceWaterKhDkh = 2.0;
+
+	/** pH of the replacement water at tank temperature; with its KH it sets the inorganic carbon the water brings. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Carbonate")
+	double SourceWaterPh = 7.0;
+
+	/** CO2 in the room's air, ppm (approximate: outdoor air ~420, a lived-in room 600-1000). The water's free CO2 settles toward equilibrium with it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Carbonate")
+	double AirCarbonDioxidePpm = 800.0;
+
+	/** CO2 surface exchange as a share of oxygen's (approximate: CO2 crosses the surface a little slower). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Carbonate")
+	double CarbonDioxideExchangeRatio = 0.9;
+
+	/**
+	 * Molecules of CO2 released per molecule of O2 used by respiration and decomposition, and taken
+	 * up per molecule of O2 released by photosynthesis (approximate; one value for all of them is a
+	 * simplification).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Carbonate")
+	double RespiratoryQuotient = 1.0;
+
+	/** KH one dose of buffer (sodium bicarbonate) adds, dKH. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Carbonate")
+	double BufferDoseDkh = 0.5;
+
 	/** Suspended-solids concentration that lowers clarity to ~37%, mg/L: clarity = 100 x exp(-solids / scale - algae / algae scale). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Clarity")
 	double ClaritySolidsScaleMgPerL = 5.0;
@@ -190,6 +223,16 @@ struct AQUARIASIM_API FAquariaSimTuning
 	/** Inorganic nitrogen (ammonia + nitrate) giving half the maximum plant growth, mg N/L. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
 	double PlantNitrogenHalfSaturationMgNPerL = 0.2;
+
+	/**
+	 * Free CO2 giving half the maximum plant growth, mg/L (M10). Published half-saturation values
+	 * for submerged plants are mostly 2-9 mg/L; the low end is used, so plants in a tank without
+	 * added CO2 (2-4 mg/L from the fishes' breathing) grow at roughly half to two-thirds of their
+	 * best rate, as low-tech tanks do, and cannot strip the water of CO2 fast enough to push the
+	 * light hours' pH far up. CO2 injection is a later feature. Balancing placeholder.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
+	double PlantCarbonDioxideHalfSaturationMgPerL = 2.0;
 
 	/** Size, as a share of full-grown, at which a crowded, self-shading plant stops growing (logistic limit). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
@@ -304,7 +347,7 @@ struct AQUARIASIM_API FAquariaSimTuning
 	// harms health; below FishStressRecoveryThreshold health recovers. A fish dies at health 0.
 
 	/**
-	 * Total ammonia (mg/L as NH3, scaled to pH 7 and 25 degC by FAquariaFishHealth::GetAmmoniaToxicityFactor)
+	 * Total ammonia (mg/L as NH3, scaled to pH 7.5 and 25 degC by FAquariaFishHealth::GetAmmoniaToxicityFactor)
 	 * at which ammonia starts to stress fish.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")

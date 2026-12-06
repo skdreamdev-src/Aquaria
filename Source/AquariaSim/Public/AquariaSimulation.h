@@ -84,6 +84,12 @@ struct AQUARIASIM_API FAquariaSimulation
 	bool ChangeTankWater(const FGuid& TankId, double Fraction);
 
 	/**
+	 * Doses one tank's water with buffer (FAquariaTankSimulator::AddBuffer). Returns the KH added,
+	 * dKH: 0 when its KH is already at the limit, INDEX_NONE for an unknown tank.
+	 */
+	double AddTankBuffer(const FGuid& TankId);
+
+	/**
 	 * Cleans or replaces one filter medium of a tank (see FAquariaTankSimulator::CleanMedia).
 	 * Returns false, changing nothing, if the tank, filter or slot is not found.
 	 */

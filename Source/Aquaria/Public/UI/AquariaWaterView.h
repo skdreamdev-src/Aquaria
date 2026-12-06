@@ -42,7 +42,7 @@ struct AQUARIA_API FAquariaWaterView
 	FText Summary;
 	/** The single most useful thing to do now; empty when nothing is needed. */
 	FText NextAction;
-	/** Temperature, pH, ammonia, nitrite, nitrate, oxygen, in that order. */
+	/** Temperature, pH, KH, ammonia, nitrite, nitrate, oxygen, in that order. */
 	TArray<FAquariaWaterParameterView> Parameters;
 	/** Clarity is appearance, shown apart from the chemistry. */
 	FAquariaWaterParameterView Clarity;
@@ -66,7 +66,8 @@ struct AQUARIA_API FAquariaWaterViewInput
 /**
  * Builds the water-quality panel's content from simulation state, with no engine widgets, so it
  * is unit-tested. Explanations follow the simulation: biological filtration turns ammonia into
- * nitrite and nitrite into nitrate, and only water changes remove nitrate.
+ * nitrite and nitrite into nitrate, using up KH, only water changes remove nitrate, and the pH
+ * follows the KH and the dissolved CO2.
  */
 namespace AquariaWaterView
 {

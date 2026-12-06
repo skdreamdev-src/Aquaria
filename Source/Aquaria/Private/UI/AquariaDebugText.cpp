@@ -1,5 +1,6 @@
 #include "UI/AquariaDebugText.h"
 
+#include "AquariaCarbonate.h"
 #include "AquariaFiltration.h"
 #include "AquariaSimUnits.h"
 #include "AquariaSimTuning.h"
@@ -80,7 +81,8 @@ TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextIn
 		const FAquariaWaterState& Water = Tank.Water;
 		Add(EAquariaDebugLineKind::Title, FString::Printf(TEXT("%s | %s | %s"), *Name, *FormatGameTime(Tank.SimTimeSeconds), *Speed));
 
-		Add(EAquariaDebugLineKind::Normal, FString::Printf(TEXT("Water %.1f L | %.1f°C | pH %.1f"), Water.VolumeL, Water.TemperatureC, Water.Ph));
+		Add(EAquariaDebugLineKind::Normal, FString::Printf(TEXT("Water %.1f L | %.1f°C | pH %.2f | KH %.2f dKH | CO2 %.1f mg/L"), Water.VolumeL, Water.TemperatureC, Water.Ph,
+			Water.GetKhDkh(), AquariaCarbonate::GetFreeCarbonDioxideMgPerL(Water)));
 		Add(EAquariaDebugLineKind::Normal, FString::Printf(TEXT("Total ammonia (as NH3) %.2f mg/L | Nitrite (NO2) %.2f mg/L | Nitrate (NO3) %.1f mg/L"),
 			Water.GetAmmoniaMgNPerL() * AquariaUnits::NitrogenToAmmoniaNH3,
 			Water.GetNitriteMgNPerL() * AquariaUnits::NitrogenToNitriteNO2,

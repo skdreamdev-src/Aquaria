@@ -32,6 +32,12 @@ namespace AquariaPlantViewImpl
 	 */
 	FText LimitName(double LightShare, const FAquariaPlantGrowthFactors& Factors)
 	{
+		// Not a status of its own: plants in a tank without added CO2 use it faster than the surface
+		// brings it in while the light is on, which is normal and nothing the player can fix.
+		if (Factors.Carbon < Factors.Nitrogen && Factors.Carbon <= LightShare && Factors.Carbon <= Factors.Temperature)
+		{
+			return LOCTEXT("LimitCarbon", "the little CO2 in the water, as in any tank without added CO2");
+		}
 		if (Factors.Nitrogen <= LightShare && Factors.Nitrogen <= Factors.Temperature)
 		{
 			return LOCTEXT("LimitNitrogen", "too little nitrogen in the water");
@@ -109,7 +115,7 @@ namespace AquariaPlantViewImpl
 		// in, which is not something to fix either).
 		const double FullLight = FAquariaTankSimulator::GetPlantLightFactor(1.0, Plant.Spec);
 		const double LightShare = FullLight > 0.0 ? FMath::Min(Factors.Light / FullLight, 1.0) : 0.0;
-		const double Rate = LightShare * Factors.Temperature * Factors.Nitrogen;
+		const double Rate = LightShare * Factors.Temperature * Factors.Nitrogen * Factors.Carbon;
 		if (Factors.Temperature <= 0.0)
 		{
 			Entry.Detail = FText::Format(LOCTEXT("DetailNoTemperature", "The water is {0} °C; it grows from {1} to {2} °C."),
@@ -122,7 +128,7 @@ namespace AquariaPlantViewImpl
 		else if (Factors.Light < AquariaPlantView::LowLightFactor)
 		{
 			Entry.Detail = FText::Format(LOCTEXT("DetailLowLight", "It needs a brighter light than this tank's to grow well; it grows at {0} of its best rate here."),
-				Percent(Factors.Light * Factors.Temperature * Factors.Nitrogen));
+				Percent(Factors.Light * Factors.Temperature * Factors.Nitrogen * Factors.Carbon));
 		}
 		else if (Rate >= 0.95)
 		{

@@ -31,7 +31,7 @@ namespace AquariaUITests
 	FAquariaTankState MakeKnownTank()
 	{
 		const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
-		FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0);
+		FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0, 2.0);
 		FAquariaFilterState& Filter = FAquariaTankSimulator::InstallFilter(Tank, Model->Spec, FGuid(5, 6, 7, 8));
 		FAquariaTankSimulator::SetBacterialMaturity(Filter, 0.8, 0.6);
 		Filter.CurrentFlowLph = 350.0;

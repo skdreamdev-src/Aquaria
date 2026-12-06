@@ -284,6 +284,16 @@ bool UAquariaSimulationSubsystem::ChangeWater(const FGuid& TankId, double Fracti
 	return true;
 }
 
+double UAquariaSimulationSubsystem::AddBuffer(const FGuid& TankId)
+{
+	const double AddedDkh = Simulation.AddTankBuffer(TankId);
+	if (AddedDkh > 0.0)
+	{
+		OnTankChanged.Broadcast(TankId);
+	}
+	return AddedDkh;
+}
+
 bool UAquariaSimulationSubsystem::PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item, const FAquariaPlantSpec* Plant)
 {
 	if (!Simulation.PutScapeItem(TankId, Item, Plant))

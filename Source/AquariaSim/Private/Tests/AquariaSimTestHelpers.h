@@ -5,6 +5,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AquariaCarbonate.h"
 #include "AquariaFiltration.h"
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
@@ -17,6 +18,8 @@ namespace AquariaSimTest
 	inline constexpr double StepSeconds = 60.0;
 	inline constexpr double Hour = AquariaUnits::SecondsPerHour;
 	inline constexpr double Day = AquariaUnits::SecondsPerDay;
+	/** Carbonate hardness of test tanks' water, dKH (soft tap water: enough buffer for weeks of nitrification). */
+	inline constexpr double KhDkh = 2.0;
 
 	// Indices of the media slots in MakeCompactCanisterSpec().
 	inline constexpr int32 SpongeSlot = 0;
@@ -57,7 +60,7 @@ namespace AquariaSimTest
 
 	inline FAquariaTankState MakeTank(double VolumeL = 250.0)
 	{
-		return FAquariaTankSimulator::MakeTank(FGuid::NewGuid(), VolumeL, 25.0, 7.2);
+		return FAquariaTankSimulator::MakeTank(FGuid::NewGuid(), VolumeL, 25.0, 7.2, KhDkh);
 	}
 
 	inline FAquariaTankState MakeTankWithFilter(bool bWithBiology = true)
@@ -129,6 +132,17 @@ namespace AquariaSimTest
 		return Tuning;
 	}
 
+	/**
+	 * Tuning in which plants never run short of CO2 (a half-saturation near zero), for tests of
+	 * plant growth in a bare tank, whose water holds only the air's CO2 since no fish breathe in it
+	 * (the CO2 factor has its own checks).
+	 */
+	inline FAquariaSimTuning WithPlentifulCarbon(FAquariaSimTuning Tuning = FAquariaSimTuning())
+	{
+		Tuning.PlantCarbonDioxideHalfSaturationMgPerL = 1e-9;
+		return Tuning;
+	}
+
 	/** Runs whole fixed steps covering Seconds of game time. */
 	inline FAquariaStepReport RunFor(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double Seconds, double Step = StepSeconds)
 	{
@@ -159,6 +173,9 @@ namespace AquariaSimTest
 			&& Check(TEXT("NitriteMgN"), W.NitriteMgN, 0.0, Inf)
 			&& Check(TEXT("NitrateMgN"), W.NitrateMgN, 0.0, Inf)
 			&& Check(TEXT("DissolvedOxygenMg"), W.DissolvedOxygenMg, 0.0, Inf)
+			&& Check(TEXT("InorganicCarbonMgCO2"), W.InorganicCarbonMgCO2, 0.0, Inf)
+			&& Check(TEXT("AlkalinityMgCaCO3"), W.AlkalinityMgCaCO3, -Inf, Inf)
+			&& Check(TEXT("Ph"), W.Ph, 0.0, 14.0)
 			&& Check(TEXT("SuspendedDegradableMg"), W.SuspendedDegradableMg, 0.0, Inf)
 			&& Check(TEXT("SuspendedInertMg"), W.SuspendedInertMg, 0.0, Inf)
 			&& Check(TEXT("SuspendedOrganicNMgN"), W.SuspendedOrganicNMgN, 0.0, Inf)
@@ -217,6 +234,9 @@ namespace AquariaSimTest
 			&& Same(TEXT("NitriteMgN"), A.Water.NitriteMgN, B.Water.NitriteMgN)
 			&& Same(TEXT("NitrateMgN"), A.Water.NitrateMgN, B.Water.NitrateMgN)
 			&& Same(TEXT("DissolvedOxygenMg"), A.Water.DissolvedOxygenMg, B.Water.DissolvedOxygenMg)
+			&& Same(TEXT("Ph"), A.Water.Ph, B.Water.Ph)
+			&& Same(TEXT("AlkalinityMgCaCO3"), A.Water.AlkalinityMgCaCO3, B.Water.AlkalinityMgCaCO3)
+			&& Same(TEXT("InorganicCarbonMgCO2"), A.Water.InorganicCarbonMgCO2, B.Water.InorganicCarbonMgCO2)
 			&& Same(TEXT("SuspendedDegradableMg"), A.Water.SuspendedDegradableMg, B.Water.SuspendedDegradableMg)
 			&& Same(TEXT("SuspendedInertMg"), A.Water.SuspendedInertMg, B.Water.SuspendedInertMg)
 			&& Same(TEXT("SuspendedOrganicNMgN"), A.Water.SuspendedOrganicNMgN, B.Water.SuspendedOrganicNMgN)

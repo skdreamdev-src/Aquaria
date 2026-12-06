@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AquariaSimTestHelpers.h"
+#include "AquariaSimUnits.h"
 #include "AquariaSimulation.h"
 #include "AquariaWaterGuidance.h"
 #include <limits>
@@ -59,9 +60,10 @@ bool FAquariaGuidanceRatingTest::RunTest(const FString& Parameters)
 	Bad.TemperatureMarginC = -1.0;
 	Bad.DefaultPh = FAquariaToleranceRange(8.0, 6.5, 7.0);
 	Bad.ClarityHazyPercent = 120.0;
+	Bad.KhDangerDkh = 0.6;                  // above its caution threshold (lower is worse)
 	Errors.Reset();
 	TestFalse(TEXT("Broken guidance is refused"), Bad.Validate(Errors));
-	TestEqual(TEXT("One message per problem"), Errors.Num(), 7);
+	TestEqual(TEXT("One message per problem"), Errors.Num(), 8);
 	return true;
 }
 
@@ -103,6 +105,21 @@ bool FAquariaGuidanceAssessmentTest::RunTest(const FString& Parameters)
 	A = FAquariaWaterAssessment::Assess(Water, Tuning, Guidance, {});
 	TestTrue(TEXT("Oxygen at 2 mg/L is danger"), A.Oxygen == EAquariaWaterBand::Danger && A.Chemistry == EAquariaWaterBand::Danger);
 	Water.DissolvedOxygenMg = 8.0 * Water.VolumeL;
+
+	// KH (M10): no harm itself, but the buffer against a pH crash.
+	TestTrue(TEXT("2 dKH is a safe buffer"), A.Kh == EAquariaWaterBand::Safe);
+	AquariaCarbonate::SetKhAndPh(Water, 0.4, 7.0);
+	A = FAquariaWaterAssessment::Assess(Water, Tuning, Guidance, {});
+	TestTrue(TEXT("0.4 dKH is caution, and so is the verdict"), A.Kh == EAquariaWaterBand::Caution && A.Chemistry == EAquariaWaterBand::Caution);
+	AquariaCarbonate::SetKhAndPh(Water, 0.2, 7.0);
+	A = FAquariaWaterAssessment::Assess(Water, Tuning, Guidance, {});
+	TestTrue(TEXT("0.2 dKH is danger: the pH can crash any day"), A.Kh == EAquariaWaterBand::Danger && A.Chemistry == EAquariaWaterBand::Danger);
+	TestEqual(TEXT("A test kit reads the KH as it is"), FAquariaWaterGuidance::GetTestKitKhDkh(Water), 0.2, 1e-12);
+	Water.AlkalinityMgCaCO3 = -0.05 * AquariaUnits::MgCaCO3PerLPerDkh * Water.VolumeL;
+	TestEqual(TEXT("...and acid water's slightly negative alkalinity as 0"), FAquariaWaterGuidance::GetTestKitKhDkh(Water), 0.0);
+	Water.AlkalinityMgCaCO3 = std::numeric_limits<double>::quiet_NaN();
+	TestTrue(TEXT("...and a broken value stays broken (not a reassuring 0)"), FMath::IsNaN(FAquariaWaterGuidance::GetTestKitKhDkh(Water)));
+	AquariaCarbonate::SetKhAndPh(Water, AquariaSimTest::KhDkh, 7.0);
 
 	// Temperature and pH: the species decide, the worst species wins; with none, the defaults.
 	FAquariaSpeciesSimSpec Warm;

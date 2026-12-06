@@ -118,6 +118,13 @@ public:
 	bool ChangeWater(const FGuid& TankId, double Fraction);
 
 	/**
+	 * Doses a tank's water with buffer (see FAquariaSimulation::AddTankBuffer) and, if any was
+	 * added, broadcasts OnTankChanged. Returns the KH added, dKH: 0 when the KH is already at the
+	 * limit, INDEX_NONE for an unknown tank.
+	 */
+	double AddBuffer(const FGuid& TankId);
+
+	/**
 	 * Cleans or replaces one filter medium now and broadcasts OnTankChanged. Returns false,
 	 * changing nothing, if the tank, filter or medium is not found.
 	 */

@@ -358,8 +358,8 @@ def check_tank_file(data, problems, species_ids, filter_ids, scape_ids):
     geometry = checker.fields(setup["geometry"], "", "geometry", GEOMETRY_FIELDS) if "geometry" in setup else None
     for key in GEOMETRY_FIELDS:
         checker.number(geometry, key, "", "geometry.")
-    water = checker.fields(setup["water"], "", "water", ("temperature_c", "ph")) if "water" in setup else None
-    for key in ("temperature_c", "ph"):
+    water = checker.fields(setup["water"], "", "water", ("temperature_c", "ph", "kh_dkh")) if "water" in setup else None
+    for key in ("temperature_c", "ph", "kh_dkh"):
         checker.number(water, key, "", "water.")
     start = checker.fields(setup["filter_start"], "", "filter_start", ("initial_aob_maturity", "initial_nob_maturity")) if "filter_start" in setup else None
     for key in ("initial_aob_maturity", "initial_nob_maturity"):
@@ -668,6 +668,7 @@ def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by
         geometry=geometry,
         temperature_c=float(setup_data["water"]["temperature_c"]),
         ph=float(setup_data["water"]["ph"]),
+        kh_dkh=float(setup_data["water"]["kh_dkh"]),
         initial_aob_maturity=float(setup_data["filter_start"]["initial_aob_maturity"]),
         initial_nob_maturity=float(setup_data["filter_start"]["initial_nob_maturity"]),
         initial_hunger=float(setup_data["initial_hunger"]),

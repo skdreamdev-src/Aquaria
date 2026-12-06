@@ -1114,7 +1114,7 @@ bool FAquariaFishSliceFeedingsTest::RunTest(const FString& Parameters)
 	auto Replay = [&Tuning](bool bCarryEaten)
 	{
 		FRun Out;
-		FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(0x51CE, 0, 0, 1), 226.8, 25.0, 7.0);
+		FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(0x51CE, 0, 0, 1), 226.8, 25.0, 7.0, 2.0);
 		const TCHAR* const SpeciesIds[] = { TEXT("species.neon"), TEXT("species.cory"), TEXT("species.gourami") };
 		const double MassesG[] = { 0.5, 4.0, 15.0 };
 		const int32 Counts[] = { 12, 6, 2 };

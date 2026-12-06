@@ -96,6 +96,8 @@ bool FAquariaPlantGrowthTest::RunTest(const FString& Parameters)
 	const FAquariaPlantGrowthFactors Factors = FAquariaTankSimulator::GetPlantGrowthFactors(Lit, *Lit.FindPlant(LitId), Tuning);
 	TestEqual(TEXT("Full light gives L / (L + K) = 0.8 for K = 0.25"), Factors.Light, 0.8, 1e-12);
 	TestEqual(TEXT("25 degC is within the plant's range"), Factors.Temperature, 1.0);
+	const double FreeCarbonDioxide = AquariaCarbonate::GetFreeCarbonDioxideMgPerL(Lit.Water);
+	TestEqual(TEXT("Free CO2 C gives C / (C + 2)"), Factors.Carbon, FreeCarbonDioxide / (FreeCarbonDioxide + Tuning.PlantCarbonDioxideHalfSaturationMgPerL), 1e-12);
 	TestEqual(TEXT("2 mg N/L gives N / (N + 0.2)"), Factors.Nitrogen, 2.0 / 2.2, 1e-12);
 	TestEqual(TEXT("Half grown, it has 1 - 0.5/2 of its room to grow"), Factors.Space, 0.75, 1e-12);
 	const FAquariaStepReport LitReport = RunFor(Lit, Tuning, Hour);
@@ -115,13 +117,16 @@ bool FAquariaPlantGrowthTest::RunTest(const FString& Parameters)
 	AddPlantItem(Starved, Spec, 0.5);
 	TestEqual(TEXT("Without ammonia or nitrate, nothing grows"), RunFor(Starved, Tuning, Hour).PlantGrowthMg, 0.0);
 
-	// Temperature: full rate in range, half at 2.5 degC below it, none 5 degC or more below.
+	// Temperature: full rate in range, half at 2.5 degC below it, none 5 degC or more below. (The
+	// growth is divided by the CO2 factor, which also changes with temperature: a colder water
+	// holds its carbon as a little more free CO2.)
 	auto OneStepGrowth = [&Spec, &Tuning](double TemperatureC)
 	{
 		FAquariaTankState Tank = MakeBareTank(2.0, LightsOnTime());
 		Tank.Water.TemperatureC = TemperatureC;
-		AddPlantItem(Tank, Spec, 0.5);
-		return FAquariaTankSimulator::Step(Tank, Tuning, StepSeconds).PlantGrowthMg;
+		const FGuid Id = AddPlantItem(Tank, Spec, 0.5);
+		const double Carbon = FAquariaTankSimulator::GetPlantGrowthFactors(Tank, *Tank.FindPlant(Id), Tuning).Carbon;
+		return FAquariaTankSimulator::Step(Tank, Tuning, StepSeconds).PlantGrowthMg / Carbon;
 	};
 	const double Warm = OneStepGrowth(25.0);
 	TestEqual(TEXT("2.5 degC below its range, a plant grows at half rate"), OneStepGrowth(17.5) / Warm, 0.5, 1e-9);
@@ -146,14 +151,16 @@ bool FAquariaPlantGrowthTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("In dim light, a low-light plant grows several times faster than a high-light one"),
 		FAquariaTankSimulator::GetPlantGrowthFactors(DimTank, *DimTank.FindPlant(ShadeId), Dim).Light > 3.0 * FAquariaTankSimulator::GetPlantGrowthFactors(DimTank, *DimTank.FindPlant(SunId), Dim).Light);
 
-	// A newly planted, half-grown plant reaches full size within a few weeks under the schedule.
+	// A newly planted, half-grown plant reaches full size within a few weeks under the schedule,
+	// given plenty of nitrogen and CO2 (the spec's best rate; in a tank without added CO2 it grows
+	// at roughly half to two-thirds of it).
 	FAquariaTankState Weeks = MakeBareTank(3.0, 0.0);
 	const FGuid WeeksId = AddPlantItem(Weeks, Spec, 0.5);
 	int32 DaysToFull = 0;
 	while (DaysToFull < 60 && Weeks.FindPlant(WeeksId)->GetFullness() < 1.0)
 	{
 		Weeks.Water.NitrateMgN = 3.0 * Weeks.Water.VolumeL; // keep nitrogen plentiful
-		RunFor(Weeks, Tuning, Day);
+		RunFor(Weeks, WithPlentifulCarbon(Tuning), Day);
 		++DaysToFull;
 	}
 	AddInfo(FString::Printf(TEXT("A fast plant (MaxGrowthPerDay %.2f) grew from half to full size in %d days."), Spec.MaxGrowthPerDay, DaysToFull));
@@ -298,14 +305,14 @@ bool FAquariaPlantTrimTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("...nor a young one"), FAquariaTankSimulator::TrimPlant(Young, Tuning, YoungId), 0.0);
 	TestEqual(TEXT("An item without a plant is not trimmed"), FAquariaTankSimulator::TrimPlant(Young, Tuning, FGuid::NewGuid()), 0.0);
 
-	// Left alone in good conditions, a fast plant overgrows: it settles where growth meets
-	// shedding, well above full size, so the player trims it.
+	// Left alone in good conditions (plenty of nitrogen and CO2), a fast plant overgrows: it
+	// settles where growth meets shedding, well above full size, so the player trims it.
 	FAquariaTankState Untrimmed = MakeBareTank(3.0, 0.0);
 	const FGuid UntrimmedId = AddPlantItem(Untrimmed, Spec, 1.0);
 	for (int32 DayIndex = 0; DayIndex < 60; ++DayIndex)
 	{
 		Untrimmed.Water.NitrateMgN = 3.0 * Untrimmed.Water.VolumeL;
-		RunFor(Untrimmed, Tuning, Day);
+		RunFor(Untrimmed, WithPlentifulCarbon(Tuning), Day);
 	}
 	const double Settled = Untrimmed.FindPlant(UntrimmedId)->GetFullness();
 	AddInfo(FString::Printf(TEXT("Untrimmed for 60 days, the fast plant settled at %.2f times full size."), Settled));

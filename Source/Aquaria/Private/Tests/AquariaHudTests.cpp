@@ -92,6 +92,7 @@ namespace AquariaHudTests
 			Callbacks.TrimAllPlants = [this]() { Calls.Add(TEXT("trim all")); };
 			Callbacks.ScrubGlass = [this]() { Calls.Add(TEXT("scrub")); };
 			Callbacks.RemoveDeadFish = [this]() { Calls.Add(TEXT("remove dead")); };
+			Callbacks.AddBuffer = [this]() { Calls.Add(TEXT("buffer")); };
 			return Callbacks;
 		}
 
@@ -119,7 +120,7 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	Tetra->SocialGroupMinimum = 6;
 	const FAquariaSimTuning Tuning;
 	const FAquariaWaterGuidance Guidance;
-	FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0);
+	FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0, 2.0);
 	FAquariaFilterState& Filter = FAquariaTankSimulator::InstallFilter(Tank, Model->Spec, FGuid(5, 6, 7, 8));
 	FAquariaTankSimulator::SetBacterialMaturity(Filter, 0.2, 0.1);
 	Filter.CurrentFlowLph = 650.0;
@@ -248,6 +249,7 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Ammonia is shown with its value"), AnyContains(Texts, TEXT("Ammonia (NH3)")) && AnyContains(Texts, TEXT("1.20 mg/L")));
 	TestTrue(TEXT("The dangerous reading explains itself inline"), AnyContains(Texts, TEXT("still establishing (20% mature)")));
 	TestTrue(TEXT("Water changes are offered"), AnyContains(Texts, TEXT("Change 25% of the water")) && AnyContains(Texts, TEXT("Change 50%")));
+	TestTrue(TEXT("...and buffer, with the KH reading"), AnyContains(Texts, TEXT("Add buffer")) && AnyContains(Texts, TEXT("dKH")));
 	TestTrue(TEXT("Clarity is apart, with its note"), AnyContains(Texts, TEXT("Appearance")) && AnyContains(Texts, TEXT("not water quality")));
 
 	// Filtration panel: the card, the media and their actions, the effect on the water.
@@ -283,6 +285,7 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("A gentle rinse needs no confirmation"), Hud->HandleAction(FAquariaHudAction::MakeCleanMedia(FGuid(5, 6, 7, 8), SpongeId, EAquariaMediaCleaning::GentleRinseInTankWater, false)));
 	TestFalse(TEXT("...and cancels the pending replace"), Hud->IsArmed(Replace));
 	TestTrue(TEXT("A water change goes straight through"), Hud->HandleAction(FAquariaHudAction::MakeChangeWater(0.25)) && Recorder.Calls.Last() == TEXT("water 0.25"));
+	TestTrue(TEXT("So does a buffer dose"), Hud->HandleAction(FAquariaHudAction::MakeAddBuffer()) && Recorder.Calls.Last() == TEXT("buffer"));
 
 	// Fish panel: the selected fish first, then the list.
 	State.Panel = EAquariaHudPanel::Fish;

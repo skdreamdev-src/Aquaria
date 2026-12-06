@@ -46,6 +46,7 @@ bool FAquariaWaterGuidance::Validate(TArray<FString>& OutErrors) const
 	CheckPair(OutErrors, TEXT("Nitrite"), NitriteCautionMgPerL, NitriteDangerMgPerL, false);
 	CheckPair(OutErrors, TEXT("Nitrate"), NitrateCautionMgPerL, NitrateDangerMgPerL, false);
 	CheckPair(OutErrors, TEXT("Oxygen"), OxygenCautionMgPerL, OxygenDangerMgPerL, true);
+	CheckPair(OutErrors, TEXT("KH"), KhCautionDkh, KhDangerDkh, true);
 	CheckMargin(OutErrors, TEXT("TemperatureMarginC"), TemperatureMarginC);
 	CheckMargin(OutErrors, TEXT("PhMargin"), PhMargin);
 	CheckRange(OutErrors, TEXT("DefaultTemperatureC"), DefaultTemperatureC);
@@ -109,6 +110,12 @@ double FAquariaWaterGuidance::GetNitrateMgPerL(const FAquariaWaterState& Water)
 	return Water.GetNitrateMgNPerL() * AquariaUnits::NitrogenToNitrateNO3;
 }
 
+double FAquariaWaterGuidance::GetTestKitKhDkh(const FAquariaWaterState& Water)
+{
+	const double KhDkh = Water.GetKhDkh();
+	return KhDkh < 0.0 ? 0.0 : KhDkh;
+}
+
 FAquariaWaterAssessment FAquariaWaterAssessment::Assess(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning,
 	const FAquariaWaterGuidance& Guidance, TConstArrayView<const FAquariaSpeciesSimSpec*> Species)
 {
@@ -121,12 +128,13 @@ FAquariaWaterAssessment FAquariaWaterAssessment::Assess(const FAquariaWaterState
 	Result.Nitrite = G::RateAbove(G::GetNitriteMgPerL(Water), Guidance.NitriteCautionMgPerL, Guidance.NitriteDangerMgPerL);
 	Result.Nitrate = G::RateAbove(G::GetNitrateMgPerL(Water), Guidance.NitrateCautionMgPerL, Guidance.NitrateDangerMgPerL);
 	Result.Oxygen = G::RateBelow(Water.GetDissolvedOxygenMgPerL(), Guidance.OxygenCautionMgPerL, Guidance.OxygenDangerMgPerL);
+	Result.Kh = G::RateBelow(G::GetTestKitKhDkh(Water), Guidance.KhCautionDkh, Guidance.KhDangerDkh);
 
 	Result.Clarity = RateClarity(FAquariaTankSimulator::GetClarityPercent(Water, Tuning), Guidance);
 
 	EAquariaWaterBand Chemistry = EAquariaWaterBand::Safe;
 	bool bAnyUnknown = false;
-	for (EAquariaWaterBand Band : { Result.Temperature, Result.Ph, Result.Ammonia, Result.Nitrite, Result.Nitrate, Result.Oxygen })
+	for (EAquariaWaterBand Band : { Result.Temperature, Result.Ph, Result.Ammonia, Result.Nitrite, Result.Nitrate, Result.Oxygen, Result.Kh })
 	{
 		bAnyUnknown |= Band == EAquariaWaterBand::Unknown;
 		Chemistry = G::Worst(Chemistry, Band);

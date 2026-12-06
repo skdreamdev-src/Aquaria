@@ -16,6 +16,14 @@ namespace AquariaStateValidation
 	/** Highest water temperature accepted, degC. */
 	inline constexpr double MaxTemperatureC = 50.0;
 
+	/**
+	 * Alkalinity per litre accepted, mg/L as CaCO3 (about -5.6..56 dKH): bounds for damaged files.
+	 * The simulation stays far inside them (buffer doses stop at AquariaCarbonate::MaxBufferedKhDkh;
+	 * nitrification stops before the water turns that acid).
+	 */
+	inline constexpr double MinAlkalinityMgPerL = -100.0;
+	inline constexpr double MaxAlkalinityMgPerL = 1000.0;
+
 	/** Farthest an aquascape item may be from the tank's origin on any axis, cm (a bound for damaged files, not a placement rule). */
 	inline constexpr double MaxScapeCoordinateCm = 1000.0;
 
@@ -29,7 +37,8 @@ namespace AquariaStateValidation
 	 * Returns true when Tank is usable: its id and every child id are valid and unique (fish,
 	 * filters, media slots across all its filters, and aquascape items), every filter is assigned
 	 * to this tank, every number is finite and within its range (amounts and rates not negative,
-	 * fractions within 0..1, volume positive, temperature 0..50 degC, pH 0..14), every content id
+	 * fractions within 0..1, volume positive, temperature 0..50 degC, pH 0..14, alkalinity per
+	 * litre within MinAlkalinityMgPerL..MaxAlkalinityMgPerL), every content id
 	 * is set, every aquascape item passes ValidateScapeItem, a tank marked to take its aquascape
 	 * from its setup holds no items, and every plant belongs to an aquascape item (one plant per
 	 * item), has a usable spec and a positive full-grown mass, and is no larger than

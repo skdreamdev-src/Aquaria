@@ -33,7 +33,10 @@ struct AQUARIASIM_API FAquariaFiltration
 	/** Nitrification rate multiplier for water temperature. */
 	static double TemperatureFactor(double TemperatureC, const FAquariaSimTuning& Tuning);
 
-	/** Nitrification rate multiplier for pH (1 at or above the optimum, reduced in acidic water). */
+	/**
+	 * Nitrification rate multiplier for pH: 1 at or above NitrificationOptimalPhMin, falling to
+	 * NitrificationLowPhFactor at NitrificationInhibitedPh and on to 0 at NitrificationStoppedPh.
+	 */
 	static double PhFactor(double Ph, const FAquariaSimTuning& Tuning);
 
 	/** Monod / Michaelis-Menten saturation term C / (C + K), 0..1. */

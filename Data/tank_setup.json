@@ -16,7 +16,7 @@
     "glass_thickness_cm": 1.0,
     "stand_height_cm": 80.0
   },
-  "water": { "temperature_c": 25.0, "ph": 6.8 },
+  "water": { "temperature_c": 25.0, "ph": 7.2, "kh_dkh": 1.0 },
   "filter_start": { "initial_aob_maturity": 1.0, "initial_nob_maturity": 1.0 },
   "initial_hunger": 0.5,
   "initial_plant_fullness": 1.0,

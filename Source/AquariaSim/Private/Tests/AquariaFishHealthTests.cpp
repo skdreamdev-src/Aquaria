@@ -38,7 +38,7 @@ namespace AquariaFishHealthTest
 	/** A 100 L tank at 25 degC and pH 7 with clean, oxygen-saturated water, no filter. */
 	FAquariaTankState MakeCleanTank()
 	{
-		FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid::NewGuid(), 100.0, 25.0, 7.0);
+		FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid::NewGuid(), 100.0, 25.0, 7.0, AquariaSimTest::KhDkh);
 		return Tank;
 	}
 
@@ -76,13 +76,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaAmmoniaToxicityTest, "Aquaria.Sim.FishH
 
 bool FAquariaAmmoniaToxicityTest::RunTest(const FString& Parameters)
 {
-	TestEqual(TEXT("At pH 7 and 25 degC the factor is 1 (the stress levels are given there)"), FAquariaFishHealth::GetAmmoniaToxicityFactor(7.0, 25.0), 1.0, 1e-12);
-	const double Ph8 = FAquariaFishHealth::GetAmmoniaToxicityFactor(8.0, 25.0);
-	const double Ph6 = FAquariaFishHealth::GetAmmoniaToxicityFactor(6.0, 25.0);
-	TestTrue(FString::Printf(TEXT("One pH unit up makes ammonia about ten times as toxic (%.2f)"), Ph8), Ph8 > 9.0 && Ph8 < 10.0);
-	TestTrue(FString::Printf(TEXT("One pH unit down, about a tenth (%.3f)"), Ph6), Ph6 > 0.09 && Ph6 < 0.11);
-	TestTrue(TEXT("Warmer water makes it more toxic"), FAquariaFishHealth::GetAmmoniaToxicityFactor(7.0, 30.0) > 1.2);
-	TestTrue(TEXT("Cooler water, less"), FAquariaFishHealth::GetAmmoniaToxicityFactor(7.0, 20.0) < 0.8);
+	TestEqual(TEXT("At pH 7.5 and 25 degC the factor is 1 (the stress levels are given there)"), FAquariaFishHealth::GetAmmoniaToxicityFactor(7.5, 25.0), 1.0, 1e-12);
+	const double PhUp = FAquariaFishHealth::GetAmmoniaToxicityFactor(8.5, 25.0);
+	const double PhDown = FAquariaFishHealth::GetAmmoniaToxicityFactor(6.5, 25.0);
+	TestTrue(FString::Printf(TEXT("One pH unit up makes ammonia about ten times as toxic (%.2f)"), PhUp), PhUp > 8.0 && PhUp < 10.0);
+	TestTrue(FString::Printf(TEXT("One pH unit down, about a tenth (%.3f)"), PhDown), PhDown > 0.09 && PhDown < 0.11);
+	TestTrue(TEXT("Warmer water makes it more toxic"), FAquariaFishHealth::GetAmmoniaToxicityFactor(7.5, 30.0) > 1.2);
+	TestTrue(TEXT("Cooler water, less"), FAquariaFishHealth::GetAmmoniaToxicityFactor(7.5, 20.0) < 0.8);
 	TestEqual(TEXT("pH is clamped to 4..10"), FAquariaFishHealth::GetAmmoniaToxicityFactor(12.0, 25.0), FAquariaFishHealth::GetAmmoniaToxicityFactor(10.0, 25.0));
 	TestEqual(TEXT("Not-a-number gives 1"), FAquariaFishHealth::GetAmmoniaToxicityFactor(std::numeric_limits<double>::quiet_NaN(), 25.0), 1.0);
 	return true;
@@ -104,9 +104,10 @@ bool FAquariaFishStressorsTest::RunTest(const FString& Parameters)
 
 	// Water: each ramps from its start level to its full level (halfway gives 0.5).
 	SetAmmoniaNH3(Tank, 1.125);
-	TestEqual(TEXT("Ammonia halfway between 0.25 and 2 mg/L at pH 7, 25 degC: 0.5"), Evaluate(Tank, 0, Tuning).Ammonia, 0.5, 1e-9);
-	Tank.Water.Ph = 7.8;
-	TestEqual(TEXT("...the same ammonia at pH 7.8 is far more toxic: full"), Evaluate(Tank, 0, Tuning).Ammonia, 1.0);
+	Tank.Water.Ph = 7.5;
+	TestEqual(TEXT("Ammonia halfway between 0.25 and 2 mg/L at pH 7.5, 25 degC: 0.5"), Evaluate(Tank, 0, Tuning).Ammonia, 0.5, 1e-9);
+	Tank.Water.Ph = 8.0;
+	TestEqual(TEXT("...the same ammonia at pH 8 is far more toxic: full"), Evaluate(Tank, 0, Tuning).Ammonia, 1.0);
 	Tank.Water.Ph = 6.5;
 	TestTrue(TEXT("...and at pH 6.5 nearly harmless"), Evaluate(Tank, 0, Tuning).Ammonia < 0.1);
 	Tank.Water.Ph = 7.0;
@@ -344,8 +345,10 @@ bool FAquariaHarmCauseTest::RunTest(const FString& Parameters)
 	using namespace AquariaFishHealthTest;
 	const FAquariaSimTuning Tuning;
 
-	// A group of 6 poisoned by ammonia for 6 hours: stress rises toward full, and ammonia harms them.
+	// A group of 6 poisoned by ammonia for 6 hours: stress rises toward full, and ammonia harms them
+	// (at pH 7.5, where the ammonia stress levels are given).
 	FAquariaTankState Tank = MakeCleanTank();
+	AquariaCarbonate::SetKhAndPh(Tank.Water, AquariaSimTest::KhDkh, FAquariaFishHealth::ReferencePh);
 	Tank.Species.Add(MakeSpecies());
 	AddFish(Tank, SpeciesA, 6);
 	TestTrue(TEXT("Nothing harms a fish at first"), Tank.Fish.ContainsByPredicate([](const FAquariaFishState& Fish) { return Fish.HarmCause == EAquariaStressor::None; }));
@@ -488,7 +491,6 @@ bool FAquariaStarvationTest::RunTest(const FString& Parameters)
 	// An established tank with a group of 6, never fed.
 	FAquariaTankState Tank = MakeTankWithFilter();
 	SetMaturity(Tank, 1.0, 1.0);
-	Tank.Water.Ph = 7.0;
 	Tank.Species.Add(MakeSpecies());
 	AddFish(Tank, SpeciesA, 6);
 	int32 FirstDeathDay = INDEX_NONE;
@@ -528,12 +530,15 @@ bool FAquariaNewTankSyndromeTest::RunTest(const FString& Parameters)
 	// Aquaria.Sim.Scenario.NewTankCycle's tank (new filter, 10 small fish fed daily), now with fish
 	// health: first left alone, then with a 50% water change on any day ammonia or nitrite reaches
 	// the water panel's Caution level (0.25 mg/L).
+	FString PhRange;
 	auto Run = [&](bool bWaterChanges, TArray<FAquariaDeadFish>& OutDeaths, int32& OutWaterChanges, double& OutLowestHealth)
 	{
 		FAquariaTankState Tank = MakeTankWithFilter();
 		AddFishSchool(Tank, 10, 2.0, 1.0);
 		OutWaterChanges = 0;
 		OutLowestHealth = 1.0;
+		double LowestPh = Tank.Water.Ph;
+		double HighestPh = Tank.Water.Ph;
 		for (int32 DayIndex = 0; DayIndex < 60; ++DayIndex)
 		{
 			const FAquariaWaterGuidance Guidance;
@@ -545,12 +550,18 @@ bool FAquariaNewTankSyndromeTest::RunTest(const FString& Parameters)
 			}
 			// Feed what the living fish eat (their ration), as a keeper would.
 			FAquariaTankSimulator::Feed(Tank, Tuning, 40.0 * Tank.Fish.Num());
-			OutDeaths.Append(RunFor(Tank, Tuning, AquariaSimTest::Day).Deaths);
+			for (int32 HourIndex = 0; HourIndex < 24; ++HourIndex)
+			{
+				OutDeaths.Append(RunFor(Tank, Tuning, AquariaSimTest::Hour).Deaths);
+				LowestPh = FMath::Min(LowestPh, Tank.Water.Ph);
+				HighestPh = FMath::Max(HighestPh, Tank.Water.Ph);
+			}
 			for (const FAquariaFishState& Fish : Tank.Fish)
 			{
 				OutLowestHealth = FMath::Min(OutLowestHealth, Fish.Health);
 			}
 		}
+		PhRange = FString::Printf(TEXT("pH %.2f-%.2f, KH %.2f at the end"), LowestPh, HighestPh, Tank.Water.GetKhDkh());
 		return Tank;
 	};
 	TArray<FAquariaDeadFish> Deaths;
@@ -562,13 +573,13 @@ bool FAquariaNewTankSyndromeTest::RunTest(const FString& Parameters)
 	{
 		Causes += FString::Printf(TEXT(" day %.1f (%s);"), Death.DiedAtSimSeconds / AquariaSimTest::Day, *UEnum::GetValueAsString(Death.Cause));
 	}
-	AddInfo(FString::Printf(TEXT("Left alone: %d of 10 fish died:%s"), Deaths.Num(), *Causes));
+	AddInfo(FString::Printf(TEXT("Left alone (%s): %d of 10 fish died:%s"), *PhRange, Deaths.Num(), *Causes));
 	TestTrue(TEXT("Left alone, the cycle's ammonia and nitrite kill fish"), Deaths.Num() >= 1);
 	TestTrue(TEXT("...of ammonia or nitrite"), !Deaths.IsEmpty() && (Deaths[0].Cause == EAquariaStressor::Ammonia || Deaths[0].Cause == EAquariaStressor::Nitrite));
 
 	TArray<FAquariaDeadFish> SavedDeaths;
 	Run(true, SavedDeaths, Changes, LowestHealth);
-	AddInfo(FString::Printf(TEXT("With water changes: %d deaths, %d water changes, lowest health %.2f"), SavedDeaths.Num(), Changes, LowestHealth));
+	AddInfo(FString::Printf(TEXT("With water changes (%s): %d deaths, %d water changes, lowest health %.2f"), *PhRange, SavedDeaths.Num(), Changes, LowestHealth));
 	TestEqual(TEXT("Water changes whenever a daily test reads Caution save every fish"), SavedDeaths.Num(), 0);
 	TestTrue(TEXT("...it takes several"), Changes >= 3);
 	return true;

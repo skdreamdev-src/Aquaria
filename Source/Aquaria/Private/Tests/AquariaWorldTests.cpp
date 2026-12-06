@@ -2551,7 +2551,18 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("A half water change works"), Hud->ChangeWater(0.5));
 	TestEqual(TEXT("...on the viewed tank"), Simulation->FindTank(TankId)->Water.GetSuspendedSolidsMg(), 0.5 * SolidsBefore, 1e-9);
 	TestTrue(TEXT("...and says what it did"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("Changed 50% of the water")));
+	TestTrue(TEXT("...and where the KH is now"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("KH now")));
 	TestFalse(TEXT("A water change of nothing is refused"), Hud->ChangeWater(0.0));
+
+	// Buffer (M10): raises the KH and says by how much (the limit is checked in Aquaria.Sim.Carbonate).
+	{
+		const double KhBefore = Simulation->FindTank(TankId)->Water.GetKhDkh();
+		TestTrue(TEXT("A buffer dose works"), Hud->AddBuffer());
+		TestEqual(TEXT("...raising the viewed tank's KH by one dose"), Simulation->FindTank(TankId)->Water.GetKhDkh(), KhBefore + Simulation->GetTuning().BufferDoseDkh, 1e-9);
+		TestTrue(TEXT("...and says what it did"), Hud->GetHudState().Feedback.ToString().StartsWith(TEXT("Added buffer: KH")));
+		AddExpectedMessagePlain(TEXT("AddTankBuffer: tank"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+		TestEqual(TEXT("The subsystem refuses an unknown tank"), Simulation->AddBuffer(FGuid(9, 9, 9, 9)), static_cast<double>(INDEX_NONE));
+	}
 
 	const FAquariaFilterState& FilterState = Simulation->FindTank(TankId)->Filters[0];
 	const FGuid FilterId = FilterState.FilterId;

@@ -3,6 +3,7 @@
 #include "Aquaria.h"
 #include "AquariaSimUnits.h"
 #include "AquariaTankState.h"
+#include "AquariaWaterGuidance.h"
 #include "Core/AquariaPlayerController.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Engine/GameViewportClient.h"
@@ -198,6 +199,10 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.RemoveDeadFish = [WeakThis]()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->RemoveDeadFish(); }
+	};
+	Callbacks.AddBuffer = [WeakThis]()
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->AddBuffer(); }
 	};
 
 	HudWidget = SNew(SAquariaHud, MoveTemp(Callbacks));
@@ -615,7 +620,39 @@ bool AAquariaHUD::ChangeWater(double Fraction)
 	{
 		Result = FText::Format(LOCTEXT("ChangedSourceNitrate", "{0} The new water brings {1} mg/L of nitrate from its source."), Result, AquariaUIFormat::Compact(SourceNitrateNO3, 1));
 	}
+	if (const FAquariaTankState* State = Simulation->FindTank(Tank->GetActiveTankId()))
+	{
+		Result = FText::Format(LOCTEXT("ChangedKh", "{0} KH now {1} dKH, pH {2}."), Result, AquariaUIFormat::Number(FAquariaWaterGuidance::GetTestKitKhDkh(State->Water), 2), AquariaUIFormat::Number(State->Water.Ph, 1));
+	}
 	ShowFeedback(Result);
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::AddBuffer()
+{
+	using namespace AquariaUIFormat;
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Simulation && Tank && Tank->IsRunningInSimulation() ? Simulation->FindTank(Tank->GetActiveTankId()) : nullptr;
+	if (!State)
+	{
+		ShowFeedback(LOCTEXT("BufferNoTank", "No buffer added: no running aquarium in view."));
+		return false;
+	}
+	const double KhBefore = FAquariaWaterGuidance::GetTestKitKhDkh(State->Water);
+	const double PhBefore = State->Water.Ph;
+	const double AddedDkh = Simulation->AddBuffer(Tank->GetActiveTankId());
+	if (!(AddedDkh > 0.0))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("BufferAtLimit", "No buffer added: the KH is already {0} dKH, as high as dosing takes it."), Number(KhBefore, 1)));
+		return false;
+	}
+	State = Simulation->FindTank(Tank->GetActiveTankId());
+	const double KhAfter = State ? FAquariaWaterGuidance::GetTestKitKhDkh(State->Water) : KhBefore + AddedDkh;
+	const double PhAfter = State ? State->Water.Ph : PhBefore;
+	ShowFeedback(FText::Format(LOCTEXT("BufferAdded", "Added buffer: KH {0} -> {1} dKH, pH {2} -> {3}. It steadies the pH but removes no ammonia, nitrite or nitrate; water changes do."),
+		Number(KhBefore, 2), Number(KhAfter, 2), Number(PhBefore, 2), Number(PhAfter, 2)));
 	RefreshNow();
 	return true;
 }

@@ -20,6 +20,8 @@ enum class EAquariaWaterReading : uint8
 	Nitrate,
 	/** Dissolved oxygen, mg/L. */
 	Oxygen,
+	/** Carbonate hardness, dKH (M10). */
+	Kh,
 	/** Percent. */
 	Clarity,
 	Num

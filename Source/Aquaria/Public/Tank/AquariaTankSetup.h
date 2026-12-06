@@ -66,8 +66,13 @@ struct AQUARIA_API FAquariaTankSetup
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Water", meta = (ClampMin = "0", ClampMax = "40"))
 	double TemperatureC = 25.0;
 
+	/** Starting pH; with KhDkh it sets the water's starting inorganic carbon (afterwards the pH follows the simulation). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Water", meta = (ClampMin = "0", ClampMax = "14"))
 	double Ph = 6.8;
+
+	/** Starting carbonate hardness (KH), dKH: the water's buffer against pH swings. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Water", meta = (ClampMin = "0", ClampMax = "20"))
+	double KhDkh = 1.0;
 
 	/**
 	 * Starting maturity of the filter's ammonia-oxidizing bacteria, 0 (new filter: the tank must
