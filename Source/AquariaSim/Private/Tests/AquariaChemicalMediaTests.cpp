@@ -318,7 +318,7 @@ bool FAquariaOrganicsTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("...which is its clarity, with no particles or algae"), FAquariaTankSimulator::GetClarityPercent(Tank.Water, Tuning), 100.0 * Transmission, 1e-9);
 		Tank.SimTimeSeconds = LightsOnTime();
 		TestEqual(TEXT("...and the share of the lamp's light plants and algae get"), FAquariaTankSimulator::GetLightInWater(Tank, Tuning),
-			FAquariaTankSimulator::GetLightLevel(Tank, Tuning) * Transmission, 1e-12);
+			FAquariaTankSimulator::GetLightLevel(Tank) * Transmission, 1e-12);
 		const FGuid PlantId = AddPlantItem(Tank, MakePlantSpec(), 0.5);
 		const FAquariaPlantGrowthFactors Tinted = FAquariaTankSimulator::GetPlantGrowthFactors(Tank, *Tank.FindPlant(PlantId), Tuning);
 		Tank.Water.DissolvedOrganicsMg = 0.0;

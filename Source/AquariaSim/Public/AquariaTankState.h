@@ -215,6 +215,43 @@ struct AQUARIASIM_API FAquariaTankState
 	FAquariaFilterState* FindFilter(const FGuid& FilterId);
 	const FAquariaFilterState* FindFilter(const FGuid& FilterId) const;
 
+	/** The tank's lights (M13). Together they set the light plants and algae get. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank|Light")
+	TArray<FAquariaLightState> Lights;
+
+	/**
+	 * True while the lights have not been set for this state: a save made before lights were saved
+	 * (layout version 8 or older) loads with this set and no lights. The tank that takes the state
+	 * installs its setup's light (FAquariaSimulation::SetLights).
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank|Light")
+	bool bLightsFromSetup = false;
+
+	/** The tank's air pumps (M13). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank|Air")
+	TArray<FAquariaAirPumpState> AirPumps;
+
+	/** As bLightsFromSetup, for the air pumps (FAquariaSimulation::SetAirPumps). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank|Air")
+	bool bAirPumpsFromSetup = false;
+
+	FAquariaLightState* FindLight(const FGuid& LightId)
+	{
+		return Lights.FindByPredicate([&LightId](const FAquariaLightState& Light) { return Light.LightId == LightId; });
+	}
+	const FAquariaLightState* FindLight(const FGuid& LightId) const
+	{
+		return Lights.FindByPredicate([&LightId](const FAquariaLightState& Light) { return Light.LightId == LightId; });
+	}
+	FAquariaAirPumpState* FindAirPump(const FGuid& AirPumpId)
+	{
+		return AirPumps.FindByPredicate([&AirPumpId](const FAquariaAirPumpState& Pump) { return Pump.AirPumpId == AirPumpId; });
+	}
+	const FAquariaAirPumpState* FindAirPump(const FGuid& AirPumpId) const
+	{
+		return AirPumps.FindByPredicate([&AirPumpId](const FAquariaAirPumpState& Pump) { return Pump.AirPumpId == AirPumpId; });
+	}
+
 	FAquariaHeaterState* FindHeater(const FGuid& HeaterId)
 	{
 		return Heaters.FindByPredicate([&HeaterId](const FAquariaHeaterState& Heater) { return Heater.HeaterId == HeaterId; });
@@ -381,6 +418,18 @@ struct AQUARIASIM_API FAquariaStepReport
 	/** Game time some heater heated, s (with several heaters, the sum of each one's). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	double HeaterOnSeconds = 0.0;
+
+	/** Electrical energy the lights used, Wh (M13). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double LightEnergyWh = 0.0;
+
+	/** Electrical energy the air pumps used, Wh (M13). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double AirPumpEnergyWh = 0.0;
+
+	/** Game time some air pump ran, s (with several, the sum of each one's). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double AirPumpOnSeconds = 0.0;
 
 	/** Fish that died during the period, in order (each is now in FAquariaTankState::DeadFish). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")

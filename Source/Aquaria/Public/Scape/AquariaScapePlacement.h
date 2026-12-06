@@ -28,6 +28,8 @@ enum class EAquariaScapeProblem : uint8
 	BlocksReturn,
 	/** It is in the way of the heater (M12). */
 	BlocksHeater,
+	/** It is in the way of the air stone or its airline (M13). */
+	BlocksAirStone,
 	/** Hardscape on hardscape: rocks, wood and decorations stand on the substrate, side by side. */
 	OverlapsHardscape,
 	/** A plant where hardscape stands. */
@@ -66,6 +68,8 @@ struct AQUARIA_API FAquariaScapeContext
 	FAquariaFilterLayout FilterLayout;
 	/** The installed heater's obstacles (AquariaHeaterLayout), kept clear like the filter's pipes. */
 	TArray<FAquariaSwimObstacle> HeaterObstacles;
+	/** The installed air pump's stone and airline (AquariaAirPumpLayout), kept clear too. */
+	TArray<FAquariaSwimObstacle> AirObstacles;
 	const UAquariaScapeCatalog* Catalog = nullptr;
 	/** The items already placed. */
 	TArray<FAquariaScapeItemState> Items;

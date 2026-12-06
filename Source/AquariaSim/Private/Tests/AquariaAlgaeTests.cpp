@@ -23,12 +23,11 @@ namespace AquariaAlgaeTest
 		return Tank;
 	}
 
-	/** Tuning with the light always off, so only die-off acts. */
-	FAquariaSimTuning DarkTuning()
+	/** The tank with its lights taken out, so only die-off acts. */
+	FAquariaTankState Darkened(FAquariaTankState Tank)
 	{
-		FAquariaSimTuning Tuning;
-		Tuning.LightIntensity = 0.0;
-		return Tuning;
+		Tank.Lights.Reset();
+		return Tank;
 	}
 
 	/** Tests that the tank is valid, reporting the first problem. */
@@ -96,10 +95,9 @@ bool FAquariaAlgaeGrowthTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("...and floating algae even more so (they need rich water)"),
 			Rich.Water.SuspendedAlgaeMg / Lean.Water.SuspendedAlgaeMg > Rich.AlgaeFilmMg / Lean.AlgaeFilmMg);
 
-		FAquariaSimTuning Dim = Tuning;
-		Dim.LightIntensity = 0.3;
 		FAquariaTankState Dimmed = MakeBareTank(10.0, LightsOnTime());
-		RunFor(Dimmed, Dim, Hour);
+		Dimmed.Lights[0].Intensity = 0.3;
+		RunFor(Dimmed, Tuning, Hour);
 		TestTrue(TEXT("A dimmer light grows them slower"), Dimmed.AlgaeFilmMg < Rich.AlgaeFilmMg);
 	}
 
@@ -155,14 +153,19 @@ bool FAquariaAlgaePlantsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...as do floating algae"), Planted.Water.SuspendedAlgaeMg < Bare.Water.SuspendedAlgaeMg);
 
 	// The daily rate: the light's hours and strength, nitrogen and plants, minus die-off.
-	const FAquariaAlgaeGrowthFactors BareFactors = FAquariaTankSimulator::GetAlgaeGrowthFactors(Bare, Tuning, Tuning.LightIntensity);
-	TestEqual(TEXT("The film's daily net growth follows the light schedule"), FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(Bare, Tuning),
+	const FAquariaAlgaeGrowthFactors BareFactors = FAquariaTankSimulator::GetAlgaeGrowthFactors(Bare, Tuning, Bare.Lights[0].Intensity);
+	TestEqual(TEXT("The film's daily net growth follows the light's timer"), FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(Bare, Tuning),
 		Tuning.AlgaeFilmMaxGrowthPerDay * (10.0 / 24.0) * BareFactors.Light * BareFactors.FilmNitrogen - Tuning.AlgaeFilmLossPerDay, 1e-12);
 	const FAquariaTankState Lean = MakeBareTank(0.0, LightsOnTime());
 	TestTrue(TEXT("In water without nitrogen both fade"), FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(Lean, Tuning) < 0.0
 		&& FAquariaTankSimulator::GetAlgaeGreenNetGrowthPerDay(Lean, Tuning) < 0.0);
-	TestTrue(TEXT("In the dark both fade"), FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(Bare, DarkTuning()) == -Tuning.AlgaeFilmLossPerDay
-		&& FAquariaTankSimulator::GetAlgaeGreenNetGrowthPerDay(Bare, DarkTuning()) == -Tuning.AlgaeGreenLossPerDay);
+	TestTrue(TEXT("In the dark both fade"), FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(Darkened(Bare), Tuning) == -Tuning.AlgaeFilmLossPerDay
+		&& FAquariaTankSimulator::GetAlgaeGreenNetGrowthPerDay(Darkened(Bare), Tuning) == -Tuning.AlgaeGreenLossPerDay);
+	FAquariaTankState LongDays = Bare;
+	LongDays.Lights[0].OffHour = 24.0;
+	TestEqual(TEXT("Lit 4 more hours (10:00-24:00), the film grows 4/24 of a lit day's growth faster (the timer is the strong lever)"),
+		FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(LongDays, Tuning) - FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(Bare, Tuning),
+		Tuning.AlgaeFilmMaxGrowthPerDay * (4.0 / 24.0) * BareFactors.Light * BareFactors.FilmNitrogen, 1e-12);
 	return true;
 }
 
@@ -175,10 +178,10 @@ bool FAquariaAlgaeLimitsTest::RunTest(const FString& Parameters)
 
 	// Rich water and long days: the film fills the glass but never more than its capacity.
 	{
-		FAquariaSimTuning AllDay = Tuning;
-		AllDay.LightsOnHour = 0.0;
-		AllDay.LightsOffHour = 24.0;
+		const FAquariaSimTuning& AllDay = Tuning;
 		FAquariaTankState Tank = MakeBareTank(40.0, 0.0);
+		Tank.Lights[0].OnHour = 0.0;
+		Tank.Lights[0].OffHour = 24.0;
 		const double Capacity = FAquariaTankSimulator::GetAlgaeFilmCapacityMg(Tank.Water, AllDay);
 		TestEqual(TEXT("The glass holds AlgaeFilmCapacityMgPerL per litre of water"), Capacity, Tuning.AlgaeFilmCapacityMgPerL * Tank.Water.VolumeL, 1e-9);
 		RunFor(Tank, AllDay, 30.0 * Day, Hour);
@@ -188,6 +191,8 @@ bool FAquariaAlgaeLimitsTest::RunTest(const FString& Parameters)
 
 		// One huge step cannot overshoot either.
 		FAquariaTankState Jump = MakeBareTank(40.0, 0.0);
+		Jump.Lights[0].OnHour = 0.0;
+		Jump.Lights[0].OffHour = 24.0;
 		Jump.AlgaeFilmMg = 0.99 * Capacity;
 		FAquariaTankSimulator::Step(Jump, AllDay, 10.0 * Day);
 		TestTrue(TEXT("A ten-day step stays within a full coat"), Jump.AlgaeFilmMg <= Capacity);
@@ -196,14 +201,13 @@ bool FAquariaAlgaeLimitsTest::RunTest(const FString& Parameters)
 
 	// In the dark they die back: the film settles as litter, floating algae become particulates.
 	{
-		FAquariaTankState Tank = MakeBareTank(5.0, 0.0);
+		FAquariaTankState Tank = Darkened(MakeBareTank(5.0, 0.0));
 		Tank.AlgaeFilmMg = 600.0;
 		Tank.AlgaeFilmNMgN = 42.0;
 		Tank.Water.SuspendedAlgaeMg = 1000.0;
 		Tank.Water.SuspendedAlgaeNMgN = 70.0;
 		const double SystemStart = Tank.GetSystemNitrogenMgN();
-		const FAquariaSimTuning Dark = DarkTuning();
-		const FAquariaStepReport Report = RunFor(Tank, Dark, Day);
+		const FAquariaStepReport Report = RunFor(Tank, Tuning, Day);
 		const double FilmKept = FMath::Exp(-Tuning.AlgaeFilmLossPerDay);
 		const double GreenKept = FMath::Exp(-Tuning.AlgaeGreenLossPerDay);
 		TestEqual(TEXT("A dark day leaves exp(-AlgaeFilmLossPerDay) of the film"), Tank.AlgaeFilmMg, 600.0 * FilmKept, 1e-6);
@@ -314,13 +318,12 @@ bool FAquariaAlgaeWaterTest::RunTest(const FString& Parameters)
 
 	// Floating algae are too fine for the sponge; particulates of the same mass are caught.
 	{
-		FAquariaTankState Green = MakeTankWithFilter();
-		FAquariaTankState Cloudy = MakeTankWithFilter();
+		FAquariaTankState Green = Darkened(MakeTankWithFilter());
+		FAquariaTankState Cloudy = Darkened(MakeTankWithFilter());
 		Green.Water.SuspendedAlgaeMg = 1000.0;
 		Cloudy.Water.SuspendedInertMg = 1000.0;
-		const FAquariaSimTuning Dark = DarkTuning();
-		RunFor(Green, Dark, Hour);
-		RunFor(Cloudy, Dark, Hour);
+		RunFor(Green, Tuning, Hour);
+		RunFor(Cloudy, Tuning, Hour);
 		TestEqual(TEXT("The filter does not catch floating algae: an hour only takes their die-off"), Green.Water.SuspendedAlgaeMg,
 			1000.0 * FMath::Exp(-Tuning.AlgaeGreenLossPerDay / 24.0), 1e-6);
 		TestTrue(TEXT("...while it catches most particulates in that hour"), Cloudy.Water.SuspendedInertMg < 300.0);
@@ -420,17 +423,17 @@ bool FAquariaAlgaeValidationTest::RunTest(const FString& Parameters)
 	ExpectTankValid(*this, TEXT("A step clamps negative algae"), Drifted);
 	TestTrue(TEXT("...recording the nitrogen added"), Drifted.Ledger.SanitizeCorrectionMgN > 0.0 && Drifted.InvalidValueCorrections >= 2);
 
-	// The light schedule's length.
-	FAquariaSimTuning Schedule;
+	// How long the tank's lights are lit a day.
+	FAquariaTankState Schedule = MakeTank();
 	TestEqual(TEXT("The default light is on 10 hours a day"), FAquariaTankSimulator::GetLightHoursPerDay(Schedule), 10.0);
-	Schedule.LightsOnHour = 20.0;
-	Schedule.LightsOffHour = 6.0;
+	FAquariaTankSimulator::SetLightSchedule(Schedule, Schedule.Lights[0].LightId, 20.0, 6.0);
 	TestEqual(TEXT("...over midnight too"), FAquariaTankSimulator::GetLightHoursPerDay(Schedule), 10.0);
-	Schedule.LightsOffHour = 20.0;
-	TestEqual(TEXT("Switching on and off at the same hour: never on"), FAquariaTankSimulator::GetLightHoursPerDay(Schedule), 0.0);
-	Schedule.LightsOnHour = 0.0;
-	Schedule.LightsOffHour = 24.0;
-	TestEqual(TEXT("0 to 24: on all day"), FAquariaTankSimulator::GetLightHoursPerDay(Schedule), 24.0);
+	FAquariaTankSimulator::InstallLight(Schedule, MakeLightSpec(0.5), FGuid::NewGuid(), 5.0, 7.0);
+	TestEqual(TEXT("A second light adds only the hours the first leaves dark"), FAquariaTankSimulator::GetLightHoursPerDay(Schedule), 11.0, 1e-9);
+	FAquariaTankSimulator::SetLightPowered(Schedule, Schedule.Lights[0].LightId, false);
+	TestEqual(TEXT("A switched-off light counts no hours"), FAquariaTankSimulator::GetLightHoursPerDay(Schedule), 2.0, 1e-9);
+	TestFalse(TEXT("A timer hour off the clock is refused"), FAquariaTankSimulator::SetLightSchedule(Schedule, Schedule.Lights[1].LightId, 25.0, 6.0));
+	TestEqual(TEXT("...changing nothing"), Schedule.Lights[1].OnHour, 5.0);
 	return true;
 }
 

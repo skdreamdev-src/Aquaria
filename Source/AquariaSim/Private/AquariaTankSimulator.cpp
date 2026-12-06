@@ -368,6 +368,14 @@ namespace AquariaTankSimulatorImpl
 		{
 			SanitizeNonNegative(Heater.EnergyUsedWh, Corrections);
 		}
+		for (FAquariaLightState& Light : Tank.Lights)
+		{
+			SanitizeNonNegative(Light.EnergyUsedWh, Corrections);
+		}
+		for (FAquariaAirPumpState& Pump : Tank.AirPumps)
+		{
+			SanitizeNonNegative(Pump.EnergyUsedWh, Corrections);
+		}
 
 		if (Corrections > 0)
 		{
@@ -381,6 +389,23 @@ namespace AquariaTankSimulatorImpl
 
 namespace AquariaTankSimulatorImpl
 {
+	/**
+	 * The algae light factor averaged over a day of the tank's lights (M13), through the water's
+	 * tint: sampled every 15 minutes, so it is exact for timers on the quarter hour.
+	 */
+	double DailyAlgaeLightFactor(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+	{
+		constexpr int32 Samples = 96;
+		const double Tint = FAquariaTankSimulator::GetTintTransmission(Tank.Water, Tuning);
+		double Total = 0.0;
+		for (int32 Sample = 0; Sample < Samples; ++Sample)
+		{
+			const double Level = FAquariaTankSimulator::GetLightLevelAt(Tank, 24.0 * Sample / Samples) * Tint;
+			Total += Level > 0.0 ? FAquariaTankSimulator::GetAlgaeGrowthFactors(Tank, Tuning, Level).Light : 0.0;
+		}
+		return Total / Samples;
+	}
+
 	/**
 	 * Step 7 (M12): the water is one temperature (well mixed). Each heater's thermostat decides at
 	 * the start of the step; the heat given (heaters and pumps) is then constant through the step,
@@ -510,6 +535,34 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 	const double DtDays = DtSeconds / SecondsPerDay;
 	FAquariaWaterState& Water = Tank.Water;
 	double OxygenDemandMg = 0.0; // respiration and decomposition, settled in the oxygen phase
+
+	// 0. Lights and air pumps (M13), as they are at the start of the step: lit lights and running
+	//    air pumps use their power through it; the light level drives plants and algae (step 3)
+	//    and the running pumps' air the gas exchange (steps 5 and 6).
+	const double LightLevel = GetLightLevel(Tank);
+	{
+		const double HourNow = HourOfDay(Tank.SimTimeSeconds);
+		for (FAquariaLightState& Light : Tank.Lights)
+		{
+			if (Light.IsLitAt(HourNow))
+			{
+				const double Wh = FMath::Max(Light.PowerW, 0.0) * DtHours;
+				Light.EnergyUsedWh += Wh;
+				Report.LightEnergyWh += Wh;
+			}
+		}
+		for (FAquariaAirPumpState& Pump : Tank.AirPumps)
+		{
+			Pump.bRunning = Pump.RunsAtLightLevel(LightLevel);
+			if (Pump.bRunning)
+			{
+				const double Wh = FMath::Max(Pump.PowerW, 0.0) * DtHours;
+				Pump.EnergyUsedWh += Wh;
+				Report.AirPumpEnergyWh += Wh;
+				Report.AirPumpOnSeconds += DtSeconds;
+			}
+		}
+	}
 
 	// 1. Fish: stress and health (judged on the water at the start of the step), hunger, ammonia
 	//    excretion (meal-driven and basal), respiration demand. A fish whose health reaches 0 dies:
@@ -803,7 +856,7 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		ApplyChemicalFiltration(Water, Filter, PassFraction, Report);
 	}
 
-	// 5. Oxygen: respiration and decomposition, then surface gas exchange (more with filter flow).
+	// 5. Oxygen: respiration and decomposition, then surface gas exchange (more with filter flow and running air pumps).
 	//    Decomposition continues without oxygen (anaerobic); consumption cannot exceed what is present.
 	const double Consumed = FMath::Min(Water.DissolvedOxygenMg, OxygenDemandMg);
 	Water.DissolvedOxygenMg -= Consumed;
@@ -811,7 +864,9 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 
 	const double SaturationMg = AquariaUnits::OxygenSaturationMgPerL(Water.TemperatureC) * Water.VolumeL;
 	const double TurnoversPerHour = Water.VolumeL > 0.0 ? TotalFlowLph / Water.VolumeL : 0.0;
-	const double ExchangePerHour = FMath::Max(Tuning.BaseReaerationPerHour + Tuning.FlowReaerationPerTurnover * TurnoversPerHour, 0.0);
+	const double AirTurnoversPerHour = Water.VolumeL > 0.0 ? GetRunningAirflowLph(Tank, LightLevel) / Water.VolumeL : 0.0;
+	const double ExchangePerHour = FMath::Max(Tuning.BaseReaerationPerHour + Tuning.FlowReaerationPerTurnover * TurnoversPerHour
+		+ Tuning.AirReaerationPerAirTurnover * AirTurnoversPerHour, 0.0);
 	const double OxygenBefore = Water.DissolvedOxygenMg;
 	Water.DissolvedOxygenMg = SaturationMg - (SaturationMg - OxygenBefore) * FMath::Exp(-ExchangePerHour * DtHours);
 	Report.OxygenExchangedMg += Water.DissolvedOxygenMg - OxygenBefore;
@@ -1105,6 +1160,152 @@ bool FAquariaTankSimulator::IsUsableMedium(const FAquariaMediaSlotSpec& Medium, 
 	return OutErrors.Num() == ErrorsBefore;
 }
 
+FAquariaLightState& FAquariaTankSimulator::InstallLight(FAquariaTankState& Tank, const FAquariaLightSpec& Model, const FGuid& LightId, double OnHour, double OffHour)
+{
+	FAquariaLightState& Light = Tank.Lights.AddDefaulted_GetRef();
+	Light.LightId = LightId.IsValid() ? LightId : FGuid::NewGuid();
+	Light.ModelId = Model.ModelId;
+	Light.PowerW = FMath::Clamp(FMath::IsFinite(Model.PowerW) ? Model.PowerW : 0.0, 0.0, FAquariaLightSpec::MaxPowerW);
+	Light.Intensity = FMath::Clamp(FMath::IsFinite(Model.Intensity) ? Model.Intensity : 0.0, 0.0, FAquariaLightSpec::MaxIntensity);
+	Light.OnHour = FMath::Clamp(FMath::IsFinite(OnHour) ? OnHour : 10.0, 0.0, 24.0);
+	Light.OffHour = FMath::Clamp(FMath::IsFinite(OffHour) ? OffHour : 20.0, 0.0, 24.0);
+	Light.InstalledAtSimSeconds = Tank.SimTimeSeconds;
+	return Light;
+}
+
+bool FAquariaTankSimulator::SetLightSchedule(FAquariaTankState& Tank, const FGuid& LightId, double OnHour, double OffHour)
+{
+	FAquariaLightState* Light = Tank.FindLight(LightId);
+	const auto IsHour = [](double Hour) { return FMath::IsFinite(Hour) && Hour >= 0.0 && Hour <= 24.0; };
+	if (!Light || !IsHour(OnHour) || !IsHour(OffHour))
+	{
+		return false;
+	}
+	Light->OnHour = OnHour;
+	Light->OffHour = OffHour;
+	return true;
+}
+
+bool FAquariaTankSimulator::SetLightPowered(FAquariaTankState& Tank, const FGuid& LightId, bool bPowered)
+{
+	FAquariaLightState* Light = Tank.FindLight(LightId);
+	if (!Light)
+	{
+		return false;
+	}
+	Light->bPowered = bPowered;
+	return true;
+}
+
+bool FAquariaTankSimulator::ReplaceLight(FAquariaTankState& Tank, const FGuid& LightId, const FAquariaLightSpec& Model)
+{
+	FAquariaLightState* Light = Tank.FindLight(LightId);
+	TArray<FString> Errors;
+	if (!Light || !IsUsableLight(Model, TEXT("Light"), Errors))
+	{
+		for (const FString& Error : Errors)
+		{
+			UE_LOG(LogAquariaSim, Warning, TEXT("ReplaceLight: %s"), *Error);
+		}
+		return false;
+	}
+	FAquariaLightState Replacement;
+	Replacement.LightId = Light->LightId;
+	Replacement.ModelId = Model.ModelId;
+	Replacement.PowerW = Model.PowerW;
+	Replacement.Intensity = Model.Intensity;
+	Replacement.OnHour = Light->OnHour;
+	Replacement.OffHour = Light->OffHour;
+	Replacement.bPowered = Light->bPowered;
+	Replacement.InstalledAtSimSeconds = Tank.SimTimeSeconds;
+	*Light = Replacement;
+	return true;
+}
+
+bool FAquariaTankSimulator::IsUsableLight(const FAquariaLightSpec& Model, const FString& Where, TArray<FString>& OutErrors)
+{
+	const int32 ErrorsBefore = OutErrors.Num();
+	auto Within = [&](const TCHAR* Name, double Value, double Min, double Max)
+	{
+		if (!FMath::IsFinite(Value) || Value < Min || Value > Max)
+		{
+			OutErrors.Add(FString::Printf(TEXT("%s: %s must be within %g..%g (is %g)."), *Where, Name, Min, Max, Value));
+		}
+	};
+	if (Model.ModelId.IsNone())
+	{
+		OutErrors.Add(FString::Printf(TEXT("%s: ModelId is missing."), *Where));
+	}
+	Within(TEXT("PowerW"), Model.PowerW, 0.0, FAquariaLightSpec::MaxPowerW);
+	Within(TEXT("Intensity"), Model.Intensity, 0.0, FAquariaLightSpec::MaxIntensity);
+	return OutErrors.Num() == ErrorsBefore;
+}
+
+FAquariaAirPumpState& FAquariaTankSimulator::InstallAirPump(FAquariaTankState& Tank, const FAquariaAirPumpSpec& Model, const FGuid& AirPumpId, EAquariaAirPumpMode Mode)
+{
+	FAquariaAirPumpState& Pump = Tank.AirPumps.AddDefaulted_GetRef();
+	Pump.AirPumpId = AirPumpId.IsValid() ? AirPumpId : FGuid::NewGuid();
+	Pump.ModelId = Model.ModelId;
+	Pump.PowerW = FMath::Clamp(FMath::IsFinite(Model.PowerW) ? Model.PowerW : 0.0, 0.0, FAquariaAirPumpSpec::MaxPowerW);
+	Pump.AirflowLph = FMath::Clamp(FMath::IsFinite(Model.AirflowLph) ? Model.AirflowLph : 0.0, 0.0, FAquariaAirPumpSpec::MaxAirflowLph);
+	Pump.Mode = IsAirPumpMode(Mode) ? Mode : EAquariaAirPumpMode::Off;
+	Pump.InstalledAtSimSeconds = Tank.SimTimeSeconds;
+	return Pump;
+}
+
+bool FAquariaTankSimulator::SetAirPumpMode(FAquariaTankState& Tank, const FGuid& AirPumpId, EAquariaAirPumpMode Mode)
+{
+	FAquariaAirPumpState* Pump = Tank.FindAirPump(AirPumpId);
+	if (!Pump || !IsAirPumpMode(Mode))
+	{
+		return false;
+	}
+	Pump->Mode = Mode;
+	return true;
+}
+
+bool FAquariaTankSimulator::ReplaceAirPump(FAquariaTankState& Tank, const FGuid& AirPumpId, const FAquariaAirPumpSpec& Model)
+{
+	FAquariaAirPumpState* Pump = Tank.FindAirPump(AirPumpId);
+	TArray<FString> Errors;
+	if (!Pump || !IsUsableAirPump(Model, TEXT("Air pump"), Errors))
+	{
+		for (const FString& Error : Errors)
+		{
+			UE_LOG(LogAquariaSim, Warning, TEXT("ReplaceAirPump: %s"), *Error);
+		}
+		return false;
+	}
+	FAquariaAirPumpState Replacement;
+	Replacement.AirPumpId = Pump->AirPumpId;
+	Replacement.ModelId = Model.ModelId;
+	Replacement.PowerW = Model.PowerW;
+	Replacement.AirflowLph = Model.AirflowLph;
+	Replacement.Mode = Pump->Mode;
+	Replacement.InstalledAtSimSeconds = Tank.SimTimeSeconds;
+	*Pump = Replacement;
+	return true;
+}
+
+bool FAquariaTankSimulator::IsUsableAirPump(const FAquariaAirPumpSpec& Model, const FString& Where, TArray<FString>& OutErrors)
+{
+	const int32 ErrorsBefore = OutErrors.Num();
+	auto Within = [&](const TCHAR* Name, double Value, double Min, double Max)
+	{
+		if (!FMath::IsFinite(Value) || Value < Min || Value > Max)
+		{
+			OutErrors.Add(FString::Printf(TEXT("%s: %s must be within %g..%g (is %g)."), *Where, Name, Min, Max, Value));
+		}
+	};
+	if (Model.ModelId.IsNone())
+	{
+		OutErrors.Add(FString::Printf(TEXT("%s: ModelId is missing."), *Where));
+	}
+	Within(TEXT("PowerW"), Model.PowerW, 0.0, FAquariaAirPumpSpec::MaxPowerW);
+	Within(TEXT("AirflowLph"), Model.AirflowLph, 0.0, FAquariaAirPumpSpec::MaxAirflowLph);
+	return OutErrors.Num() == ErrorsBefore;
+}
+
 FAquariaHeaterState& FAquariaTankSimulator::InstallHeater(FAquariaTankState& Tank, const FAquariaHeaterSpec& Model, const FGuid& HeaterId, double SetpointC)
 {
 	FAquariaHeaterState& Heater = Tank.Heaters.AddDefaulted_GetRef();
@@ -1293,23 +1494,36 @@ double FAquariaTankSimulator::GetAlgaeClarityPercent(const FAquariaWaterState& W
 	return 100.0 * FMath::Exp(-Water.GetSuspendedAlgaeMgPerL() / FMath::Max(Tuning.ClarityAlgaeScaleMgPerL, UE_SMALL_NUMBER));
 }
 
-double FAquariaTankSimulator::GetLightHoursPerDay(const FAquariaSimTuning& Tuning)
+double FAquariaTankSimulator::GetLightHoursPerDay(const FAquariaTankState& Tank)
 {
-	const double On = Tuning.LightsOnHour;
-	const double Off = Tuning.LightsOffHour;
-	if (!FMath::IsFinite(On) || !FMath::IsFinite(Off))
+	const FAquariaLightState* Only = nullptr;
+	int32 Powered = 0;
+	for (const FAquariaLightState& Light : Tank.Lights)
 	{
-		return 0.0;
+		if (Light.bPowered && Light.Intensity > 0.0)
+		{
+			Only = &Light;
+			++Powered;
+		}
 	}
-	// The same rule as IsLightOn: on from On until Off, over midnight when Off is earlier.
-	return FMath::Clamp(On <= Off ? Off - On : 24.0 - On + Off, 0.0, 24.0);
+	if (Powered <= 1)
+	{
+		return Only ? Only->GetTimerHoursPerDay() : 0.0;
+	}
+	// Several lights: the minutes of the day some light is lit.
+	int32 LitMinutes = 0;
+	for (int32 Minute = 0; Minute < 24 * 60; ++Minute)
+	{
+		LitMinutes += GetLightLevelAt(Tank, Minute / 60.0) > 0.0 ? 1 : 0;
+	}
+	return LitMinutes / 60.0;
 }
 
 FAquariaAlgaeGrowthFactors FAquariaTankSimulator::GetAlgaeGrowthFactors(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double LightLevel)
 {
 	using namespace AquariaTankSimulatorImpl;
 	FAquariaAlgaeGrowthFactors Factors;
-	const double Level = FMath::IsFinite(LightLevel) ? FMath::Clamp(LightLevel, 0.0, 1.0) : 0.0;
+	const double Level = FMath::IsFinite(LightLevel) ? FMath::Clamp(LightLevel, 0.0, FAquariaLightSpec::MaxIntensity) : 0.0;
 	Factors.Light = Level > 0.0 ? Level / (Level + FMath::Max(Tuning.AlgaeLightHalfSaturation, UE_SMALL_NUMBER)) : 0.0;
 	const double NitrogenMgNPerL = Tank.Water.ConcentrationPerL(Tank.Water.AmmoniaMgN + Tank.Water.NitrateMgN);
 	Factors.FilmNitrogen = FAquariaFiltration::Saturation(NitrogenMgNPerL, Tuning.AlgaeFilmNitrogenHalfSaturationMgNPerL);
@@ -1320,15 +1534,15 @@ FAquariaAlgaeGrowthFactors FAquariaTankSimulator::GetAlgaeGrowthFactors(const FA
 
 double FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
 {
-	const FAquariaAlgaeGrowthFactors Factors = GetAlgaeGrowthFactors(Tank, Tuning, Tuning.LightIntensity * GetTintTransmission(Tank.Water, Tuning));
-	return FMath::Max(Tuning.AlgaeFilmMaxGrowthPerDay, 0.0) * (GetLightHoursPerDay(Tuning) / 24.0) * Factors.Light * Factors.FilmNitrogen * Factors.Plants
+	const FAquariaAlgaeGrowthFactors Factors = GetAlgaeGrowthFactors(Tank, Tuning, 0.0);
+	return FMath::Max(Tuning.AlgaeFilmMaxGrowthPerDay, 0.0) * AquariaTankSimulatorImpl::DailyAlgaeLightFactor(Tank, Tuning) * Factors.FilmNitrogen * Factors.Plants
 		- FMath::Max(Tuning.AlgaeFilmLossPerDay, 0.0);
 }
 
 double FAquariaTankSimulator::GetAlgaeGreenNetGrowthPerDay(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
 {
-	const FAquariaAlgaeGrowthFactors Factors = GetAlgaeGrowthFactors(Tank, Tuning, Tuning.LightIntensity * GetTintTransmission(Tank.Water, Tuning));
-	return FMath::Max(Tuning.AlgaeGreenMaxGrowthPerDay, 0.0) * (GetLightHoursPerDay(Tuning) / 24.0) * Factors.Light * Factors.GreenNitrogen * Factors.Plants
+	const FAquariaAlgaeGrowthFactors Factors = GetAlgaeGrowthFactors(Tank, Tuning, 0.0);
+	return FMath::Max(Tuning.AlgaeGreenMaxGrowthPerDay, 0.0) * AquariaTankSimulatorImpl::DailyAlgaeLightFactor(Tank, Tuning) * Factors.GreenNitrogen * Factors.Plants
 		- FMath::Max(Tuning.AlgaeGreenLossPerDay, 0.0);
 }
 
@@ -1397,21 +1611,56 @@ double FAquariaTankSimulator::ScrubGlass(FAquariaTankState& Tank, const FAquaria
 	return LooseMg;
 }
 
-bool FAquariaTankSimulator::IsLightOn(double HourOfDay, const FAquariaSimTuning& Tuning)
+double FAquariaTankSimulator::GetLightLevelAt(const FAquariaTankState& Tank, double HourOfDay)
 {
-	const double On = Tuning.LightsOnHour;
-	const double Off = Tuning.LightsOffHour;
-	return On <= Off ? HourOfDay >= On && HourOfDay < Off : HourOfDay >= On || HourOfDay < Off;
+	double Level = 0.0;
+	for (const FAquariaLightState& Light : Tank.Lights)
+	{
+		if (Light.IsLitAt(HourOfDay) && Light.Intensity > 0.0)
+		{
+			Level += Light.Intensity;
+		}
+	}
+	return FMath::Clamp(Level, 0.0, FAquariaLightSpec::MaxIntensity);
 }
 
-double FAquariaTankSimulator::GetLightLevel(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+double FAquariaTankSimulator::GetLightLevel(const FAquariaTankState& Tank)
 {
-	return IsLightOn(AquariaUnits::HourOfDay(Tank.SimTimeSeconds), Tuning) ? FMath::Clamp(Tuning.LightIntensity, 0.0, 1.0) : 0.0;
+	return GetLightLevelAt(Tank, AquariaUnits::HourOfDay(Tank.SimTimeSeconds));
 }
 
 double FAquariaTankSimulator::GetLightInWater(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
 {
-	return GetLightLevel(Tank, Tuning) * GetTintTransmission(Tank.Water, Tuning);
+	return GetLightLevel(Tank) * GetTintTransmission(Tank.Water, Tuning);
+}
+
+double FAquariaTankSimulator::GetRunningAirflowLph(const FAquariaTankState& Tank, double LightLevel)
+{
+	double AirflowLph = 0.0;
+	for (const FAquariaAirPumpState& Pump : Tank.AirPumps)
+	{
+		if (Pump.RunsAtLightLevel(LightLevel))
+		{
+			AirflowLph += FMath::Max(Pump.AirflowLph, 0.0);
+		}
+	}
+	return AirflowLph;
+}
+
+double FAquariaTankSimulator::GetGasExchangePerHour(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double AirflowLph)
+{
+	const double VolumeL = Tank.Water.VolumeL;
+	if (!(VolumeL > 0.0))
+	{
+		return FMath::Max(Tuning.BaseReaerationPerHour, 0.0);
+	}
+	double FlowLph = 0.0;
+	for (const FAquariaFilterState& Filter : Tank.Filters)
+	{
+		FlowLph += FMath::Max(Filter.CurrentFlowLph, 0.0);
+	}
+	const double Air = FMath::IsFinite(AirflowLph) ? FMath::Max(AirflowLph, 0.0) : 0.0;
+	return FMath::Max(Tuning.BaseReaerationPerHour + Tuning.FlowReaerationPerTurnover * FlowLph / VolumeL + Tuning.AirReaerationPerAirTurnover * Air / VolumeL, 0.0);
 }
 
 double FAquariaTankSimulator::GetPlantLightFactor(double LightLevel, const FAquariaPlantSpec& Spec)

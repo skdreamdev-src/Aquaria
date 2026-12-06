@@ -112,19 +112,9 @@ bool FAquariaSimTuning::Validate(TArray<FString>& OutErrors) const
 
 	CheckNonNegative(OutErrors, TEXT("BaseReaerationPerHour"), BaseReaerationPerHour);
 	CheckNonNegative(OutErrors, TEXT("FlowReaerationPerTurnover"), FlowReaerationPerTurnover);
+	CheckNonNegative(OutErrors, TEXT("AirReaerationPerAirTurnover"), AirReaerationPerAirTurnover);
 	CheckPositive(OutErrors, TEXT("ClaritySolidsScaleMgPerL"), ClaritySolidsScaleMgPerL);
 	CheckPositive(OutErrors, TEXT("ClarityAlgaeScaleMgPerL"), ClarityAlgaeScaleMgPerL);
-
-	auto CheckHour = [&OutErrors](const TCHAR* Name, double Hour)
-	{
-		if (!FMath::IsFinite(Hour) || Hour < 0.0 || Hour > 24.0)
-		{
-			OutErrors.Add(FString::Printf(TEXT("%s must be within 0..24 (is %g)"), Name, Hour));
-		}
-	};
-	CheckHour(TEXT("LightsOnHour"), LightsOnHour);
-	CheckHour(TEXT("LightsOffHour"), LightsOffHour);
-	CheckFraction(OutErrors, TEXT("LightIntensity"), LightIntensity);
 
 	CheckPositive(OutErrors, TEXT("PlantNitrogenHalfSaturationMgNPerL"), PlantNitrogenHalfSaturationMgNPerL);
 	CheckPositive(OutErrors, TEXT("PlantCarbonDioxideHalfSaturationMgPerL"), PlantCarbonDioxideHalfSaturationMgPerL);

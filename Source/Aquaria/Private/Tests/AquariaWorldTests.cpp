@@ -17,6 +17,7 @@
 #include "Camera/CameraTypes.h"
 #include "Components/ChildActorComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/RectLightComponent.h"
 #include "Core/AquariaGameMode.h"
 #include "Core/AquariaPlayerController.h"
 #include "Dom/JsonObject.h"
@@ -2974,9 +2975,10 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 		}
 		return Instances;
 	};
-	// The filter's pipes and the heater, which the fish swim around as well.
+	// The filter's pipes, the heater and the air stone, which the fish swim around as well.
 	const int32 EquipmentObstacles = UAquariaFilterComponent::ComputeLayout(Tank->Setup.Geometry, Content.Filter.Get()).Obstacles.Num()
-		+ AquariaHeaterLayout::Compute(Tank->Setup.Geometry, Tank->Setup.HeaterModel).Obstacles.Num();
+		+ AquariaHeaterLayout::Compute(Tank->Setup.Geometry, Tank->Setup.HeaterModel).Obstacles.Num()
+		+ AquariaAirPumpLayout::Compute(Tank->Setup.Geometry, Tank->Setup.AirPumpModel).Obstacles.Num();
 	auto SchoolObstacles = [&]() { return Tank->GetFishSchool()->GetSchool().GetObstacles().Num(); };
 	auto FishClear = [&]()
 	{
@@ -2994,7 +2996,7 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 	// The setup's starting aquascape is the state's, drawn and swum around.
 	TestTrue(TEXT("The tank starts with its setup's aquascape"), Items() == AquariaTankSetup::BuildScapeItems(TankId, Tank->Setup));
 	TestEqual(TEXT("One item is drawn"), Shown(), 1);
-	TestEqual(TEXT("The fish swim around it, the filter's pipes and the heater"), SchoolObstacles(), 1 + EquipmentObstacles);
+	TestEqual(TEXT("The fish swim around it, the filter's pipes, the heater and the air stone"), SchoolObstacles(), 1 + EquipmentObstacles);
 	TestFalse(TEXT("Nothing to undo yet"), Tank->CanUndoScape() || Tank->CanRedoScape());
 	const FAquariaScapeItemState SetupStone = Items().Num() == 1 ? Items()[0] : FAquariaScapeItemState();
 
@@ -4037,6 +4039,225 @@ bool FAquariaHeaterWorldTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("...installed when the save was made"), AfterOld->Heaters.Num() == 1 && AfterOld->Heaters[0].InstalledAtSimSeconds == AfterOld->SimTimeSeconds);
 	}
 	TestTrue(TEXT("...and drawn"), Tank->GetInstalledHeaterModel() == Equipment.Large.Get() && FMath::IsNearlyEqual(HeaterTopZ(), 38.0, 1e-9));
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaLightAndAirWorldTest, "Aquaria.World.LightAndAir", AquariaTest::Flags)
+
+bool FAquariaLightAndAirWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+	const FString Slot = UAquariaSaveSubsystem::QuickSlot;
+
+	// The setup's light ("light.test_planted", 100 cm, 10:00-20:00) and air pump
+	// ("air_pump.test_medium", 8 cm stone, off). The catalog also offers a light too long for the
+	// 122 cm tank.
+	const FContent Content;
+	const AquariaTest::FTestScape& Scape = Content.Scape;
+	const AquariaTest::FTestEquipment& Equipment = Scape.Equipment;
+	const TStrongObjectPtr<UAquariaLightDefinition> TooLong = AquariaTest::MakeLight(TEXT("light.test_too_long"), 1.0, 20.0, 150.0, 60.0, 400.0);
+	Equipment.Catalog->Equipment.Add(TooLong.Get());
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	if (!Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	auto State = [&]() { return Simulation->FindTank(TankId); };
+	auto LightOf = [&]() { const FAquariaTankState* S = State(); return S && S->Lights.Num() == 1 ? S->Lights[0] : FAquariaLightState(); };
+	auto PumpOf = [&]() { const FAquariaTankState* S = State(); return S && S->AirPumps.Num() == 1 ? S->AirPumps[0] : FAquariaAirPumpState(); };
+	auto StoneSwumAround = [&]()
+	{
+		const FAquariaAirPumpLayout Layout = AquariaAirPumpLayout::Compute(Tank->Setup.Geometry, Tank->GetInstalledAirPumpModel());
+		const TArray<FAquariaSwimObstacle> Obstacles = Tank->GetFishSchool()->GetSchool().GetObstacles();
+		return !Layout.Obstacles.IsEmpty() && Obstacles.ContainsByPredicate([&Layout](const FAquariaSwimObstacle& O)
+		{
+			return O.PointA.Equals(Layout.Obstacles[0].PointA, 1e-9) && O.PointB.Equals(Layout.Obstacles[0].PointB, 1e-9);
+		});
+	};
+	auto PumpPartCount = [&]() { return AquariaAirPumpLayout::Compute(Tank->Setup.Geometry, Tank->GetInstalledAirPumpModel()).Parts.Num(); };
+
+	const FGuid LightId = AquariaTankSetup::MakeLightId(TankId);
+	const FGuid PumpId = AquariaTankSetup::MakeAirPumpId(TankId);
+	FAquariaLightState Light = LightOf();
+	FAquariaAirPumpState Pump = PumpOf();
+	TestTrue(TEXT("The setup's light is installed, on its timer"), Light.LightId == LightId && Light.ModelId == FName(TEXT("light.test_planted")) && Light.OnHour == 10.0
+		&& Light.OffHour == 20.0 && Light.bPowered);
+	TestTrue(TEXT("The setup's air pump is installed, off"), Pump.AirPumpId == PumpId && Pump.ModelId == FName(TEXT("air_pump.test_medium")) && Pump.Mode == EAquariaAirPumpMode::Off);
+	TestTrue(TEXT("The light bar is drawn"), Tank->GetLightPartsMesh() && Tank->GetLightPartsMesh()->GetInstanceCount() == 1 && Tank->GetInstalledLightModel() == Equipment.PlantedLight.Get());
+	TestTrue(FString::Printf(TEXT("The air pump, its airline and stone are drawn (%d parts)"), PumpPartCount()), PumpPartCount() >= 3
+		&& Tank->GetAirPumpPartsMesh() && Tank->GetAirPumpPartsMesh()->GetInstanceCount() == PumpPartCount());
+	TestTrue(TEXT("Fish swim around the stone"), StoneSwumAround());
+	TestTrue(TEXT("At 09:00 the tank is dark, the light unseen and no bubbles rise"), Tank->GetDrawnLightLevel() == 0.0 && Tank->GetTankLight() && !Tank->GetTankLight()->IsVisible()
+		&& Tank->GetBubblesMesh() && Tank->GetBubblesMesh()->GetInstanceCount() == 0);
+
+	// At night the air pump runs and bubbles rise; once the light is on it rests.
+	Simulation->SetAirPumpMode(TankId, PumpId, EAquariaAirPumpMode::LightsOff);
+	TestTrue(TEXT("Set to run at night, it runs before the light is on: bubbles rise"), PumpOf().Mode == EAquariaAirPumpMode::LightsOff && Tank->GetBubblesMesh()->GetInstanceCount() > 0);
+	Simulation->RunSteps(70); // 09:00 -> 10:10
+	TestTrue(FString::Printf(TEXT("Once the light is on the tank is lit (level %.2f) and the bubbles stop"), Tank->GetDrawnLightLevel()), Tank->GetDrawnLightLevel() == 1.0
+		&& Tank->GetTankLight()->IsVisible() && FMath::IsNearlyEqual(Tank->GetTankLight()->Intensity, 300.0f) && Tank->GetBubblesMesh()->GetInstanceCount() == 0);
+	TestTrue(TEXT("...and the light uses energy"), LightOf().EnergyUsedWh > 0.0 && PumpOf().EnergyUsedWh > 0.0);
+
+	// Construction keeps clear of the air stone.
+	FAquariaScapeCheck Blocked;
+	TestFalse(TEXT("Grass on the air stone is refused"), Tank->PlaceScapeItem(Scape.MakeItem(*Scape.Grass, 17.0, 15.0), Blocked));
+	TestTrue(TEXT("...saying why"), Blocked.Problems.Contains(EAquariaScapeProblem::BlocksAirStone));
+
+	// Swaps: a light too long is refused, the others fit; the small air pump's stone fits too.
+	FText Reason;
+	TestFalse(TEXT("A light longer than the tank is wide does not fit"), Tank->CanFitLight(*TooLong, Reason));
+	TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Reason.ToString()), Reason.ToString().Contains(TEXT("is longer than this tank is wide")));
+	TestFalse(TEXT("...and is not swapped in"), Tank->ReplaceLight(TEXT("light.test_too_long"), Reason));
+	TestFalse(TEXT("A light the catalog does not offer is refused"), Tank->ReplaceLight(TEXT("light.nowhere"), Reason));
+	TestEqual(TEXT("...saying so"), Reason.ToString(), FString(TEXT("That light is not offered for this tank.")));
+	Simulation->SetLightSchedule(TankId, LightId, 9.0, 19.0);
+	TestTrue(TEXT("The bright light is swapped in"), Tank->ReplaceLight(TEXT("light.test_high"), Reason));
+	Light = LightOf();
+	TestTrue(TEXT("...keeping the light's id, timer and switch"), Light.LightId == LightId && Light.ModelId == FName(TEXT("light.test_high")) && Light.Intensity == 1.6
+		&& Light.OnHour == 9.0 && Light.OffHour == 19.0 && Light.bPowered && Light.EnergyUsedWh == 0.0);
+	TestTrue(TEXT("...drawn, and as bright as it is"), Tank->GetInstalledLightModel() == Equipment.HighLight.Get() && FMath::IsNearlyEqual(Tank->GetDrawnLightLevel(), 1.6, 1e-9));
+	TestTrue(TEXT("The small air pump fits"), Tank->CanFitAirPump(*Equipment.SmallAirPump, Reason));
+	TestTrue(TEXT("...and is swapped in"), Tank->ReplaceAirPump(TEXT("air_pump.test_small"), Reason));
+	Pump = PumpOf();
+	TestTrue(TEXT("...keeping the air pump's id and mode"), Pump.AirPumpId == PumpId && Pump.ModelId == FName(TEXT("air_pump.test_small")) && Pump.AirflowLph == 60.0
+		&& Pump.Mode == EAquariaAirPumpMode::LightsOff);
+	TestTrue(TEXT("...drawn and swum around"), Tank->GetInstalledAirPumpModel() == Equipment.SmallAirPump.Get() && Tank->GetAirPumpPartsMesh()->GetInstanceCount() == PumpPartCount() && StoneSwumAround());
+	{
+		// Grass where the small stone (4 cm) leaves room, but the medium one (8 cm) would not.
+		const FAquariaScapeItemState Grass = Scape.MakeItem(*Scape.Grass, 19.0, 21.5);
+		FAquariaScapeCheck Check;
+		const bool bPlaced = Tank->PlaceScapeItem(Grass, Check);
+		TestTrue(FString::Printf(TEXT("Grass can stand beside the small stone (%s)"), *FText::Join(FText::FromString(TEXT(" ")), Check.Reasons).ToString()), bPlaced);
+		TestFalse(TEXT("...where the medium pump's stone would not fit"), Tank->CanFitAirPump(*Equipment.MediumAirPump, Reason));
+		TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Reason.ToString()), Reason.ToString().Contains(TEXT("stands where Test air pump 150 L/h's air stone would go")));
+		TestTrue(TEXT("The grass is removed"), !bPlaced || Tank->RemoveScapeItem(Grass.ItemId));
+	}
+
+	// Through the HUD.
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	Hud->OpenPanel(EAquariaHudPanel::Equipment);
+	const FAquariaEquipmentView* Panel = &Hud->GetHudState().Equipment;
+	TestTrue(TEXT("The equipment panel shows the light and the air pump"), Panel->Lights.Num() == 1 && Panel->Lights[0].Title.ToString() == TEXT("Test light 1.6")
+		&& Panel->AirPumps.Num() == 1 && Panel->AirPumps[0].Title.ToString() == TEXT("Test air pump 60 L/h"));
+	if (Panel->Lights.Num() == 1 && Panel->AirPumps.Num() == 1)
+	{
+		const FAquariaEquipmentSwapView* LongSwap = Panel->Lights[0].Swaps.FindByPredicate([](const FAquariaEquipmentSwapView& S) { return S.ModelId == FName(TEXT("light.test_too_long")); });
+		TestTrue(TEXT("...greying out the light too long"), LongSwap && !LongSwap->bFits && LongSwap->Consequence.ToString().Contains(TEXT("longer than this tank is wide")));
+		TestTrue(TEXT("...and offering the other air pump"), Panel->AirPumps[0].Swaps.Num() == 1 && Panel->AirPumps[0].Swaps[0].bFits);
+	}
+	TestTrue(TEXT("Setting the timer works"), Hud->SetLightTimer(LightId, 10.0, 18.0) && LightOf().OnHour == 10.0 && LightOf().OffHour == 18.0);
+	TestTrue(FString::Printf(TEXT("...and says so (%s)"), *Hud->GetHudState().Feedback.ToString()),
+		Hud->GetHudState().Feedback.ToString().Contains(TEXT("Test light 1.6 now lights the tank from 10:00 to 18:00: 8 hours a day (was 10).")));
+	TestTrue(TEXT("A long day is allowed, with a caution"), Hud->SetLightTimer(LightId, 7.0, 21.0) && Hud->GetHudState().Feedback.ToString().Contains(TEXT("Days over 10 hours feed algae")));
+	TestTrue(TEXT("...which the panel keeps showing"), Hud->GetHudState().Equipment.Band == EAquariaWaterBand::Caution);
+	TestFalse(TEXT("On and off at the same hour is refused"), Hud->SetLightTimer(LightId, 12.0, 12.0));
+	Hud->RefreshNow();
+	TestTrue(TEXT("...saying to switch it off instead"), LightOf().OnHour == 7.0 && Hud->GetHudState().Feedback.ToString().Contains(TEXT("To darken it, switch it off.")));
+	TestFalse(TEXT("24:00 and 00:00 are the same hour, so that is refused too"), Hud->SetLightTimer(LightId, 24.0, 0.0));
+	TestFalse(TEXT("An hour off the clock is refused"), Hud->SetLightTimer(LightId, 10.0, 25.0));
+	TestFalse(TEXT("...as is an invalid one"), Hud->SetLightTimer(LightId, std::numeric_limits<double>::quiet_NaN(), 18.0));
+	Hud->RefreshNow();
+	TestTrue(TEXT("...the timer unchanged"), LightOf().OnHour == 7.0 && LightOf().OffHour == 21.0);
+	Hud->SetLightTimer(LightId, 10.0, 20.0);
+	TestTrue(TEXT("Switching the light off works"), Hud->ToggleLight(LightId) && !LightOf().bPowered);
+	TestTrue(TEXT("...says plants stop growing"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("switched off: plants and algae stop growing")));
+	TestTrue(TEXT("...the tank goes dark"), Tank->GetDrawnLightLevel() == 0.0 && !Tank->GetTankLight()->IsVisible());
+	TestTrue(TEXT("...and the air pump, set to run at night, starts"), Tank->GetBubblesMesh()->GetInstanceCount() > 0);
+	TestTrue(TEXT("Switching it on again works"), Hud->ToggleLight(LightId) && LightOf().bPowered && Tank->GetDrawnLightLevel() > 0.0);
+	TestFalse(TEXT("A light that is not on the tank is refused"), Hud->ToggleLight(FGuid(1, 2, 3, 4)));
+	TestTrue(TEXT("Setting the air pump to run all the time works"), Hud->SetAirPumpMode(PumpId, EAquariaAirPumpMode::Always) && PumpOf().Mode == EAquariaAirPumpMode::Always);
+	TestTrue(TEXT("...says what it does"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("now runs all the time")) && Tank->GetBubblesMesh()->GetInstanceCount() > 0);
+	TestFalse(TEXT("The same mode again is refused"), Hud->SetAirPumpMode(PumpId, EAquariaAirPumpMode::Always));
+	TestFalse(TEXT("An unknown mode is refused"), Hud->SetAirPumpMode(PumpId, static_cast<EAquariaAirPumpMode>(9)));
+	TestTrue(TEXT("Switching the air pump off works"), Hud->SetAirPumpMode(PumpId, EAquariaAirPumpMode::Off) && PumpOf().Mode == EAquariaAirPumpMode::Off && Tank->GetBubblesMesh()->GetInstanceCount() == 0);
+	TestFalse(TEXT("A swap to a light too long is refused"), Hud->ReplaceLight(LightId, TEXT("light.test_too_long")));
+	Hud->RefreshNow();
+	TestTrue(TEXT("...saying why"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("longer than this tank is wide")));
+	TestFalse(TEXT("A swap to the same light is refused"), Hud->ReplaceLight(LightId, TEXT("light.test_high")));
+	TestTrue(TEXT("A swap back to the planted light works"), Hud->ReplaceLight(LightId, TEXT("light.test_planted")) && LightOf().ModelId == FName(TEXT("light.test_planted")));
+	TestTrue(TEXT("...and says what was swapped"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("The test light 1.6 was swapped for the test light 1, on the same timer.")));
+	TestTrue(TEXT("A swap back to the medium air pump works"), Hud->ReplaceAirPump(PumpId, TEXT("air_pump.test_medium")) && PumpOf().ModelId == FName(TEXT("air_pump.test_medium")));
+	TestTrue(TEXT("...and says what was swapped"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("was swapped for the test air pump 150 L/h, in the same mode.")));
+	TestFalse(TEXT("An air pump that is not in the tank is refused"), Hud->ReplaceAirPump(FGuid(1, 2, 3, 4), TEXT("air_pump.test_small")));
+
+	// Save and load: the light and the air pump, their timer and mode, come back, and are drawn.
+	Simulation->SetLightSchedule(TankId, LightId, 11.0, 19.0);
+	Simulation->SetAirPumpMode(TankId, PumpId, EAquariaAirPumpMode::LightsOff);
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The tank is saved"), Saves->SaveGame(Slot, Saved));
+	Tank->ReplaceLight(TEXT("light.test_basic"), Reason);
+	Simulation->SetAirPumpMode(TankId, PumpId, EAquariaAirPumpMode::Always);
+	FAquariaLoadResult Loaded;
+	TestTrue(TEXT("The save loads"), Saves->LoadGame(Slot, Loaded));
+	Light = LightOf();
+	Pump = PumpOf();
+	TestTrue(TEXT("The saved light is back, on its timer"), Light.LightId == LightId && Light.ModelId == FName(TEXT("light.test_planted")) && Light.OnHour == 11.0 && Light.OffHour == 19.0);
+	TestTrue(TEXT("The saved air pump is back, in its mode"), Pump.AirPumpId == PumpId && Pump.Mode == EAquariaAirPumpMode::LightsOff);
+	TestTrue(TEXT("...and drawn"), Tank->GetInstalledLightModel() == Equipment.PlantedLight.Get() && Tank->GetInstalledAirPumpModel() == Equipment.MediumAirPump.Get() && StoneSwumAround());
+
+	// A save from before lights were equipment (version 8): the tank takes its setup's light and air pump.
+	const FString Path = FAquariaSaveStorage(Directory).GetSlotPath(Slot);
+	FString Text;
+	TSharedPtr<FJsonObject> Root;
+	if (TestTrue(TEXT("The save can be read back"), FFileHelper::LoadFileToString(Text, *Path) && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) && Root.IsValid()))
+	{
+		Root->SetNumberField(TEXT("schema_version"), 8);
+		for (const TSharedPtr<FJsonValue>& TankValue : Root->GetArrayField(TEXT("tanks")))
+		{
+			for (const TCHAR* Field : { TEXT("lights_from_setup"), TEXT("lights"), TEXT("air_pumps_from_setup"), TEXT("air_pumps") })
+			{
+				TankValue->AsObject()->RemoveField(Field);
+			}
+		}
+		FString Out;
+		FJsonSerializer::Serialize(Root.ToSharedRef(), TJsonWriterFactory<>::Create(&Out));
+		FFileHelper::SaveStringToFile(Out, *Path);
+	}
+	Tank->ReplaceLight(TEXT("light.test_basic"), Reason);
+	FAquariaLoadResult Old;
+	TestTrue(TEXT("A version 8 save loads"), Saves->LoadGame(Slot, Old));
+	TestTrue(TEXT("...upgraded"), ContainsText(Old.Notes, TEXT("from version 8 to 9")));
+	const FAquariaTankState* AfterOld = State();
+	if (TestNotNull(TEXT("The tank is still registered"), AfterOld))
+	{
+		TestTrue(TEXT("...with the setup's light, its own now"), AfterOld->Lights.Num() == 1 && AfterOld->Lights[0].LightId == LightId && AfterOld->Lights[0].ModelId == FName(TEXT("light.test_planted"))
+			&& AfterOld->Lights[0].OnHour == Tank->Setup.LightOnHour && AfterOld->Lights[0].OffHour == Tank->Setup.LightOffHour && !AfterOld->bLightsFromSetup);
+		TestTrue(TEXT("...and its air pump, in the setup's mode"), AfterOld->AirPumps.Num() == 1 && AfterOld->AirPumps[0].AirPumpId == PumpId
+			&& AfterOld->AirPumps[0].Mode == Tank->Setup.AirPumpMode && !AfterOld->bAirPumpsFromSetup);
+	}
+	TestTrue(TEXT("...and drawn"), Tank->GetInstalledLightModel() == Equipment.PlantedLight.Get() && Tank->GetLightPartsMesh()->GetInstanceCount() == 1 && StoneSwumAround());
 	World.End(*this);
 	return true;
 }

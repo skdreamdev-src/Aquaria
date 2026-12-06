@@ -1,0 +1,130 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Fish/AquariaFishSchoolSim.h"
+
+class UAquariaAirPumpDefinition;
+class UAquariaLightDefinition;
+struct FAquariaFilterLayout;
+struct FAquariaTankGeometry;
+
+/** What a cylinder of a light's or an air pump's placeholder visual is. */
+enum class EAquariaLightAirPart : uint8
+{
+	/** The light bar lying across the top of the tank. */
+	LightBar,
+	/** The air stone on the substrate. */
+	AirStone,
+	/** The airline from the stone, over the rim, down to the pump. */
+	AirLine,
+	/** The air pump's body, on the stand's shelf. */
+	PumpBody
+};
+
+/** One cylinder of a light's or an air pump's placeholder visual, between two points (tank-local cm). */
+struct AQUARIA_API FAquariaLightAirPart
+{
+	FVector Start = FVector::ZeroVector;
+	FVector End = FVector::ZeroVector;
+	double RadiusCm = 1.0;
+	EAquariaLightAirPart Kind = EAquariaLightAirPart::LightBar;
+
+	/** Instance transform for the engine cylinder (as FAquariaFilterPart::ToCylinderTransform). */
+	FTransform ToCylinderTransform() const;
+};
+
+/** Where one light goes on one tank. */
+struct AQUARIA_API FAquariaLightLayout
+{
+	TArray<FAquariaLightAirPart> Parts;
+	/** Centre of the bar's underside, where its light leaves, tank-local cm. */
+	FVector Emitter = FVector::ZeroVector;
+	/** Length of the bar, cm. */
+	double LengthCm = 0.0;
+
+	bool IsEmpty() const { return Parts.IsEmpty(); }
+};
+
+/**
+ * Where a light bar lies (M13): across the top of the tank, centred, a little behind the middle so
+ * it lights the planted back, along the tank's width. Out of the water, so nothing keeps clear of it.
+ */
+namespace AquariaLightLayout
+{
+	/** Radius of the drawn bar, cm. */
+	inline constexpr double BarRadiusCm = 1.5;
+	/** The bar's centre stands this share of the half depth behind the tank's middle. */
+	inline constexpr double BackShare = 0.2;
+
+	/** The layout for a light of this model on a tank of this geometry; empty without a model. */
+	AQUARIA_API FAquariaLightLayout Compute(const FAquariaTankGeometry& Geometry, const UAquariaLightDefinition* Model);
+
+	/** Checks the bar is no longer than the tank is wide outside. Appends a message per problem; true if it fits. */
+	AQUARIA_API bool CheckFits(const FAquariaTankGeometry& Geometry, const UAquariaLightDefinition& Model, TArray<FString>& OutErrors);
+}
+
+/** Why an air pump does not fit a tank (AquariaAirPumpLayout::GetFitProblems). */
+enum class EAquariaAirPumpFitProblem : uint8
+{
+	/** The stone does not fit inside the glass. */
+	Glass,
+	/** The stone or airline is within ClearanceCm of the filter's pipes. */
+	FilterPipes,
+	/** The stone or airline is within ClearanceCm of the heater. */
+	Heater,
+	/** The pump's body is within ClearanceCm of the filter's canister on the stand's shelf. */
+	Canister
+};
+
+/** Where one air pump, its airline and its air stone go in one tank. */
+struct AQUARIA_API FAquariaAirPumpLayout
+{
+	TArray<FAquariaLightAirPart> Parts;
+	/** The stone and the airline in the water: fish swim around them, aquascape items keep clear. */
+	TArray<FAquariaSwimObstacle> Obstacles;
+	/** Centre of the air stone, tank-local cm (where the bubbles rise from). */
+	FVector Stone = FVector::ZeroVector;
+
+	bool IsEmpty() const { return Parts.IsEmpty(); }
+};
+
+/**
+ * Where an air pump's parts go (M13): the air stone lies on the substrate near the back glass,
+ * right of the tank's middle (between the planted back and the filter's intake in the corner);
+ * its airline climbs the back glass and goes over the rim, down behind the tank to the pump, which
+ * stands on the stand's shelf, left of the filter's canister. Compact and secondary.
+ */
+namespace AquariaAirPumpLayout
+{
+	/** The stone's centre lies this far in front of the back glass, cm. */
+	inline constexpr double FromBackGlassCm = 3.0;
+	/** The stone's centre lies this share of the half width right of the middle. */
+	inline constexpr double RightShare = 0.25;
+	inline constexpr double StoneRadiusCm = 1.2;
+	inline constexpr double AirLineRadiusCm = 0.25;
+	/** The pump's drawn body: a short cylinder lying across the shelf. */
+	inline constexpr double PumpRadiusCm = 3.0;
+	inline constexpr double PumpLengthCm = 9.0;
+	/** The pump's centre stands this share of the half width left of the middle (the canister stands at the right). */
+	inline constexpr double PumpLeftShare = 0.25;
+	/** Space kept between the stone (and airline) and the filter's pipes, the heater and the aquascape, cm. */
+	inline constexpr double ClearanceCm = 1.0;
+
+	/** The layout for an air pump of this model in a tank of this geometry; empty without a model. */
+	AQUARIA_API FAquariaAirPumpLayout Compute(const FAquariaTankGeometry& Geometry, const UAquariaAirPumpDefinition* Model);
+
+	/**
+	 * Checks that the stone and airline fit where Compute puts them: inside the glass and
+	 * ClearanceCm from the filter's pipes and the heater; and that the pump's body stands on the
+	 * shelf ClearanceCm from the filter's canister. Appends a message per problem; true if it fits.
+	 */
+	AQUARIA_API bool CheckFits(const FAquariaTankGeometry& Geometry, const UAquariaAirPumpDefinition& Model, const FAquariaFilterLayout& FilterLayout,
+		const TArray<FAquariaSwimObstacle>& HeaterObstacles, TArray<FString>& OutErrors);
+
+	/** The checks of CheckFits that fail, in its order (empty when it fits), for player-facing texts. */
+	AQUARIA_API TArray<EAquariaAirPumpFitProblem> GetFitProblems(const FAquariaTankGeometry& Geometry, const UAquariaAirPumpDefinition& Model,
+		const FAquariaFilterLayout& FilterLayout, const TArray<FAquariaSwimObstacle>& HeaterObstacles);
+
+	/** True when every capsule of Others is at least ClearanceCm from the stone and its airline. */
+	AQUARIA_API bool IsClearOf(const TArray<FAquariaSwimObstacle>& AirObstacles, const TArray<FAquariaSwimObstacle>& Others);
+}

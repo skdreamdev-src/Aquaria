@@ -48,32 +48,51 @@ bool FAquariaPlantLightTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Invalid times give the start"), AquariaUnits::HourOfDay(-50.0), 9.0);
 	TestEqual(TEXT("...a NaN too"), AquariaUnits::HourOfDay(std::numeric_limits<double>::quiet_NaN()), 9.0);
 
-	FAquariaSimTuning Tuning;
-	TestFalse(TEXT("The light is off before 10:00"), FAquariaTankSimulator::IsLightOn(9.99, Tuning));
-	TestTrue(TEXT("...on from 10:00"), FAquariaTankSimulator::IsLightOn(10.0, Tuning));
-	TestTrue(TEXT("...until 20:00"), FAquariaTankSimulator::IsLightOn(19.99, Tuning));
-	TestFalse(TEXT("...and off from then"), FAquariaTankSimulator::IsLightOn(20.0, Tuning));
-	Tuning.LightsOnHour = 20.0;
-	Tuning.LightsOffHour = 6.0;
-	TestTrue(TEXT("A schedule over midnight is on late"), FAquariaTankSimulator::IsLightOn(23.0, Tuning) && FAquariaTankSimulator::IsLightOn(3.0, Tuning));
-	TestFalse(TEXT("...and off at noon"), FAquariaTankSimulator::IsLightOn(12.0, Tuning));
-	Tuning.LightsOffHour = 20.0;
-	TestFalse(TEXT("On and off at the same hour: never on"), FAquariaTankSimulator::IsLightOn(20.0, Tuning));
+	FAquariaLightState Timer;
+	TestFalse(TEXT("A light's timer is off before 10:00"), Timer.IsTimerOnAt(9.99));
+	TestTrue(TEXT("...on from 10:00"), Timer.IsTimerOnAt(10.0));
+	TestTrue(TEXT("...until 20:00"), Timer.IsTimerOnAt(19.99));
+	TestFalse(TEXT("...and off from then"), Timer.IsTimerOnAt(20.0));
+	TestEqual(TEXT("...10 hours a day"), Timer.GetTimerHoursPerDay(), 10.0);
+	Timer.OnHour = 20.0;
+	Timer.OffHour = 6.0;
+	TestTrue(TEXT("A timer over midnight is on late"), Timer.IsTimerOnAt(23.0) && Timer.IsTimerOnAt(3.0));
+	TestFalse(TEXT("...and off at noon"), Timer.IsTimerOnAt(12.0));
+	TestEqual(TEXT("...10 hours a day too"), Timer.GetTimerHoursPerDay(), 10.0);
+	Timer.OffHour = 20.0;
+	TestFalse(TEXT("On and off at the same hour: never on"), Timer.IsTimerOnAt(20.0));
+	TestEqual(TEXT("...0 hours a day"), Timer.GetTimerHoursPerDay(), 0.0);
+	Timer.OnHour = 0.0;
+	Timer.OffHour = 24.0;
+	TestTrue(TEXT("0 to 24: on all day"), Timer.IsTimerOnAt(0.0) && Timer.IsTimerOnAt(23.99));
+	TestEqual(TEXT("...24 hours a day"), Timer.GetTimerHoursPerDay(), 24.0);
+	Timer.bPowered = false;
+	TestFalse(TEXT("A switched-off light is not lit while its timer is on"), Timer.IsLitAt(12.0));
 
-	Tuning = FAquariaSimTuning();
-	Tuning.LightIntensity = 0.6;
-	TestEqual(TEXT("At the start of a game the light is off"), FAquariaTankSimulator::GetLightLevel(MakeBareTank(0.0, 0.0), Tuning), 0.0);
-	TestEqual(TEXT("...while on, the level is the light's intensity"), FAquariaTankSimulator::GetLightLevel(MakeBareTank(0.0, LightsOnTime()), Tuning), 0.6);
+	FAquariaSimTuning Tuning;
+	FAquariaTankState Lit = MakeDarkTank();
+	TestEqual(TEXT("A tank without a light is dark"), FAquariaTankSimulator::GetLightLevelAt(Lit, 12.0), 0.0);
+	TestEqual(TEXT("...0 hours a day"), FAquariaTankSimulator::GetLightHoursPerDay(Lit), 0.0);
+	const FGuid MainId = FAquariaTankSimulator::InstallLight(Lit, MakeLightSpec(0.6), FGuid::NewGuid(), 10.0, 20.0).LightId;
+	TestEqual(TEXT("At the start of a game the light is off"), FAquariaTankSimulator::GetLightLevel(Lit), 0.0);
+	Lit.SimTimeSeconds = LightsOnTime();
+	TestEqual(TEXT("...while on, the level is the light's intensity"), FAquariaTankSimulator::GetLightLevel(Lit), 0.6);
+	FAquariaTankSimulator::InstallLight(Lit, MakeLightSpec(1.0), FGuid::NewGuid(), 8.0, 12.0);
+	TestEqual(TEXT("Two lights lit together add up"), FAquariaTankSimulator::GetLightLevel(Lit), 1.6, 1e-12);
+	TestEqual(TEXT("...and are lit 12 hours a day between them (08:00-20:00)"), FAquariaTankSimulator::GetLightHoursPerDay(Lit), 12.0, 1e-9);
+	FAquariaTankSimulator::InstallLight(Lit, MakeLightSpec(FAquariaLightSpec::MaxIntensity), FGuid::NewGuid(), 0.0, 24.0);
+	TestEqual(TEXT("The level never passes the brightest one light can give"), FAquariaTankSimulator::GetLightLevel(Lit), FAquariaLightSpec::MaxIntensity);
+	TestTrue(TEXT("Switching a light off works"), FAquariaTankSimulator::SetLightPowered(Lit, MainId, false));
+	TestFalse(TEXT("...a light the tank does not have cannot be switched"), FAquariaTankSimulator::SetLightPowered(Lit, FGuid::NewGuid(), false));
 
 	TArray<FString> Errors;
 	TestTrue(TEXT("The default tuning is valid"), FAquariaSimTuning().Validate(Errors));
 	Tuning = FAquariaSimTuning();
-	Tuning.LightsOnHour = 25.0;
 	Tuning.PlantMaxFullness = 1.0;
 	Tuning.TrimTargetFullness = 0.0;
 	Errors.Reset();
-	TestFalse(TEXT("Hours past 24, a growth limit of full size and trimming to nothing are refused"), Tuning.Validate(Errors));
-	TestEqual(TEXT("...one message each"), Errors.Num(), 3);
+	TestFalse(TEXT("A growth limit of full size and trimming to nothing are refused"), Tuning.Validate(Errors));
+	TestEqual(TEXT("...one message each"), Errors.Num(), 2);
 	Tuning = FAquariaSimTuning();
 	Tuning.PlantMaxFullness = AquariaStateValidation::MaxPlantFullness + 1.0;
 	Errors.Reset();
@@ -139,13 +158,13 @@ bool FAquariaPlantGrowthTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("At its largest size a plant grows no more"), FAquariaTankSimulator::Step(Crowded, Tuning, StepSeconds).PlantGrowthMg, 0.0);
 
 	// Light need: an undemanding plant does better in dim light than a demanding one.
-	FAquariaSimTuning Dim = Tuning;
-	Dim.LightIntensity = 0.2;
+	const FAquariaSimTuning& Dim = Tuning;
 	FAquariaPlantSpec Shade = Spec;
 	Shade.LightHalfSaturation = 0.05;
 	FAquariaPlantSpec Sun = Spec;
 	Sun.LightHalfSaturation = 0.8;
 	FAquariaTankState DimTank = MakeBareTank(2.0, LightsOnTime());
+	DimTank.Lights[0].Intensity = 0.2;
 	const FGuid ShadeId = AddPlantItem(DimTank, Shade, 0.5);
 	const FGuid SunId = AddPlantItem(DimTank, Sun, 0.5);
 	TestTrue(TEXT("In dim light, a low-light plant grows several times faster than a high-light one"),

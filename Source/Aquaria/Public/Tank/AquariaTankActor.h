@@ -7,11 +7,15 @@
 #include "Scape/AquariaScapeHistory.h"
 #include "Scape/AquariaScapePlacement.h"
 #include "Tank/AquariaHeaterLayout.h"
+#include "Tank/AquariaLightAirLayout.h"
 #include "Tank/AquariaTankSetup.h"
 #include "AquariaTankActor.generated.h"
 
+class UAquariaAirPumpDefinition;
 class UAquariaFilterComponent;
 class UAquariaHeaterDefinition;
+class UAquariaLightDefinition;
+class URectLightComponent;
 class UAquariaFishSchoolComponent;
 class UAquariaSimulationSubsystem;
 class UInstancedStaticMeshComponent;
@@ -156,6 +160,50 @@ public:
 	 */
 	bool ReplaceHeater(FName ModelId, FText& OutReason);
 
+	/** The light definition with this model id: the equipment catalog's, else Setup.LightModel if it is that model; or null. */
+	const UAquariaLightDefinition* FindLightDefinition(FName ModelId) const;
+
+	/** The light drawn: the live state's first light while the tank runs (null without one), otherwise Setup.LightModel. */
+	const UAquariaLightDefinition* GetInstalledLightModel() const;
+
+	/** Where the installed light lies (empty without one). */
+	FAquariaLightLayout GetLightLayout() const;
+
+	/** Whether a light of this model could take the installed light's place (AquariaLightLayout::CheckFits). OutReason says why not. */
+	bool CanFitLight(const UAquariaLightDefinition& Model, FText& OutReason) const;
+
+	/**
+	 * Swaps the installed light for one of this model (FAquariaTankSimulator::ReplaceLight: same id,
+	 * timer and switch). False, changing nothing, if the tank is not running or has no light, the
+	 * model is not in the equipment catalog, or it does not fit (OutReason says why).
+	 */
+	bool ReplaceLight(FName ModelId, FText& OutReason);
+
+	/** The air pump definition with this model id: the equipment catalog's, else Setup.AirPumpModel if it is that model; or null. */
+	const UAquariaAirPumpDefinition* FindAirPumpDefinition(FName ModelId) const;
+
+	/** The air pump drawn: the live state's first air pump while the tank runs (null without one), otherwise Setup.AirPumpModel. */
+	const UAquariaAirPumpDefinition* GetInstalledAirPumpModel() const;
+
+	/** Where the installed air pump, airline and stone go (empty without one). */
+	FAquariaAirPumpLayout GetAirPumpLayout() const;
+
+	/**
+	 * Whether an air pump of this model could take the installed one's place: its stone fits
+	 * beside the filter's pipes and the heater (AquariaAirPumpLayout::CheckFits) and no aquascape
+	 * item stands within AquariaAirPumpLayout::ClearanceCm of it. OutReason says why not.
+	 */
+	bool CanFitAirPump(const UAquariaAirPumpDefinition& Model, FText& OutReason) const;
+
+	/** The names of the aquascape items within AquariaAirPumpLayout::ClearanceCm of the installed air stone (an older save's items). */
+	TArray<FText> GetItemsCrowdingAirStone() const;
+
+	/**
+	 * Swaps the installed air pump for one of this model (FAquariaTankSimulator::ReplaceAirPump:
+	 * same id and mode). False, changing nothing, if refused (OutReason says why).
+	 */
+	bool ReplaceAirPump(FName ModelId, FText& OutReason);
+
 	/**
 	 * The algae the tank is drawn with (placeholder look): how coated the glass and back panel are
 	 * (the film's coverage) and how green the water surface is (1 - the clarity floating algae
@@ -218,6 +266,21 @@ public:
 
 	/** The heater's drawn parts (tube, head and cable), one instance per part. */
 	const UInstancedStaticMeshComponent* GetHeaterPartsMesh() const { return HeaterPartsMesh; }
+
+	/** The light bar's drawn parts. */
+	const UInstancedStaticMeshComponent* GetLightPartsMesh() const { return LightPartsMesh; }
+
+	/** The air pump's drawn parts (stone, airline, pump body). */
+	const UInstancedStaticMeshComponent* GetAirPumpPartsMesh() const { return AirPumpPartsMesh; }
+
+	/** The rising bubbles, drawn while an air pump runs. */
+	const UInstancedStaticMeshComponent* GetBubblesMesh() const { return BubblesMesh; }
+
+	/** The light the bar casts into the tank, visible while the tank's lights are lit (placeholder look). */
+	const URectLightComponent* GetTankLight() const { return TankLight; }
+
+	/** The light level the tank is drawn with (FAquariaTankSimulator::GetLightLevel when last drawn). */
+	double GetDrawnLightLevel() const { return DrawnLightLevel; }
 
 	/**
 	 * A world-space ray in tank-local cm (the aquascape's and the fish's space). OutRay spans
@@ -309,6 +372,15 @@ private:
 	void SyncClimateWithSetup();
 	/** A state that still takes its heaters from the setup (an old save) gets Setup's heater. */
 	void TakeHeatersFromSetupIfNeeded();
+	/** A state that still takes its lights or air pumps from the setup (an old save) gets Setup's. */
+	void TakeLightsAndAirFromSetupIfNeeded();
+	/** Draws the installed light's bar and the air pump's parts, and remembers which models it drew. */
+	void DrawLightAndAir();
+	/** Lights the tank and shows the bubbles as the state says, when they changed (or always with bForce). */
+	void UpdateLightAndAirLook(const FAquariaTankState& State, bool bForce = false);
+	/** The model ids of the light and air pump that should be drawn now (NAME_None for none). */
+	FName GetInstalledLightModelId() const;
+	FName GetInstalledAirPumpModelId() const;
 	/** Draws the installed heater's placeholder parts and remembers which model it drew. */
 	void DrawHeater();
 	/** The names of the aquascape items within AquariaHeaterLayout::ClearanceCm of a heater with these obstacles. */
@@ -421,6 +493,22 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UInstancedStaticMeshComponent> HeaterPartsMesh;
 
+	/** The light bar, as a cylinder across the top. */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UInstancedStaticMeshComponent> LightPartsMesh;
+
+	/** The air pump, airline and air stone, as cylinders. */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UInstancedStaticMeshComponent> AirPumpPartsMesh;
+
+	/** A column of bubbles above the air stone while the pump runs (placeholder spheres). */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UInstancedStaticMeshComponent> BubblesMesh;
+
+	/** The light bar's light, shining down into the water. */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<URectLightComponent> TankLight;
+
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UAquariaFishSchoolComponent> FishSchool;
 
@@ -459,6 +547,12 @@ private:
 	double DrawnTint = 0.0;
 	/** The heater model last drawn (NAME_None for none), so a swap or a load redraws it. */
 	FName DrawnHeaterModelId;
+	/** The light and air pump models last drawn, so a swap or a load redraws them. */
+	FName DrawnLightModelId;
+	FName DrawnAirPumpModelId;
+	/** See GetDrawnLightLevel; and whether bubbles were last drawn. */
+	double DrawnLightLevel = -1.0;
+	bool bDrawnBubbles = false;
 	FAquariaScapeHistory ScapeHistory;
 	/** How many unknown aquascape items the last warning was logged for, so it is logged once per change. */
 	int32 LoggedUnknownScapeItems = 0;

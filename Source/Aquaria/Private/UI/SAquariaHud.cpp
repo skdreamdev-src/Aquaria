@@ -334,9 +334,55 @@ namespace AquariaHudImpl
 
 FString FAquariaHudAction::GetKey() const
 {
-	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
+	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f|%s|%.6f|%.6f|%d"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
 		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction, *DefinitionId.ToString(), static_cast<int32>(Command),
-		*ItemId.ToString(), *HeaterId.ToString(), SetpointC);
+		*ItemId.ToString(), *HeaterId.ToString(), SetpointC, *EquipmentId.ToString(), OnHour, OffHour, static_cast<int32>(AirMode));
+}
+
+FAquariaHudAction FAquariaHudAction::MakeSetLightTimer(const FGuid& InLightId, double InOnHour, double InOffHour)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::SetLightTimer;
+	Action.EquipmentId = InLightId;
+	Action.OnHour = InOnHour;
+	Action.OffHour = InOffHour;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeToggleLight(const FGuid& InLightId, bool bInNeedsConfirmation)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ToggleLight;
+	Action.EquipmentId = InLightId;
+	Action.bNeedsConfirmation = bInNeedsConfirmation;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeReplaceLight(const FGuid& InLightId, FName InModelId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ReplaceLight;
+	Action.EquipmentId = InLightId;
+	Action.DefinitionId = InModelId;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeSetAirPumpMode(const FGuid& InAirPumpId, EAquariaAirPumpMode InMode)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::SetAirPumpMode;
+	Action.EquipmentId = InAirPumpId;
+	Action.AirMode = InMode;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeReplaceAirPump(const FGuid& InAirPumpId, FName InModelId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ReplaceAirPump;
+	Action.EquipmentId = InAirPumpId;
+	Action.DefinitionId = InModelId;
+	return Action;
 }
 
 FAquariaHudAction FAquariaHudAction::MakeSetHeaterSetpoint(const FGuid& InHeaterId, double InSetpointC)
@@ -791,6 +837,21 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 	case EKind::ReplaceHeater:
 		if (Callbacks.ReplaceHeater) { Callbacks.ReplaceHeater(Action.HeaterId, Action.DefinitionId); }
 		break;
+	case EKind::SetLightTimer:
+		if (Callbacks.SetLightTimer) { Callbacks.SetLightTimer(Action.EquipmentId, Action.OnHour, Action.OffHour); }
+		break;
+	case EKind::ToggleLight:
+		if (Callbacks.ToggleLight) { Callbacks.ToggleLight(Action.EquipmentId); }
+		break;
+	case EKind::ReplaceLight:
+		if (Callbacks.ReplaceLight) { Callbacks.ReplaceLight(Action.EquipmentId, Action.DefinitionId); }
+		break;
+	case EKind::SetAirPumpMode:
+		if (Callbacks.SetAirPumpMode) { Callbacks.SetAirPumpMode(Action.EquipmentId, Action.AirMode); }
+		break;
+	case EKind::ReplaceAirPump:
+		if (Callbacks.ReplaceAirPump) { Callbacks.ReplaceAirPump(Action.EquipmentId, Action.DefinitionId); }
+		break;
 	}
 	if (Action.bNeedsConfirmation)
 	{
@@ -877,7 +938,7 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 		// Equipment stays out of sight while it works: its chip shows only while it needs attention.
 		if (AquariaHudImpl::IsConcern(State.Equipment.Band))
 		{
-			AddChip(LOCTEXT("HeaterChip", "Heater"), State.Equipment.Band, EAquariaHudPanel::Equipment,
+			AddChip(LOCTEXT("EquipmentChip", "Equipment"), State.Equipment.Band, EAquariaHudPanel::Equipment,
 				State.Equipment.Warnings.IsEmpty() ? State.Equipment.Need : State.Equipment.Warnings[0]);
 		}
 	}
@@ -1314,6 +1375,145 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 	{
 		Add(MakeSectionTitle(LOCTEXT("HeatTitle", "Keeping the water warm")), 6.0f);
 		Add(MakeText(View.Need, 9, Text), 3.0f);
+	}
+
+	// Lights (M13): the day they give, and per light its timer, switch and swaps.
+	Add(MakeSectionTitle(LOCTEXT("LightsTitle", "Lights")), 8.0f);
+	if (View.Lights.IsEmpty())
+	{
+		Add(MakeText(View.NoLights, 10, DimText), 3.0f);
+	}
+	else
+	{
+		Add(MakeText(View.LightDay, 10), 3.0f);
+	}
+	for (const FAquariaLightView& Light : View.Lights)
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		auto AddToCard = [&CardBox](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+		};
+		AddToCard(MakeText(Light.Title, 12, Text, true), 0.0f);
+		AddToCard(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top)[MakeBadge(Light.Band, BandLabel(Light.Band))]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Light.Status, 10)], 6.0f);
+		AddToCard(MakeText(Light.Timer, 10), 6.0f);
+		AddToCard(MakeText(Light.Brightness, 9, DimText));
+		AddToCard(MakeFact(LOCTEXT("LightPowerLabel", "Power"), Light.Power));
+
+		// One hour earlier or later for either end of the day. A step is offered only if it does
+		// what its tip says: a longer or a shorter day, never one the light is not on at all (both
+		// ends the same hour), and never "longer" from a day already 24 hours long.
+		TSharedRef<SWrapBox> Controls = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+		const double HoursNow = AquariaEquipmentView::GetTimerHours(Light.OnHour, Light.OffHour);
+		auto AddTimerStep = [this, &Controls, &Light, HoursNow](const FText& Label, const FText& Tip, double OnHour, double OffHour, bool bLonger)
+		{
+			const double Hours = AquariaEquipmentView::GetTimerHours(OnHour, OffHour);
+			const bool bEnabled = Hours > 0.0 && (bLonger ? Hours > HoursNow : Hours < HoursNow);
+			Controls->AddSlot()
+			[
+				BuildActionButton(Label, Tip, FAquariaHudAction::MakeSetLightTimer(Light.LightId, OnHour, OffHour), false, bEnabled)
+			];
+		};
+		const double Step = AquariaEquipmentView::TimerStepHours;
+		const double OnEarlier = AquariaEquipmentView::MoveTimerHour(Light.OnHour, -Step);
+		const double OnLater = AquariaEquipmentView::MoveTimerHour(Light.OnHour, Step);
+		const double OffEarlier = AquariaEquipmentView::MoveTimerHour(Light.OffHour, -Step);
+		const double OffLater = AquariaEquipmentView::MoveTimerHour(Light.OffHour, Step);
+		AddTimerStep(FText::Format(LOCTEXT("OnEarlier", "On at {0}"), AquariaPlantView::HourText(OnEarlier)),
+			LOCTEXT("OnEarlierTip", "Switch the light on an hour earlier: a longer day."), OnEarlier, Light.OffHour, true);
+		AddTimerStep(FText::Format(LOCTEXT("OnLater", "On at {0}"), AquariaPlantView::HourText(OnLater)),
+			LOCTEXT("OnLaterTip", "Switch the light on an hour later: a shorter day."), OnLater, Light.OffHour, false);
+		AddTimerStep(FText::Format(LOCTEXT("OffEarlier", "Off at {0}"), AquariaPlantView::HourText(OffEarlier)),
+			LOCTEXT("OffEarlierTip", "Switch the light off an hour earlier: a shorter day."), Light.OnHour, OffEarlier, false);
+		AddTimerStep(FText::Format(LOCTEXT("OffLater", "Off at {0}"), AquariaPlantView::HourText(OffLater)),
+			LOCTEXT("OffLaterTip", "Switch the light off an hour later: a longer day."), Light.OnHour, OffLater, true);
+		Controls->AddSlot()
+		[
+			Light.bPowered
+				? BuildActionButton(LOCTEXT("LightOff", "Switch off"), LOCTEXT("LightOffTip", "Switch the light off: plants stop growing until it is on again."),
+					FAquariaHudAction::MakeToggleLight(Light.LightId, true))
+				: BuildActionButton(LOCTEXT("LightOn", "Switch on"), LOCTEXT("LightOnTip", "Switch the light on: it lights the tank on its timer."),
+					FAquariaHudAction::MakeToggleLight(Light.LightId, false), true)
+		];
+		AddToCard(Controls, 6.0f);
+
+		if (!Light.Swaps.IsEmpty())
+		{
+			AddToCard(MakeSectionTitle(LOCTEXT("OtherLightsTitle", "Other lights")));
+			TSharedRef<SWrapBox> Swaps = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+			for (const FAquariaEquipmentSwapView& Swap : Light.Swaps)
+			{
+				Swaps->AddSlot()
+				[
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceLight(Light.LightId, Swap.ModelId), false, Swap.bFits)
+				];
+			}
+			AddToCard(Swaps, 4.0f);
+		}
+		if (!Light.Notes.IsEmpty())
+		{
+			AddToCard(MakeText(Light.Notes, 9, DimText), 6.0f);
+		}
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CardBox], 6.0f);
+	}
+
+	// Air pumps (M13): when they run, what they do, and swaps.
+	if (!View.AirPumps.IsEmpty())
+	{
+		Add(MakeSectionTitle(LOCTEXT("AirTitle", "Air")), 8.0f);
+	}
+	for (const FAquariaAirPumpView& Pump : View.AirPumps)
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		auto AddToCard = [&CardBox](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+		};
+		AddToCard(MakeText(Pump.Title, 12, Text, true), 0.0f);
+		AddToCard(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top)[MakeBadge(Pump.Band, BandLabel(Pump.Band))]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Pump.Status, 10)], 6.0f);
+		AddToCard(MakeText(Pump.ModeText, 10), 6.0f);
+		AddToCard(MakeText(Pump.Effect, 9, DimText));
+		AddToCard(MakeFact(LOCTEXT("AirPowerLabel", "Power"), Pump.Power));
+
+		// The mode in use is highlighted and not offered again.
+		TSharedRef<SWrapBox> Modes = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+		const TPair<EAquariaAirPumpMode, FText> Choices[] = {
+			{ EAquariaAirPumpMode::Off, LOCTEXT("AirOffTip", "Leave the air pump off.") },
+			{ EAquariaAirPumpMode::LightsOff, LOCTEXT("AirNightTip", "Run it while the lights are off: oxygen at night, and the CO2 left for the plants by day.") },
+			{ EAquariaAirPumpMode::Always, LOCTEXT("AirAlwaysTip", "Run it all the time: the most oxygen, but by day it drives out the CO2 plants use.") }
+		};
+		for (const TPair<EAquariaAirPumpMode, FText>& Choice : Choices)
+		{
+			const bool bCurrent = Choice.Key == Pump.Mode;
+			Modes->AddSlot()
+			[
+				BuildActionButton(AquariaEquipmentView::AirPumpModeLabel(Choice.Key), Choice.Value, FAquariaHudAction::MakeSetAirPumpMode(Pump.AirPumpId, Choice.Key), bCurrent, !bCurrent)
+			];
+		}
+		AddToCard(Modes, 6.0f);
+
+		if (!Pump.Swaps.IsEmpty())
+		{
+			AddToCard(MakeSectionTitle(LOCTEXT("OtherAirPumpsTitle", "Other air pumps")));
+			TSharedRef<SWrapBox> Swaps = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+			for (const FAquariaEquipmentSwapView& Swap : Pump.Swaps)
+			{
+				Swaps->AddSlot()
+				[
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceAirPump(Pump.AirPumpId, Swap.ModelId), false, Swap.bFits)
+				];
+			}
+			AddToCard(Swaps, 4.0f);
+		}
+		if (!Pump.Notes.IsEmpty())
+		{
+			AddToCard(MakeText(Pump.Notes, 9, DimText), 6.0f);
+		}
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CardBox], 6.0f);
 	}
 	return Box;
 }

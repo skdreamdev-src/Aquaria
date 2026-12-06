@@ -428,6 +428,30 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Without a heater model the tank starts without a heater"), AquariaTankSetup::BuildInitialState(TankId, NoHeater, *Model).Heaters.IsEmpty());
 	}
 
+	// Light and air (M13): the setup's light on its timer and its air pump in its mode.
+	TestFalse(TEXT("A new state does not wait for its setup's lights or air pumps"), State.bLightsFromSetup || State.bAirPumpsFromSetup);
+	if (TestEqual(TEXT("The tank has the setup's light"), State.Lights.Num(), 1))
+	{
+		const FAquariaLightState& Light = State.Lights[0];
+		TestEqual(TEXT("The light id derives from the tank id"), Light.LightId, AquariaTankSetup::MakeLightId(TankId));
+		TestTrue(TEXT("...of the setup's model, on the setup's timer, switched on"), Light.ModelId == FName(TEXT("light.test_planted")) && Light.Intensity == 1.0
+			&& Light.PowerW == 20.0 && Light.OnHour == 10.0 && Light.OffHour == 20.0 && Light.bPowered && Light.EnergyUsedWh == 0.0);
+	}
+	if (TestEqual(TEXT("The tank has the setup's air pump"), State.AirPumps.Num(), 1))
+	{
+		const FAquariaAirPumpState& Pump = State.AirPumps[0];
+		TestEqual(TEXT("The air pump id derives from the tank id"), Pump.AirPumpId, AquariaTankSetup::MakeAirPumpId(TankId));
+		TestTrue(TEXT("...of the setup's model, in the setup's mode"), Pump.ModelId == FName(TEXT("air_pump.test_medium")) && Pump.AirflowLph == 150.0
+			&& Pump.PowerW == 4.0 && Pump.Mode == EAquariaAirPumpMode::Off && Pump.EnergyUsedWh == 0.0);
+	}
+	{
+		FAquariaTankSetup Bare = Setup;
+		Bare.LightModel = nullptr;
+		Bare.AirPumpModel = nullptr;
+		const FAquariaTankState BareState = AquariaTankSetup::BuildInitialState(TankId, Bare, *Model);
+		TestTrue(TEXT("Without models the tank starts without a light or an air pump"), BareState.Lights.IsEmpty() && BareState.AirPumps.IsEmpty());
+	}
+
 	if (TestEqual(TEXT("The tank has exactly one filter (filtration is mandatory)"), State.Filters.Num(), 1))
 	{
 		const FAquariaFilterState& Filter = State.Filters[0];
@@ -475,8 +499,17 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	{
 		Ids.Add(Heater.HeaterId);
 	}
-	const int32 IdCount = State.Fish.Num() + (State.Filters.Num() > 0 ? 1 + State.Filters[0].MediaSlots.Num() : 0) + State.ScapeItems.Num() + State.Heaters.Num();
-	TestEqual(TEXT("Every fish, filter, medium, aquascape item and heater has its own id"), Ids.Num(), IdCount);
+	for (const FAquariaLightState& Light : State.Lights)
+	{
+		Ids.Add(Light.LightId);
+	}
+	for (const FAquariaAirPumpState& Pump : State.AirPumps)
+	{
+		Ids.Add(Pump.AirPumpId);
+	}
+	const int32 IdCount = State.Fish.Num() + (State.Filters.Num() > 0 ? 1 + State.Filters[0].MediaSlots.Num() : 0) + State.ScapeItems.Num() + State.Heaters.Num()
+		+ State.Lights.Num() + State.AirPumps.Num();
+	TestEqual(TEXT("Every fish, filter, medium, aquascape item, heater, light and air pump has its own id"), Ids.Num(), IdCount);
 
 	// The starting aquascape: in setup order, resting on the substrate, ids per definition.
 	if (TestEqual(TEXT("Every placed aquascape item is in the state"), State.ScapeItems.Num(), 3))
@@ -540,7 +573,15 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	{
 		bShared |= Ids.Contains(Heater.HeaterId);
 	}
-	TestFalse(TEXT("Another tank's fish, filter, aquascape and heater get other ids"), bShared);
+	for (const FAquariaLightState& Light : Other.Lights)
+	{
+		bShared |= Ids.Contains(Light.LightId);
+	}
+	for (const FAquariaAirPumpState& Pump : Other.AirPumps)
+	{
+		bShared |= Ids.Contains(Pump.AirPumpId);
+	}
+	TestFalse(TEXT("Another tank's fish, filter, aquascape, heater, light and air pump get other ids"), bShared);
 
 	// Problems that keep a tank from running, and problems that are only warnings.
 	auto Check = [&](const FAquariaTankSetup& Candidate, const UAquariaFilterModelDefinition* CandidateModel, bool bExpectValid, const TCHAR* Fragment, bool bInWarnings)
@@ -680,6 +721,9 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	ThickPipes->FootprintCm = FVector(8.0, 8.0, 17.0);
 	FAquariaTankSetup Narrow = Setup;
 	Narrow.Scape.Reset();
+	// A light bar and an air stone need a wider tank than this test is about.
+	Narrow.LightModel = nullptr;
+	Narrow.AirPumpModel = nullptr;
 	Narrow.Geometry.InteriorWidthCm = 21.0;
 	CheckOnly(TEXT("A tank narrower than the pipe rule"), Narrow, *ThickPipes, TEXT("needs a tank at least 21.9 cm wide inside for its intake and return pipes"));
 	Narrow.Geometry.InteriorWidthCm = 22.0;
@@ -720,7 +764,7 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 		Check(NoHeater, Model.Get(), true, TEXT("No heater (HeaterModel) is assigned, so the water follows the room (19..23 degC)"), true);
 		FAquariaTankSetup NoEquipment = Setup;
 		NoEquipment.EquipmentCatalog = nullptr;
-		Check(NoEquipment, Model.Get(), true, TEXT("No equipment catalog (EquipmentCatalog) is assigned, so the heater cannot be swapped"), true);
+		Check(NoEquipment, Model.Get(), true, TEXT("No equipment catalog (EquipmentCatalog) is assigned, so the equipment cannot be swapped"), true);
 		const TStrongObjectPtr<UAquariaHeaterDefinition> Unlisted = AquariaTest::MakeHeater(TEXT("heater.unlisted"), 200.0, 30.0, 2.5, 120.0, 300.0);
 		FAquariaTankSetup UnlistedHeater = Setup;
 		UnlistedHeater.HeaterModel = Unlisted.Get();
@@ -768,6 +812,63 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 
 		// The heater stands at (10.5, -57.5); the starting aquascape keeps 1 cm from it.
 		CheckOnly(TEXT("A stone against the heater"), WithItem(Place(Scape.Stone.Get(), 10.0, -52.0)), *Model, TEXT("test stone would be in the way of the heater (left side glass, near the back)"));
+	}
+
+	// Light and air (M13).
+	{
+		FAquariaTankSetup NoLight = Setup;
+		NoLight.LightModel = nullptr;
+		Check(NoLight, Model.Get(), true, TEXT("No light (LightModel) is assigned, so the tank is dark: plants and algae cannot grow."), true);
+		FAquariaTankSetup NoAir = Setup;
+		NoAir.AirPumpModel = nullptr;
+		TestTrue(FString::Printf(TEXT("An air pump is optional (%s)"), *ValidErrors), IsValidSetup(NoAir, *Model, ValidErrors));
+
+		const TStrongObjectPtr<UAquariaLightDefinition> Unlisted = AquariaTest::MakeLight(TEXT("light.unlisted"), 1.0, 20.0, 100.0, 60.0, 400.0);
+		FAquariaTankSetup UnlistedLight = Setup;
+		UnlistedLight.LightModel = Unlisted.Get();
+		Check(UnlistedLight, Model.Get(), true, TEXT("Light light.unlisted is not in equipment catalog"), true);
+		FAquariaTankSetup SmallPump = Setup;
+		SmallPump.AirPumpModel = Scape.Equipment.SmallAirPump.Get();
+		Check(SmallPump, Model.Get(), true, TEXT("Air pump air_pump.test_small suits tanks of 20..150 L; the tank holds 227 L."), true);
+
+		// The slice tank is 120 cm wide inside and 122 outside.
+		const TStrongObjectPtr<UAquariaLightDefinition> Overhanging = AquariaTest::MakeLight(TEXT("light.test_overhanging"), 1.0, 20.0, 130.0, 60.0, 400.0);
+		FAquariaTankSetup LongLight = Setup;
+		LongLight.LightModel = Overhanging.Get();
+		CheckOnly(TEXT("A light longer than the tank"), LongLight, *Model, TEXT("is 130 cm long; the tank is 122 cm wide, so it would overhang the glass."));
+		const TStrongObjectPtr<UAquariaLightDefinition> Broken = AquariaTest::MakeLight(TEXT("light.test_broken"), 0.0, 20.0, 100.0, 60.0, 400.0);
+		FAquariaTankSetup DarkLight = Setup;
+		DarkLight.LightModel = Broken.Get();
+		CheckOnly(TEXT("A light without brightness"), DarkLight, *Model, TEXT("Light light.test_broken: A light needs Spec.Intensity > 0."));
+		FAquariaTankSetup LateTimer = Setup;
+		LateTimer.LightOffHour = 25.0;
+		CheckOnly(TEXT("A timer past midnight"), LateTimer, *Model, TEXT("LightOnHour and LightOffHour must be within 0..24 (are 10 and 25)."));
+		FAquariaTankSetup NoTimer = Setup;
+		NoTimer.LightOffHour = NoTimer.LightOnHour;
+		TestTrue(FString::Printf(TEXT("A timer set to never is allowed (the equipment panel warns) (%s)"), *ValidErrors), IsValidSetup(NoTimer, *Model, ValidErrors));
+		NoTimer.LightOnHour = 24.0;
+		NoTimer.LightOffHour = 0.0;
+		TArray<FString> NoTimerErrors;
+		TArray<FString> NoTimerWarnings;
+		AquariaTankSetup::Validate(NoTimer, Model.Get(), NoTimerErrors, NoTimerWarnings);
+		TestTrue(FString::Printf(TEXT("...with a warning, also for 24:00 to 00:00, the same hour (%s)"), *FString::Join(NoTimerWarnings, TEXT(" | "))),
+			NoTimerWarnings.ContainsByPredicate([](const FString& W) { return W.Contains(TEXT("(on 24, off 0) switches it on and off at the same hour, so it never lights the tank")); }));
+		FAquariaTankSetup BadMode = Setup;
+		BadMode.AirPumpMode = static_cast<EAquariaAirPumpMode>(7);
+		CheckOnly(TEXT("An unknown air pump mode"), BadMode, *Model, TEXT("AirPumpMode must be Off, Always or LightsOff."));
+
+		// The medium stone (8 cm) lies at X = 22.5 - 3 = 19.5, Y = 0.25 x 60 = 15. In a tank 40 cm
+		// wide its right end would be at 5 + 4 = 9 of 20: fine; a 30 cm stone reaches 20, past 20 - 1.
+		const TStrongObjectPtr<UAquariaAirPumpDefinition> LongStone = AquariaTest::MakeAirPump(TEXT("air_pump.test_long_stone"), 150.0, 4.0, 30.0, 20.0, 400.0);
+		FAquariaTankSetup Slim = Setup;
+		Slim.Geometry.InteriorWidthCm = 40.0;
+		Slim.AirPumpModel = LongStone.Get();
+		Check(Slim, Model.Get(), false, TEXT("stone (30 cm long) does not fit inside the glass of a tank 40 cm wide and 45 cm deep."), false);
+		CheckOnly(TEXT("Grass on the air stone"), WithItem(Place(Scape.Grass.Get(), 17.0, 15.0)), *Model,
+			TEXT("test grass would be in the way of the air stone or its airline (back glass, right of the middle)"));
+		FAquariaTankSetup GrassNoAir = WithItem(Place(Scape.Grass.Get(), 17.0, 15.0));
+		GrassNoAir.AirPumpModel = nullptr;
+		TestTrue(FString::Printf(TEXT("...which is fine without an air pump (%s)"), *ValidErrors), IsValidSetup(GrassNoAir, *Model, ValidErrors));
 	}
 	return true;
 }
@@ -967,6 +1068,103 @@ bool FAquariaHeaterLayoutTest::RunTest(const FString& Parameters)
 	Errors.Reset();
 	TestTrue(TEXT("A filter pipe in its way is named"), !AquariaHeaterLayout::CheckFits(Geometry, Model, Crowded, Errors)
 		&& Errors.Num() == 1 && Errors[0].Contains(TEXT("would stand 0 cm from the filter's return pipe and nozzle; it needs 1 cm")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaLightAirLayoutTest, "Aquaria.Content.LightAndAirLayoutIsCompact", AquariaTest::Flags)
+
+bool FAquariaLightAirLayoutTest::RunTest(const FString& Parameters)
+{
+	const FAquariaTankGeometry Geometry;
+	const AquariaTest::FTestEquipment Equipment;
+	const FBox Water = Geometry.GetWaterBox();
+	TestTrue(TEXT("No model, no light and no air pump"), AquariaLightLayout::Compute(Geometry, nullptr).IsEmpty() && AquariaAirPumpLayout::Compute(Geometry, nullptr).IsEmpty());
+
+	// The light: one thin bar across the top of the tank, centred, a little behind the middle
+	// (0.2 of the half depth: X 4.5), out of the water.
+	const UAquariaLightDefinition& Light = *Equipment.PlantedLight;
+	const FAquariaLightLayout LightLayout = AquariaLightLayout::Compute(Geometry, &Light);
+	if (!TestEqual(TEXT("A light is one bar"), LightLayout.Parts.Num(), 1))
+	{
+		return false;
+	}
+	const FAquariaLightAirPart& Bar = LightLayout.Parts[0];
+	TestTrue(TEXT("It lies across the tank's width, centred, its model's length"), Bar.Kind == EAquariaLightAirPart::LightBar && Bar.Start.X == Bar.End.X && Bar.Start.Z == Bar.End.Z
+		&& FMath::IsNearlyEqual(Bar.End.Y - Bar.Start.Y, Light.LengthCm, 1e-9) && FMath::IsNearlyEqual(Bar.Start.Y + Bar.End.Y, 0.0, 1e-9));
+	TestTrue(TEXT("...a little behind the middle"), FMath::IsNearlyEqual(Bar.Start.X, 4.5, 1e-9));
+	TestTrue(TEXT("...on the rim, out of the water"), Bar.Start.Z - Bar.RadiusCm >= Geometry.InteriorHeightCm - 1e-9 && Bar.Start.Z - Bar.RadiusCm > Water.Max.Z);
+	TestTrue(TEXT("It is thin (3 cm across) and lights the tank from the rim"), FMath::IsNearlyEqual(2.0 * Bar.RadiusCm, 3.0, 1e-9)
+		&& FMath::IsNearlyEqual(LightLayout.Emitter.Z, Geometry.InteriorHeightCm, 1e-9) && FMath::IsNearlyEqual(LightLayout.LengthCm, Light.LengthCm, 1e-9));
+	TArray<FString> Errors;
+	TestTrue(TEXT("The slice light fits the slice tank (122 cm wide outside)"), AquariaLightLayout::CheckFits(Geometry, Light, Errors) && Errors.IsEmpty());
+	FAquariaTankGeometry Small = Geometry;
+	Small.InteriorWidthCm = 60.0;
+	Errors.Reset();
+	TestTrue(TEXT("A light longer than the tank is wide is refused, naming both"), !AquariaLightLayout::CheckFits(Small, Light, Errors)
+		&& Errors.Num() == 1 && Errors[0].Contains(TEXT("is 100 cm long; the tank is 62 cm wide, so it would overhang the glass")));
+
+	// The air pump: a short stone on the substrate near the back glass (3 cm in front of it: X 19.5),
+	// right of the middle (a quarter of the half width: Y 15); the airline up the back glass, over
+	// the rim and down to the pump on the stand's shelf, left of the middle.
+	const UAquariaAirPumpDefinition& Pump = *Equipment.MediumAirPump;
+	const FAquariaAirPumpLayout AirLayout = AquariaAirPumpLayout::Compute(Geometry, &Pump);
+	if (!TestEqual(TEXT("A stone, an airline of six runs and the pump's body"), AirLayout.Parts.Num(), 8))
+	{
+		return false;
+	}
+	TestTrue(TEXT("The stone lies near the back glass, right of the middle, on the substrate"), AirLayout.Stone.Equals(FVector(19.5, 15.0, Geometry.SubstrateDepthCm + AquariaAirPumpLayout::StoneRadiusCm), 1e-9));
+	const FAquariaLightAirPart& Stone = AirLayout.Parts[0];
+	TestTrue(TEXT("...its model's length, inside the water"), Stone.Kind == EAquariaLightAirPart::AirStone && FMath::IsNearlyEqual(FVector::Dist(Stone.Start, Stone.End), Pump.StoneLengthCm, 1e-9)
+		&& Water.IsInside(Stone.Start) && Water.IsInside(Stone.End));
+	const double StoneVolumeL = UE_DOUBLE_PI * FMath::Square(Stone.RadiusCm) * Pump.StoneLengthCm / 1000.0;
+	TestTrue(FString::Printf(TEXT("The stone is compact (%.3f L, under 0.1%% of the water)"), StoneVolumeL), StoneVolumeL < 0.001 * Geometry.GetWaterVolumeL());
+	int32 AirLines = 0;
+	for (const FAquariaLightAirPart& Part : AirLayout.Parts)
+	{
+		AirLines += Part.Kind == EAquariaLightAirPart::AirLine ? 1 : 0;
+		if (Part.Kind == EAquariaLightAirPart::AirLine)
+		{
+			TestTrue(TEXT("The airline is thin"), FMath::IsNearlyEqual(Part.RadiusCm, AquariaAirPumpLayout::AirLineRadiusCm, 1e-9));
+		}
+	}
+	TestEqual(TEXT("Six airline runs"), AirLines, 6);
+	const FAquariaLightAirPart& Body = AirLayout.Parts.Last();
+	const double ShelfTop = Geometry.GetFloorZ() + AquariaStandLayout::ShelfCm;
+	TestTrue(TEXT("The pump's body lies on the stand's shelf, left of the middle"), Body.Kind == EAquariaLightAirPart::PumpBody && FMath::IsNearlyEqual(Body.Start.Z - Body.RadiusCm, ShelfTop, 1e-9)
+		&& FMath::IsNearlyEqual(0.5 * (Body.Start.Y + Body.End.Y), -15.0, 1e-9) && FMath::IsNearlyEqual(FVector::Dist(Body.Start, Body.End), AquariaAirPumpLayout::PumpLengthCm, 1e-9));
+	if (TestEqual(TEXT("Two obstacles in the water: the stone and the airline"), AirLayout.Obstacles.Num(), 2))
+	{
+		TestTrue(TEXT("The airline's obstacle climbs the back glass through the surface"), AirLayout.Obstacles[1].PointB.Z > Water.Max.Z && AirLayout.Obstacles[1].PointA.X > AirLayout.Stone.X);
+	}
+
+	// Beside the slice's filter and heater: 1 cm from each pipe, the heater and the canister.
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Filter = AquariaTest::MakeFilterModel();
+	const FAquariaFilterLayout FilterLayout = UAquariaFilterComponent::ComputeLayout(Geometry, Filter.Get());
+	const TArray<FAquariaSwimObstacle> HeaterObstacles = AquariaHeaterLayout::Compute(Geometry, Equipment.Large.Get()).Obstacles;
+	Errors.Reset();
+	TestTrue(TEXT("The slice air pump fits the slice tank beside the filter and the heater"), AquariaAirPumpLayout::CheckFits(Geometry, Pump, FilterLayout, HeaterObstacles, Errors) && Errors.IsEmpty());
+	TestTrue(TEXT("...clear of the pipes and the heater"), AquariaAirPumpLayout::IsClearOf(AirLayout.Obstacles, FilterLayout.Obstacles) && AquariaAirPumpLayout::IsClearOf(AirLayout.Obstacles, HeaterObstacles));
+
+	// Each problem named: a tank too shallow for the stone, a pipe or the heater in its way, the canister in the pump's.
+	FAquariaTankGeometry Thin = Geometry;
+	Thin.InteriorDepthCm = 5.0;
+	Errors.Reset();
+	TestTrue(TEXT("A tank too shallow front to back for the stone is refused"), !AquariaAirPumpLayout::CheckFits(Thin, Pump, FAquariaFilterLayout(), {}, Errors)
+		&& Errors.Num() == 1 && Errors[0].Contains(TEXT("does not fit inside the glass of a tank 120 cm wide and 5 cm deep")));
+	FAquariaFilterLayout Crowded;
+	Crowded.Obstacles.Add({ AirLayout.Stone + FVector(0.0, 0.0, 1.5), AirLayout.Stone + FVector(0.0, 0.0, 20.0), 0.8 });
+	Crowded.ObstacleGroups.Add(EAquariaFilterPartGroup::Return);
+	Errors.Reset();
+	TestTrue(TEXT("A filter pipe at the stone is named"), !AquariaAirPumpLayout::CheckFits(Geometry, Pump, Crowded, {}, Errors)
+		&& Errors.Num() == 1 && Errors[0].Contains(TEXT("would stand within 1 cm of the filter's pipes")));
+	Errors.Reset();
+	TestTrue(TEXT("A heater at the stone is named"), !AquariaAirPumpLayout::CheckFits(Geometry, Pump, FAquariaFilterLayout(), Crowded.Obstacles, Errors)
+		&& Errors.Num() == 1 && Errors[0].Contains(TEXT("would stand within 1 cm of the heater")));
+	FAquariaFilterLayout CanisterBeside;
+	CanisterBeside.Parts.Add({ FVector(0.0, Body.End.Y + 3.5, ShelfTop), FVector(0.0, Body.End.Y + 3.5, ShelfTop + 30.0), 3.0, EAquariaFilterPartGroup::Canister });
+	Errors.Reset();
+	TestTrue(TEXT("A canister crowding the pump on the shelf is named"), !AquariaAirPumpLayout::CheckFits(Geometry, Pump, CanisterBeside, {}, Errors)
+		&& Errors.Num() == 1 && Errors[0].Contains(TEXT("within 1 cm of the filter's canister")));
 	return true;
 }
 
@@ -1843,12 +2041,15 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 		const FJsonObject& Json = *Value->AsObject();
 		const FString AssetName = Json.GetStringField(TEXT("asset_name"));
 		const FString Id = Json.GetStringField(TEXT("id"));
+		const FString Kind = Json.GetStringField(TEXT("kind"));
 		ExpectedAssets.Add(AssetName);
-		TestEqual(FString::Printf(TEXT("%s: the slice's equipment is heaters"), *Id), Json.GetStringField(TEXT("kind")), FString(TEXT("heater")));
+		TestTrue(FString::Printf(TEXT("%s: the kind is heater, light or air_pump (is %s)"), *Id, *Kind), Kind == TEXT("heater") || Kind == TEXT("light") || Kind == TEXT("air_pump"));
 
-		const UAquariaHeaterDefinition* Heater = LoadContent<UAquariaHeaterDefinition>(EquipmentFolder, AssetName);
-		ExpectedCatalog.Add(Heater);
-		if (!TestNotNull(FString::Printf(TEXT("%s is imported (%s/%s)"), *Id, EquipmentFolder, *AssetName), Heater))
+		const UAquariaEquipmentDefinition* Definition = Kind == TEXT("heater") ? static_cast<const UAquariaEquipmentDefinition*>(LoadContent<UAquariaHeaterDefinition>(EquipmentFolder, AssetName))
+			: Kind == TEXT("light") ? static_cast<const UAquariaEquipmentDefinition*>(LoadContent<UAquariaLightDefinition>(EquipmentFolder, AssetName))
+			: static_cast<const UAquariaEquipmentDefinition*>(LoadContent<UAquariaAirPumpDefinition>(EquipmentFolder, AssetName));
+		ExpectedCatalog.Add(Definition);
+		if (!TestNotNull(FString::Printf(TEXT("%s is imported as a %s (%s/%s)"), *Id, *Kind, EquipmentFolder, *AssetName), Definition))
 		{
 			continue;
 		}
@@ -1856,22 +2057,43 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 		{
 			TestTrue(FString::Printf(TEXT("%s: %s matches equipment.json"), *Id, Field), bSame);
 		};
-		Same(TEXT("id"), Heater->GetEquipmentId() == FName(*Id));
-		Same(TEXT("display_name"), Heater->DisplayName.ToString() == Json.GetStringField(TEXT("display_name")));
-		Same(TEXT("data_status"), SameEnum(Json.GetStringField(TEXT("data_status")), Heater->DataStatus));
-		Same(TEXT("description"), Heater->Description.ToString() == Json.GetStringField(TEXT("description")));
-		Same(TEXT("care_notes"), Heater->CareNotes.ToString() == Json.GetStringField(TEXT("care_notes")));
-		Same(TEXT("tank volumes"), Heater->MinTankVolumeL == Json.GetNumberField(TEXT("min_tank_volume_l")) && Heater->MaxTankVolumeL == Json.GetNumberField(TEXT("max_tank_volume_l")));
+		auto SameColor = [](const TArray<TSharedPtr<FJsonValue>>& Color, const FLinearColor& Value)
+		{
+			return Color.Num() == 3 && Value.Equals(FLinearColor(Color[0]->AsNumber(), Color[1]->AsNumber(), Color[2]->AsNumber()), 1e-6f);
+		};
+		Same(TEXT("id"), Definition->GetEquipmentId() == FName(*Id));
+		Same(TEXT("display_name"), Definition->DisplayName.ToString() == Json.GetStringField(TEXT("display_name")));
+		Same(TEXT("data_status"), SameEnum(Json.GetStringField(TEXT("data_status")), Definition->DataStatus));
+		Same(TEXT("description"), Definition->Description.ToString() == Json.GetStringField(TEXT("description")));
+		Same(TEXT("care_notes"), Definition->CareNotes.ToString() == Json.GetStringField(TEXT("care_notes")));
+		Same(TEXT("tank volumes"), Definition->MinTankVolumeL == Json.GetNumberField(TEXT("min_tank_volume_l")) && Definition->MaxTankVolumeL == Json.GetNumberField(TEXT("max_tank_volume_l")));
 		const TArray<TSharedPtr<FJsonValue>>& Color = Json.GetArrayField(TEXT("body_color"));
-		Same(TEXT("body_color"), Color.Num() == 3 && Heater->BodyColor.Equals(FLinearColor(Color[0]->AsNumber(), Color[1]->AsNumber(), Color[2]->AsNumber()), 1e-6f));
-		const FJsonObject& Values = *Json.GetObjectField(TEXT("heater"));
-		Same(TEXT("power, dial, band and default setpoint"), Heater->Spec.PowerW == Values.GetNumberField(TEXT("power_w"))
-			&& Heater->Spec.MinSetpointC == Values.GetNumberField(TEXT("min_setpoint_c")) && Heater->Spec.MaxSetpointC == Values.GetNumberField(TEXT("max_setpoint_c"))
-			&& Heater->Spec.ThermostatBandC == Values.GetNumberField(TEXT("thermostat_band_c")) && Heater->DefaultSetpointC == Values.GetNumberField(TEXT("default_setpoint_c")));
-		Same(TEXT("size"), Heater->LengthCm == Values.GetNumberField(TEXT("length_cm")) && Heater->DiameterCm == Values.GetNumberField(TEXT("diameter_cm")));
+		const FJsonObject& Values = *Json.GetObjectField(Kind);
+		if (const UAquariaHeaterDefinition* Heater = Cast<UAquariaHeaterDefinition>(Definition))
+		{
+			Same(TEXT("body_color"), SameColor(Color, Heater->BodyColor));
+			Same(TEXT("power, dial, band and default setpoint"), Heater->Spec.PowerW == Values.GetNumberField(TEXT("power_w"))
+				&& Heater->Spec.MinSetpointC == Values.GetNumberField(TEXT("min_setpoint_c")) && Heater->Spec.MaxSetpointC == Values.GetNumberField(TEXT("max_setpoint_c"))
+				&& Heater->Spec.ThermostatBandC == Values.GetNumberField(TEXT("thermostat_band_c")) && Heater->DefaultSetpointC == Values.GetNumberField(TEXT("default_setpoint_c")));
+			Same(TEXT("size"), Heater->LengthCm == Values.GetNumberField(TEXT("length_cm")) && Heater->DiameterCm == Values.GetNumberField(TEXT("diameter_cm")));
+		}
+		else if (const UAquariaLightDefinition* Light = Cast<UAquariaLightDefinition>(Definition))
+		{
+			Same(TEXT("body_color"), SameColor(Color, Light->BodyColor));
+			Same(TEXT("power, intensity and timer"), Light->Spec.PowerW == Values.GetNumberField(TEXT("power_w")) && Light->Spec.Intensity == Values.GetNumberField(TEXT("intensity"))
+				&& Light->DefaultOnHour == Values.GetNumberField(TEXT("default_on_hour")) && Light->DefaultOffHour == Values.GetNumberField(TEXT("default_off_hour")));
+			Same(TEXT("length and light colour"), Light->LengthCm == Values.GetNumberField(TEXT("length_cm")) && SameColor(Values.GetArrayField(TEXT("light_color")), Light->LightColor));
+		}
+		else if (const UAquariaAirPumpDefinition* Pump = Cast<UAquariaAirPumpDefinition>(Definition))
+		{
+			Same(TEXT("body_color"), SameColor(Color, Pump->BodyColor));
+			Same(TEXT("power, airflow and stone"), Pump->Spec.PowerW == Values.GetNumberField(TEXT("power_w")) && Pump->Spec.AirflowLph == Values.GetNumberField(TEXT("airflow_lph"))
+				&& Pump->StoneLengthCm == Values.GetNumberField(TEXT("stone_length_cm")));
+			Same(TEXT("default_mode"), SameEnum(Values.GetStringField(TEXT("default_mode")), Pump->DefaultMode));
+		}
 
 		TArray<FString> Errors;
-		TestTrue(FString::Printf(TEXT("%s is valid"), *Id), Heater->Validate(Errors));
+		TestTrue(FString::Printf(TEXT("%s is valid"), *Id), Definition->Validate(Errors));
 		for (const FString& Error : Errors)
 		{
 			AddError(FString::Printf(TEXT("%s: %s"), *Id, *Error));
@@ -1894,6 +2116,8 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 			AddError(FString::Printf(TEXT("Equipment catalog: %s"), *Error));
 		}
 		TestEqual(TEXT("The slice offers four heaters"), Catalog->GetHeaters().Num(), 4);
+		TestEqual(TEXT("...three lights"), Catalog->GetLights().Num(), 3);
+		TestEqual(TEXT("...and two air pumps"), Catalog->GetAirPumps().Num(), 2);
 	}
 	for (const FString& AssetName : AssetNamesOnDisk(EquipmentFolder))
 	{
@@ -1980,6 +2204,15 @@ bool FAquariaImportedSpeciesSwimTest::RunTest(const FString& Parameters)
 		const FName HeaterId(*SetupFile->GetObjectField(TEXT("heater"))->GetStringField(TEXT("model")));
 		Tank->Setup.HeaterModel = const_cast<UAquariaHeaterDefinition*>(Tank->Setup.EquipmentCatalog->FindHeater(HeaterId));
 		TestNotNull(TEXT("The setup's heater is in the equipment catalog"), Tank->Setup.HeaterModel.Get());
+		const TSharedPtr<FJsonObject> Light = SetupFile->GetObjectField(TEXT("light"));
+		Tank->Setup.LightModel = const_cast<UAquariaLightDefinition*>(Tank->Setup.EquipmentCatalog->FindLight(FName(*Light->GetStringField(TEXT("model")))));
+		Tank->Setup.LightOnHour = Light->GetNumberField(TEXT("on_hour"));
+		Tank->Setup.LightOffHour = Light->GetNumberField(TEXT("off_hour"));
+		TestNotNull(TEXT("The setup's light is in the equipment catalog"), Tank->Setup.LightModel.Get());
+		// The air pump stays off, as in the slice (it only changes the gases, not the fish's room).
+		Tank->Setup.AirPumpModel = const_cast<UAquariaAirPumpDefinition*>(Tank->Setup.EquipmentCatalog->FindAirPump(FName(*SetupFile->GetObjectField(TEXT("air_pump"))->GetStringField(TEXT("model")))));
+		Tank->Setup.AirPumpMode = EAquariaAirPumpMode::Off;
+		TestNotNull(TEXT("The setup's air pump is in the equipment catalog"), Tank->Setup.AirPumpModel.Get());
 	}
 	const TSharedPtr<FJsonObject> Room = SetupFile->GetObjectField(TEXT("room"));
 	Tank->Setup.Room.MeanTemperatureC = Room->GetNumberField(TEXT("mean_temperature_c"));
@@ -2132,11 +2365,21 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 	const FJsonObject& Heater = *Json.GetObjectField(TEXT("heater"));
 	TestTrue(TEXT("Heater model matches tank_setup.json"), Setup.HeaterModel && Setup.HeaterModel->GetEquipmentId() == FName(*Heater.GetStringField(TEXT("model"))));
 	TestEqual(TEXT("Heater setpoint matches tank_setup.json"), Setup.HeaterSetpointC, Heater.GetNumberField(TEXT("setpoint_c")), 0.0);
+	const FJsonObject& Light = *Json.GetObjectField(TEXT("light"));
+	TestTrue(TEXT("Light matches tank_setup.json"), Setup.LightModel && Setup.LightModel->GetEquipmentId() == FName(*Light.GetStringField(TEXT("model")))
+		&& Setup.LightOnHour == Light.GetNumberField(TEXT("on_hour")) && Setup.LightOffHour == Light.GetNumberField(TEXT("off_hour")));
+	const FJsonObject& AirPump = *Json.GetObjectField(TEXT("air_pump"));
+	const FString AirMode = AirPump.GetStringField(TEXT("mode"));
+	const EAquariaAirPumpMode ExpectedMode = AirMode == TEXT("always") ? EAquariaAirPumpMode::Always : AirMode == TEXT("lights_off") ? EAquariaAirPumpMode::LightsOff : EAquariaAirPumpMode::Off;
+	TestTrue(FString::Printf(TEXT("Air pump matches tank_setup.json (mode '%s')"), *AirMode), Setup.AirPumpModel && Setup.AirPumpModel->GetEquipmentId() == FName(*AirPump.GetStringField(TEXT("model")))
+		&& Setup.AirPumpMode == ExpectedMode && (AirMode == TEXT("off") || AirMode == TEXT("always") || AirMode == TEXT("lights_off")));
 	if (const TSharedPtr<FJsonObject> EquipmentFile = LoadDataFile(*this, TEXT("equipment.json")))
 	{
 		const UAquariaEquipmentCatalog* Equipment = LoadContent<UAquariaEquipmentCatalog>(EquipmentFolder, EquipmentFile->GetStringField(TEXT("catalog_asset_name")));
 		TestTrue(TEXT("The tank's equipment catalog is the imported one"), Equipment && Setup.EquipmentCatalog.Get() == Equipment);
 		TestTrue(TEXT("The tank's heater is the catalog's"), Equipment && Setup.HeaterModel && Equipment->FindHeater(Setup.HeaterModel->GetEquipmentId()) == Setup.HeaterModel.Get());
+		TestTrue(TEXT("The tank's light is the catalog's"), Equipment && Setup.LightModel && Equipment->FindLight(Setup.LightModel->GetEquipmentId()) == Setup.LightModel.Get());
+		TestTrue(TEXT("The tank's air pump is the catalog's"), Equipment && Setup.AirPumpModel && Equipment->FindAirPump(Setup.AirPumpModel->GetEquipmentId()) == Setup.AirPumpModel.Get());
 	}
 
 	const TArray<TSharedPtr<FJsonValue>>& Stocking = Json.GetArrayField(TEXT("stocking"));
@@ -2202,7 +2445,7 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 		bSameObstacles = Game.PointA.Equals(Fixed.PointA, 1e-9) && Game.PointB.Equals(Fixed.PointB, 1e-9) && FMath::IsNearlyEqual(Game.RadiusCm, Fixed.RadiusCm, 1e-9);
 	}
 	TestTrue(TEXT("The fish tests' slice fixture has the startup tank's water"), AquariaContentTests::SameBox(Setup.Geometry.GetWaterBox(), Fixture.Water));
-	TestTrue(FString::Printf(TEXT("The fish tests' slice fixture has the startup tank's %d obstacles (aquascape, filter pipes and heater), in order"), Obstacles.Num()), bSameObstacles);
+	TestTrue(FString::Printf(TEXT("The fish tests' slice fixture has the startup tank's %d obstacles (aquascape, filter pipes, heater, air stone and airline), in order"), Obstacles.Num()), bSameObstacles);
 	return true;
 }
 

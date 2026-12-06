@@ -2,6 +2,7 @@
 
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Tank/AquariaHeaterLayout.h"
+#include "Tank/AquariaLightAirLayout.h"
 #include "UI/AquariaUIFormat.h"
 
 #define LOCTEXT_NAMESPACE "AquariaScapePlacement"
@@ -366,6 +367,12 @@ FAquariaScapeCheck AquariaScapePlacement::Check(const FAquariaScapeContext& Cont
 			AddProblem(EAquariaScapeProblem::BlocksHeater,
 				FText::Format(LOCTEXT("BlocksHeater", "{0} would be in the way of the heater (left side glass, near the back). Keep it {1} cm away so its warmth spreads."),
 					Name, AquariaUIFormat::Compact(AquariaHeaterLayout::ClearanceCm, 1)));
+		}
+		if (!AquariaAirPumpLayout::IsClearOf(Context.AirObstacles, Capsules))
+		{
+			AddProblem(EAquariaScapeProblem::BlocksAirStone,
+				FText::Format(LOCTEXT("BlocksAirStone", "{0} would be in the way of the air stone or its airline (back glass, right of the middle). Keep it {1} cm away so the bubbles rise freely."),
+					Name, AquariaUIFormat::Compact(AquariaAirPumpLayout::ClearanceCm, 1)));
 		}
 	}
 

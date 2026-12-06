@@ -14,6 +14,7 @@
 #include "Scape/AquariaScapePlacement.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaHeaterLayout.h"
+#include "Tank/AquariaLightAirLayout.h"
 #include "Tank/AquariaTankGeometry.h"
 #include "Tank/AquariaTankSetup.h"
 #include "Tests/AutomationCommon.h"
@@ -163,10 +164,43 @@ namespace AquariaTest
 		return Heater;
 	}
 
+	/** A valid light definition (timer 10:00-20:00), rooted for the lifetime of the pointer. */
+	inline TStrongObjectPtr<UAquariaLightDefinition> MakeLight(FName ModelId, double Intensity, double PowerW, double LengthCm, double MinTankVolumeL, double MaxTankVolumeL)
+	{
+		TStrongObjectPtr<UAquariaLightDefinition> Light(NewObject<UAquariaLightDefinition>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
+		Light->Spec.ModelId = ModelId;
+		Light->Spec.Intensity = Intensity;
+		Light->Spec.PowerW = PowerW;
+		Light->DisplayName = FText::FromString(FString::Printf(TEXT("Test light %g"), Intensity));
+		Light->Description = FText::FromString(TEXT("A test light."));
+		Light->CareNotes = FText::FromString(TEXT("Test notes."));
+		Light->MinTankVolumeL = MinTankVolumeL;
+		Light->MaxTankVolumeL = MaxTankVolumeL;
+		Light->LengthCm = LengthCm;
+		return Light;
+	}
+
+	/** A valid air pump definition (comes set to Off), rooted for the lifetime of the pointer. */
+	inline TStrongObjectPtr<UAquariaAirPumpDefinition> MakeAirPump(FName ModelId, double AirflowLph, double PowerW, double StoneLengthCm, double MinTankVolumeL, double MaxTankVolumeL)
+	{
+		TStrongObjectPtr<UAquariaAirPumpDefinition> Pump(NewObject<UAquariaAirPumpDefinition>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
+		Pump->Spec.ModelId = ModelId;
+		Pump->Spec.AirflowLph = AirflowLph;
+		Pump->Spec.PowerW = PowerW;
+		Pump->DisplayName = FText::FromString(FString::Printf(TEXT("Test air pump %g L/h"), AirflowLph));
+		Pump->Description = FText::FromString(TEXT("A test air pump."));
+		Pump->CareNotes = FText::FromString(TEXT("Test notes."));
+		Pump->MinTankVolumeL = MinTankVolumeL;
+		Pump->MaxTankVolumeL = MaxTankVolumeL;
+		Pump->StoneLengthCm = StoneLengthCm;
+		return Pump;
+	}
+
 	/**
-	 * Test heaters of the slice's sizes (Data/equipment.json: 50, 100, 200 and 300 W, 20 to 35 cm
-	 * long) and a catalog of all four. Large has the slice heater's size, so FSliceSwimSpace can
-	 * rebuild the startup tank's obstacles.
+	 * Test equipment of the slice's sizes (Data/equipment.json): heaters of 50, 100, 200 and 300 W
+	 * (20 to 35 cm long), lights of brightness 0.6, 1 and 1.6 (90 to 110 cm), air pumps of 60 and
+	 * 150 L/h (stones of 4 and 8 cm), and a catalog of them all. Large, Planted and Medium air pump
+	 * have the slice's sizes, so FSliceSwimSpace can rebuild the startup tank's obstacles.
 	 */
 	struct FTestEquipment
 	{
@@ -174,12 +208,17 @@ namespace AquariaTest
 		TStrongObjectPtr<UAquariaHeaterDefinition> Medium = MakeHeater(TEXT("heater.test_100w"), 100.0, 25.0, 2.5, 50.0, 150.0);
 		TStrongObjectPtr<UAquariaHeaterDefinition> Large = MakeHeater(TEXT("heater.test_200w"), 200.0, 30.0, 2.5, 120.0, 300.0);
 		TStrongObjectPtr<UAquariaHeaterDefinition> Long = MakeHeater(TEXT("heater.test_300w"), 300.0, 35.0, 2.8, 200.0, 500.0);
+		TStrongObjectPtr<UAquariaLightDefinition> BasicLight = MakeLight(TEXT("light.test_basic"), 0.6, 12.0, 90.0, 40.0, 300.0);
+		TStrongObjectPtr<UAquariaLightDefinition> PlantedLight = MakeLight(TEXT("light.test_planted"), 1.0, 20.0, 100.0, 60.0, 400.0);
+		TStrongObjectPtr<UAquariaLightDefinition> HighLight = MakeLight(TEXT("light.test_high"), 1.6, 36.0, 110.0, 100.0, 500.0);
+		TStrongObjectPtr<UAquariaAirPumpDefinition> SmallAirPump = MakeAirPump(TEXT("air_pump.test_small"), 60.0, 2.0, 4.0, 20.0, 150.0);
+		TStrongObjectPtr<UAquariaAirPumpDefinition> MediumAirPump = MakeAirPump(TEXT("air_pump.test_medium"), 150.0, 4.0, 8.0, 80.0, 400.0);
 		TStrongObjectPtr<UAquariaEquipmentCatalog> Catalog;
 
 		FTestEquipment()
 		{
 			Catalog.Reset(NewObject<UAquariaEquipmentCatalog>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
-			Catalog->Equipment = { Small.Get(), Medium.Get(), Large.Get(), Long.Get() };
+			Catalog->Equipment = { Small.Get(), Medium.Get(), Large.Get(), Long.Get(), BasicLight.Get(), PlantedLight.Get(), HighLight.Get(), SmallAirPump.Get(), MediumAirPump.Get() };
 		}
 	};
 
@@ -224,7 +263,7 @@ namespace AquariaTest
 		TStrongObjectPtr<UAquariaScapeCatalog> Catalog;
 		/** The test filters' media, so setups made from this fixture can swap them (MakeSetup assigns the catalog). */
 		FTestMedia Media;
-		/** The test heaters (MakeSetup installs Large and assigns the catalog). */
+		/** The test equipment (MakeSetup installs the Large heater, the planted light and the medium air pump, and assigns the catalog). */
 		FTestEquipment Equipment;
 
 		FTestScape()
@@ -297,12 +336,14 @@ namespace AquariaTest
 			}
 			Obstacles.Append(UAquariaFilterComponent::ComputeLayout(FAquariaTankGeometry(), MakeFilterModel().Get()).Obstacles);
 			Obstacles.Append(AquariaHeaterLayout::Compute(FAquariaTankGeometry(), Scape.Equipment.Large.Get()).Obstacles);
+			Obstacles.Append(AquariaAirPumpLayout::Compute(FAquariaTankGeometry(), Scape.Equipment.MediumAirPump.Get()).Obstacles);
 		}
 	};
 
 	/**
 	 * The slice geometry with two species (6 + 2 fish), the test catalog, one stone (scale 1.6 at
-	 * (5, -30)), the slice's room (21 degC, +/- 2) and the large test heater set to 25 degC.
+	 * (5, -30)), the slice's room (21 degC, +/- 2), the large test heater set to 25 degC, the
+	 * planted test light on 10:00-20:00 and the medium test air pump, switched off.
 	 */
 	inline FAquariaTankSetup MakeSetup(UAquariaSpeciesDefinition* SmallFish, UAquariaSpeciesDefinition* LargeFish, const FTestScape& Scape)
 	{
@@ -313,6 +354,11 @@ namespace AquariaTest
 		Setup.HeaterModel = Scape.Equipment.Large.Get();
 		Setup.HeaterSetpointC = 25.0;
 		Setup.EquipmentCatalog = Scape.Equipment.Catalog.Get();
+		Setup.LightModel = Scape.Equipment.PlantedLight.Get();
+		Setup.LightOnHour = 10.0;
+		Setup.LightOffHour = 20.0;
+		Setup.AirPumpModel = Scape.Equipment.MediumAirPump.Get();
+		Setup.AirPumpMode = EAquariaAirPumpMode::Off;
 		Setup.Stocking.Add({ SmallFish, 6 });
 		Setup.Stocking.Add({ LargeFish, 2 });
 		Setup.ScapeCatalog = Scape.Catalog.Get();

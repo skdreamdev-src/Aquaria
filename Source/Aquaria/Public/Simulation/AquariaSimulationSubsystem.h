@@ -214,6 +214,27 @@ public:
 	 */
 	bool ReplaceHeater(const FGuid& TankId, const FGuid& HeaterId, const FAquariaHeaterSpec& Model);
 
+	/** Gives a tank marked to take its lights from its setup those lights (FAquariaSimulation::SetLights) and broadcasts OnTankChanged. False if refused. */
+	bool SetLights(const FGuid& TankId, const TArray<FAquariaLightState>& Lights);
+
+	/** Gives a tank marked to take its air pumps from its setup those pumps (FAquariaSimulation::SetAirPumps) and broadcasts OnTankChanged. False if refused. */
+	bool SetAirPumps(const FGuid& TankId, const TArray<FAquariaAirPumpState>& AirPumps);
+
+	/** Sets one light's timer and broadcasts OnTankChanged. False, changing nothing, for an unknown tank or light or an hour off the clock. */
+	bool SetLightSchedule(const FGuid& TankId, const FGuid& LightId, double OnHour, double OffHour);
+
+	/** Switches one light on or off and broadcasts OnTankChanged. False for an unknown tank or light. */
+	bool SetLightPowered(const FGuid& TankId, const FGuid& LightId, bool bPowered);
+
+	/** Puts a light of another model in one light's place (FAquariaTankSimulator::ReplaceLight) and broadcasts OnTankChanged. False, changing nothing, if refused. */
+	bool ReplaceLight(const FGuid& TankId, const FGuid& LightId, const FAquariaLightSpec& Model);
+
+	/** Sets when one air pump runs and broadcasts OnTankChanged. False for an unknown tank or pump. */
+	bool SetAirPumpMode(const FGuid& TankId, const FGuid& AirPumpId, EAquariaAirPumpMode Mode);
+
+	/** Puts an air pump of another model in one pump's place (FAquariaTankSimulator::ReplaceAirPump) and broadcasts OnTankChanged. False, changing nothing, if refused. */
+	bool ReplaceAirPump(const FGuid& TankId, const FGuid& AirPumpId, const FAquariaAirPumpSpec& Model);
+
 	/** Advances the simulation by a real-time delta (what Tick does). Returns the steps run. */
 	int32 AdvanceRealTime(double RealDeltaSeconds);
 

@@ -4,6 +4,165 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M13: Lights and an air pump (Phase 4)
+
+### Decisions
+- **Lights are equipment, replacing M7's fixed schedule.** Each light has a power, an intensity (1 is the slice's light), a daily timer and a switch.
+  - The tank's light level is the sum of its lit lights' intensities, clamped to 3. Plants and algae read it as before, so a slice on 10:00–20:00 at intensity 1 behaves as it did.
+  - The timer runs over midnight when off is earlier; equal hours mean never, 0 to 24 all day.
+  - A tank without a light is dark: plants and algae stop growing.
+  - A light's heat goes to the room, not the water (simplification).
+- **An air pump speeds the surface's gas exchange; it is not an oxygen source.** Gas exchange K gains `AirReaerationPerAirTurnover` (0.5) × airflow ÷ volume while it runs, which raises oxygen and drives out CO2.
+  - Its mode is the player's choice: Off, Always, or At night (while the lights are off).
+  - At night is the planted-tank choice: most of the night's oxygen gain, and more CO2 left for plants by day. Always gives the most oxygen but costs plants CO2.
+  - It decides whether to run from the light level at the start of each step (a new step 0, which also meters the lights' and pumps' energy).
+- **Equipment content.** `Data/equipment.json` adds three placeholder LED bars and two air pumps:
+
+  | Model | Values |
+  |---|---|
+  | Basic LED bar | intensity 0.6, 12 W, 90 cm |
+  | Planted LED bar | intensity 1.0, 20 W, 100 cm |
+  | High-output LED bar | intensity 1.6, 36 W, 110 cm |
+  | Small air pump | 60 L/h, 2 W, 4 cm stone |
+  | Air pump, 150 L/h | 150 L/h, 4 W, 8 cm stone |
+
+  The import makes `UAquariaLightDefinition` and `UAquariaAirPumpDefinition` assets in the equipment catalog. Installed equipment copies its model's values, and saves keep the copy.
+  - The slice starts with the Planted LED bar on 10:00–20:00 and the 150 L/h air pump switched off, so the slice's water is as it was until the player uses it.
+- **Compact and secondary placement.**
+  - The light is a thin bar across the top of the tank, a little behind the middle, with a rect light under it. The rect light gives 300 cd per light level, a *placeholder* look that is not verified on screen.
+  - The air stone lies on the substrate 3 cm in front of the back glass, right of the middle. Its airline climbs the back glass and goes over the rim, and the small pump body stands on the stand's shelf, left of the middle (the canister is at the right).
+  - Fish swim around the stone and airline, and aquascape items keep 1 cm from them (`BlocksAirStone`).
+  - The stone must fit inside the glass, 1 cm from the filter's pipes and the heater. The pump body must stand 1 cm from the canister, and a bar may not be longer than the tank is wide.
+  - Bubbles rise above the stone while the pump runs.
+- **The player controls them from the Equipment panel.**
+  - Light: each end of the timer moves an hour earlier or later. A step is offered only if it gives the longer or shorter day it promises and leaves the light on some hours.
+  - Light: switch off (with confirmation) or on, or swap for another light that fits. A swap keeps the id, timer and switch.
+  - Air pump: choose Off, At night or Always. The mode in use is highlighted and not offered again.
+  - Air pump: swap for another pump that fits. A swap keeps the id and mode.
+  - Feedback gives the new day's length and, past 10 hours (`LongPhotoperiodHours`), says a long day feeds algae.
+  - The HUD refuses hours off the clock, equal hours ("to darken it, switch it off"), an invalid mode and the mode already set.
+  - The Heater chip became an Equipment chip, shown while any equipment needs attention.
+  - Warnings: a light switched off, no light, a timer that never lights the tank, a long day, an air stone crowded by an item. Running the air pump all the time in a planted tank is a caution on its card, not a warning: a crowded or warm tank may need the oxygen by day.
+- **Advice names the new levers.** The water panel's low-oxygen advice says to set the air pump to run (at night, or now when oxygen is dangerous), and its low-pH advice mentions night aeration. The algae panel's long-day driver and advice say to set the timer to 10 hours or less.
+- **Save version 9** stores lights and air pumps. A version 8 save is marked to take its setup's light and air pump, which the tank installs on load.
+
+### Completed
+- **`AquariaSim`:**
+  - Light and air pump specs and states (`AquariaEquipmentState.h`), with validation and sanitizing (`IsAirPumpMode`).
+  - Step 0 (equipment energy and running), the air term in steps 5 and 6, and the report's fields.
+  - Actions (`InstallLight`, `SetLightSchedule`, `SetLightPowered`, `ReplaceLight`, `InstallAirPump`, `SetAirPumpMode`, `ReplaceAirPump`) and queries (`GetLightLevelAt`, `GetLightHoursPerDay`, `GetRunningAirflowLph`, `GetGasExchangePerHour`).
+  - The host's `SetLights`, `SetAirPumps` and actions.
+  - The placeholder light schedule is removed; sim tests use a test light on the old schedule.
+- **`Aquaria`:**
+  - Light and air pump definitions and catalog lookups, with validation.
+  - The setup's starting light and air pump, validated for values, fit and tank volume.
+  - `AquariaLightLayout` and `AquariaAirPumpLayout`; the `BlocksAirStone` placement rule.
+  - The tank actor's drawn bar, stone, airline, pump body, bubbles and rect light; setup equipment for old saves; `CanFitLight`, `CanFitAirPump`, `ReplaceLight`, `ReplaceAirPump` and `GetItemsCrowdingAirStone`.
+  - The subsystem's actions.
+  - `AquariaEquipmentView` light and air cards and warnings, the HUD's five new actions, the widget's buttons, and the water, algae and debug texts.
+  - Save v9 and its migration.
+  - The importer reads lights and air pumps, and the slice setup gets its light and air pump.
+- **9 new automation tests, 182 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Light and air pump actions, energy, gas exchange (`Aquaria.Sim.LightAir.*`) | 3 |
+  | Air pump off, at night and always in a planted tank (`Aquaria.Sim.Scenario.AirPumpDayAndNight`) | 1 |
+  | The host's light and air actions (`Aquaria.Sim.Host.LightsAndAirPumps`) | 1 |
+  | The layouts (`Aquaria.Content.LightAndAirLayoutIsCompact`) | 1 |
+  | The equipment panel's cards and the advice (`Aquaria.UI.Panels.EquipmentViewLightAndAir`, `Aquaria.UI.Panels.AdviceForLightAndAir`) | 2 |
+  | Light and air in the world: drawn, lit, bubbles, fit, swaps, HUD actions, saves (`Aquaria.World.LightAndAir`) | 1 |
+
+  Existing tests now also cover:
+  - the setup's light and air pump and their validation;
+  - the startup map's light and air pump against the JSON;
+  - the equipment assets against the JSON;
+  - the air stone's obstacles in the fish and aquascape tests;
+  - the HUD widget's light and air buttons and the Equipment chip;
+  - the save round trip and the v8→v9 migration.
+- **Docs:**
+  - `SIMULATION_MODEL.md`: units, state, §4 lights as equipment, step 0, the air term, light and air actions, a new §7.6 with figures and a balancing note, simplifications, deferred items and tests.
+  - `TECHNICAL_ARCHITECTURE.md` §11: lights and air in the class map, the layouts, the tank actor, the panel and the content.
+
+### Review
+An independent review read the M13 changes; it did not build or run anything. It found these sound:
+- the timer rule (plain, over midnight, equal hours, 0–24, NaN);
+- the light level and its clamp;
+- step 0, the air term in the oxygen and CO2 exchange, and the energy accounting;
+- the removal of the old schedule from code and config;
+- input guards, loaded-state validation, save v9 and the 8→9 migration;
+- the host's id checks;
+- the fit checks shared by setup validation, the tank and the layouts;
+- swaps offered only where the tank can make them;
+- the widget's routing, the no-equipment paths and event-driven updates;
+- the importer.
+
+It also checked the doc's exchange-rate figures, energy figures, clearances and test names against the code and data. Its findings, each confirmed in the code and fixed:
+- **24:00 and 00:00 are the same hour, but the timer checks compared the numbers.**
+  - From a 24:00–01:00 timer, the HUD accepted "Off at 00:00", and the widget offered it, leaving the light never on.
+  - The HUD and widget now judge a timer by its lit hours (`AquariaEquipmentView::GetTimerHours`).
+  - The widget offers a step only if it gives the longer or shorter day its tip promises. From a day 24 hours long, the "longer" steps had wrapped to a 1-hour day.
+  - The card says "on all day" instead of "on at 00:00, off at 00:00".
+  - Setup validation now warns about a timer that never lights the tank.
+  - Switching on a light whose timer never lights it now says so.
+  - New panel, widget, world and content cases.
+- **The plant panel named "the dimmed light"** when a weaker light was the limit. It now says "a weak light (a brighter light helps: Equipment panel)"; tinted water still names the tint.
+- **One air pump refusal text covered four causes.** The layout now reports which check failed (`GetFitProblems`): stone too long, the filter's pipes, the heater, or the canister. The tank names that cause.
+- **Air pump card texts:**
+  - A pump pushing no air said "Resting until the lights go off"; it now says it does nothing.
+  - Running all the time counted as costing plants CO2 by day even in a tank with no light; it no longer does.
+- **Docs:**
+  - Unknown lights, air pumps and heaters return false; only an unknown tank is logged. The M12 heater text had the same error, now fixed too.
+  - Light swaps check the bar's length only; a volume mismatch gets a note.
+  - Plants and algae are step 3 (doc and code comment).
+  - The architecture doc still listed the removed `IsLightOn`, and "heater chips".
+  - Stale "0..1 of full light" comments and data notes; the tuning comment's 120 L/h example.
+  - The brightness example comment.
+
+Lower-confidence concerns, decided:
+- **Default timer and mode on the definitions are unused.** They are now labelled, in the header and `equipment.json`, as for installing new equipment (Phase 5).
+- **A heater swap did not check the air stone.** It now does, as setup validation does. The case cannot occur with the current catalog, so it is untested.
+- **Duplicate ids within one tank across kinds passed load validation** (a pattern from M12). Filters, heaters, lights and air pumps now share one id space per tank (new validation case).
+- **The redraw left bubbles drawn.** A redraw now clears them, and the next look update draws them at the current stone.
+- **Running all the time in a planted tank was a permanent warning,** keeping the Equipment chip on for a legitimate choice. It is now a caution on the pump's card, saying to run it at night unless the fish need the oxygen by day; the chip stays quiet.
+- **Not changed:** if the host refused the setup's equipment for an old save, the tank would draw equipment the simulation lacks. This mirrors the heater. A valid setup's ids derive from its tank id, so this happens only with a duplicate tank id, which is refused earlier.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, before and after the review fixes.
+- Full automation suite: **182 of 182 passed** after the review fixes, and no declared test was missing.
+  - One test logged a warning: the engine's internet check timed out (`LogHttp`, in `Aquaria.Fish.School.DeadFishSinkRollAndStayContained`), which is not from the project.
+  - Before the fixes, it passed 182 of 182 with no warnings.
+  - After the fixes, the first run failed 2: the host tests' expected warning counts. A heater or light given its tank's filter id now logs twice: once for the id space the tank's equipment shares, and once for the id in use. The counts were updated.
+- Found and fixed while testing:
+  - The scenario's first assertions expected the night mode's lowest oxygen to equal the always-on mode's within 0.1 mg/L. Night gains 0.50 mg/L over no pump; always-on gains 0.63. The test now asks for at least 70% of the always-on gain.
+  - Earlier scenario setups gave the plants no nitrogen, so every mode lost the same 85 mg. Nitrate, heavier stocking and lower flow make the modes differ.
+  - Several tests needed the air stone's two obstacles counted, the light and air pump set from `tank_setup.json`, or none on the narrow tank.
+- While writing the layout test, a gap turned up: the air pump body stood at the middle of the shelf, and nothing checked it against the canister. It now stands left of the middle, and the fit check refuses it within 1 cm of the canister (new content case).
+- `ImportContent.py` ran OK after the review fixes, with notes changed in `equipment.json` and `scape_items.json`. All 28 `.uasset` and `.umap` files hashed the same before and after, so the import is idempotent. The equipment assets and the map are byte-identical to the first M13 import.
+- Figures (`SIMULATION_MODEL.md` §7.6):
+  - A dark, stocked tank, 6 h: O2 7.52 mg/L without air and 8.04 with; CO2 1.88 and 1.39 mg/L; pH 7.57 and 7.70.
+  - The planted test tank over two days:
+
+    | Air pump mode | Lowest O2 (mg/L) | CO2 in the light (mg/L) | Plant growth (mg) | Pump energy (Wh) |
+    |---|---|---|---|---|
+    | Off | 7.20 | 2.33 | 240 | — |
+    | At night | 7.70 | 1.85 | 203 | 112 |
+    | Always | 7.83 | 1.55 | 175 | 192 |
+- Not verified: anything on screen, including the light bar, the tank light, the air stone, the airline and the bubbles (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified**, including the light bar, its rect light, the air stone and the bubbles. This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+- **The 75% framing** holds at 21:9 only (61% at 16:9, 55% at 16:10, 46% at 4:3).
+- **Pellet rounding has no fixed bound** once meals change between feedings (`SIMULATION_MODEL.md` §6.1).
+- **Light and air scope:**
+  - a light or air pump cannot yet be added to or removed from a tank (Phase 5, with purchasing);
+  - in the game, only a tank's first light and first air pump are drawn and swappable, though the simulation runs any number;
+  - no spectrum, sunrise ramp, CO2 injection or UV yet;
+  - no wear or faults yet (M15).
+
+---
+
 ## 2026-12-06 — M12: Heater and room temperature (Phase 4)
 
 ### Decisions

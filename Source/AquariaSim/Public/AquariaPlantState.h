@@ -22,7 +22,7 @@ struct AQUARIASIM_API FAquariaPlantSpec
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plant")
 	double MaxGrowthPerDay = 0.2;
 
-	/** Light level (0..1 of the tank light's full intensity) at which the plant grows at half its saturating-light rate. Low for undemanding plants. */
+	/** Light level (1 = the slice's light; up to 3 with brighter lights) at which the plant grows at half its saturating-light rate. Low for undemanding plants. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plant")
 	double LightHalfSaturation = 0.25;
 

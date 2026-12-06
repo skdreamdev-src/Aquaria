@@ -3,17 +3,22 @@
 #include "CoreMinimal.h"
 #include "UI/AquariaUIFormat.h"
 
+class UAquariaAirPumpDefinition;
 class UAquariaEquipmentCatalog;
 class UAquariaHeaterDefinition;
+class UAquariaLightDefinition;
 class UAquariaSpeciesDefinition;
+struct FAquariaAirPumpState;
 struct FAquariaHeaterState;
+struct FAquariaLightState;
+enum class EAquariaAirPumpMode : uint8;
 struct FAquariaSimTuning;
 struct FAquariaTankState;
 
-/** Another heater the player can put in the installed one's place (from the tank's equipment catalog). */
-struct AQUARIA_API FAquariaHeaterSwapView
+/** Another piece of equipment the player can put in an installed one's place (from the tank's equipment catalog). */
+struct AQUARIA_API FAquariaEquipmentSwapView
 {
-	/** The heater to put in (found again in the tank's equipment catalog when the swap is done). */
+	/** The model to put in (found again in the tank's equipment catalog when the swap is done). */
 	FName ModelId;
 	/** "Swap for: Compact heater, 300 W" */
 	FText Label;
@@ -22,6 +27,8 @@ struct AQUARIA_API FAquariaHeaterSwapView
 	/** False when it does not fit the tank (Consequence says why): the panel shows it disabled. */
 	bool bFits = true;
 };
+
+using FAquariaHeaterSwapView = FAquariaEquipmentSwapView;
 
 /** One heater on the equipment panel. */
 struct AQUARIA_API FAquariaHeaterView
@@ -47,7 +54,52 @@ struct AQUARIA_API FAquariaHeaterView
 	TArray<FAquariaHeaterSwapView> Swaps;
 };
 
-/** The equipment panel (M12): the room, what keeping the water warm takes, and the tank's heaters. */
+/** One light on the equipment panel (M13). */
+struct AQUARIA_API FAquariaLightView
+{
+	FGuid LightId;
+	FName ModelId;
+	/** "Planted LED bar" (the definition's name, or one made from the id) */
+	FText Title;
+	EAquariaWaterBand Band = EAquariaWaterBand::Unknown;
+	/** "Lit until 20:00." / "Dark until 10:00 (its timer)." / "Switched off: ..." */
+	FText Status;
+	/** "Timer: on at 10:00, off at 20:00 (10 hours a day)." */
+	FText Timer;
+	double OnHour = 0.0;
+	double OffHour = 0.0;
+	bool bPowered = false;
+	/** "Brightness 1.0: most plants grow well under it." */
+	FText Brightness;
+	/** "20 W · 0.40 kWh used" ("Off · ..." while switched off) */
+	FText Power;
+	FText Notes;
+	TArray<FAquariaEquipmentSwapView> Swaps;
+};
+
+/** One air pump on the equipment panel (M13). */
+struct AQUARIA_API FAquariaAirPumpView
+{
+	FGuid AirPumpId;
+	FName ModelId;
+	FText Title;
+	EAquariaWaterBand Band = EAquariaWaterBand::Unknown;
+	/** "Running: bubbles stir the surface." / "Resting until the lights go off." / "Off." */
+	FText Status;
+	EAquariaAirPumpMode Mode;
+	/** What its mode means: "Runs at night, while the lights are off: ..." */
+	FText ModeText;
+	/** "While it runs the surface trades gas about 75% faster: more oxygen, less CO2." */
+	FText Effect;
+	/** "4 W · 0.05 kWh used" */
+	FText Power;
+	FText Notes;
+	TArray<FAquariaEquipmentSwapView> Swaps;
+
+	FAquariaAirPumpView();
+};
+
+/** The equipment panel (M12, M13): the room, what keeping the water warm takes, the tank's heaters, lights and air pumps. */
 struct AQUARIA_API FAquariaEquipmentView
 {
 	bool bHasTank = false;
@@ -67,10 +119,18 @@ struct AQUARIA_API FAquariaEquipmentView
 	TArray<FAquariaHeaterView> Heaters;
 	/** Shown instead of heater cards when there are none. */
 	FText Empty;
+	/** The light's day: "Lights: on 10 hours a day (10:00 to 20:00)." */
+	FText LightDay;
+	TArray<FAquariaLightView> Lights;
+	/** Shown instead of light cards when there are none. */
+	FText NoLights;
+	TArray<FAquariaAirPumpView> AirPumps;
 	/** What needs attention, most serious first. */
 	TArray<FText> Warnings;
 
 	const FAquariaHeaterView* FindHeater(const FGuid& HeaterId) const;
+	const FAquariaLightView* FindLight(const FGuid& LightId) const;
+	const FAquariaAirPumpView* FindAirPump(const FGuid& AirPumpId) const;
 };
 
 /** What the equipment view is built from. Pointers are read only during Build and may be null. */
@@ -88,6 +148,14 @@ struct AQUARIA_API FAquariaEquipmentViewInput
 	TMap<FName, FText> HeaterFitProblems;
 	/** Aquascape items standing against the installed heater (AAquariaTankActor::GetItemsCrowdingHeater): each gets a warning. */
 	TArray<FText> ItemsCrowdingHeater;
+	/** Definitions of the installed lights and air pumps, matched by model id (null entries skipped). */
+	TArray<const UAquariaLightDefinition*> LightModels;
+	TArray<const UAquariaAirPumpDefinition*> AirPumpModels;
+	/** Why a catalog light or air pump cannot go into this tank, by model id (AAquariaTankActor::CanFitLight, CanFitAirPump). */
+	TMap<FName, FText> LightFitProblems;
+	TMap<FName, FText> AirPumpFitProblems;
+	/** Aquascape items standing against the installed air stone (AAquariaTankActor::GetItemsCrowdingAirStone). */
+	TArray<FText> ItemsCrowdingAirStone;
 };
 
 /** What keeping the water at a setpoint takes over one day in the tank's room (from the heat model). */
@@ -124,6 +192,38 @@ namespace AquariaEquipmentView
 
 	/** How far one click turns a heater's thermostat, degC. */
 	inline constexpr double SetpointStepC = 0.5;
+
+	/** How far one click moves a light's timer, hours. */
+	inline constexpr double TimerStepHours = 1.0;
+
+	/**
+	 * A day lit longer than this, hours, feeds algae more than plants need (the panels warn; a
+	 * gameplay rule of thumb, as aquarists keep planted tanks lit 8 to 10 hours).
+	 */
+	inline constexpr double LongPhotoperiodHours = 10.0;
+
+	/** A timer hour moved by Hours, wrapped onto the clock (0 <= result < 24). */
+	AQUARIA_API double MoveTimerHour(double Hour, double Hours);
+
+	/**
+	 * Hours a day a timer set to these hours lights the tank (FAquariaLightState::GetTimerHoursPerDay):
+	 * 0 for equal hours, and for 24 and 0, which are the same hour.
+	 */
+	AQUARIA_API double GetTimerHours(double OnHour, double OffHour);
+
+	/** The lights the panel offers in a light's place (the catalog's other lights), as GetHeaterSwaps. */
+	AQUARIA_API TArray<FAquariaEquipmentSwapView> GetLightSwaps(const FAquariaLightState& Light, const FAquariaTankState& Tank,
+		const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems);
+
+	/** The air pumps the panel offers in an air pump's place (the catalog's other air pumps), as GetHeaterSwaps. */
+	AQUARIA_API TArray<FAquariaEquipmentSwapView> GetAirPumpSwaps(const FAquariaAirPumpState& Pump, const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning,
+		const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems);
+
+	/** How much faster the surface trades gas with this airflow running than without it, as a share (0.75 = 75% faster). */
+	AQUARIA_API double GetAirExchangeGain(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double AirflowLph);
+
+	/** "Off", "Always" or "At night" (the mode button's label). */
+	AQUARIA_API FText AirPumpModeLabel(EAquariaAirPumpMode Mode);
 
 	/**
 	 * The heaters the panel offers in a heater's place: the catalog's other heaters, each with what

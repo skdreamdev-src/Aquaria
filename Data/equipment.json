@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "notes": "Tank equipment the player can install or swap in (M12: heaters; lights, air pumps and feeders follow). All values are balancing PLACEHOLDERS, not measured product data. Every entry has the common fields (what it does, how to look after it, the tank volumes it suits, its placeholder colour) and one object for its kind. A heater: power_w (all of it heats the water while it heats), its dial (min_setpoint_c..max_setpoint_c), thermostat_band_c (it heats from half of this below the setpoint until half of it above), default_setpoint_c (how it comes set), and its size: length_cm (tube and thermostat head) and diameter_cm. It stands upright against the left side glass near the back and needs length_cm + 5 cm of water above the substrate. Imported into /Game/Aquaria/Data/Equipment by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) listing every entry in this order. Saves copy an installed heater's values: changing them here changes newly installed heaters only.",
+  "notes": "Tank equipment the player can install or swap in (M12: heaters; M13: lights and air pumps; feeders follow). All values are balancing PLACEHOLDERS, not measured product data. Every entry has the common fields (what it does, how to look after it, the tank volumes it suits, its placeholder colour) and one object for its kind. A heater: power_w (all of it heats the water while it heats), its dial (min_setpoint_c..max_setpoint_c), thermostat_band_c (it heats from half of this below the setpoint until half of it above), default_setpoint_c (how it comes set), and its size: length_cm (tube and thermostat head) and diameter_cm. It stands upright against the left side glass near the back and needs length_cm + 5 cm of water above the substrate. A light: power_w (electricity; its heat goes to the room), intensity (light level while lit; 1 is the slice's light, at most 3; several lights add up), default_on_hour and default_off_hour (the timer it comes set to, 0..24, over midnight when off is earlier; for installing one new, Phase 5: the setup's starting light has its own timer and a swap keeps the timer), length_cm (the bar lies across the top of the tank and must not be longer than the tank is wide) and light_color (a placeholder for its spectrum). An air pump: power_w, airflow_lph (air through its stone; it adds gas exchange in proportion to airflow per litre of water, raising oxygen and driving out CO2), default_mode (off, always or lights_off: when it comes set to run; for installing one new, Phase 5: the setup's starting air pump has its own mode and a swap keeps the mode) and stone_length_cm (its air stone lies on the substrate near the back glass, right of the middle). Imported into /Game/Aquaria/Data/Equipment by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) listing every entry in this order. Saves copy installed equipment's values: changing them here changes newly installed equipment only.",
   "catalog_asset_name": "DA_EquipmentCatalog_Slice",
   "equipment": [
     {
@@ -54,6 +54,71 @@
       "max_tank_volume_l": 500.0,
       "body_color": [0.05, 0.06, 0.07],
       "heater": { "power_w": 300.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 35.0, "diameter_cm": 2.8 }
+    },
+    {
+      "id": "light.led_bar_basic",
+      "asset_name": "DA_Light_LedBarBasic",
+      "kind": "light",
+      "display_name": "Basic LED bar",
+      "data_status": "placeholder",
+      "description": "A modest LED bar: enough for undemanding plants such as ferns and mosses, and gentle on algae.",
+      "care_notes": "Keep it on a timer: plants need a steady day, and algae thrive on long days. Eight to ten hours suits most planted tanks; shorten the day if algae grow fast.",
+      "min_tank_volume_l": 40.0,
+      "max_tank_volume_l": 300.0,
+      "body_color": [0.06, 0.07, 0.08],
+      "light": { "power_w": 12.0, "intensity": 0.6, "default_on_hour": 10.0, "default_off_hour": 20.0, "length_cm": 90.0, "light_color": [1.0, 0.96, 0.88] }
+    },
+    {
+      "id": "light.led_bar_planted",
+      "asset_name": "DA_Light_LedBarPlanted",
+      "kind": "light",
+      "display_name": "Planted LED bar",
+      "data_status": "placeholder",
+      "description": "A brighter LED bar for planted tanks: most plants grow well under it.",
+      "care_notes": "Keep it on a timer: plants need a steady day, and algae thrive on long days. Eight to ten hours suits most planted tanks; shorten the day if algae grow fast.",
+      "min_tank_volume_l": 60.0,
+      "max_tank_volume_l": 400.0,
+      "body_color": [0.06, 0.07, 0.08],
+      "light": { "power_w": 20.0, "intensity": 1.0, "default_on_hour": 10.0, "default_off_hour": 20.0, "length_cm": 100.0, "light_color": [1.0, 0.97, 0.92] }
+    },
+    {
+      "id": "light.led_bar_high",
+      "asset_name": "DA_Light_LedBarHigh",
+      "kind": "light",
+      "display_name": "High-output LED bar",
+      "data_status": "placeholder",
+      "description": "A strong LED bar for demanding plants. It feeds algae too: keep the day short, and add CO2-hungry plants.",
+      "care_notes": "Keep it on a timer: plants need a steady day, and algae thrive on long days. Eight to ten hours suits most planted tanks; shorten the day if algae grow fast.",
+      "min_tank_volume_l": 100.0,
+      "max_tank_volume_l": 500.0,
+      "body_color": [0.06, 0.07, 0.08],
+      "light": { "power_w": 36.0, "intensity": 1.6, "default_on_hour": 10.0, "default_off_hour": 20.0, "length_cm": 110.0, "light_color": [0.98, 0.98, 1.0] }
+    },
+    {
+      "id": "air_pump.small",
+      "asset_name": "DA_AirPump_Small",
+      "kind": "air_pump",
+      "display_name": "Small air pump",
+      "data_status": "placeholder",
+      "description": "A quiet air pump with a short air stone, for small and medium tanks.",
+      "care_notes": "Run it at night, when plants use oxygen too, or all the time in a warm or crowded tank. In a planted tank, bubbles by day drive out the CO2 the plants need. Keep its stone clear of debris.",
+      "min_tank_volume_l": 20.0,
+      "max_tank_volume_l": 150.0,
+      "body_color": [0.85, 0.86, 0.88],
+      "air_pump": { "power_w": 2.0, "airflow_lph": 60.0, "default_mode": "off", "stone_length_cm": 4.0 }
+    },
+    {
+      "id": "air_pump.medium",
+      "asset_name": "DA_AirPump_Medium",
+      "kind": "air_pump",
+      "display_name": "Air pump, 150 L/h",
+      "data_status": "placeholder",
+      "description": "An air pump with a longer stone for larger tanks: a steady curtain of bubbles stirs the surface.",
+      "care_notes": "Run it at night, when plants use oxygen too, or all the time in a warm or crowded tank. In a planted tank, bubbles by day drive out the CO2 the plants need. Keep its stone clear of debris.",
+      "min_tank_volume_l": 80.0,
+      "max_tank_volume_l": 400.0,
+      "body_color": [0.85, 0.86, 0.88],
+      "air_pump": { "power_w": 4.0, "airflow_lph": 150.0, "default_mode": "off", "stone_length_cm": 8.0 }
     }
   ]
 }

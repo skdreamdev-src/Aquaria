@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
+#include "AquariaEquipmentState.h"
 #include "UI/AquariaAlgaeView.h"
 #include "UI/AquariaConfirmGate.h"
 #include "UI/AquariaConstructionView.h"
@@ -107,7 +108,17 @@ struct AQUARIA_API FAquariaHudAction
 		/** Switch heater HeaterId on or off. */
 		ToggleHeater,
 		/** Put a heater of model DefinitionId in heater HeaterId's place. */
-		ReplaceHeater
+		ReplaceHeater,
+		/** Set light EquipmentId's timer to OnHour..OffHour. */
+		SetLightTimer,
+		/** Switch light EquipmentId on or off. */
+		ToggleLight,
+		/** Put a light of model DefinitionId in light EquipmentId's place. */
+		ReplaceLight,
+		/** Set air pump EquipmentId's mode to AirMode. */
+		SetAirPumpMode,
+		/** Put an air pump of model DefinitionId in air pump EquipmentId's place. */
+		ReplaceAirPump
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -126,6 +137,13 @@ struct AQUARIA_API FAquariaHudAction
 	FGuid HeaterId;
 	/** The thermostat setting to turn to, degC (SetHeaterSetpoint). */
 	double SetpointC = 0.0;
+	/** The light or air pump (SetLightTimer, ToggleLight, ReplaceLight, SetAirPumpMode, ReplaceAirPump). */
+	FGuid EquipmentId;
+	/** The timer to set, hours of the day 0..24 (SetLightTimer). */
+	double OnHour = 0.0;
+	double OffHour = 0.0;
+	/** The mode to set (SetAirPumpMode). */
+	EAquariaAirPumpMode AirMode = EAquariaAirPumpMode::Off;
 	/** Destructive: the first request only asks for confirmation. */
 	bool bNeedsConfirmation = false;
 
@@ -148,6 +166,12 @@ struct AQUARIA_API FAquariaHudAction
 	/** Switching a heater off asks for confirmation (bNeedsConfirmation): the water then cools toward the room. */
 	static FAquariaHudAction MakeToggleHeater(const FGuid& HeaterId, bool bNeedsConfirmation);
 	static FAquariaHudAction MakeReplaceHeater(const FGuid& HeaterId, FName ModelId);
+	static FAquariaHudAction MakeSetLightTimer(const FGuid& LightId, double OnHour, double OffHour);
+	/** Switching a light off asks for confirmation (bNeedsConfirmation): plants then stop growing. */
+	static FAquariaHudAction MakeToggleLight(const FGuid& LightId, bool bNeedsConfirmation);
+	static FAquariaHudAction MakeReplaceLight(const FGuid& LightId, FName ModelId);
+	static FAquariaHudAction MakeSetAirPumpMode(const FGuid& AirPumpId, EAquariaAirPumpMode Mode);
+	static FAquariaHudAction MakeReplaceAirPump(const FGuid& AirPumpId, FName ModelId);
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -175,13 +199,18 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(const FGuid& /*HeaterId*/, double /*SetpointC*/)> SetHeaterSetpoint;
 	TFunction<void(const FGuid& /*HeaterId*/)> ToggleHeater;
 	TFunction<void(const FGuid& /*HeaterId*/, FName /*ModelId*/)> ReplaceHeater;
+	TFunction<void(const FGuid& /*LightId*/, double /*OnHour*/, double /*OffHour*/)> SetLightTimer;
+	TFunction<void(const FGuid& /*LightId*/)> ToggleLight;
+	TFunction<void(const FGuid& /*LightId*/, FName /*ModelId*/)> ReplaceLight;
+	TFunction<void(const FGuid& /*AirPumpId*/, EAquariaAirPumpMode)> SetAirPumpMode;
+	TFunction<void(const FGuid& /*AirPumpId*/, FName /*ModelId*/)> ReplaceAirPump;
 };
 
 /**
  * The game's UI over the aquarium, in Slate (no assets needed, so it builds and tests headless):
  *  - a compact status strip (top left): water, filter, fish and plant chips, and an algae chip
- *    and a heater chip while they need attention, each opening its panel, then the clock and the
- *    tank light;
+ *    and an equipment chip while they need attention, each opening its panel, then the clock and
+ *    the tank light;
  *  - a toolbar (bottom): panels, construction, feeding, pause, speed, save, load and hide-UI;
  *  - one detail panel at a time on the right (water quality, filtration, equipment, fish, plants or
  *    algae), closed by default so the aquarium stays dominant;

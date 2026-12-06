@@ -105,6 +105,25 @@ public:
 	bool ReplaceHeater(const FGuid& HeaterId, FName ModelId);
 
 	/**
+	 * Sets a light's timer of the viewed tank to on at OnHour, off at OffHour (hours of the day,
+	 * 0..24; over midnight when OffHour is earlier). Refused, saying why, if the light is not there,
+	 * an hour is off the clock or both are the same hour (a light never on: switch it off instead).
+	 */
+	bool SetLightTimer(const FGuid& LightId, double OnHour, double OffHour);
+
+	/** Switches a light of the viewed tank on or off. Returns false, saying why, if nothing was done. */
+	bool ToggleLight(const FGuid& LightId);
+
+	/** Puts a light of model ModelId from the equipment catalog in the tank's first light's place (as ReplaceHeater). */
+	bool ReplaceLight(const FGuid& LightId, FName ModelId);
+
+	/** Sets an air pump's mode (off, always, while the lights are off). Returns false, saying why, if nothing was done. */
+	bool SetAirPumpMode(const FGuid& AirPumpId, EAquariaAirPumpMode Mode);
+
+	/** Puts an air pump of model ModelId from the equipment catalog in the tank's first air pump's place (as ReplaceHeater). */
+	bool ReplaceAirPump(const FGuid& AirPumpId, FName ModelId);
+
+	/**
 	 * Saves the world into the quick slot and shows the result. Returns false if nothing was
 	 * saved. A save on disk that this session neither made nor loaded holds progress it has not
 	 * seen: the first request then only says so, and a second within a few seconds saves.

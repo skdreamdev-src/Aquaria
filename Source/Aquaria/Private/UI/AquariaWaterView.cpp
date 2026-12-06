@@ -243,6 +243,20 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 	const FAquariaWaterAssessment Assessment = FAquariaWaterAssessment::Assess(Water, Tuning, Guidance, Specs);
 	const FFilterContext Filter = GetFilterContext(Tank, Input.MediaCatalog);
 	const bool bPlants = !Tank.Plants.IsEmpty();
+	// Air pumps (M13): one that could run but is set off is advice for low oxygen and acid water.
+	bool bAirRunsSometimes = false;
+	bool bAirRunsByDay = false;
+	bool bAirIdle = false;
+	for (const FAquariaAirPumpState& Pump : Tank.AirPumps)
+	{
+		if (Pump.AirflowLph > 0.0)
+		{
+			bAirRunsSometimes |= Pump.Mode != EAquariaAirPumpMode::Off;
+			bAirRunsByDay |= Pump.Mode == EAquariaAirPumpMode::Always;
+			bAirIdle |= Pump.Mode == EAquariaAirPumpMode::Off;
+		}
+	}
+	bAirIdle &= !bAirRunsSometimes;
 	View.bHasTank = true;
 
 	auto MakeParameter = [&Input](EAquariaWaterReading Reading, EAquariaWaterBand Band)
@@ -322,6 +336,10 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 			{
 				P.Action = FText::Format(LOCTEXT("PhLowLowFlow", "Restore filter flow (rinse clogged mechanical media): at {0} of its flow the surface moves less, so CO2 builds up and the water turns acid."),
 					Percent(Filter.FlowFraction));
+			}
+			else if (bAirIdle)
+			{
+				P.Action = LOCTEXT("PhLowSoftWaterAir", "Add buffer: more KH lifts the pH. Running the air pump at night (Equipment panel) also drives out CO2 and lifts it a little.");
 			}
 			else
 			{
@@ -472,6 +490,12 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		{
 			Cause = FText::Format(LOCTEXT("OxygenPlants", "{0} Plants add oxygen while the light is on and use a little at night, so it is lowest just before the light comes on."), Cause);
 		}
+		if (bAirRunsSometimes)
+		{
+			Cause = bAirRunsByDay
+				? FText::Format(LOCTEXT("OxygenAir", "{0} The air pump's bubbles stir the surface too."), Cause)
+				: FText::Format(LOCTEXT("OxygenAirNight", "{0} The air pump's bubbles stir the surface too while the lights are off."), Cause);
+		}
 		if (!Filter.bRunning)
 		{
 			Cause = FText::Format(LOCTEXT("OxygenNoFlow", "{0} With no filter flow the surface barely moves."), Cause);
@@ -481,9 +505,13 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 			Cause = FText::Format(LOCTEXT("OxygenLowFlow", "{0} Filter flow is down to {1}, so the surface moves less."), Cause, Percent(Filter.FlowFraction));
 		}
 		P.Explanation = Cause;
-		P.Action = LowerAction(P.Band,
-			LOCTEXT("OxygenCaution", "Restore filter flow (rinse clogged mechanical media) and feed less."),
-			LOCTEXT("OxygenDanger", "Change some water now (fresh water carries oxygen) and restore filter flow."));
+		P.Action = bAirIdle
+			? LowerAction(P.Band,
+				LOCTEXT("OxygenCautionAir", "Set the air pump to run at night (Equipment panel), restore filter flow (rinse clogged mechanical media) and feed less."),
+				LOCTEXT("OxygenDangerAir", "Change some water now (fresh water carries oxygen) and set the air pump to run (Equipment panel)."))
+			: LowerAction(P.Band,
+				LOCTEXT("OxygenCaution", "Restore filter flow (rinse clogged mechanical media) and feed less."),
+				LOCTEXT("OxygenDanger", "Change some water now (fresh water carries oxygen) and restore filter flow."));
 		View.Parameters.Add(MoveTemp(P));
 	}
 

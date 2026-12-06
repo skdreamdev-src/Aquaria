@@ -17,6 +17,34 @@ namespace AquariaEquipmentDefinitionImpl
 	{
 		return FMath::IsFinite(Value) && Value >= Min && Value <= Max;
 	}
+
+	template <typename DefinitionType>
+	const DefinitionType* FindOfKind(const TArray<TObjectPtr<UAquariaEquipmentDefinition>>& Equipment, FName ModelId)
+	{
+		for (const UAquariaEquipmentDefinition* Definition : Equipment)
+		{
+			const DefinitionType* OfKind = Cast<DefinitionType>(Definition);
+			if (OfKind && OfKind->GetEquipmentId() == ModelId)
+			{
+				return OfKind;
+			}
+		}
+		return nullptr;
+	}
+
+	template <typename DefinitionType>
+	TArray<const DefinitionType*> GetOfKind(const TArray<TObjectPtr<UAquariaEquipmentDefinition>>& Equipment)
+	{
+		TArray<const DefinitionType*> OfKind;
+		for (const UAquariaEquipmentDefinition* Definition : Equipment)
+		{
+			if (const DefinitionType* One = Cast<DefinitionType>(Definition))
+			{
+				OfKind.Add(One);
+			}
+		}
+		return OfKind;
+	}
 }
 
 bool UAquariaEquipmentDefinition::Validate(TArray<FString>& OutErrors) const
@@ -75,30 +103,78 @@ bool UAquariaHeaterDefinition::Validate(TArray<FString>& OutErrors) const
 	return OutErrors.Num() == ErrorsBefore;
 }
 
+bool UAquariaLightDefinition::Validate(TArray<FString>& OutErrors) const
+{
+	using namespace AquariaEquipmentDefinitionImpl;
+
+	const int32 ErrorsBefore = OutErrors.Num();
+	Super::Validate(OutErrors);
+	FAquariaTankSimulator::IsUsableLight(Spec, TEXT("Spec"), OutErrors);
+	if (Spec.Intensity <= 0.0)
+	{
+		OutErrors.Add(TEXT("A light needs Spec.Intensity > 0."));
+	}
+	if (!IsWithin(DefaultOnHour, 0.0, 24.0) || !IsWithin(DefaultOffHour, 0.0, 24.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("DefaultOnHour and DefaultOffHour must be within 0..24 (are %g and %g)."), DefaultOnHour, DefaultOffHour));
+	}
+	if (!IsWithin(LengthCm, 10.0, 300.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("LengthCm must be within 10..300 (is %g)."), LengthCm));
+	}
+	return OutErrors.Num() == ErrorsBefore;
+}
+
+bool UAquariaAirPumpDefinition::Validate(TArray<FString>& OutErrors) const
+{
+	using namespace AquariaEquipmentDefinitionImpl;
+
+	const int32 ErrorsBefore = OutErrors.Num();
+	Super::Validate(OutErrors);
+	FAquariaTankSimulator::IsUsableAirPump(Spec, TEXT("Spec"), OutErrors);
+	if (Spec.AirflowLph <= 0.0)
+	{
+		OutErrors.Add(TEXT("An air pump needs Spec.AirflowLph > 0."));
+	}
+	if (DefaultMode != EAquariaAirPumpMode::Off && DefaultMode != EAquariaAirPumpMode::Always && DefaultMode != EAquariaAirPumpMode::LightsOff)
+	{
+		OutErrors.Add(TEXT("DefaultMode must be Off, Always or LightsOff."));
+	}
+	if (!IsWithin(StoneLengthCm, 1.0, 30.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("StoneLengthCm must be within 1..30 (is %g)."), StoneLengthCm));
+	}
+	return OutErrors.Num() == ErrorsBefore;
+}
+
 const UAquariaHeaterDefinition* UAquariaEquipmentCatalog::FindHeater(FName ModelId) const
 {
-	for (const UAquariaEquipmentDefinition* Definition : Equipment)
-	{
-		const UAquariaHeaterDefinition* Heater = Cast<UAquariaHeaterDefinition>(Definition);
-		if (Heater && Heater->GetEquipmentId() == ModelId)
-		{
-			return Heater;
-		}
-	}
-	return nullptr;
+	return AquariaEquipmentDefinitionImpl::FindOfKind<UAquariaHeaterDefinition>(Equipment, ModelId);
 }
 
 TArray<const UAquariaHeaterDefinition*> UAquariaEquipmentCatalog::GetHeaters() const
 {
-	TArray<const UAquariaHeaterDefinition*> Heaters;
-	for (const UAquariaEquipmentDefinition* Definition : Equipment)
-	{
-		if (const UAquariaHeaterDefinition* Heater = Cast<UAquariaHeaterDefinition>(Definition))
-		{
-			Heaters.Add(Heater);
-		}
-	}
-	return Heaters;
+	return AquariaEquipmentDefinitionImpl::GetOfKind<UAquariaHeaterDefinition>(Equipment);
+}
+
+const UAquariaLightDefinition* UAquariaEquipmentCatalog::FindLight(FName ModelId) const
+{
+	return AquariaEquipmentDefinitionImpl::FindOfKind<UAquariaLightDefinition>(Equipment, ModelId);
+}
+
+TArray<const UAquariaLightDefinition*> UAquariaEquipmentCatalog::GetLights() const
+{
+	return AquariaEquipmentDefinitionImpl::GetOfKind<UAquariaLightDefinition>(Equipment);
+}
+
+const UAquariaAirPumpDefinition* UAquariaEquipmentCatalog::FindAirPump(FName ModelId) const
+{
+	return AquariaEquipmentDefinitionImpl::FindOfKind<UAquariaAirPumpDefinition>(Equipment, ModelId);
+}
+
+TArray<const UAquariaAirPumpDefinition*> UAquariaEquipmentCatalog::GetAirPumps() const
+{
+	return AquariaEquipmentDefinitionImpl::GetOfKind<UAquariaAirPumpDefinition>(Equipment);
 }
 
 bool UAquariaEquipmentCatalog::Validate(TArray<FString>& OutErrors) const

@@ -79,9 +79,38 @@ namespace AquariaSimTest
 		return Spec;
 	}
 
-	inline FAquariaTankState MakeTank(double VolumeL = 250.0)
+	/** A light for tests, independent of the content data (Data/equipment.json). Intensity 1 is the slice's light. */
+	inline FAquariaLightSpec MakeLightSpec(double Intensity = 1.0, double PowerW = 20.0)
+	{
+		FAquariaLightSpec Spec;
+		Spec.ModelId = TEXT("light.example.led_bar");
+		Spec.Intensity = Intensity;
+		Spec.PowerW = PowerW;
+		return Spec;
+	}
+
+	/** An air pump for tests, independent of the content data. */
+	inline FAquariaAirPumpSpec MakeAirPumpSpec(double AirflowLph = 120.0, double PowerW = 3.0)
+	{
+		FAquariaAirPumpSpec Spec;
+		Spec.ModelId = TEXT("air_pump.example.small");
+		Spec.AirflowLph = AirflowLph;
+		Spec.PowerW = PowerW;
+		return Spec;
+	}
+
+	/** A tank with no equipment and no light. */
+	inline FAquariaTankState MakeDarkTank(double VolumeL = 250.0)
 	{
 		return FAquariaTankSimulator::MakeTank(FGuid::NewGuid(), VolumeL, 25.0, 7.2, KhDkh);
+	}
+
+	/** A tank with the default light: intensity 1, on 10:00-20:00 (the placeholder schedule before M13). */
+	inline FAquariaTankState MakeTank(double VolumeL = 250.0)
+	{
+		FAquariaTankState Tank = MakeDarkTank(VolumeL);
+		FAquariaTankSimulator::InstallLight(Tank, MakeLightSpec(), FGuid::NewGuid(), 10.0, 20.0);
+		return Tank;
 	}
 
 	inline FAquariaTankState MakeTankWithFilter(bool bWithBiology = true)

@@ -31,10 +31,21 @@
 
 namespace AquariaPanelTests
 {
-	/** A 200 L tank at 25 °C, pH 7, with clean water, a mature filter and no fish. */
+	/** A light like the slice's (intensity 1, 20 W), independent of the content data. */
+	FAquariaLightSpec MakeLightSpec(double Intensity = 1.0)
+	{
+		FAquariaLightSpec Spec;
+		Spec.ModelId = TEXT("light.test.bar");
+		Spec.Intensity = Intensity;
+		Spec.PowerW = 20.0;
+		return Spec;
+	}
+
+	/** A 200 L tank at 25 °C, pH 7, with clean water, a mature filter, a light on 10:00-20:00 and no fish. */
 	FAquariaTankState MakeCleanTank(const UAquariaFilterModelDefinition& Model)
 	{
 		FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0, 2.0);
+		FAquariaTankSimulator::InstallLight(Tank, MakeLightSpec(), FGuid(1, 2, 3, 0x11), 10.0, 20.0);
 		FAquariaFilterState& Filter = FAquariaTankSimulator::InstallFilter(Tank, Model.Spec, FGuid(5, 6, 7, 8));
 		FAquariaTankSimulator::SetBacterialMaturity(Filter, 0.9, 0.9);
 		Filter.CurrentFlowLph = 650.0;
@@ -446,6 +457,190 @@ bool FAquariaEquipmentViewTest::RunTest(const FString& Parameters)
 			&& Contains(Temperature->Action, TEXT("warming the water toward 25 °C")));
 		Tank.Water.TemperatureC = 25.0;
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEquipmentLightAirViewTest, "Aquaria.UI.Panels.EquipmentViewLightAndAir", AquariaTest::Flags)
+
+bool FAquariaEquipmentLightAirViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	const FAquariaSimTuning Tuning;
+	const AquariaTest::FTestEquipment Equipment;
+	auto FirstWarning = [](const FAquariaEquipmentView& View) { return View.Warnings.IsEmpty() ? FString() : View.Warnings[0].ToString(); };
+
+	// A clean 200 L tank at 09:00 (its temperature held fixed, no heater, no fish or plants) with
+	// the planted test light on 10:00-20:00 and the medium test air pump, off.
+	FAquariaTankState Tank = MakeCleanTank(*Model);
+	Tank.Lights.Reset();
+	const FGuid LightId(7, 7, 7, 1);
+	const FGuid PumpId(7, 7, 7, 2);
+	FAquariaTankSimulator::InstallLight(Tank, Equipment.PlantedLight->Spec, LightId, 10.0, 20.0);
+	FAquariaTankSimulator::InstallAirPump(Tank, Equipment.MediumAirPump->Spec, PumpId, EAquariaAirPumpMode::Off);
+	FAquariaEquipmentViewInput Input;
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Catalog = Equipment.Catalog.Get();
+	Input.LightModels = { Equipment.PlantedLight.Get() };
+	Input.AirPumpModels = { Equipment.MediumAirPump.Get() };
+
+	FAquariaEquipmentView View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("A 10-hour day and an air pump left off need no attention (%s)"), *FirstWarning(View)), View.Band == EAquariaWaterBand::Safe && View.Warnings.IsEmpty());
+	TestEqual(TEXT("The day the lights give"), View.LightDay.ToString(), FString(TEXT("Lights: on 10 hours a day (10:00 to 20:00).")));
+	if (!TestEqual(TEXT("One light card"), View.Lights.Num(), 1) || !TestEqual(TEXT("One air pump card"), View.AirPumps.Num(), 1))
+	{
+		return false;
+	}
+	const FAquariaLightView& Light = View.Lights[0];
+	TestTrue(TEXT("The light card is found by the light's id"), View.FindLight(LightId) == &View.Lights[0] && Light.ModelId == FName(TEXT("light.test_planted")));
+	TestEqual(TEXT("It is named by its definition"), Light.Title.ToString(), FString(TEXT("Test light 1")));
+	TestEqual(TEXT("Dark before its timer switches it on"), Light.Status.ToString(), FString(TEXT("Dark until 10:00 (its timer).")));
+	TestEqual(TEXT("Its timer"), Light.Timer.ToString(), FString(TEXT("Timer: on at 10:00, off at 20:00 (10 hours a day).")));
+	TestTrue(FString::Printf(TEXT("Its brightness, and what it suits (%s)"), *Light.Brightness.ToString()), Contains(Light.Brightness, TEXT("most plants grow well under it")));
+	TestEqual(TEXT("Its power and energy"), Light.Power.ToString(), FString(TEXT("20 W · 0.00 kWh used")));
+	TestTrue(TEXT("...its timer hours, switch and notes"), Light.OnHour == 10.0 && Light.OffHour == 20.0 && Light.bPowered && Contains(Light.Notes, TEXT("Test notes")) && Light.Band == EAquariaWaterBand::Safe);
+	if (TestEqual(TEXT("The catalog's two other lights are offered, in order"), Light.Swaps.Num(), 2))
+	{
+		TestTrue(TEXT("...by model id"), Light.Swaps[0].ModelId == FName(TEXT("light.test_basic")) && Light.Swaps[1].ModelId == FName(TEXT("light.test_high")));
+		TestTrue(FString::Printf(TEXT("Each says how bright it is, its power, and that it keeps the timer (%s)"), *Light.Swaps[1].Consequence.ToString()),
+			Light.Swaps[1].bFits && Contains(Light.Swaps[1].Label, TEXT("Swap for: Test light 1.6")) && Contains(Light.Swaps[1].Consequence, TEXT("demanding plants thrive, and so do algae"))
+			&& Contains(Light.Swaps[1].Consequence, TEXT("(this light gives 1.) 36 W. It keeps the timer.")));
+	}
+	const FAquariaAirPumpView& Pump = View.AirPumps[0];
+	TestTrue(TEXT("The air pump card is found by its id"), View.FindAirPump(PumpId) == &View.AirPumps[0] && Pump.Title.ToString() == TEXT("Test air pump 150 L/h"));
+	TestTrue(TEXT("It is off, and says so"), Pump.Mode == EAquariaAirPumpMode::Off && Pump.Status.ToString() == TEXT("Off: it does not run.") && Pump.ModeText.ToString() == TEXT("Set to stay off."));
+	// The surface trades 0.05 + 0.1 x 650 / 200 = 0.375 of its gas gap an hour; 150 L/h of air adds
+	// 0.5 x 150 / 200 = 0.375: twice as fast.
+	const double Gain = AquariaEquipmentView::GetAirExchangeGain(Tank, Tuning, 150.0);
+	const double Base = Tuning.BaseReaerationPerHour + Tuning.FlowReaerationPerTurnover * 650.0 / 200.0;
+	TestEqual(TEXT("The air pump's gain is its share of the surface's exchange"), Gain, Tuning.AirReaerationPerAirTurnover * 150.0 / 200.0 / Base, 1e-9);
+	TestTrue(FString::Printf(TEXT("Its effect, as a share (%s)"), *Pump.Effect.ToString()),
+		Pump.Effect.ToString() == FText::Format(FText::FromString(TEXT("While it runs (150 L/h) the surface trades gas about {0} faster: more oxygen, less CO2.")), AquariaUIFormat::Percent(Gain)).ToString());
+	TestEqual(TEXT("Its power"), Pump.Power.ToString(), FString(TEXT("4 W · 0.00 kWh used")));
+	if (TestEqual(TEXT("The other air pump is offered"), Pump.Swaps.Num(), 1))
+	{
+		TestTrue(FString::Printf(TEXT("...with its effect, the tanks it suits and that it keeps the setting (%s)"), *Pump.Swaps[0].Consequence.ToString()),
+			Pump.Swaps[0].ModelId == FName(TEXT("air_pump.test_small")) && Contains(Pump.Swaps[0].Consequence, TEXT("60 L/h, 2 W: while it runs the surface would trade gas about"))
+			&& Contains(Pump.Swaps[0].Consequence, TEXT("It is made for tanks of 20 to 150 L; this one holds 200 L.")) && Contains(Pump.Swaps[0].Consequence, TEXT("It keeps the setting (Off)."))
+			&& AquariaEquipmentView::GetAirExchangeGain(Tank, Tuning, 60.0) < Gain);
+	}
+
+	// Lit, three hours later.
+	Tank.SimTimeSeconds = 3.0 * AquariaUnits::SecondsPerHour;
+	TestEqual(TEXT("At 12:00 it is lit"), AquariaEquipmentView::Build(Input).Lights[0].Status.ToString(), FString(TEXT("Lit until 20:00.")));
+	Tank.SimTimeSeconds = 0.0;
+
+	// The timer: a long day, a day over midnight, all day, and on and off at the same hour.
+	FAquariaLightState& State = Tank.Lights[0];
+	State.OnHour = 8.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("A 12-hour day is a warning (%s)"), *FirstWarning(View)), View.Band == EAquariaWaterBand::Caution && View.Warnings.Num() == 1
+		&& View.Warnings[0].ToString() == TEXT("The lights are on 12 hours a day: long days feed algae more than plants need. Set the timer to 8 to 10 hours.")
+		&& View.Lights[0].Band == EAquariaWaterBand::Caution);
+	State.OnHour = 22.0;
+	State.OffHour = 6.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("A day over midnight (%s; %s)"), *View.LightDay.ToString(), *View.Lights[0].Status.ToString()), View.Warnings.IsEmpty()
+		&& View.LightDay.ToString() == TEXT("Lights: on 8 hours a day (22:00 to 06:00).") && View.Lights[0].Status.ToString() == TEXT("Dark until 22:00 (its timer)."));
+	State.OnHour = 0.0;
+	State.OffHour = 24.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("Lit all day (%s)"), *View.LightDay.ToString()), View.LightDay.ToString() == TEXT("Lights: on 24 hours a day.")
+		&& Contains(View.Lights[0].Status, TEXT("Lit day and night")) && View.Warnings.Num() == 1 && Contains(View.Warnings[0], TEXT("The lights are on 24 hours a day"))
+		&& View.Lights[0].Timer.ToString() == TEXT("Timer: on all day (24 hours)."));
+	TestTrue(TEXT("A timer's hours: 24:00 and 00:00 are the same hour, so 24 to 0 is never; 24 to 2 is two hours"),
+		AquariaEquipmentView::GetTimerHours(24.0, 0.0) == 0.0 && AquariaEquipmentView::GetTimerHours(24.0, 2.0) == 2.0 && AquariaEquipmentView::GetTimerHours(0.0, 24.0) == 24.0
+		&& AquariaEquipmentView::GetTimerHours(22.0, 6.0) == 8.0 && AquariaEquipmentView::GetTimerHours(12.0, 12.0) == 0.0);
+	State.OnHour = 10.0;
+	State.OffHour = 10.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("On and off at the same hour: never lit, and a warning (%s)"), *FirstWarning(View)), View.Warnings.Num() == 1
+		&& View.Warnings[0].ToString() == TEXT("Test light 1's timer switches it on and off at the same hour, so it never lights the tank. Move the off time later.")
+		&& Contains(View.Lights[0].Status, TEXT("Never lit")) && View.LightDay.ToString() == TEXT("Lights: dark all day, so plants cannot grow."));
+	State.OffHour = 20.0;
+
+	// Switched off.
+	State.bPowered = false;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("A light switched off is a warning (%s)"), *FirstWarning(View)), View.Warnings.Num() == 1
+		&& View.Warnings[0].ToString() == TEXT("Test light 1 is switched off: without its light plants stop growing.")
+		&& Contains(View.Lights[0].Status, TEXT("Switched off")) && View.Lights[0].Power.ToString() == TEXT("Off · 0.00 kWh used") && View.Lights[0].Band == EAquariaWaterBand::Caution);
+	TestTrue(TEXT("...and a swap says it stays off, as the swap keeps the switch"), View.Lights[0].Swaps.Num() == 2
+		&& Contains(View.Lights[0].Swaps[0].Consequence, TEXT("It keeps the timer and, like the light it replaces, stays switched off until you switch it on.")));
+	State.bPowered = true;
+
+	// A light that does not fit is offered disabled, saying why; without a catalog nothing is
+	// offered, and without a definition the card is named from the model id.
+	Input.LightFitProblems.Add(TEXT("light.test_high"), FText::FromString(TEXT("Too long for this tank.")));
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("A light that does not fit is shown disabled"), View.Lights[0].Swaps.Num() == 2 && !View.Lights[0].Swaps[1].bFits
+		&& View.Lights[0].Swaps[1].Consequence.ToString() == TEXT("Too long for this tank.") && View.Lights[0].Swaps[0].bFits);
+	Input.LightFitProblems.Reset();
+	{
+		FAquariaEquipmentViewInput Bare = Input;
+		Bare.Catalog = nullptr;
+		Bare.LightModels.Reset();
+		Bare.AirPumpModels.Reset();
+		const FAquariaEquipmentView Uncatalogued = AquariaEquipmentView::Build(Bare);
+		TestTrue(FString::Printf(TEXT("Without a catalog or definitions: no swaps, names from the ids (%s, %s)"), *Uncatalogued.Lights[0].Title.ToString(), *Uncatalogued.AirPumps[0].Title.ToString()),
+			Uncatalogued.Lights[0].Swaps.IsEmpty() && Uncatalogued.AirPumps[0].Swaps.IsEmpty() && Uncatalogued.Lights[0].Title.ToString() == TEXT("Test planted")
+			&& Uncatalogued.AirPumps[0].Title.ToString() == TEXT("Test medium") && Uncatalogued.Lights[0].Notes.IsEmpty());
+	}
+
+	// The air pump's modes. At 09:00 the lights are off: at night it runs; all the time it runs.
+	FAquariaAirPumpState& AirState = Tank.AirPumps[0];
+	AirState.Mode = EAquariaAirPumpMode::LightsOff;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("Set to run at night, it runs while the lights are off (%s)"), *View.AirPumps[0].Status.ToString()), View.Warnings.IsEmpty()
+		&& View.AirPumps[0].Status.ToString() == TEXT("Running: bubbles stir the surface.") && Contains(View.AirPumps[0].ModeText, TEXT("Set to run while the lights are off"))
+		&& Contains(View.AirPumps[0].Swaps[0].Consequence, TEXT("It keeps the setting (At night).")));
+	Tank.SimTimeSeconds = 3.0 * AquariaUnits::SecondsPerHour;
+	TestEqual(TEXT("...and rests while they are on"), AquariaEquipmentView::Build(Input).AirPumps[0].Status.ToString(), FString(TEXT("Resting until the lights go off.")));
+	AirState.Mode = EAquariaAirPumpMode::Always;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("Set to run all the time, it runs by day too; without plants that needs no warning"), View.Warnings.IsEmpty()
+		&& View.AirPumps[0].Status.ToString() == TEXT("Running: bubbles stir the surface.") && Contains(View.AirPumps[0].ModeText, TEXT("by day it drives out the CO2 plants use")));
+	Tank.Plants.AddDefaulted();
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("With plants, bubbles by day are a caution on the card, not a warning: a tank may need the oxygen (%s)"), *View.AirPumps[0].ModeText.ToString()),
+		View.Warnings.IsEmpty() && View.AirPumps[0].Band == EAquariaWaterBand::Caution
+		&& Contains(View.AirPumps[0].ModeText, TEXT("With plants in the tank, run it at night unless the fish need the oxygen by day.")));
+	AirState.AirflowLph = 0.0;
+	TestEqual(TEXT("A pump that pushes no air says so"), AquariaEquipmentView::Build(Input).AirPumps[0].Status.ToString(), FString(TEXT("It pushes no air, so it does nothing.")));
+	AirState.AirflowLph = 150.0;
+	Tank.Lights[0].bPowered = false;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("In a dark tank, running all the time costs the plants nothing by day"), View.AirPumps[0].Band == EAquariaWaterBand::Safe
+		&& !Contains(View.AirPumps[0].ModeText, TEXT("With plants in the tank")));
+	Tank.Lights[0].bPowered = true;
+	AirState.Mode = EAquariaAirPumpMode::Off;
+	Tank.SimTimeSeconds = 0.0;
+
+	// An aquascape item against the air stone (an older save's, given the air pump on load).
+	Input.ItemsCrowdingAirStone = { FText::FromString(TEXT("Test stone")) };
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("An item against the air stone is a warning (%s)"), *FirstWarning(View)), View.Warnings.Num() == 1
+		&& View.Warnings[0].ToString() == TEXT("Test stone stands against the air stone: move it at least 1 cm away, so the bubbles rise freely.")
+		&& View.AirPumps[0].Band == EAquariaWaterBand::Caution);
+	Input.ItemsCrowdingAirStone.Reset();
+
+	// No light: plants cannot grow.
+	Tank.Lights.Reset();
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("A tank with plants and no light (%s)"), *FirstWarning(View)), View.Lights.IsEmpty() && View.NoLights.ToString() == TEXT("No light: plants and algae cannot grow.")
+		&& View.Warnings.Num() == 1 && View.Warnings[0].ToString() == TEXT("The tank has no light, so its plants cannot grow."));
+	Tank.Plants.Reset();
+	TestTrue(TEXT("...without plants it needs no warning"), AquariaEquipmentView::Build(Input).Warnings.IsEmpty());
+
+	// The timer's steps wrap round the clock; the mode buttons' labels.
+	TestEqual(TEXT("23:00 plus an hour is 00:00"), AquariaEquipmentView::MoveTimerHour(23.0, 1.0), 0.0);
+	TestEqual(TEXT("00:00 less an hour is 23:00"), AquariaEquipmentView::MoveTimerHour(0.0, -1.0), 23.0);
+	TestEqual(TEXT("24:00 plus an hour is 01:00"), AquariaEquipmentView::MoveTimerHour(24.0, 1.0), 1.0);
+	TestEqual(TEXT("A half hour stays a half hour"), AquariaEquipmentView::MoveTimerHour(10.5, 1.0), 11.5);
+	TestEqual(TEXT("An invalid hour counts as 00:00"), AquariaEquipmentView::MoveTimerHour(std::numeric_limits<double>::quiet_NaN(), 1.0), 1.0);
+	TestTrue(TEXT("The modes' labels"), AquariaEquipmentView::AirPumpModeLabel(EAquariaAirPumpMode::Off).ToString() == TEXT("Off")
+		&& AquariaEquipmentView::AirPumpModeLabel(EAquariaAirPumpMode::Always).ToString() == TEXT("Always") && AquariaEquipmentView::AirPumpModeLabel(EAquariaAirPumpMode::LightsOff).ToString() == TEXT("At night"));
 	return true;
 }
 
@@ -1316,23 +1511,36 @@ bool FAquariaPlantViewTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Hours as a clock"), AquariaPlantView::HourText(9.5).ToString(), FString(TEXT("09:30")));
 	TestEqual(TEXT("...wrapped into the day"), AquariaPlantView::HourText(24.0).ToString(), FString(TEXT("00:00")));
 	TestEqual(TEXT("...also backwards"), AquariaPlantView::HourText(-1.0).ToString(), FString(TEXT("23:00")));
-	TestEqual(TEXT("At the start of a game (09:00) the light is off until 10:00"), AquariaPlantView::LightSchedule(0.0, Tuning).ToString(), FString(TEXT("Light off until 10:00")));
-	TestEqual(TEXT("At 11:00 it is on until 20:00"), AquariaPlantView::LightSchedule(2.0 * Hour, Tuning).ToString(), FString(TEXT("Light on until 20:00")));
-	FAquariaSimTuning NightLight = Tuning;
-	NightLight.LightsOnHour = 20.0;
-	NightLight.LightsOffHour = 6.0;
-	TestEqual(TEXT("A schedule over midnight"), AquariaPlantView::LightSchedule(14.0 * Hour, NightLight).ToString(), FString(TEXT("Light on until 06:00")));
-	NightLight.LightsOffHour = 20.0;
-	TestEqual(TEXT("On and off at the same hour: never on"), AquariaPlantView::LightSchedule(14.0 * Hour, NightLight).ToString(), FString(TEXT("Light off all day")));
-	NightLight.LightsOnHour = 0.0;
-	NightLight.LightsOffHour = 24.0;
-	TestEqual(TEXT("On from 00:00 to 24:00: always on"), AquariaPlantView::LightSchedule(14.0 * Hour, NightLight).ToString(), FString(TEXT("Light on all day")));
-	NightLight.LightsOnHour = 24.0;
-	NightLight.LightsOffHour = 0.0;
-	TestEqual(TEXT("On at 24:00 and off at 00:00: never on"), AquariaPlantView::LightSchedule(14.0 * Hour, NightLight).ToString(), FString(TEXT("Light off all day")));
-	FAquariaSimTuning NoLight = Tuning;
-	NoLight.LightIntensity = 0.0;
-	TestEqual(TEXT("A light of no intensity is off"), AquariaPlantView::LightSchedule(2.0 * Hour, NoLight).ToString(), FString(TEXT("Light off all day")));
+	{
+		FAquariaTankState Clock = FAquariaTankSimulator::MakeTank(FGuid::NewGuid(), 100.0, 25.0, 7.0, 2.0);
+		TestEqual(TEXT("A tank without a light is dark all day"), AquariaPlantView::LightSchedule(Clock).ToString(), FString(TEXT("Light off all day")));
+		FAquariaLightState& Light = FAquariaTankSimulator::InstallLight(Clock, MakeLightSpec(), FGuid::NewGuid(), 10.0, 20.0);
+		TestEqual(TEXT("At the start of a game (09:00) the light is off until 10:00"), AquariaPlantView::LightSchedule(Clock).ToString(), FString(TEXT("Light off until 10:00")));
+		Clock.SimTimeSeconds = 2.0 * Hour;
+		TestEqual(TEXT("At 11:00 it is on until 20:00"), AquariaPlantView::LightSchedule(Clock).ToString(), FString(TEXT("Light on until 20:00")));
+		Clock.SimTimeSeconds = 14.0 * Hour;
+		Light.OnHour = 20.0;
+		Light.OffHour = 6.0;
+		TestEqual(TEXT("A timer over midnight"), AquariaPlantView::LightSchedule(Clock).ToString(), FString(TEXT("Light on until 06:00")));
+		Light.OffHour = 20.0;
+		TestEqual(TEXT("On and off at the same hour: never on"), AquariaPlantView::LightSchedule(Clock).ToString(), FString(TEXT("Light off all day")));
+		Light.OnHour = 0.0;
+		Light.OffHour = 24.0;
+		TestEqual(TEXT("On from 00:00 to 24:00: always on"), AquariaPlantView::LightSchedule(Clock).ToString(), FString(TEXT("Light on all day")));
+		Light.OnHour = 24.0;
+		Light.OffHour = 0.0;
+		TestEqual(TEXT("On at 24:00 and off at 00:00: never on"), AquariaPlantView::LightSchedule(Clock).ToString(), FString(TEXT("Light off all day")));
+		Light.OnHour = 10.0;
+		Light.OffHour = 20.0;
+		Light.bPowered = false;
+		Clock.SimTimeSeconds = 2.0 * Hour;
+		TestEqual(TEXT("A switched-off light is off all day"), AquariaPlantView::LightSchedule(Clock).ToString(), FString(TEXT("Light off all day")));
+		Light.bPowered = true;
+		FAquariaTankSimulator::InstallLight(Clock, MakeLightSpec(0.5), FGuid::NewGuid(), 18.0, 22.0);
+		TestEqual(TEXT("Two lights: on until the last goes off"), AquariaPlantView::LightSchedule(Clock).ToString(), FString(TEXT("Light on until 22:00")));
+		Clock.SimTimeSeconds = 14.0 * Hour; // 23:00
+		TestEqual(TEXT("...and off until the first comes on"), AquariaPlantView::LightSchedule(Clock).ToString(), FString(TEXT("Light off until 10:00")));
+	}
 
 	FAquariaPlantViewInput Input;
 	FAquariaPlantsView View = AquariaPlantView::Build(Input);
@@ -1395,13 +1603,12 @@ bool FAquariaPlantViewTest::RunTest(const FString& Parameters)
 	View = AquariaPlantView::Build(Input);
 	TestTrue(TEXT("With plenty of nitrogen a plant grows as fast as it can under this light"), Contains(Find(View, FernA.ItemId)->Detail, TEXT("as fast as it can")));
 	SetReadings(Tank, 0.0, 0.0, 10.0);
-	// A dimmed light holds it back: (0.3 / 0.55) / 0.8 = 0.68 of the full light, x 0.919 nitrogen = 63%.
-	FAquariaSimTuning Dimmed = Tuning;
-	Dimmed.LightIntensity = 0.3;
-	Input.Tuning = &Dimmed;
+	// A weak light holds it back: (0.3 / 0.55) / 0.8 = 0.68 of a level-1 light, x 0.919 nitrogen = 63%.
+	Tank.Lights[0].Intensity = 0.3;
 	View = AquariaPlantView::Build(Input);
-	TestTrue(TEXT("A dimmed light is what holds it back"), Contains(Find(View, FernA.ItemId)->Detail, TEXT("63% of its best rate, held back most by the dimmed light")));
-	Input.Tuning = &Tuning;
+	TestTrue(TEXT("A weak light is what holds it back, and a brighter one is the fix"),
+		Contains(Find(View, FernA.ItemId)->Detail, TEXT("63% of its best rate, held back most by a weak light (a brighter light helps: Equipment panel)")));
+	Tank.Lights[0].Intensity = 1.0;
 	// The same light let through a tint (M11): 30% transmission is the 0.3 light above, and the
 	// panel names the tint and what clears it.
 	Tank.Water.DissolvedOrganicsMg = -FMath::Loge(0.3) * Tuning.TintScaleMgPerL * Tank.Water.VolumeL;
@@ -1510,6 +1717,87 @@ bool FAquariaPlantViewTest::RunTest(const FString& Parameters)
 		&& Contains(Nitrate->Explanation, TEXT("Growing plants take some up")) && Contains(Nitrate->Explanation, TEXT("The filter does not remove it")));
 	TestTrue(TEXT("...oxygen's says plants add it by day and use it at night"), Oxygen && Contains(Oxygen->Explanation, TEXT("Plants add oxygen while the light is on")));
 	TestTrue(TEXT("...and ammonia's names fallen leaves"), Ammonia && Contains(Ammonia->Explanation, TEXT("fallen plant leaves")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaLightAirAdviceTest, "Aquaria.UI.Panels.AdviceForLightAndAir", AquariaTest::Flags)
+
+bool FAquariaLightAirAdviceTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	const FAquariaSimTuning Tuning;
+	const FAquariaWaterGuidance Guidance;
+
+	// The water panel (M13): an air pump set off is advice for low oxygen and acid water.
+	FAquariaTankState Tank = MakeCleanTank(*Model);
+	SetReadings(Tank, 0.0, 0.0, 10.0);
+	Tank.Water.DissolvedOxygenMg = 4.0 * Tank.Water.VolumeL;
+	FAquariaWaterViewInput Input;
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Guidance = &Guidance;
+	auto Oxygen = [&]() { const FAquariaWaterView View = AquariaWaterView::Build(Input); const FAquariaWaterParameterView* P = View.Find(EAquariaWaterReading::Oxygen); return P ? *P : FAquariaWaterParameterView(); };
+	FAquariaWaterParameterView O2 = Oxygen();
+	TestTrue(FString::Printf(TEXT("Without an air pump, low oxygen asks for filter flow (%s)"), *O2.Action.ToString()), O2.Band == EAquariaWaterBand::Caution && Contains(O2.Action, TEXT("Restore filter flow"))
+		&& !Contains(O2.Action, TEXT("air pump")) && !Contains(O2.Explanation, TEXT("air pump")));
+	FAquariaAirPumpSpec PumpSpec;
+	PumpSpec.ModelId = TEXT("air_pump.test");
+	PumpSpec.AirflowLph = 150.0;
+	PumpSpec.PowerW = 4.0;
+	const FGuid PumpId = FAquariaTankSimulator::InstallAirPump(Tank, PumpSpec, FGuid(4, 4, 4, 4), EAquariaAirPumpMode::Off).AirPumpId;
+	O2 = Oxygen();
+	TestTrue(FString::Printf(TEXT("With an air pump set off, the advice is to run it at night (%s)"), *O2.Action.ToString()),
+		O2.Action.ToString() == TEXT("Set the air pump to run at night (Equipment panel), restore filter flow (rinse clogged mechanical media) and feed less."));
+	Tank.Water.DissolvedOxygenMg = 2.0 * Tank.Water.VolumeL;
+	O2 = Oxygen();
+	TestTrue(FString::Printf(TEXT("...and, in danger, to run it now (%s)"), *O2.Action.ToString()), O2.Band == EAquariaWaterBand::Danger
+		&& O2.Action.ToString() == TEXT("Change some water now (fresh water carries oxygen) and set the air pump to run (Equipment panel)."));
+	FAquariaTankSimulator::SetAirPumpMode(Tank, PumpId, EAquariaAirPumpMode::LightsOff);
+	O2 = Oxygen();
+	TestTrue(FString::Printf(TEXT("Running at night, the cause names it and the action does not (%s)"), *O2.Explanation.ToString()),
+		Contains(O2.Explanation, TEXT("The air pump's bubbles stir the surface too while the lights are off.")) && !Contains(O2.Action, TEXT("air pump")));
+	FAquariaTankSimulator::SetAirPumpMode(Tank, PumpId, EAquariaAirPumpMode::Always);
+	O2 = Oxygen();
+	TestTrue(TEXT("Running all the time, the cause names it"), Contains(O2.Explanation, TEXT("The air pump's bubbles stir the surface too.")) && !Contains(O2.Explanation, TEXT("while the lights are off")));
+	Tank.AirPumps[0].AirflowLph = 0.0;
+	TestFalse(TEXT("A pump without airflow is not counted"), Contains(Oxygen().Explanation, TEXT("air pump")));
+	Tank.AirPumps[0].AirflowLph = 150.0;
+	Tank.Water.DissolvedOxygenMg = 8.0 * Tank.Water.VolumeL;
+
+	// Acid soft water with the KH in range and the filter running: buffer, and the idle air pump.
+	FAquariaTankSimulator::SetAirPumpMode(Tank, PumpId, EAquariaAirPumpMode::Off);
+	Tank.Water.Ph = 6.2;
+	{
+		const FAquariaWaterView View = AquariaWaterView::Build(Input);
+		const FAquariaWaterParameterView* Ph = View.Find(EAquariaWaterReading::Ph);
+		TestTrue(FString::Printf(TEXT("Acid water: buffer, and the air pump at night drives out CO2 (%s)"), Ph ? *Ph->Action.ToString() : TEXT("")),
+			Ph && Ph->Action.ToString() == TEXT("Add buffer: more KH lifts the pH. Running the air pump at night (Equipment panel) also drives out CO2 and lifts it a little."));
+	}
+	FAquariaTankSimulator::SetAirPumpMode(Tank, PumpId, EAquariaAirPumpMode::LightsOff);
+	{
+		const FAquariaWaterView View = AquariaWaterView::Build(Input);
+		const FAquariaWaterParameterView* Ph = View.Find(EAquariaWaterReading::Ph);
+		TestTrue(TEXT("...with the pump running, buffer alone"), Ph && Ph->Action.ToString() == TEXT("Add buffer: more KH lifts the pH. Or keep species that suit softer water."));
+	}
+
+	// The algae panel (M13): a day longer than plants need is a driver to fix, and the advice when
+	// algae grow fast. Rich water, no plants, a 12-hour day.
+	FAquariaTankState Algae = MakeCleanTank(*Model);
+	SetReadings(Algae, 0.0, 0.0, 30.0);
+	FAquariaAlgaeViewInput AlgaeInput;
+	AlgaeInput.Tank = &Algae;
+	AlgaeInput.Tuning = &Tuning;
+	AlgaeInput.Guidance = &Guidance;
+	FAquariaAlgaeView AlgaeView = AquariaAlgaeView::Build(AlgaeInput);
+	TestTrue(FString::Printf(TEXT("A 10-hour day is not too long (%s)"), *AlgaeView.Drivers[1].ToString()), AlgaeView.Drivers.Num() == 3 && !Contains(AlgaeView.Drivers[1], TEXT("longer than plants need"))
+		&& Contains(AlgaeView.Advice, TEXT("Plants would compete")));
+	Algae.Lights[0].OnHour = 8.0;
+	AlgaeView = AquariaAlgaeView::Build(AlgaeInput);
+	TestTrue(FString::Printf(TEXT("A 12-hour day is named as too long (%s)"), *AlgaeView.Drivers[1].ToString()), AlgaeView.Drivers.Num() == 3
+		&& AlgaeView.Drivers[1].ToString() == TEXT("Light: on 12 hours a day, longer than plants need. Algae grow only while it is on; set its timer to 10 hours or less (Equipment panel)."));
+	TestTrue(FString::Printf(TEXT("...and fast algae are advised a shorter day first (%s)"), *AlgaeView.Advice.ToString()), AlgaeView.Growth.Band == EAquariaWaterBand::Caution
+		&& AlgaeView.Advice.ToString() == TEXT("Algae are growing fast. Shorten the light's day to 10 hours or less (Equipment panel) and change some water to cut the nitrate they feed on."));
 	return true;
 }
 
@@ -1628,9 +1916,9 @@ bool FAquariaAlgaeViewTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...and growth is slower with them"), FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(Tank, Tuning) < Net);
 
 	// No light.
-	FAquariaSimTuning Dark = Tuning;
-	Dark.LightIntensity = 0.0;
-	View = Build(Tank, Dark);
+	FAquariaTankState Dark = Tank;
+	Dark.Lights.Reset();
+	View = Build(Dark, Tuning);
 	TestTrue(TEXT("Without light algae cannot grow"), Contains(View.Growth.Value, TEXT("no light")) && Contains(View.Drivers[1], TEXT("off all day")));
 
 	// The water panel's clarity names its cause.

@@ -374,7 +374,9 @@ bool FAquariaHeatHostTest::RunTest(const FString& Parameters)
 	using namespace AquariaHeatTest;
 	// Expected messages match without regard to case: one pattern per function.
 	AddExpectedMessagePlain(TEXT("SetClimate: "), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 3);
-	AddExpectedMessagePlain(TEXT("SetHeaters: "), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 4);
+	// The heater given its tank's filter id logs twice: the tank's equipment shares one id space
+	// ("used more than once"), and the id is in use in the simulation.
+	AddExpectedMessagePlain(TEXT("SetHeaters: "), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 5);
 	AddExpectedMessagePlain(TEXT("SetTankHeaterSetpoint: tank"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
 	AddExpectedMessagePlain(TEXT("SetTankHeaterPowered: tank"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
 	AddExpectedMessagePlain(TEXT("ReplaceTankHeater: tank"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);

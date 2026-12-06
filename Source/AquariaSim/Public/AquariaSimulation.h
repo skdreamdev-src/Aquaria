@@ -194,6 +194,32 @@ struct AQUARIASIM_API FAquariaSimulation
 	/** Puts a heater of another model in one heater's place (FAquariaTankSimulator::ReplaceHeater). False, changing nothing, for an unknown tank or heater or an unusable model. */
 	bool ReplaceTankHeater(const FGuid& TankId, const FGuid& HeaterId, const FAquariaHeaterSpec& Model);
 
+	/**
+	 * Gives a tank marked to take its lights from its setup (FAquariaTankState::bLightsFromSetup)
+	 * those lights, and clears the mark (M13). Refuses, changing nothing, an unknown tank, a tank
+	 * not so marked, a light whose model is not usable or whose timer is off the clock, and an id
+	 * already in use, with a warning.
+	 */
+	bool SetLights(const FGuid& TankId, const TArray<FAquariaLightState>& Lights);
+
+	/** As SetLights, for the air pumps (FAquariaTankState::bAirPumpsFromSetup). */
+	bool SetAirPumps(const FGuid& TankId, const TArray<FAquariaAirPumpState>& AirPumps);
+
+	/** Sets one light's timer (FAquariaTankSimulator::SetLightSchedule). False for an unknown tank or light, or an hour off the clock. */
+	bool SetTankLightSchedule(const FGuid& TankId, const FGuid& LightId, double OnHour, double OffHour);
+
+	/** Switches one light on or off. False for an unknown tank or light. */
+	bool SetTankLightPowered(const FGuid& TankId, const FGuid& LightId, bool bPowered);
+
+	/** Puts a light of another model in one light's place (FAquariaTankSimulator::ReplaceLight). False, changing nothing, for an unknown tank or light or an unusable model. */
+	bool ReplaceTankLight(const FGuid& TankId, const FGuid& LightId, const FAquariaLightSpec& Model);
+
+	/** Sets when one air pump runs. False for an unknown tank or pump. */
+	bool SetTankAirPumpMode(const FGuid& TankId, const FGuid& AirPumpId, EAquariaAirPumpMode Mode);
+
+	/** Puts an air pump of another model in one pump's place (FAquariaTankSimulator::ReplaceAirPump). False, changing nothing, for an unknown tank or pump or an unusable model. */
+	bool ReplaceTankAirPump(const FGuid& TankId, const FGuid& AirPumpId, const FAquariaAirPumpSpec& Model);
+
 	/** What happened to a tank during the most recent AdvanceRealTime or RunSteps call that ran steps. */
 	const FAquariaStepReport* FindLastReport(const FGuid& TankId) const;
 

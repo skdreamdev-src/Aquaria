@@ -261,13 +261,15 @@ bool FAquariaCarbonateDayNightTest::RunTest(const FString& Parameters)
 	AddPlantItem(Tank, MakePlantSpec(4000.0, 0.3), 1.0);
 	AddPlantItem(Tank, MakePlantSpec(4000.0, 0.3), 1.0);
 	Tank.Water.NitrateMgN = 10.0 * Tank.Water.VolumeL;
-	RunFor(Tank, Tuning, TimeOfDay(2, Tuning.LightsOnHour)); // two days to settle
+	const FAquariaLightState& Light = Tank.Lights[0];
+	const double HoursLit = Light.GetTimerHoursPerDay();
+	RunFor(Tank, Tuning, TimeOfDay(2, Light.OnHour)); // two days to settle
 	const double DawnPh = Tank.Water.Ph;
 	const double DawnCO2 = AquariaCarbonate::GetFreeCarbonDioxideMgPerL(Tank.Water);
-	RunFor(Tank, Tuning, (Tuning.LightsOffHour - Tuning.LightsOnHour) * Hour);
+	RunFor(Tank, Tuning, HoursLit * Hour);
 	const double DuskPh = Tank.Water.Ph;
 	const double DuskCO2 = AquariaCarbonate::GetFreeCarbonDioxideMgPerL(Tank.Water);
-	RunFor(Tank, Tuning, (24.0 - (Tuning.LightsOffHour - Tuning.LightsOnHour)) * Hour);
+	RunFor(Tank, Tuning, (24.0 - HoursLit) * Hour);
 	const double NextDawnPh = Tank.Water.Ph;
 	AddInfo(FString::Printf(TEXT("Lights on: pH %.2f (CO2 %.2f mg/L); lights off: pH %.2f (CO2 %.2f mg/L); next lights on: pH %.2f"),
 		DawnPh, DawnCO2, DuskPh, DuskCO2, NextDawnPh));

@@ -156,6 +156,30 @@ TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextIn
 			Add(bAnyOff ? EAquariaDebugLineKind::Warning : EAquariaDebugLineKind::Normal, MoveTemp(HeatLine));
 		}
 
+		// Light and air (M13): the light level now, each light's timer and each air pump's mode.
+		{
+			const double LightLevel = FAquariaTankSimulator::GetLightLevel(Tank);
+			FString LightLine = FString::Printf(TEXT("Light %.2f now, %.1f h a day"), LightLevel, FAquariaTankSimulator::GetLightHoursPerDay(Tank));
+			bool bAnyOff = Tank.Lights.IsEmpty();
+			for (const FAquariaLightState& Light : Tank.Lights)
+			{
+				LightLine += FString::Printf(TEXT(" | light %s x%.1f %.0f W %s, %05.2f-%05.2f, %.2f kWh"), *Light.ModelId.ToString(), Light.Intensity, Light.PowerW,
+					Light.bPowered ? TEXT("on") : TEXT("OFF"), Light.OnHour, Light.OffHour, Light.EnergyUsedWh / 1000.0);
+				bAnyOff |= !Light.bPowered;
+			}
+			if (Tank.Lights.IsEmpty())
+			{
+				LightLine += TEXT(" | no light");
+			}
+			for (const FAquariaAirPumpState& Pump : Tank.AirPumps)
+			{
+				const TCHAR* Mode = Pump.Mode == EAquariaAirPumpMode::Always ? TEXT("always") : Pump.Mode == EAquariaAirPumpMode::LightsOff ? TEXT("lights off") : TEXT("off");
+				LightLine += FString::Printf(TEXT(" | air %s %.0f L/h %s (%s), %.2f kWh"), *Pump.ModelId.ToString(), Pump.AirflowLph, Mode,
+					Pump.RunsAtLightLevel(LightLevel) ? TEXT("running") : TEXT("resting"), Pump.EnergyUsedWh / 1000.0);
+			}
+			Add(bAnyOff ? EAquariaDebugLineKind::Warning : EAquariaDebugLineKind::Normal, MoveTemp(LightLine));
+		}
+
 		double HungerSum = 0.0;
 		double LowestHealth = 1.0;
 		double HighestStress = 0.0;

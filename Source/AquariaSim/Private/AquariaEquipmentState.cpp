@@ -30,3 +30,22 @@ bool FAquariaRoomClimate::Validate(const FString& Where, TArray<FString>& OutErr
 	}
 	return OutErrors.Num() == ErrorsBefore;
 }
+
+bool FAquariaLightState::IsTimerOnAt(double HourOfDay) const
+{
+	if (!FMath::IsFinite(HourOfDay) || !FMath::IsFinite(OnHour) || !FMath::IsFinite(OffHour))
+	{
+		return false;
+	}
+	return OnHour <= OffHour ? HourOfDay >= OnHour && HourOfDay < OffHour : HourOfDay >= OnHour || HourOfDay < OffHour;
+}
+
+double FAquariaLightState::GetTimerHoursPerDay() const
+{
+	if (!FMath::IsFinite(OnHour) || !FMath::IsFinite(OffHour))
+	{
+		return 0.0;
+	}
+	// The same rule as IsTimerOnAt: on from OnHour until OffHour, over midnight when OffHour is earlier.
+	return FMath::Clamp(OnHour <= OffHour ? OffHour - OnHour : 24.0 - OnHour + OffHour, 0.0, 24.0);
+}

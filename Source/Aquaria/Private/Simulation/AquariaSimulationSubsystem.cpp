@@ -438,6 +438,76 @@ bool UAquariaSimulationSubsystem::ReplaceHeater(const FGuid& TankId, const FGuid
 	return true;
 }
 
+bool UAquariaSimulationSubsystem::SetLights(const FGuid& TankId, const TArray<FAquariaLightState>& Lights)
+{
+	if (!Simulation.SetLights(TankId, Lights))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::SetAirPumps(const FGuid& TankId, const TArray<FAquariaAirPumpState>& AirPumps)
+{
+	if (!Simulation.SetAirPumps(TankId, AirPumps))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::SetLightSchedule(const FGuid& TankId, const FGuid& LightId, double OnHour, double OffHour)
+{
+	if (!Simulation.SetTankLightSchedule(TankId, LightId, OnHour, OffHour))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::SetLightPowered(const FGuid& TankId, const FGuid& LightId, bool bPowered)
+{
+	if (!Simulation.SetTankLightPowered(TankId, LightId, bPowered))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::ReplaceLight(const FGuid& TankId, const FGuid& LightId, const FAquariaLightSpec& Model)
+{
+	if (!Simulation.ReplaceTankLight(TankId, LightId, Model))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::SetAirPumpMode(const FGuid& TankId, const FGuid& AirPumpId, EAquariaAirPumpMode Mode)
+{
+	if (!Simulation.SetTankAirPumpMode(TankId, AirPumpId, Mode))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::ReplaceAirPump(const FGuid& TankId, const FGuid& AirPumpId, const FAquariaAirPumpSpec& Model)
+{
+	if (!Simulation.ReplaceTankAirPump(TankId, AirPumpId, Model))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
 bool UAquariaSimulationSubsystem::CleanFilterMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
 {
 	if (!Simulation.CleanTankMedia(TankId, FilterId, SlotId, Method))

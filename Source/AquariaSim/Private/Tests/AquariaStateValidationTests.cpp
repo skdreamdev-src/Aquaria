@@ -96,6 +96,7 @@ bool FAquariaStateValidationTest::RunTest(const FString& Parameters)
 		{ TEXT("hunger above 1"), [](FAquariaTankState& T) { T.Fish[2].Hunger = 1.5; }, TEXT("fish 3") },
 		{ TEXT("fish without id"), [](FAquariaTankState& T) { T.Fish[0].FishId.Invalidate(); }, TEXT("FishId is missing") },
 		{ TEXT("two fish with one id"), [](FAquariaTankState& T) { T.Fish[1].FishId = T.Fish[0].FishId; }, TEXT("is used more than once") },
+		{ TEXT("a light sharing the filter's id"), [](FAquariaTankState& T) { T.Lights[0].LightId = T.Filters[0].FilterId; }, TEXT("Light id") },
 		{ TEXT("fish without species"), [](FAquariaTankState& T) { T.Fish[0].SpeciesId = NAME_None; }, TEXT("SpeciesId is missing") },
 		{ TEXT("filter of another tank"), [](FAquariaTankState& T) { T.Filters[0].TankId = FGuid::NewGuid(); }, TEXT("not this tank") },
 		{ TEXT("pump condition above 1"), [](FAquariaTankState& T) { T.Filters[0].PumpCondition = 1.2; }, TEXT("PumpCondition must be within 0..1") },

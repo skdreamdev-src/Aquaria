@@ -8,7 +8,7 @@
 
 /**
  * What every piece of tank equipment defines (M12): its name, what it does, how to look after it
- * and the tanks it suits. Each kind (heaters now; lights, air pumps and feeders later) adds its
+ * and the tanks it suits. Each kind (heaters, lights and air pumps; feeders later) adds its
  * simulation values and its size. Created from Data/equipment.json by
  * Scripts/Editor/ImportContent.py.
  */
@@ -93,7 +93,85 @@ public:
 	virtual bool Validate(TArray<FString>& OutErrors) const override;
 };
 
-/** The equipment a tank offers, in display order (M12: heaters; later lights, air pumps and feeders). */
+/**
+ * A light bar on a timer (M13): its simulation values (Spec: power and intensity, 1 being the
+ * slice's light), the hours its timer comes set to, and its size (it lies along the top of the
+ * tank, centred over the water; it must not be longer than the tank is wide).
+ */
+UCLASS(BlueprintType)
+class AQUARIA_API UAquariaLightDefinition : public UAquariaEquipmentDefinition
+{
+	GENERATED_BODY()
+
+public:
+	/** Simulation values, with the stable ModelId. Copied into a light when it is installed; saves keep the copy. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation")
+	FAquariaLightSpec Spec;
+
+	/**
+	 * The hours of the day its timer comes set to switch it on and off, 0..24 (over midnight when off
+	 * is earlier), for when the player installs one new (Phase 5, with purchasing). Not used yet: a
+	 * tank's starting light takes its setup's timer, and a swap keeps the timer it replaces.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation", meta = (ClampMin = "0", ClampMax = "24"))
+	double DefaultOnHour = 10.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation", meta = (ClampMin = "0", ClampMax = "24"))
+	double DefaultOffHour = 20.0;
+
+	/** Length of the bar, cm (along the tank's width). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual", meta = (ClampMin = "10", ClampMax = "300"))
+	double LengthCm = 100.0;
+
+	/** Colour of the light it gives (a placeholder for its spectrum). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual")
+	FLinearColor LightColor = FLinearColor(1.0f, 0.97f, 0.9f);
+
+	/** Placeholder colour of its drawn body. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual")
+	FLinearColor BodyColor = FLinearColor(0.12f, 0.14f, 0.16f);
+
+	virtual FName GetEquipmentId() const override { return Spec.ModelId; }
+	virtual FString GetIdPrefix() const override { return TEXT("light."); }
+	virtual bool Validate(TArray<FString>& OutErrors) const override;
+};
+
+/**
+ * A small air pump driving an air stone (M13): its simulation values (Spec: power and airflow),
+ * when it comes set to run, and the size of its air stone (the stone lies on the substrate at the
+ * back right; the pump stands outside the tank, on the stand).
+ */
+UCLASS(BlueprintType)
+class AQUARIA_API UAquariaAirPumpDefinition : public UAquariaEquipmentDefinition
+{
+	GENERATED_BODY()
+
+public:
+	/** Simulation values, with the stable ModelId. Copied into an air pump when it is installed; saves keep the copy. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation")
+	FAquariaAirPumpSpec Spec;
+
+	/**
+	 * When it comes set to run, for when the player installs one new (Phase 5, with purchasing).
+	 * Not used yet: a tank's starting air pump takes its setup's mode, and a swap keeps the mode.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation")
+	EAquariaAirPumpMode DefaultMode = EAquariaAirPumpMode::Off;
+
+	/** Length of its air stone, cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual", meta = (ClampMin = "1", ClampMax = "30"))
+	double StoneLengthCm = 5.0;
+
+	/** Placeholder colour of its drawn body. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual")
+	FLinearColor BodyColor = FLinearColor(0.12f, 0.14f, 0.16f);
+
+	virtual FName GetEquipmentId() const override { return Spec.ModelId; }
+	virtual FString GetIdPrefix() const override { return TEXT("air_pump."); }
+	virtual bool Validate(TArray<FString>& OutErrors) const override;
+};
+
+/** The equipment a tank offers, in display order (heaters, lights and air pumps; later feeders). */
 UCLASS(BlueprintType)
 class AQUARIA_API UAquariaEquipmentCatalog : public UPrimaryDataAsset
 {
@@ -108,6 +186,18 @@ public:
 
 	/** The catalog's heaters, in catalog order. */
 	TArray<const UAquariaHeaterDefinition*> GetHeaters() const;
+
+	/** The light with this model id, or null. */
+	const UAquariaLightDefinition* FindLight(FName ModelId) const;
+
+	/** The catalog's lights, in catalog order. */
+	TArray<const UAquariaLightDefinition*> GetLights() const;
+
+	/** The air pump with this model id, or null. */
+	const UAquariaAirPumpDefinition* FindAirPump(FName ModelId) const;
+
+	/** The catalog's air pumps, in catalog order. */
+	TArray<const UAquariaAirPumpDefinition*> GetAirPumps() const;
 
 	/** Every definition valid, none missing, no id twice. Appends one message per problem. */
 	bool Validate(TArray<FString>& OutErrors) const;

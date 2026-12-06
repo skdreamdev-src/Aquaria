@@ -98,6 +98,30 @@ namespace AquariaSaveCodecImpl
 		return false;
 	}
 
+	const TCHAR* AirPumpModeText(EAquariaAirPumpMode Mode)
+	{
+		switch (Mode)
+		{
+		case EAquariaAirPumpMode::Off: return TEXT("off");
+		case EAquariaAirPumpMode::Always: return TEXT("always");
+		case EAquariaAirPumpMode::LightsOff: return TEXT("lights_off");
+		}
+		return TEXT("unknown");
+	}
+
+	bool ParseAirPumpMode(const FString& Text, EAquariaAirPumpMode& OutMode)
+	{
+		for (const EAquariaAirPumpMode Mode : { EAquariaAirPumpMode::Off, EAquariaAirPumpMode::Always, EAquariaAirPumpMode::LightsOff })
+		{
+			if (Text == AirPumpModeText(Mode))
+			{
+				OutMode = Mode;
+				return true;
+			}
+		}
+		return false;
+	}
+
 	TSharedRef<FJsonObject> WriteRange(const FAquariaToleranceRange& Range)
 	{
 		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
@@ -271,6 +295,35 @@ namespace AquariaSaveCodecImpl
 		return Json;
 	}
 
+	TSharedRef<FJsonObject> WriteLight(const FAquariaLightState& Light)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("light_id"), IdText(Light.LightId));
+		Json->SetStringField(TEXT("model_id"), Light.ModelId.ToString());
+		Json->SetNumberField(TEXT("power_w"), Light.PowerW);
+		Json->SetNumberField(TEXT("intensity"), Light.Intensity);
+		Json->SetNumberField(TEXT("on_hour"), Light.OnHour);
+		Json->SetNumberField(TEXT("off_hour"), Light.OffHour);
+		Json->SetBoolField(TEXT("powered"), Light.bPowered);
+		Json->SetNumberField(TEXT("energy_used_wh"), Light.EnergyUsedWh);
+		Json->SetNumberField(TEXT("installed_at_sim_seconds"), Light.InstalledAtSimSeconds);
+		return Json;
+	}
+
+	TSharedRef<FJsonObject> WriteAirPump(const FAquariaAirPumpState& Pump)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("air_pump_id"), IdText(Pump.AirPumpId));
+		Json->SetStringField(TEXT("model_id"), Pump.ModelId.ToString());
+		Json->SetNumberField(TEXT("power_w"), Pump.PowerW);
+		Json->SetNumberField(TEXT("airflow_lph"), Pump.AirflowLph);
+		Json->SetStringField(TEXT("mode"), AirPumpModeText(Pump.Mode));
+		Json->SetBoolField(TEXT("running"), Pump.bRunning);
+		Json->SetNumberField(TEXT("energy_used_wh"), Pump.EnergyUsedWh);
+		Json->SetNumberField(TEXT("installed_at_sim_seconds"), Pump.InstalledAtSimSeconds);
+		return Json;
+	}
+
 	TSharedRef<FJsonObject> WriteTank(const FAquariaTankState& Tank)
 	{
 		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
@@ -316,6 +369,20 @@ namespace AquariaSaveCodecImpl
 			Heaters.Add(ObjectValue(WriteHeater(Heater)));
 		}
 		Json->SetArrayField(TEXT("heaters"), MoveTemp(Heaters));
+		Json->SetBoolField(TEXT("lights_from_setup"), Tank.bLightsFromSetup);
+		TArray<TSharedPtr<FJsonValue>> Lights;
+		for (const FAquariaLightState& Light : Tank.Lights)
+		{
+			Lights.Add(ObjectValue(WriteLight(Light)));
+		}
+		Json->SetArrayField(TEXT("lights"), MoveTemp(Lights));
+		Json->SetBoolField(TEXT("air_pumps_from_setup"), Tank.bAirPumpsFromSetup);
+		TArray<TSharedPtr<FJsonValue>> AirPumps;
+		for (const FAquariaAirPumpState& Pump : Tank.AirPumps)
+		{
+			AirPumps.Add(ObjectValue(WriteAirPump(Pump)));
+		}
+		Json->SetArrayField(TEXT("air_pumps"), MoveTemp(AirPumps));
 		Json->SetBoolField(TEXT("scape_from_setup"), Tank.bScapeFromSetup);
 		TArray<TSharedPtr<FJsonValue>> Scape;
 		for (const FAquariaScapeItemState& Item : Tank.ScapeItems)
@@ -675,6 +742,37 @@ namespace AquariaSaveCodecImpl
 			Heater.EnergyUsedWh = Item.Number(TEXT("energy_used_wh"));
 			Heater.InstalledAtSimSeconds = Item.Number(TEXT("installed_at_sim_seconds"));
 		});
+		Tank.bLightsFromSetup = In.Bool(TEXT("lights_from_setup"));
+		In.Each(TEXT("lights"), [&Tank](const FReader& Item)
+		{
+			FAquariaLightState& Light = Tank.Lights.AddDefaulted_GetRef();
+			Light.LightId = Item.Id(TEXT("light_id"));
+			Light.ModelId = Item.Name(TEXT("model_id"));
+			Light.PowerW = Item.Number(TEXT("power_w"));
+			Light.Intensity = Item.Number(TEXT("intensity"));
+			Light.OnHour = Item.Number(TEXT("on_hour"));
+			Light.OffHour = Item.Number(TEXT("off_hour"));
+			Light.bPowered = Item.Bool(TEXT("powered"));
+			Light.EnergyUsedWh = Item.Number(TEXT("energy_used_wh"));
+			Light.InstalledAtSimSeconds = Item.Number(TEXT("installed_at_sim_seconds"));
+		});
+		Tank.bAirPumpsFromSetup = In.Bool(TEXT("air_pumps_from_setup"));
+		In.Each(TEXT("air_pumps"), [&Tank](const FReader& Item)
+		{
+			FAquariaAirPumpState& Pump = Tank.AirPumps.AddDefaulted_GetRef();
+			Pump.AirPumpId = Item.Id(TEXT("air_pump_id"));
+			Pump.ModelId = Item.Name(TEXT("model_id"));
+			Pump.PowerW = Item.Number(TEXT("power_w"));
+			Pump.AirflowLph = Item.Number(TEXT("airflow_lph"));
+			const FString Mode = Item.String(TEXT("mode"));
+			if (Item.Object.HasTypedField(TEXT("mode"), EJson::String) && !ParseAirPumpMode(Mode, Pump.Mode))
+			{
+				Item.Fail(TEXT("mode"), FString::Printf(TEXT("\"%s\" is not an air pump mode (off, always or lights_off)."), *Mode));
+			}
+			Pump.bRunning = Item.Bool(TEXT("running"));
+			Pump.EnergyUsedWh = Item.Number(TEXT("energy_used_wh"));
+			Pump.InstalledAtSimSeconds = Item.Number(TEXT("installed_at_sim_seconds"));
+		});
 		Tank.bScapeFromSetup = In.Bool(TEXT("scape_from_setup"));
 		In.Each(TEXT("scape"), [&Tank](const FReader& Item)
 		{
@@ -742,6 +840,14 @@ namespace AquariaSaveCodecImpl
 			for (const FAquariaHeaterState& Heater : Tank.Heaters)
 			{
 				Claim(Heater.HeaterId, Where);
+			}
+			for (const FAquariaLightState& Light : Tank.Lights)
+			{
+				Claim(Light.LightId, Where);
+			}
+			for (const FAquariaAirPumpState& Pump : Tank.AirPumps)
+			{
+				Claim(Pump.AirPumpId, Where);
 			}
 		}
 	}
@@ -984,6 +1090,29 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 			TankObject->SetNumberField(TEXT("heat_loss_w_per_k"), 0.0);
 			TankObject->SetBoolField(TEXT("heaters_from_setup"), true);
 			TankObject->SetArrayField(TEXT("heaters"), TArray<TSharedPtr<FJsonValue>>());
+		}
+		return true;
+	} });
+	Steps.Add({ 8, TEXT("lights and air pumps as equipment (version 8 saves held neither: every tank was lit by one schedule): every tank takes its setup's "
+		"lights and air pumps."), [](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			if (!Tank.IsValid() || Tank->Type != EJson::Object)
+			{
+				continue; // the reader reports what is missing
+			}
+			const TSharedPtr<FJsonObject> TankObject = Tank->AsObject();
+			TankObject->SetBoolField(TEXT("lights_from_setup"), true);
+			TankObject->SetArrayField(TEXT("lights"), TArray<TSharedPtr<FJsonValue>>());
+			TankObject->SetBoolField(TEXT("air_pumps_from_setup"), true);
+			TankObject->SetArrayField(TEXT("air_pumps"), TArray<TSharedPtr<FJsonValue>>());
 		}
 		return true;
 	} });

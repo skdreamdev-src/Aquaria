@@ -6,6 +6,7 @@
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
 #include "AquariaWaterGuidance.h"
+#include "UI/AquariaEquipmentView.h"
 
 #define LOCTEXT_NAMESPACE "AquariaAlgaeView"
 
@@ -103,7 +104,7 @@ FAquariaAlgaeView AquariaAlgaeView::Build(const FAquariaAlgaeViewInput& Input)
 	View.bHasTank = true;
 
 	const double Coverage = FAquariaTankSimulator::GetAlgaeFilmCoverage(Tank, Tuning);
-	const double LightHours = Tuning.LightIntensity > 0.0 ? FAquariaTankSimulator::GetLightHoursPerDay(Tuning) : 0.0;
+	const double LightHours = FAquariaTankSimulator::GetLightHoursPerDay(Tank);
 	const double FilmNetPerDay = FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(Tank, Tuning);
 	View.GlassCoverage = Coverage;
 	View.Glass = BuildGlass(Coverage);
@@ -120,14 +121,17 @@ FAquariaAlgaeView AquariaAlgaeView::Build(const FAquariaAlgaeViewInput& Input)
 		: Coverage >= VisibleFilmCoverage ? LOCTEXT("SummaryFilm", "A light algae film on the glass")
 		: LOCTEXT("SummaryClean", "Clean glass and clear water");
 
-	// What drives them: the simulation's own factors.
-	const FAquariaAlgaeGrowthFactors Factors = FAquariaTankSimulator::GetAlgaeGrowthFactors(Tank, Tuning, Tuning.LightIntensity);
+	// What drives them: the simulation's own factors (the light's part comes from the daily rate, so none is asked for here).
+	const FAquariaAlgaeGrowthFactors Factors = FAquariaTankSimulator::GetAlgaeGrowthFactors(Tank, Tuning, 0.0);
 	const double NitrateNO3 = Tank.Water.GetNitrateMgNPerL() * AquariaUnits::NitrogenToNitrateNO3;
 	View.Drivers.Add(FText::Format(LOCTEXT("DriverNitrogen", "Food: nitrate at {0} mg/L (and any ammonia) feeds them, enough for {1} of the film's top pace and {2} of floating algae's. Water changes take it out."),
 		Compact(NitrateNO3, 1), Percent(Factors.FilmNitrogen), Percent(Factors.GreenNitrogen)));
-	View.Drivers.Add(LightHours > 0.0
-		? FText::Format(LOCTEXT("DriverLight", "Light: on {0} {0}|plural(one=hour,other=hours) a day. Algae grow only while it is on; the longer and brighter, the faster."), Compact(LightHours, 1))
-		: LOCTEXT("DriverNoLight", "Light: off all day, so algae cannot grow."));
+	// A day longer than plants need (M13): the light's timer is the strongest lever on algae.
+	const bool bLongDay = LightHours > AquariaEquipmentView::LongPhotoperiodHours;
+	View.Drivers.Add(!(LightHours > 0.0) ? LOCTEXT("DriverNoLight", "Light: off all day, so algae cannot grow.")
+		: bLongDay ? FText::Format(LOCTEXT("DriverLongLight", "Light: on {0} {0}|plural(one=hour,other=hours) a day, longer than plants need. Algae grow only while it is on; set its timer to {1} hours or less (Equipment panel)."),
+			Compact(LightHours, 1), Compact(AquariaEquipmentView::LongPhotoperiodHours, 0))
+		: FText::Format(LOCTEXT("DriverLight", "Light: on {0} {0}|plural(one=hour,other=hours) a day. Algae grow only while it is on; the longer and brighter, the faster."), Compact(LightHours, 1)));
 	View.Drivers.Add(Tank.Plants.IsEmpty()
 		? LOCTEXT("DriverNoPlants", "Plants: none, so nothing competes with the algae for light and nitrogen.")
 		: FText::Format(LOCTEXT("DriverPlants", "Plants: they compete for light and nitrogen, holding algae to {0} of their pace."), Percent(Factors.Plants)));
@@ -149,6 +153,11 @@ FAquariaAlgaeView AquariaAlgaeView::Build(const FAquariaAlgaeViewInput& Input)
 		View.Advice = SpongeLoad >= CloggedSpongeLoad
 			? LOCTEXT("AdviceRinseThenScrub", "Rinse the clogged sponge first, then scrub the glass: a full sponge cannot catch the loose algae.")
 			: LOCTEXT("AdviceScrub", "Scrub the glass.");
+	}
+	else if (bFast && bLongDay)
+	{
+		View.Advice = FText::Format(LOCTEXT("AdviceFastLongDay", "Algae are growing fast. Shorten the light's day to {0} hours or less (Equipment panel) and change some water to cut the nitrate they feed on."),
+			Compact(AquariaEquipmentView::LongPhotoperiodHours, 0));
 	}
 	else if (bFast)
 	{

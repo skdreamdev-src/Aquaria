@@ -8,7 +8,9 @@
 
 class UAquariaEquipmentCatalog;
 class UAquariaFilterMediaCatalog;
+class UAquariaAirPumpDefinition;
 class UAquariaHeaterDefinition;
+class UAquariaLightDefinition;
 class UAquariaFilterModelDefinition;
 class UAquariaScapeCatalog;
 class UAquariaScapeItemDefinition;
@@ -89,9 +91,31 @@ struct AQUARIA_API FAquariaTankSetup
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Heat", meta = (ClampMin = "0", ClampMax = "40"))
 	double HeaterSetpointC = 25.0;
 
-	/** The equipment the player can swap in (heaters so far). Without a catalog the heater cannot be swapped. */
+	/** The equipment the player can swap in (heaters, lights, air pumps). Without a catalog nothing can be swapped. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Heat")
 	TObjectPtr<UAquariaEquipmentCatalog> EquipmentCatalog;
+
+	/**
+	 * The light the tank starts with (M13). Without one the tank is dark: plants and algae cannot
+	 * grow. A new game, and a save made before lights were equipment (version 8 or older), gets it.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Light")
+	TObjectPtr<UAquariaLightDefinition> LightModel;
+
+	/** The hours of the day the light's timer starts set to switch it on and off, 0..24 (over midnight when off is earlier). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Light", meta = (ClampMin = "0", ClampMax = "24"))
+	double LightOnHour = 10.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Light", meta = (ClampMin = "0", ClampMax = "24"))
+	double LightOffHour = 20.0;
+
+	/** The air pump the tank starts with (M13), or none. A new game, and a save made before air pumps (version 8 or older), gets it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Air")
+	TObjectPtr<UAquariaAirPumpDefinition> AirPumpModel;
+
+	/** When the air pump starts set to run. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Air")
+	EAquariaAirPumpMode AirPumpMode = EAquariaAirPumpMode::Off;
 
 	/** Starting pH; with KhDkh it sets the water's starting inorganic carbon (afterwards the pH follows the simulation). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Water", meta = (ClampMin = "0", ClampMax = "14"))
@@ -170,6 +194,12 @@ namespace AquariaTankSetup
 	/** Stable id of a tank's (single) heater. */
 	AQUARIA_API FGuid MakeHeaterId(const FGuid& TankId);
 
+	/** Stable id of a tank's (single) light. */
+	AQUARIA_API FGuid MakeLightId(const FGuid& TankId);
+
+	/** Stable id of a tank's (single) air pump. */
+	AQUARIA_API FGuid MakeAirPumpId(const FGuid& TankId);
+
 	/**
 	 * Heat the tank loses per degC its water is warmer than the room, W/K, from the geometry: the
 	 * glass up to the water level, the surface and the floor (FAquariaTankSimulator::GetHeatLossWPerK).
@@ -184,6 +214,12 @@ namespace AquariaTankSetup
 
 	/** The setup's heater as the tank starts with it (HeaterModel at HeaterSetpointC), or an invalid id without a model. */
 	AQUARIA_API FAquariaHeaterState BuildHeater(const FGuid& TankId, const FAquariaTankSetup& Setup);
+
+	/** The setup's lights as the tank starts with them (LightModel on its timer), empty without a model. */
+	AQUARIA_API TArray<FAquariaLightState> BuildLights(const FGuid& TankId, const FAquariaTankSetup& Setup);
+
+	/** The setup's air pumps as the tank starts with them (AirPumpModel in AirPumpMode), empty without a model. */
+	AQUARIA_API TArray<FAquariaAirPumpState> BuildAirPumps(const FGuid& TankId, const FAquariaTankSetup& Setup);
 
 	/** Stable id of the Ordinal-th starting fish of a species in a tank. */
 	AQUARIA_API FGuid MakeFishId(const FGuid& TankId, FName SpeciesId, int32 Ordinal);

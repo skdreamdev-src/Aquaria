@@ -70,6 +70,9 @@ void FAquariaStepReport::Accumulate(const FAquariaStepReport& Other)
 	PumpHeatWh += Other.PumpHeatWh;
 	HeatLostWh += Other.HeatLostWh;
 	HeaterOnSeconds += Other.HeaterOnSeconds;
+	LightEnergyWh += Other.LightEnergyWh;
+	AirPumpEnergyWh += Other.AirPumpEnergyWh;
+	AirPumpOnSeconds += Other.AirPumpOnSeconds;
 	Deaths.Append(Other.Deaths);
 	RottedAway.Append(Other.RottedAway);
 	Steps += Other.Steps;

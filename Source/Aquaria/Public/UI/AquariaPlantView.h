@@ -63,8 +63,12 @@ namespace AquariaPlantView
 {
 	AQUARIA_API FAquariaPlantsView Build(const FAquariaPlantViewInput& Input);
 
-	/** "Light on until 20:00", "Light off until 10:00", "Light on all day" or "Light off all day" (also with no light intensity). */
-	AQUARIA_API FText LightSchedule(double SimSeconds, const FAquariaSimTuning& Tuning);
+	/**
+	 * From the tank's lights (M13), at the tank's time: "Light on until 20:00", "Light off until
+	 * 10:00", "Light on all day" or "Light off all day" (also with no light, or all switched off).
+	 * With several lights, "on" means any is lit, and the hour is when the tank next turns dark or lit.
+	 */
+	AQUARIA_API FText LightSchedule(const FAquariaTankState& Tank);
 
 	/** "09:30" for 9.5 (hours past midnight, wrapped into a day). */
 	AQUARIA_API FText HourText(double HourOfDay);

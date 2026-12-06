@@ -100,6 +100,11 @@ namespace AquariaHudTests
 			Callbacks.SetHeaterSetpoint = [this](const FGuid& HeaterId, double SetpointC) { Calls.Add(FString::Printf(TEXT("setpoint %s %.2f"), *HeaterId.ToString(), SetpointC)); };
 			Callbacks.ToggleHeater = [this](const FGuid& HeaterId) { Calls.Add(TEXT("toggle ") + HeaterId.ToString()); };
 			Callbacks.ReplaceHeater = [this](const FGuid& HeaterId, FName ModelId) { Calls.Add(FString::Printf(TEXT("heater %s %s"), *HeaterId.ToString(), *ModelId.ToString())); };
+			Callbacks.SetLightTimer = [this](const FGuid& LightId, double OnHour, double OffHour) { Calls.Add(FString::Printf(TEXT("timer %s %.2f %.2f"), *LightId.ToString(), OnHour, OffHour)); };
+			Callbacks.ToggleLight = [this](const FGuid& LightId) { Calls.Add(TEXT("light ") + LightId.ToString()); };
+			Callbacks.ReplaceLight = [this](const FGuid& LightId, FName ModelId) { Calls.Add(FString::Printf(TEXT("swap light %s %s"), *LightId.ToString(), *ModelId.ToString())); };
+			Callbacks.SetAirPumpMode = [this](const FGuid& AirPumpId, EAquariaAirPumpMode Mode) { Calls.Add(FString::Printf(TEXT("air %s %d"), *AirPumpId.ToString(), static_cast<int32>(Mode))); };
+			Callbacks.ReplaceAirPump = [this](const FGuid& AirPumpId, FName ModelId) { Calls.Add(FString::Printf(TEXT("swap air %s %s"), *AirPumpId.ToString(), *ModelId.ToString())); };
 			return Callbacks;
 		}
 
@@ -477,7 +482,7 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	State.Equipment.Warnings = { FText::FromString(TEXT("Compact heater, 200 W is switched off: the water drifts toward the room.")) };
 	Hud->SetState(State);
 	Texts = Hud->CollectTexts();
-	TestTrue(TEXT("While the heater needs attention the strip shows a heater chip"), Texts.ContainsByPredicate([](const FString& T) { return T.EndsWith(TEXT("  Heater")); }));
+	TestTrue(TEXT("While the heater needs attention the strip shows an equipment chip"), Texts.ContainsByPredicate([](const FString& T) { return T.EndsWith(TEXT("  Equipment")); }));
 	TestTrue(TEXT("...and the panel its warning"), AnyContains(Texts, TEXT("is switched off: the water drifts toward the room.")));
 	TestTrue(TEXT("A heater that is off offers Switch on instead"), FindButton(Hud, TEXT("Switch on")).IsValid() && !FindButton(Hud, TEXT("Switch off")).IsValid());
 	TestTrue(TEXT("Switching it on needs no confirmation"), Hud->HandleAction(FAquariaHudAction::MakeToggleHeater(HeaterId, false)) && Recorder.Calls.Last() == TEXT("toggle ") + HeaterId.ToString());
@@ -485,6 +490,111 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	State.Equipment.Empty = FText::FromString(TEXT("No heater installed: the water follows the room."));
 	Hud->SetState(State);
 	TestTrue(TEXT("Without a heater the panel says so"), AnyContains(Hud->CollectTexts(), TEXT("No heater installed")));
+	State.Equipment = FAquariaEquipmentView();
+
+	// Equipment panel, light and air pump cards (M13): the timer steps, the switch, the mode buttons and the swaps.
+	const FGuid LightId(8, 8, 8, 8);
+	const FGuid PumpId(9, 9, 9, 9);
+	{
+		FAquariaEquipmentView& Equipment = State.Equipment;
+		Equipment.bHasTank = true;
+		Equipment.Band = EAquariaWaterBand::Safe;
+		Equipment.LightDay = FText::FromString(TEXT("Lights: on 10 hours a day (10:00 to 20:00)."));
+		FAquariaLightView Light;
+		Light.LightId = LightId;
+		Light.ModelId = TEXT("light.led_bar_planted");
+		Light.Title = FText::FromString(TEXT("Planted LED bar"));
+		Light.Band = EAquariaWaterBand::Safe;
+		Light.Status = FText::FromString(TEXT("Lit until 20:00."));
+		Light.Timer = FText::FromString(TEXT("Timer: on at 10:00, off at 20:00 (10 hours a day)."));
+		Light.OnHour = 10.0;
+		Light.OffHour = 11.0;
+		Light.bPowered = true;
+		Light.Brightness = FText::FromString(TEXT("Brightness 1.0."));
+		Light.Power = FText::FromString(TEXT("20 W · 0.40 kWh used"));
+		FAquariaEquipmentSwapView Brighter;
+		Brighter.ModelId = TEXT("light.led_bar_high");
+		Brighter.Label = FText::FromString(TEXT("Swap for: High-output LED bar"));
+		Brighter.Consequence = FText::FromString(TEXT("Brighter: faster plants and algae."));
+		Light.Swaps = { Brighter };
+		Equipment.Lights = { Light };
+		FAquariaAirPumpView Pump;
+		Pump.AirPumpId = PumpId;
+		Pump.ModelId = TEXT("air_pump.medium");
+		Pump.Title = FText::FromString(TEXT("Medium air pump"));
+		Pump.Band = EAquariaWaterBand::Safe;
+		Pump.Status = FText::FromString(TEXT("Resting until the lights go off."));
+		Pump.Mode = EAquariaAirPumpMode::LightsOff;
+		Pump.ModeText = FText::FromString(TEXT("Runs at night, while the lights are off."));
+		Pump.Effect = FText::FromString(TEXT("While it runs the surface trades gas about 75% faster."));
+		Pump.Power = FText::FromString(TEXT("4 W · 0.05 kWh used"));
+		FAquariaEquipmentSwapView Small;
+		Small.ModelId = TEXT("air_pump.small");
+		Small.Label = FText::FromString(TEXT("Swap for: Small air pump"));
+		Small.Consequence = FText::FromString(TEXT("Too small for this tank."));
+		Small.bFits = false;
+		Pump.Swaps = { Small };
+		Equipment.AirPumps = { Pump };
+	}
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The equipment panel shows the light's day, its card and the air pump's card"), AnyContains(Texts, TEXT("Lights: on 10 hours a day")) && AnyContains(Texts, TEXT("Planted LED bar"))
+		&& AnyContains(Texts, TEXT("Timer: on at 10:00, off at 20:00")) && AnyContains(Texts, TEXT("Other lights")) && AnyContains(Texts, TEXT("Medium air pump"))
+		&& AnyContains(Texts, TEXT("Runs at night, while the lights are off.")) && AnyContains(Texts, TEXT("about 75% faster")) && AnyContains(Texts, TEXT("Other air pumps")));
+	const TSharedPtr<SButton> OnEarlier = FindButton(Hud, TEXT("On at 09:00"));
+	const TSharedPtr<SButton> OnLater = FindButton(Hud, TEXT("On at 11:00"));
+	const TSharedPtr<SButton> OffEarlier = FindButton(Hud, TEXT("Off at 10:00"));
+	const TSharedPtr<SButton> OffLater = FindButton(Hud, TEXT("Off at 12:00"));
+	TestTrue(TEXT("The timer offers an hour either way at both ends; a step that would leave the light never on is greyed out"),
+		OnEarlier.IsValid() && OnEarlier->IsEnabled() && OnLater.IsValid() && !OnLater->IsEnabled() && OffEarlier.IsValid() && !OffEarlier->IsEnabled() && OffLater.IsValid() && OffLater->IsEnabled());
+	TestTrue(TEXT("A timer step asks the game for the new hours"), Hud->HandleAction(FAquariaHudAction::MakeSetLightTimer(LightId, 9.0, 11.0))
+		&& Recorder.Calls.Last() == FString::Printf(TEXT("timer %s 9.00 11.00"), *LightId.ToString()));
+	const FAquariaHudAction LightOff = FAquariaHudAction::MakeToggleLight(LightId, true);
+	TestTrue(TEXT("A light that is on offers Switch off"), FindButton(Hud, TEXT("Switch off")).IsValid());
+	TestFalse(TEXT("Switching the light off asks first"), Hud->HandleAction(LightOff));
+	TestTrue(TEXT("...and the second click switches it"), Hud->HandleAction(LightOff) && Recorder.Calls.Last() == TEXT("light ") + LightId.ToString());
+	TestTrue(TEXT("Switching a light on needs no confirmation"), Hud->HandleAction(FAquariaHudAction::MakeToggleLight(LightId, false)) && Recorder.Calls.Last() == TEXT("light ") + LightId.ToString());
+	const TSharedPtr<SButton> SwapLight = FindButton(Hud, TEXT("Swap for: High-output LED bar"));
+	TestTrue(TEXT("A light swap that fits is offered"), SwapLight.IsValid() && SwapLight->IsEnabled());
+	TestTrue(TEXT("...and asks the game for that model"), Hud->HandleAction(FAquariaHudAction::MakeReplaceLight(LightId, TEXT("light.led_bar_high")))
+		&& Recorder.Calls.Last() == FString::Printf(TEXT("swap light %s light.led_bar_high"), *LightId.ToString()));
+	const TSharedPtr<SButton> ModeOff = FindButton(Hud, TEXT("Off"));
+	const TSharedPtr<SButton> ModeNight = FindButton(Hud, TEXT("At night"));
+	const TSharedPtr<SButton> ModeAlways = FindButton(Hud, TEXT("Always"));
+	TestTrue(TEXT("The air pump offers its three modes; the one in use is not offered again"),
+		ModeOff.IsValid() && ModeOff->IsEnabled() && ModeNight.IsValid() && !ModeNight->IsEnabled() && ModeAlways.IsValid() && ModeAlways->IsEnabled());
+	TestTrue(TEXT("A mode asks the game for it"), Hud->HandleAction(FAquariaHudAction::MakeSetAirPumpMode(PumpId, EAquariaAirPumpMode::Always))
+		&& Recorder.Calls.Last() == FString::Printf(TEXT("air %s %d"), *PumpId.ToString(), static_cast<int32>(EAquariaAirPumpMode::Always)));
+	const TSharedPtr<SButton> SwapPump = FindButton(Hud, TEXT("Swap for: Small air pump"));
+	TestTrue(TEXT("An air pump that does not fit is greyed out"), SwapPump.IsValid() && !SwapPump->IsEnabled());
+	TestTrue(TEXT("An air pump swap asks the game for that model"), Hud->HandleAction(FAquariaHudAction::MakeReplaceAirPump(PumpId, TEXT("air_pump.small")))
+		&& Recorder.Calls.Last() == FString::Printf(TEXT("swap air %s air_pump.small"), *PumpId.ToString()));
+	State.Equipment.Lights[0].OnHour = 24.0;
+	State.Equipment.Lights[0].OffHour = 2.0;
+	Hud->SetState(State);
+	const TSharedPtr<SButton> ToMidnight = FindButton(Hud, TEXT("Off at 01:00"));
+	TestTrue(TEXT("From 24:00 to 02:00, Off at 01:00 is offered (a shorter day)"), ToMidnight.IsValid() && ToMidnight->IsEnabled());
+	State.Equipment.Lights[0].OffHour = 1.0;
+	Hud->SetState(State);
+	const TSharedPtr<SButton> Never = FindButton(Hud, TEXT("Off at 00:00"));
+	TestTrue(TEXT("...but from 24:00 to 01:00, Off at 00:00 would never light it (24:00 is 00:00) and is greyed out"), Never.IsValid() && !Never->IsEnabled());
+	State.Equipment.Lights[0].OnHour = 0.0;
+	State.Equipment.Lights[0].OffHour = 24.0;
+	Hud->SetState(State);
+	const TSharedPtr<SButton> AllDayOnEarlier = FindButton(Hud, TEXT("On at 23:00"));
+	const TSharedPtr<SButton> AllDayOnLater = FindButton(Hud, TEXT("On at 01:00"));
+	const TSharedPtr<SButton> AllDayOffEarlier = FindButton(Hud, TEXT("Off at 23:00"));
+	TestTrue(TEXT("Lit all day, the steps that promise a longer day are greyed out; the shorter ones are offered"), AllDayOnEarlier.IsValid() && !AllDayOnEarlier->IsEnabled()
+		&& AllDayOnLater.IsValid() && AllDayOnLater->IsEnabled() && AllDayOffEarlier.IsValid() && AllDayOffEarlier->IsEnabled());
+	State.Equipment.Lights[0].OnHour = 10.0;
+	State.Equipment.Lights[0].OffHour = 11.0;
+	State.Equipment.Lights[0].bPowered = false;
+	Hud->SetState(State);
+	TestTrue(TEXT("A light that is off offers Switch on instead"), FindButton(Hud, TEXT("Switch on")).IsValid() && !FindButton(Hud, TEXT("Switch off")).IsValid());
+	State.Equipment.Lights.Reset();
+	State.Equipment.NoLights = FText::FromString(TEXT("No light: plants cannot grow."));
+	Hud->SetState(State);
+	TestTrue(TEXT("Without a light the panel says so"), AnyContains(Hud->CollectTexts(), TEXT("No light: plants cannot grow.")));
 	State.Equipment = FAquariaEquipmentView();
 	State.Panel = EAquariaHudPanel::Water;
 

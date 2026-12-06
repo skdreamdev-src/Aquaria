@@ -185,7 +185,9 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 		}
 	}
 
-	TSet<FGuid> FilterIds;
+	// Filters, heaters, lights and air pumps share one id space within a tank (as the host's
+	// IsIdInUse does across tanks), so an action naming an id finds one piece of equipment.
+	TSet<FGuid> EquipmentIds;
 	TSet<FGuid> SlotIds;
 	for (int32 FilterIndex = 0; FilterIndex < Tank.Filters.Num(); ++FilterIndex)
 	{
@@ -193,7 +195,7 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 		const FString FilterWhere = FString::Printf(TEXT("%s, filter %d (%s)"), *TankWhere, FilterIndex + 1, *ShortId(Filter.FilterId));
 		const FChecker FilterCheck{ OutErrors, FilterWhere };
 		FilterCheck.Id(TEXT("FilterId"), Filter.FilterId);
-		FilterCheck.Unique(TEXT("Filter"), Filter.FilterId, FilterIds);
+		FilterCheck.Unique(TEXT("Filter"), Filter.FilterId, EquipmentIds);
 		if (Filter.TankId != Tank.TankId)
 		{
 			FilterCheck.Fail(FString::Printf(TEXT("is assigned to tank %s, not this tank."), *ShortId(Filter.TankId)));
@@ -253,14 +255,13 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 	{
 		TankCheck.Fail(FString::Printf(TEXT("has %d heaters but is marked to take its heaters from its setup."), Tank.Heaters.Num()));
 	}
-	TSet<FGuid> HeaterIds;
 	for (int32 Index = 0; Index < Tank.Heaters.Num(); ++Index)
 	{
 		const FAquariaHeaterState& Heater = Tank.Heaters[Index];
 		const FString HeaterWhere = FString::Printf(TEXT("%s, heater %d (%s)"), *TankWhere, Index + 1, *ShortId(Heater.HeaterId));
 		const FChecker HeaterCheck{ OutErrors, HeaterWhere };
 		HeaterCheck.Id(TEXT("HeaterId"), Heater.HeaterId);
-		HeaterCheck.Unique(TEXT("Heater"), Heater.HeaterId, HeaterIds);
+		HeaterCheck.Unique(TEXT("Heater"), Heater.HeaterId, EquipmentIds);
 		FAquariaHeaterSpec Model;
 		Model.ModelId = Heater.ModelId;
 		Model.PowerW = Heater.PowerW;
@@ -274,6 +275,52 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 		}
 		HeaterCheck.NonNegative(TEXT("EnergyUsedWh"), Heater.EnergyUsedWh);
 		HeaterCheck.NonNegative(TEXT("InstalledAtSimSeconds"), Heater.InstalledAtSimSeconds);
+	}
+
+	// Lights and air pumps (M13).
+	if (Tank.bLightsFromSetup && Tank.Lights.Num() > 0)
+	{
+		TankCheck.Fail(FString::Printf(TEXT("has %d lights but is marked to take its lights from its setup."), Tank.Lights.Num()));
+	}
+	for (int32 Index = 0; Index < Tank.Lights.Num(); ++Index)
+	{
+		const FAquariaLightState& Light = Tank.Lights[Index];
+		const FString LightWhere = FString::Printf(TEXT("%s, light %d (%s)"), *TankWhere, Index + 1, *ShortId(Light.LightId));
+		const FChecker LightCheck{ OutErrors, LightWhere };
+		LightCheck.Id(TEXT("LightId"), Light.LightId);
+		LightCheck.Unique(TEXT("Light"), Light.LightId, EquipmentIds);
+		FAquariaLightSpec Model;
+		Model.ModelId = Light.ModelId;
+		Model.PowerW = Light.PowerW;
+		Model.Intensity = Light.Intensity;
+		FAquariaTankSimulator::IsUsableLight(Model, LightWhere, OutErrors);
+		LightCheck.Within(TEXT("OnHour"), Light.OnHour, 0.0, 24.0);
+		LightCheck.Within(TEXT("OffHour"), Light.OffHour, 0.0, 24.0);
+		LightCheck.NonNegative(TEXT("EnergyUsedWh"), Light.EnergyUsedWh);
+		LightCheck.NonNegative(TEXT("InstalledAtSimSeconds"), Light.InstalledAtSimSeconds);
+	}
+	if (Tank.bAirPumpsFromSetup && Tank.AirPumps.Num() > 0)
+	{
+		TankCheck.Fail(FString::Printf(TEXT("has %d air pumps but is marked to take its air pumps from its setup."), Tank.AirPumps.Num()));
+	}
+	for (int32 Index = 0; Index < Tank.AirPumps.Num(); ++Index)
+	{
+		const FAquariaAirPumpState& Pump = Tank.AirPumps[Index];
+		const FString PumpWhere = FString::Printf(TEXT("%s, air pump %d (%s)"), *TankWhere, Index + 1, *ShortId(Pump.AirPumpId));
+		const FChecker PumpCheck{ OutErrors, PumpWhere };
+		PumpCheck.Id(TEXT("AirPumpId"), Pump.AirPumpId);
+		PumpCheck.Unique(TEXT("Air pump"), Pump.AirPumpId, EquipmentIds);
+		FAquariaAirPumpSpec Model;
+		Model.ModelId = Pump.ModelId;
+		Model.PowerW = Pump.PowerW;
+		Model.AirflowLph = Pump.AirflowLph;
+		FAquariaTankSimulator::IsUsableAirPump(Model, PumpWhere, OutErrors);
+		if (!IsAirPumpMode(Pump.Mode))
+		{
+			PumpCheck.Fail(FString::Printf(TEXT("Mode %d is not a mode."), int32(Pump.Mode)));
+		}
+		PumpCheck.NonNegative(TEXT("EnergyUsedWh"), Pump.EnergyUsedWh);
+		PumpCheck.NonNegative(TEXT("InstalledAtSimSeconds"), Pump.InstalledAtSimSeconds);
 	}
 
 	TSet<FGuid> ItemIds;

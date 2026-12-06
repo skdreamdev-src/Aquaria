@@ -35,6 +35,20 @@ namespace AquariaEquipmentViewImplHud
 		const UAquariaHeaterDefinition* Model = Tank.FindHeaterDefinition(ModelId);
 		return Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : AquariaUIFormat::NameFromId(ModelId);
 	}
+
+	/** A light's name, as HeaterName. */
+	FText LightName(const AAquariaTankActor& Tank, FName ModelId)
+	{
+		const UAquariaLightDefinition* Model = Tank.FindLightDefinition(ModelId);
+		return Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : AquariaUIFormat::NameFromId(ModelId);
+	}
+
+	/** An air pump's name, as HeaterName. */
+	FText AirPumpName(const AAquariaTankActor& Tank, FName ModelId)
+	{
+		const UAquariaAirPumpDefinition* Model = Tank.FindAirPumpDefinition(ModelId);
+		return Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : AquariaUIFormat::NameFromId(ModelId);
+	}
 }
 
 AAquariaHUD::AAquariaHUD()
@@ -233,6 +247,26 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.ReplaceHeater = [WeakThis](const FGuid& HeaterId, FName ModelId)
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ReplaceHeater(HeaterId, ModelId); }
+	};
+	Callbacks.SetLightTimer = [WeakThis](const FGuid& LightId, double OnHour, double OffHour)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->SetLightTimer(LightId, OnHour, OffHour); }
+	};
+	Callbacks.ToggleLight = [WeakThis](const FGuid& LightId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ToggleLight(LightId); }
+	};
+	Callbacks.ReplaceLight = [WeakThis](const FGuid& LightId, FName ModelId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ReplaceLight(LightId, ModelId); }
+	};
+	Callbacks.SetAirPumpMode = [WeakThis](const FGuid& AirPumpId, EAquariaAirPumpMode Mode)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->SetAirPumpMode(AirPumpId, Mode); }
+	};
+	Callbacks.ReplaceAirPump = [WeakThis](const FGuid& AirPumpId, FName ModelId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ReplaceAirPump(AirPumpId, ModelId); }
 	};
 
 	HudWidget = SNew(SAquariaHud, MoveTemp(Callbacks));
@@ -810,6 +844,202 @@ bool AAquariaHUD::ReplaceHeater(const FGuid& HeaterId, FName ModelId)
 	return true;
 }
 
+bool AAquariaHUD::SetLightTimer(const FGuid& LightId, double OnHour, double OffHour)
+{
+	using namespace AquariaUIFormat;
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Simulation && Tank && Tank->IsRunningInSimulation() ? Simulation->FindTank(Tank->GetActiveTankId()) : nullptr;
+	const FAquariaLightState* Light = State ? State->FindLight(LightId) : nullptr;
+	if (!Light)
+	{
+		ShowFeedback(LOCTEXT("LightNotFound", "That light is not in the aquarium in view."));
+		return false;
+	}
+	const FText Name = AquariaEquipmentViewImplHud::LightName(*Tank, Light->ModelId);
+	if (!FMath::IsFinite(OnHour) || !FMath::IsFinite(OffHour) || OnHour < 0.0 || OnHour > 24.0 || OffHour < 0.0 || OffHour > 24.0)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("TimerOffClock", "{0}'s timer takes hours of the day, 00:00 to 24:00."), Name));
+		return false;
+	}
+	if (!(AquariaEquipmentView::GetTimerHours(OnHour, OffHour) > 0.0))
+	{
+		// Equal hours, or 24:00 and 00:00, which are the same hour.
+		ShowFeedback(FText::Format(LOCTEXT("TimerSameHour", "{0} would switch on and off at the same hour and never light the tank. To darken it, switch it off."), Name));
+		return false;
+	}
+	const double HoursBefore = Light->GetTimerHoursPerDay();
+	if (!Simulation->SetLightSchedule(Tank->GetActiveTankId(), LightId, OnHour, OffHour))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("TimerFailed", "{0}'s timer could not be set."), Name));
+		return false;
+	}
+	const FAquariaTankState* After = Simulation->FindTank(Tank->GetActiveTankId());
+	const FAquariaLightState* Set = After ? After->FindLight(LightId) : nullptr;
+	const double HoursAfter = Set ? Set->GetTimerHoursPerDay() : 0.0;
+	FText Result = FText::Format(LOCTEXT("TimerSet", "{0} now lights the tank from {1} to {2}: {3} {3}|plural(one=hour,other=hours) a day (was {4})."), Name,
+		AquariaPlantView::HourText(OnHour), AquariaPlantView::HourText(OffHour), Compact(HoursAfter, 1), Compact(HoursBefore, 1));
+	if (HoursAfter > AquariaEquipmentView::LongPhotoperiodHours)
+	{
+		Result = FText::Format(LOCTEXT("TimerLong", "{0} Days over {1} hours feed algae more than plants need."), Result, Compact(AquariaEquipmentView::LongPhotoperiodHours, 0));
+	}
+	ShowFeedback(Result);
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::ToggleLight(const FGuid& LightId)
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Simulation && Tank && Tank->IsRunningInSimulation() ? Simulation->FindTank(Tank->GetActiveTankId()) : nullptr;
+	const FAquariaLightState* Light = State ? State->FindLight(LightId) : nullptr;
+	if (!Light)
+	{
+		ShowFeedback(LOCTEXT("ToggleLightNotFound", "That light is not in the aquarium in view."));
+		return false;
+	}
+	const FText Name = AquariaEquipmentViewImplHud::LightName(*Tank, Light->ModelId);
+	const bool bOn = !Light->bPowered;
+	const double OnHour = Light->OnHour;
+	const double OffHour = Light->OffHour;
+	if (!Simulation->SetLightPowered(Tank->GetActiveTankId(), LightId, bOn))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("ToggleLightFailed", "{0} could not be switched."), Name));
+		return false;
+	}
+	const double TimerHours = AquariaEquipmentView::GetTimerHours(OnHour, OffHour);
+	ShowFeedback(!bOn ? FText::Format(LOCTEXT("LightSwitchedOff", "{0} switched off: plants and algae stop growing until it is on again."), Name)
+		: !(TimerHours > 0.0) ? FText::Format(LOCTEXT("LightSwitchedOnNever", "{0} switched on, but its timer switches it on and off at the same hour, so it never lights the tank. Set its hours."), Name)
+		: TimerHours >= 24.0 ? FText::Format(LOCTEXT("LightSwitchedOnAllDay", "{0} switched on: its timer keeps it lit all day."), Name)
+		: FText::Format(LOCTEXT("LightSwitchedOn", "{0} switched on: it lights the tank from {1} to {2}, on its timer."), Name,
+			AquariaPlantView::HourText(OnHour), AquariaPlantView::HourText(OffHour)));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::ReplaceLight(const FGuid& LightId, FName ModelId)
+{
+	using namespace AquariaUIFormat;
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Simulation && Tank && Tank->IsRunningInSimulation() ? Simulation->FindTank(Tank->GetActiveTankId()) : nullptr;
+	const FAquariaLightState* Light = State ? State->FindLight(LightId) : nullptr;
+	if (!Light)
+	{
+		ShowFeedback(LOCTEXT("SwapLightNotFound", "That light is not in the aquarium in view."));
+		return false;
+	}
+	// The tank swaps its first light (the one its layout draws); the panel offers swaps on it only.
+	if (Light != &State->Lights[0])
+	{
+		ShowFeedback(LOCTEXT("SwapLightNotFirst", "Only the tank's first light can be swapped."));
+		return false;
+	}
+	const UAquariaEquipmentCatalog* Catalog = Tank->GetEquipmentCatalog();
+	const UAquariaLightDefinition* Model = Catalog ? Catalog->FindLight(ModelId) : nullptr;
+	if (!Model)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapLightUnknown", "{0} is not among this aquarium's equipment."), NameFromId(ModelId)));
+		return false;
+	}
+	const FText NewName = Model->DisplayName.IsEmpty() ? NameFromId(ModelId) : Model->DisplayName;
+	const FText OldName = MidSentence(AquariaEquipmentViewImplHud::LightName(*Tank, Light->ModelId));
+	if (Light->ModelId == ModelId)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapLightSame", "That is the {0} already on the tank."), OldName));
+		return false;
+	}
+	FText Reason;
+	if (!Tank->ReplaceLight(ModelId, Reason))
+	{
+		ShowFeedback(Reason);
+		return false;
+	}
+	ShowFeedback(FText::Format(LOCTEXT("SwappedLight", "The {0} was swapped for the {1}, on the same timer. {2}"), OldName, MidSentence(NewName), Model->Description));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::SetAirPumpMode(const FGuid& AirPumpId, EAquariaAirPumpMode Mode)
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Simulation && Tank && Tank->IsRunningInSimulation() ? Simulation->FindTank(Tank->GetActiveTankId()) : nullptr;
+	const FAquariaAirPumpState* Pump = State ? State->FindAirPump(AirPumpId) : nullptr;
+	if (!Pump)
+	{
+		ShowFeedback(LOCTEXT("AirPumpNotFound", "That air pump is not in the aquarium in view."));
+		return false;
+	}
+	const FText Name = AquariaEquipmentViewImplHud::AirPumpName(*Tank, Pump->ModelId);
+	if (Mode != EAquariaAirPumpMode::Off && Mode != EAquariaAirPumpMode::Always && Mode != EAquariaAirPumpMode::LightsOff)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("AirModeUnknown", "{0} can be off, run all the time or run at night."), Name));
+		return false;
+	}
+	if (Pump->Mode == Mode)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("AirModeSame", "{0} is already set to {1}."), Name, AquariaUIFormat::MidSentence(AquariaEquipmentView::AirPumpModeLabel(Mode))));
+		return false;
+	}
+	if (!Simulation->SetAirPumpMode(Tank->GetActiveTankId(), AirPumpId, Mode))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("AirModeFailed", "{0} could not be set."), Name));
+		return false;
+	}
+	ShowFeedback(Mode == EAquariaAirPumpMode::Always
+		? FText::Format(LOCTEXT("AirSetAlways", "{0} now runs all the time: more oxygen day and night, but by day its bubbles drive out the CO2 plants use."), Name)
+		: Mode == EAquariaAirPumpMode::LightsOff
+			? FText::Format(LOCTEXT("AirSetNight", "{0} now runs while the lights are off: oxygen at night, when plants use it too, and the CO2 left for them by day."), Name)
+			: FText::Format(LOCTEXT("AirSetOff", "{0} switched off: the surface trades gas only as the filter's flow stirs it."), Name));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::ReplaceAirPump(const FGuid& AirPumpId, FName ModelId)
+{
+	using namespace AquariaUIFormat;
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Simulation && Tank && Tank->IsRunningInSimulation() ? Simulation->FindTank(Tank->GetActiveTankId()) : nullptr;
+	const FAquariaAirPumpState* Pump = State ? State->FindAirPump(AirPumpId) : nullptr;
+	if (!Pump)
+	{
+		ShowFeedback(LOCTEXT("SwapAirPumpNotFound", "That air pump is not in the aquarium in view."));
+		return false;
+	}
+	// The tank swaps its first air pump (the one its layout draws); the panel offers swaps on it only.
+	if (Pump != &State->AirPumps[0])
+	{
+		ShowFeedback(LOCTEXT("SwapAirPumpNotFirst", "Only the tank's first air pump can be swapped."));
+		return false;
+	}
+	const UAquariaEquipmentCatalog* Catalog = Tank->GetEquipmentCatalog();
+	const UAquariaAirPumpDefinition* Model = Catalog ? Catalog->FindAirPump(ModelId) : nullptr;
+	if (!Model)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapAirPumpUnknown", "{0} is not among this aquarium's equipment."), NameFromId(ModelId)));
+		return false;
+	}
+	const FText NewName = Model->DisplayName.IsEmpty() ? NameFromId(ModelId) : Model->DisplayName;
+	const FText OldName = MidSentence(AquariaEquipmentViewImplHud::AirPumpName(*Tank, Pump->ModelId));
+	if (Pump->ModelId == ModelId)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapAirPumpSame", "That is the {0} already in use."), OldName));
+		return false;
+	}
+	FText Reason;
+	if (!Tank->ReplaceAirPump(ModelId, Reason))
+	{
+		ShowFeedback(Reason);
+		return false;
+	}
+	ShowFeedback(FText::Format(LOCTEXT("SwappedAirPump", "The {0} was swapped for the {1}, in the same mode. {2}"), OldName, MidSentence(NewName), Model->Description));
+	RefreshNow();
+	return true;
+}
+
 bool AAquariaHUD::ChangeWater(double Fraction)
 {
 	UAquariaSimulationSubsystem* Simulation = GetSimulation();
@@ -1040,6 +1270,37 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 				if (Model->GetEquipmentId() != TankState->Heaters[0].ModelId && !Tank->CanFitHeater(*Model, Reason))
 				{
 					EquipmentInput.HeaterFitProblems.Add(Model->GetEquipmentId(), Reason);
+				}
+			}
+		}
+		for (const FAquariaLightState& Light : TankState->Lights)
+		{
+			EquipmentInput.LightModels.Add(Tank->FindLightDefinition(Light.ModelId));
+		}
+		for (const FAquariaAirPumpState& Pump : TankState->AirPumps)
+		{
+			EquipmentInput.AirPumpModels.Add(Tank->FindAirPumpDefinition(Pump.ModelId));
+		}
+		EquipmentInput.ItemsCrowdingAirStone = Tank->GetItemsCrowdingAirStone();
+		if (EquipmentInput.Catalog && !TankState->Lights.IsEmpty())
+		{
+			for (const UAquariaLightDefinition* Model : EquipmentInput.Catalog->GetLights())
+			{
+				FText Reason;
+				if (Model->GetEquipmentId() != TankState->Lights[0].ModelId && !Tank->CanFitLight(*Model, Reason))
+				{
+					EquipmentInput.LightFitProblems.Add(Model->GetEquipmentId(), Reason);
+				}
+			}
+		}
+		if (EquipmentInput.Catalog && !TankState->AirPumps.IsEmpty())
+		{
+			for (const UAquariaAirPumpDefinition* Model : EquipmentInput.Catalog->GetAirPumps())
+			{
+				FText Reason;
+				if (Model->GetEquipmentId() != TankState->AirPumps[0].ModelId && !Tank->CanFitAirPump(*Model, Reason))
+				{
+					EquipmentInput.AirPumpFitProblems.Add(Model->GetEquipmentId(), Reason);
 				}
 			}
 		}

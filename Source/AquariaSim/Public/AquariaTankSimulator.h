@@ -120,6 +120,80 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	 */
 	static bool IsUsableMedium(const FAquariaMediaSlotSpec& Medium, const FString& Where, TArray<FString>& OutErrors);
 
+	// ---------------------------------------------------------------- Lights and air pumps (M13)
+
+	/**
+	 * Installs a light of a model on a timer (OnHour..OffHour, each kept within 0..24). An invalid
+	 * LightId gets a new random id. The returned reference is valid until Lights changes.
+	 */
+	static FAquariaLightState& InstallLight(FAquariaTankState& Tank, const FAquariaLightSpec& Model, const FGuid& LightId, double OnHour, double OffHour);
+
+	/**
+	 * Sets a light's timer. Returns false, changing nothing, if the light does not exist or an hour
+	 * is not within 0..24.
+	 */
+	static bool SetLightSchedule(FAquariaTankState& Tank, const FGuid& LightId, double OnHour, double OffHour);
+
+	/** Switches a light on or off (its timer still decides when a switched-on light is lit). Returns false if the light does not exist. */
+	static bool SetLightPowered(FAquariaTankState& Tank, const FGuid& LightId, bool bPowered);
+
+	/**
+	 * Puts a light of another model in a light's place: it keeps the id, the timer and the switch;
+	 * its energy meter starts at 0. Returns false, changing nothing, if the light does not exist or
+	 * Model is not usable (IsUsableLight).
+	 */
+	static bool ReplaceLight(FAquariaTankState& Tank, const FGuid& LightId, const FAquariaLightSpec& Model);
+
+	/**
+	 * True when Model is usable: a model id, power within 0..MaxPowerW and intensity within
+	 * 0..MaxIntensity. Otherwise appends one message per problem, each starting with Where.
+	 */
+	static bool IsUsableLight(const FAquariaLightSpec& Model, const FString& Where, TArray<FString>& OutErrors);
+
+	/**
+	 * Installs an air pump of a model, running in Mode (Off if Mode is not one of the modes). An
+	 * invalid AirPumpId gets a new random id. The returned reference is valid until AirPumps changes.
+	 */
+	static FAquariaAirPumpState& InstallAirPump(FAquariaTankState& Tank, const FAquariaAirPumpSpec& Model, const FGuid& AirPumpId, EAquariaAirPumpMode Mode);
+
+	/** Sets when an air pump runs. Returns false if the pump does not exist or Mode is not one of the modes. */
+	static bool SetAirPumpMode(FAquariaTankState& Tank, const FGuid& AirPumpId, EAquariaAirPumpMode Mode);
+
+	/**
+	 * Puts an air pump of another model in a pump's place: it keeps the id and the mode; its energy
+	 * meter starts at 0. Returns false, changing nothing, if the pump does not exist or Model is not
+	 * usable (IsUsableAirPump).
+	 */
+	static bool ReplaceAirPump(FAquariaTankState& Tank, const FGuid& AirPumpId, const FAquariaAirPumpSpec& Model);
+
+	/**
+	 * True when Model is usable: a model id, power within 0..MaxPowerW and airflow within
+	 * 0..MaxAirflowLph. Otherwise appends one message per problem, each starting with Where.
+	 */
+	static bool IsUsableAirPump(const FAquariaAirPumpSpec& Model, const FString& Where, TArray<FString>& OutErrors);
+
+	/**
+	 * The tank's light level at an hour of the day (0..24): the intensities of its lit lights added
+	 * up, at most FAquariaLightSpec::MaxIntensity; 0 in the dark.
+	 */
+	static double GetLightLevelAt(const FAquariaTankState& Tank, double HourOfDay);
+
+	/** The tank's light level now (GetLightLevelAt the tank's hour of the day). */
+	static double GetLightLevel(const FAquariaTankState& Tank);
+
+	/** Hours a day some light of the tank is lit, 0..24 (to the minute). */
+	static double GetLightHoursPerDay(const FAquariaTankState& Tank);
+
+	/**
+	 * How fast the water exchanges gases with the room, per hour: the still surface, the filters'
+	 * flow (as it is now) and AirflowLph of air through air stones (step 5 uses the air pumps that
+	 * run). Oxygen moves toward saturation at this rate, CO2 toward the air's a little slower.
+	 */
+	static double GetGasExchangePerHour(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double AirflowLph);
+
+	/** Air the tank's air pumps would push at this light level (0 = dark), L/h: those whose mode has them running. */
+	static double GetRunningAirflowLph(const FAquariaTankState& Tank, double LightLevel);
+
 	// ---------------------------------------------------------------- Heat and heaters (M12)
 
 	/**
@@ -212,15 +286,13 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	 */
 	static double GetTintTransmission(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning);
 
-	/** Hours a day the (placeholder) tank light is on, 0..24. */
-	static double GetLightHoursPerDay(const FAquariaSimTuning& Tuning);
-
-	/** What drives algae growth in this tank at a light level (0..1); Step uses the same factors at the light level of the moment. */
+	/** What drives algae growth in this tank at a light level (0..MaxIntensity); Step uses the same factors at the light level of the moment. */
 	static FAquariaAlgaeGrowthFactors GetAlgaeGrowthFactors(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double LightLevel);
 
 	/**
-	 * How fast a thin algae film on the glass grows under this tank's light schedule, water and
-	 * plants, averaged over a day: growth minus die-off, per day (below 0 it fades).
+	 * How fast a thin algae film on the glass grows under this tank's lights (their levels and
+	 * timers, through the water's tint), water and plants, averaged over a day: growth minus
+	 * die-off, per day (below 0 it fades).
 	 */
 	static double GetAlgaeFilmNetGrowthPerDay(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
 
@@ -253,16 +325,10 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	 */
 	static int32 SetSpecies(FAquariaTankState& Tank, const TArray<FAquariaTankSpecies>& Entries);
 
-	/** True when the (placeholder) tank light is on at this hour of the day (see FAquariaSimTuning::LightsOnHour). */
-	static bool IsLightOn(double HourOfDay, const FAquariaSimTuning& Tuning);
-
-	/** The tank's light level now, 0..1: LightIntensity while the light is on, otherwise 0. */
-	static double GetLightLevel(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
-
-	/** The light plants and algae get now, 0..1: GetLightLevel x GetTintTransmission (tinted water dims it, M11). */
+	/** The light plants and algae get now: GetLightLevel x GetTintTransmission (tinted water dims it, M11). */
 	static double GetLightInWater(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
 
-	/** A plant's light factor at a light level (0..1): Level / (Level + its LightHalfSaturation), 0 in the dark. */
+	/** A plant's light factor at a light level (0..MaxIntensity): Level / (Level + its LightHalfSaturation), 0 in the dark. */
 	static double GetPlantLightFactor(double LightLevel, const FAquariaPlantSpec& Spec);
 
 	/** Whether TrimPlant would cut this plant: it is larger than FAquariaSimTuning::TrimTargetFullness. */

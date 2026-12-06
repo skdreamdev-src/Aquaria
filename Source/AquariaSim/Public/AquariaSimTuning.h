@@ -191,6 +191,15 @@ struct AQUARIASIM_API FAquariaSimTuning
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Oxygen")
 	double FlowReaerationPerTurnover = 0.1;
 
+	/**
+	 * Extra gas exchange per hour for each tank volume of air an air pump pushes through its air
+	 * stone per hour (M13; placeholder): the rising bubbles stir the surface. The slice's 150 L/h
+	 * of air in its 227 L adds about 0.33 per hour, about 90% of what its still surface and its
+	 * 700 L/h filter at full flow give.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Oxygen")
+	double AirReaerationPerAirTurnover = 0.5;
+
 	// ---------------------------------------------------------------- Carbonate: KH, CO2 and pH (M10)
 	/** Carbonate hardness of the replacement water used for water changes, dKH (scenario-dependent: soft tap water holds 0-3). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Carbonate")
@@ -228,18 +237,7 @@ struct AQUARIASIM_API FAquariaSimTuning
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Clarity")
 	double ClarityAlgaeScaleMgPerL = 4.0;
 
-	// ---------------------------------------------------------------- Light (placeholder until lights are equipment, Phase 4)
-	/** Hour of the day the tank light switches on (0..24). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Light")
-	double LightsOnHour = 10.0;
-
-	/** Hour of the day the tank light switches off (0..24); before LightsOnHour, the light is on over midnight. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Light")
-	double LightsOffHour = 20.0;
-
-	/** Light level while the light is on, 0..1 (1 = a light suited to a planted tank of this size). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Light")
-	double LightIntensity = 1.0;
+	// The tank's light is equipment since M13 (FAquariaTankState::Lights): its level, timer and power.
 
 	// ---------------------------------------------------------------- Plants (species values are in FAquariaPlantSpec)
 	/** Inorganic nitrogen (ammonia + nitrate) giving half the maximum plant growth, mg N/L. */
@@ -293,7 +291,7 @@ struct AQUARIASIM_API FAquariaSimTuning
 	double TrimTargetFullness = 0.8;
 
 	// ---------------------------------------------------------------- Algae (BALANCING PLACEHOLDERS, see SIMULATION_MODEL.md section 5.1)
-	/** Light level (0..1 of full tank light) at which algae grow at half their saturating-light rate. */
+	/** Light level (1 = the slice's light; up to 3 with brighter lights) at which algae grow at half their saturating-light rate. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
 	double AlgaeLightHalfSaturation = 0.3;
 

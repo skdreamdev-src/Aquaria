@@ -7,6 +7,7 @@
 #include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Tank/AquariaHeaterLayout.h"
+#include "Tank/AquariaLightAirLayout.h"
 
 #define LOCTEXT_NAMESPACE "AquariaEquipmentView"
 
@@ -48,6 +49,60 @@ namespace AquariaEquipmentViewImpl
 		return Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : NameFromId(ModelId);
 	}
 
+	/** The definition of an installed model: the input's, else the catalog's (as FindModel for heaters). */
+	template <typename DefinitionType>
+	const DefinitionType* FindDefinition(const TArray<const DefinitionType*>& Models, FName ModelId, TFunctionRef<const DefinitionType*(FName)> FromCatalog)
+	{
+		for (const DefinitionType* Model : Models)
+		{
+			if (Model && Model->GetEquipmentId() == ModelId)
+			{
+				return Model;
+			}
+		}
+		return FromCatalog(ModelId);
+	}
+
+	FText EquipmentName(const UAquariaEquipmentDefinition* Model, FName ModelId)
+	{
+		return Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : NameFromId(ModelId);
+	}
+
+	/** What a light of this brightness suits. */
+	FText BrightnessText(double Intensity)
+	{
+		const FText Value = Compact(Intensity, 1);
+		return Intensity < 0.8 ? FText::Format(LOCTEXT("BrightnessLow", "Brightness {0}: enough for undemanding plants."), Value)
+			: Intensity <= 1.3 ? FText::Format(LOCTEXT("BrightnessMid", "Brightness {0}: most plants grow well under it."), Value)
+			: FText::Format(LOCTEXT("BrightnessHigh", "Brightness {0}: demanding plants thrive, and so do algae."), Value);
+	}
+
+	/** "Lit until 20:00." and the like, for one light at the tank's hour. */
+	FText LightStatus(const FAquariaLightState& Light, double HourOfDay)
+	{
+		const double Hours = Light.GetTimerHoursPerDay();
+		if (!Light.bPowered)
+		{
+			return LOCTEXT("LightStatusOff", "Switched off: it gives no light, so plants cannot grow.");
+		}
+		if (!(Hours > 0.0))
+		{
+			return LOCTEXT("LightStatusNever", "Never lit: its timer switches it on and off at the same hour.");
+		}
+		if (Hours >= 24.0)
+		{
+			return LOCTEXT("LightStatusAlways", "Lit day and night: its timer never switches it off.");
+		}
+		return Light.IsLitAt(HourOfDay)
+			? FText::Format(LOCTEXT("LightStatusLit", "Lit until {0}."), ClockTime(Light.OffHour))
+			: FText::Format(LOCTEXT("LightStatusDark", "Dark until {0} (its timer)."), ClockTime(Light.OnHour));
+	}
+
+	FText HoursText(double Hours)
+	{
+		return FText::Format(LOCTEXT("HoursADay", "{0} {0}|plural(one=hour,other=hours) a day"), Compact(Hours, 1));
+	}
+
 	FText SpeciesName(const UAquariaSpeciesDefinition& Species)
 	{
 		return Species.CommonName.IsEmpty() ? NameFromId(Species.SpeciesId) : Species.CommonName;
@@ -87,6 +142,139 @@ namespace AquariaEquipmentViewImpl
 const FAquariaHeaterView* FAquariaEquipmentView::FindHeater(const FGuid& HeaterId) const
 {
 	return Heaters.FindByPredicate([&HeaterId](const FAquariaHeaterView& Heater) { return Heater.HeaterId == HeaterId; });
+}
+
+const FAquariaLightView* FAquariaEquipmentView::FindLight(const FGuid& LightId) const
+{
+	return Lights.FindByPredicate([&LightId](const FAquariaLightView& Light) { return Light.LightId == LightId; });
+}
+
+const FAquariaAirPumpView* FAquariaEquipmentView::FindAirPump(const FGuid& AirPumpId) const
+{
+	return AirPumps.FindByPredicate([&AirPumpId](const FAquariaAirPumpView& Pump) { return Pump.AirPumpId == AirPumpId; });
+}
+
+FAquariaAirPumpView::FAquariaAirPumpView()
+	: Mode(EAquariaAirPumpMode::Off)
+{
+}
+
+double AquariaEquipmentView::MoveTimerHour(double Hour, double Hours)
+{
+	const double Moved = (FMath::IsFinite(Hour) ? Hour : 0.0) + (FMath::IsFinite(Hours) ? Hours : 0.0);
+	const double Wrapped = FMath::Fmod(FMath::Fmod(Moved, 24.0) + 24.0, 24.0);
+	// Fmod of a value just under a multiple of 24 can round to 24 itself.
+	return Wrapped >= 24.0 ? 0.0 : Wrapped;
+}
+
+double AquariaEquipmentView::GetTimerHours(double OnHour, double OffHour)
+{
+	FAquariaLightState Timer;
+	Timer.OnHour = OnHour;
+	Timer.OffHour = OffHour;
+	return Timer.GetTimerHoursPerDay();
+}
+
+double AquariaEquipmentView::GetAirExchangeGain(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double AirflowLph)
+{
+	const double Without = FAquariaTankSimulator::GetGasExchangePerHour(Tank, Tuning, 0.0);
+	const double With = FAquariaTankSimulator::GetGasExchangePerHour(Tank, Tuning, AirflowLph);
+	return Without > 0.0 && FMath::IsFinite(With) ? FMath::Max(With / Without - 1.0, 0.0) : 0.0;
+}
+
+FText AquariaEquipmentView::AirPumpModeLabel(EAquariaAirPumpMode Mode)
+{
+	switch (Mode)
+	{
+	case EAquariaAirPumpMode::Always: return LOCTEXT("ModeAlways", "Always");
+	case EAquariaAirPumpMode::LightsOff: return LOCTEXT("ModeLightsOff", "At night");
+	default: return LOCTEXT("ModeOff", "Off");
+	}
+}
+
+TArray<FAquariaEquipmentSwapView> AquariaEquipmentView::GetLightSwaps(const FAquariaLightState& Light, const FAquariaTankState& Tank,
+	const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems)
+{
+	using namespace AquariaEquipmentViewImpl;
+
+	TArray<FAquariaEquipmentSwapView> Swaps;
+	if (!Catalog)
+	{
+		return Swaps;
+	}
+	for (const UAquariaLightDefinition* Model : Catalog->GetLights())
+	{
+		const FName ModelId = Model->GetEquipmentId();
+		if (ModelId == Light.ModelId)
+		{
+			continue;
+		}
+		FAquariaEquipmentSwapView Swap;
+		Swap.ModelId = ModelId;
+		Swap.Label = FText::Format(LOCTEXT("SwapLight", "Swap for: {0}"), EquipmentName(Model, ModelId));
+		if (const FText* Problem = FitProblems.Find(ModelId))
+		{
+			Swap.bFits = false;
+			Swap.Consequence = *Problem;
+			Swaps.Add(MoveTemp(Swap));
+			continue;
+		}
+		FText Consequence = FText::Format(LOCTEXT("SwapLightBrightness", "{0} (this light gives {1}.) {2} W."),
+			BrightnessText(Model->Spec.Intensity), Compact(Light.Intensity, 1), Number(Model->Spec.PowerW, 0));
+		if (!Model->SuitsTankVolume(Tank.Water.VolumeL))
+		{
+			Consequence = FText::Format(LOCTEXT("SwapLightVolume", "{0} It is made for tanks of {1} to {2} L; this one holds {3} L."),
+				Consequence, Compact(Model->MinTankVolumeL, 0), Compact(Model->MaxTankVolumeL, 0), Number(Tank.Water.VolumeL, 0));
+		}
+		// The swap keeps the timer and the switch (FAquariaTankSimulator::ReplaceLight).
+		Swap.Consequence = Light.bPowered
+			? FText::Format(LOCTEXT("SwapLightKeeps", "{0} It keeps the timer."), Consequence)
+			: FText::Format(LOCTEXT("SwapLightStaysOff", "{0} It keeps the timer and, like the light it replaces, stays switched off until you switch it on."), Consequence);
+		Swaps.Add(MoveTemp(Swap));
+	}
+	return Swaps;
+}
+
+TArray<FAquariaEquipmentSwapView> AquariaEquipmentView::GetAirPumpSwaps(const FAquariaAirPumpState& Pump, const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning,
+	const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems)
+{
+	using namespace AquariaEquipmentViewImpl;
+
+	TArray<FAquariaEquipmentSwapView> Swaps;
+	if (!Catalog)
+	{
+		return Swaps;
+	}
+	for (const UAquariaAirPumpDefinition* Model : Catalog->GetAirPumps())
+	{
+		const FName ModelId = Model->GetEquipmentId();
+		if (ModelId == Pump.ModelId)
+		{
+			continue;
+		}
+		FAquariaEquipmentSwapView Swap;
+		Swap.ModelId = ModelId;
+		Swap.Label = FText::Format(LOCTEXT("SwapAirPump", "Swap for: {0}"), EquipmentName(Model, ModelId));
+		if (const FText* Problem = FitProblems.Find(ModelId))
+		{
+			Swap.bFits = false;
+			Swap.Consequence = *Problem;
+			Swaps.Add(MoveTemp(Swap));
+			continue;
+		}
+		FText Consequence = FText::Format(LOCTEXT("SwapAirPumpEffect", "{0} L/h, {1} W: while it runs the surface would trade gas about {2} faster (this pump: {3})."),
+			Number(Model->Spec.AirflowLph, 0), Number(Model->Spec.PowerW, 0), Percent(GetAirExchangeGain(Tank, Tuning, Model->Spec.AirflowLph)),
+			Percent(GetAirExchangeGain(Tank, Tuning, Pump.AirflowLph)));
+		if (!Model->SuitsTankVolume(Tank.Water.VolumeL))
+		{
+			Consequence = FText::Format(LOCTEXT("SwapAirPumpVolume", "{0} It is made for tanks of {1} to {2} L; this one holds {3} L."),
+				Consequence, Compact(Model->MinTankVolumeL, 0), Compact(Model->MaxTankVolumeL, 0), Number(Tank.Water.VolumeL, 0));
+		}
+		// The swap keeps the mode (FAquariaTankSimulator::ReplaceAirPump).
+		Swap.Consequence = FText::Format(LOCTEXT("SwapAirPumpKeeps", "{0} It keeps the setting ({1})."), Consequence, AirPumpModeLabel(Pump.Mode));
+		Swaps.Add(MoveTemp(Swap));
+	}
+	return Swaps;
 }
 
 FAquariaHeatNeed AquariaEquipmentView::GetHeatNeed(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double SetpointC, double HeaterW)
@@ -380,6 +568,119 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 			Card.Swaps = GetHeaterSwaps(Heater, Tank, Tuning, Input.Catalog, Input.HeaterFitProblems);
 		}
 		View.Heaters.Add(MoveTemp(Card));
+	}
+
+	// Lights (M13): their day, and what it does to plants and algae.
+	const double HourOfDay = AquariaUnits::HourOfDay(Tank.SimTimeSeconds);
+	const double LitHours = FAquariaTankSimulator::GetLightHoursPerDay(Tank);
+	const bool bHasPlants = !Tank.Plants.IsEmpty();
+	const auto FromCatalogLight = [&Input](FName ModelId) -> const UAquariaLightDefinition* { return Input.Catalog ? Input.Catalog->FindLight(ModelId) : nullptr; };
+	const auto FromCatalogPump = [&Input](FName ModelId) -> const UAquariaAirPumpDefinition* { return Input.Catalog ? Input.Catalog->FindAirPump(ModelId) : nullptr; };
+	if (Tank.Lights.IsEmpty())
+	{
+		View.NoLights = LOCTEXT("NoLights", "No light: plants and algae cannot grow.");
+		if (bHasPlants)
+		{
+			Warnings.Add(LOCTEXT("WarnNoLight", "The tank has no light, so its plants cannot grow."));
+		}
+	}
+	else
+	{
+		const FAquariaLightState* OnlyPowered = nullptr;
+		int32 Powered = 0;
+		for (const FAquariaLightState& Light : Tank.Lights)
+		{
+			if (Light.bPowered)
+			{
+				OnlyPowered = &Light;
+				++Powered;
+			}
+		}
+		View.LightDay = !(LitHours > 0.0) ? LOCTEXT("LightDayNone", "Lights: dark all day, so plants cannot grow.")
+			: Powered == 1 && LitHours < 24.0
+				? FText::Format(LOCTEXT("LightDayOne", "Lights: on {0} ({1} to {2})."), HoursText(LitHours), ClockTime(OnlyPowered->OnHour), ClockTime(OnlyPowered->OffHour))
+				: FText::Format(LOCTEXT("LightDay", "Lights: on {0}."), HoursText(LitHours));
+	}
+	for (const FAquariaLightState& Light : Tank.Lights)
+	{
+		const UAquariaLightDefinition* Model = FindDefinition<UAquariaLightDefinition>(Input.LightModels, Light.ModelId, FromCatalogLight);
+		const FText Name = EquipmentName(Model, Light.ModelId);
+		const double TimerHours = Light.GetTimerHoursPerDay();
+		if (!Light.bPowered)
+		{
+			Warnings.Add(FText::Format(LOCTEXT("WarnLightOff", "{0} is switched off: without its light plants stop growing."), Name));
+		}
+		else if (!(TimerHours > 0.0))
+		{
+			Warnings.Add(FText::Format(LOCTEXT("WarnLightNever", "{0}'s timer switches it on and off at the same hour, so it never lights the tank. Move the off time later."), Name));
+		}
+		FAquariaLightView Card;
+		Card.LightId = Light.LightId;
+		Card.ModelId = Light.ModelId;
+		Card.Title = Name;
+		Card.Notes = Model ? Model->CareNotes : FText::GetEmpty();
+		Card.Status = LightStatus(Light, HourOfDay);
+		Card.OnHour = Light.OnHour;
+		Card.OffHour = Light.OffHour;
+		Card.bPowered = Light.bPowered;
+		Card.Timer = TimerHours >= 24.0 ? LOCTEXT("LightTimerAllDay", "Timer: on all day (24 hours).")
+			: FText::Format(LOCTEXT("LightTimer", "Timer: on at {0}, off at {1} ({2})."), ClockTime(Light.OnHour), ClockTime(Light.OffHour), HoursText(TimerHours));
+		Card.Brightness = BrightnessText(Light.Intensity);
+		Card.Power = FText::Format(Light.bPowered ? LOCTEXT("LightPower", "{0} W · {1} kWh used") : LOCTEXT("LightPowerOff", "Off · {1} kWh used"),
+			Number(Light.PowerW, 0), Number(Light.EnergyUsedWh / 1000.0, 2));
+		Card.Band = !Light.bPowered || !(TimerHours > 0.0) || TimerHours > LongPhotoperiodHours ? EAquariaWaterBand::Caution : EAquariaWaterBand::Safe;
+		if (&Light == &Tank.Lights[0])
+		{
+			Card.Swaps = GetLightSwaps(Light, Tank, Input.Catalog, Input.LightFitProblems);
+		}
+		View.Lights.Add(MoveTemp(Card));
+	}
+	if (LitHours > LongPhotoperiodHours)
+	{
+		Warnings.Add(FText::Format(LOCTEXT("WarnLongDay", "The lights are on {0}: long days feed algae more than plants need. Set the timer to 8 to 10 hours."), HoursText(LitHours)));
+	}
+
+	// Air pumps (M13): oxygen, and the CO2 they drive out.
+	for (const FAquariaAirPumpState& Pump : Tank.AirPumps)
+	{
+		const UAquariaAirPumpDefinition* Model = FindDefinition<UAquariaAirPumpDefinition>(Input.AirPumpModels, Pump.ModelId, FromCatalogPump);
+		const FText Name = EquipmentName(Model, Pump.ModelId);
+		// Running by day in a planted tank costs the plants CO2: a caution on its card, not a
+		// warning (no chip), as a crowded or warm tank may need the oxygen by day.
+		const bool bRunsByDay = Pump.Mode == EAquariaAirPumpMode::Always && Pump.AirflowLph > 0.0 && LitHours > 0.0;
+		const bool bCostsPlants = bRunsByDay && bHasPlants;
+		const bool bRunning = Pump.RunsAtLightLevel(FAquariaTankSimulator::GetLightLevel(Tank)) && Pump.AirflowLph > 0.0;
+		FAquariaAirPumpView Card;
+		Card.AirPumpId = Pump.AirPumpId;
+		Card.ModelId = Pump.ModelId;
+		Card.Title = Name;
+		Card.Notes = Model ? Model->CareNotes : FText::GetEmpty();
+		Card.Mode = Pump.Mode;
+		Card.Status = Pump.Mode == EAquariaAirPumpMode::Off ? LOCTEXT("AirStatusOff", "Off: it does not run.")
+			: !(Pump.AirflowLph > 0.0) ? LOCTEXT("AirStatusNoAir", "It pushes no air, so it does nothing.")
+			: bRunning ? LOCTEXT("AirStatusRunning", "Running: bubbles stir the surface.")
+			: LOCTEXT("AirStatusResting", "Resting until the lights go off.");
+		Card.ModeText = bCostsPlants
+			? LOCTEXT("AirModeAlwaysPlants", "Set to run all the time: the most oxygen, but by day it drives out the CO2 plants use. With plants in the tank, run it at night unless the fish need the oxygen by day.")
+			: Pump.Mode == EAquariaAirPumpMode::Always
+			? LOCTEXT("AirModeAlways", "Set to run all the time: the most oxygen, but by day it drives out the CO2 plants use.")
+			: Pump.Mode == EAquariaAirPumpMode::LightsOff
+				? LOCTEXT("AirModeLightsOff", "Set to run while the lights are off: oxygen at night, when plants use it too, and the CO2 left for them by day.")
+				: LOCTEXT("AirModeOff", "Set to stay off.");
+		Card.Effect = FText::Format(LOCTEXT("AirEffect", "While it runs ({0} L/h) the surface trades gas about {1} faster: more oxygen, less CO2."),
+			Number(Pump.AirflowLph, 0), Percent(GetAirExchangeGain(Tank, Tuning, Pump.AirflowLph)));
+		Card.Power = FText::Format(LOCTEXT("AirPower", "{0} W · {1} kWh used"), Number(Pump.PowerW, 0), Number(Pump.EnergyUsedWh / 1000.0, 2));
+		Card.Band = bCostsPlants || !Input.ItemsCrowdingAirStone.IsEmpty() ? EAquariaWaterBand::Caution : EAquariaWaterBand::Safe;
+		if (&Pump == &Tank.AirPumps[0])
+		{
+			Card.Swaps = GetAirPumpSwaps(Pump, Tank, Tuning, Input.Catalog, Input.AirPumpFitProblems);
+		}
+		View.AirPumps.Add(MoveTemp(Card));
+	}
+	for (const FText& ItemName : Input.ItemsCrowdingAirStone)
+	{
+		Warnings.Add(FText::Format(LOCTEXT("WarnAirCrowded", "{0} stands against the air stone: move it at least {1} cm away, so the bubbles rise freely."),
+			ItemName, Compact(AquariaAirPumpLayout::ClearanceCm, 1)));
 	}
 
 	View.Warnings = MoveTemp(Warnings);

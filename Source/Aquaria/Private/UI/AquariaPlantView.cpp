@@ -27,8 +27,9 @@ namespace AquariaPlantViewImpl
 
 	/**
 	 * What holds a growing plant back most, as the end of "held back most by ...". Light is
-	 * judged against the tank's light at full intensity (LightShare), not against unlimited light:
-	 * a plant always grows slower than in endless light, which is not something to fix.
+	 * judged against a light level of 1, the slice's light (LightShare), not against unlimited
+	 * light: a plant always grows slower than in endless light, which is not something to fix.
+	 * Below that level, untinted, the light itself is weak: a brighter one helps (M13).
 	 */
 	FText LimitName(double LightShare, const FAquariaPlantGrowthFactors& Factors, bool bTinted)
 	{
@@ -44,7 +45,7 @@ namespace AquariaPlantViewImpl
 		}
 		return LightShare > Factors.Temperature ? LOCTEXT("LimitTemperature", "the temperature")
 			: bTinted ? LOCTEXT("LimitLightTinted", "the light, dimmed by the yellow-brown tint in the water (the water panel's clarity says how to clear it)")
-			: LOCTEXT("LimitLight", "the dimmed light");
+			: LOCTEXT("LimitLight", "a weak light (a brighter light helps: Equipment panel)");
 	}
 
 	/** Below this share of light passing the water's tint, the plant panel names the tint. */
@@ -57,7 +58,7 @@ namespace AquariaPlantViewImpl
 		const FAquariaPlantGrowthFactors Factors = FAquariaTankSimulator::GetPlantGrowthFactors(Tank, Plant, Tuning);
 		const double Fullness = Plant.GetFullness();
 		const double AgeDays = (Tank.SimTimeSeconds - Plant.PlantedAtSimSeconds) / AquariaUnits::SecondsPerDay;
-		const bool bLightOn = FAquariaTankSimulator::GetLightLevel(Tank, Tuning) > 0.0;
+		const bool bLightOn = FAquariaTankSimulator::GetLightLevel(Tank) > 0.0;
 		const double TemperatureC = Tank.Water.TemperatureC;
 		const bool bCold = TemperatureC < Plant.Spec.MinTemperatureC;
 
@@ -113,9 +114,9 @@ namespace AquariaPlantViewImpl
 			Entry.Status = LOCTEXT("StatusFullGrown", "Full grown");
 		}
 
-		// Detail: how fast it grows and what holds it back. The rate is against the best this tank
-		// allows: the light at full intensity, and leaving out size (every plant slows as it fills
-		// in, which is not something to fix either).
+		// Detail: how fast it grows and what holds it back. The rate is against a light level of 1
+		// (the slice's light; brighter lights count as 1), leaving out size (every plant slows as it
+		// fills in, which is not something to fix either).
 		const double FullLight = FAquariaTankSimulator::GetPlantLightFactor(1.0, Plant.Spec);
 		const double LightShare = FullLight > 0.0 ? FMath::Min(Factors.Light / FullLight, 1.0) : 0.0;
 		const double Rate = LightShare * Factors.Temperature * Factors.Nitrogen * Factors.Carbon;
@@ -164,10 +165,10 @@ FText AquariaPlantView::HourText(double HourOfDay)
 	return FText::FromString(FString::Printf(TEXT("%02d:%02d"), Minutes / 60, Minutes % 60));
 }
 
-FText AquariaPlantView::LightSchedule(double SimSeconds, const FAquariaSimTuning& Tuning)
+FText AquariaPlantView::LightSchedule(const FAquariaTankState& Tank)
 {
-	const double HoursOn = FAquariaTankSimulator::GetLightHoursPerDay(Tuning);
-	if (!(HoursOn > 0.0) || !(Tuning.LightIntensity > 0.0))
+	const double HoursOn = FAquariaTankSimulator::GetLightHoursPerDay(Tank);
+	if (!(HoursOn > 0.0))
 	{
 		return LOCTEXT("LightNever", "Light off all day");
 	}
@@ -175,9 +176,35 @@ FText AquariaPlantView::LightSchedule(double SimSeconds, const FAquariaSimTuning
 	{
 		return LOCTEXT("LightAlways", "Light on all day");
 	}
-	return FAquariaTankSimulator::IsLightOn(AquariaUnits::HourOfDay(SimSeconds), Tuning)
-		? FText::Format(LOCTEXT("LightOnUntil", "Light on until {0}"), HourText(Tuning.LightsOffHour))
-		: FText::Format(LOCTEXT("LightOffUntil", "Light off until {0}"), HourText(Tuning.LightsOnHour));
+	// The tank turns dark or lit only at some powered light's timer hour: the first of those,
+	// going forward from now, at which it does.
+	const double Now = AquariaUnits::HourOfDay(Tank.SimTimeSeconds);
+	const bool bLit = FAquariaTankSimulator::GetLightLevelAt(Tank, Now) > 0.0;
+	double NextChange = -1.0;
+	double NextDistance = TNumericLimits<double>::Max();
+	for (const FAquariaLightState& Light : Tank.Lights)
+	{
+		if (!Light.bPowered)
+		{
+			continue;
+		}
+		for (const double Hour : { Light.OnHour, Light.OffHour })
+		{
+			const double Candidate = FMath::Fmod(FMath::Fmod(Hour, 24.0) + 24.0, 24.0);
+			double Distance = FMath::Fmod(Candidate - Now + 24.0, 24.0);
+			Distance = Distance > 0.0 ? Distance : 24.0;
+			if (Distance < NextDistance && (FAquariaTankSimulator::GetLightLevelAt(Tank, Candidate) > 0.0) != bLit)
+			{
+				NextDistance = Distance;
+				NextChange = Candidate;
+			}
+		}
+	}
+	if (NextChange < 0.0)
+	{
+		return bLit ? LOCTEXT("LightAlways", "Light on all day") : LOCTEXT("LightNever", "Light off all day");
+	}
+	return FText::Format(bLit ? LOCTEXT("LightOnUntil", "Light on until {0}") : LOCTEXT("LightOffUntil", "Light off until {0}"), HourText(NextChange));
 }
 
 FAquariaPlantsView AquariaPlantView::Build(const FAquariaPlantViewInput& Input)
@@ -192,8 +219,8 @@ FAquariaPlantsView AquariaPlantView::Build(const FAquariaPlantViewInput& Input)
 	const FAquariaTankState& Tank = *Input.Tank;
 	const FAquariaSimTuning& Tuning = *Input.Tuning;
 	View.bHasTank = true;
-	View.bLightOn = FAquariaTankSimulator::GetLightLevel(Tank, Tuning) > 0.0;
-	View.Light = LightSchedule(Tank.SimTimeSeconds, Tuning);
+	View.bLightOn = FAquariaTankSimulator::GetLightLevel(Tank) > 0.0;
+	View.Light = LightSchedule(Tank);
 
 	// In the aquascape's order, numbered among plants of the same kind: "Vallisneria 2".
 	TMap<FName, int32> Ordinals;

@@ -4,6 +4,7 @@
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/RectLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
@@ -37,6 +38,15 @@ namespace AquariaTankActorImpl
 	constexpr double RimHeightCm = 2.0;
 	constexpr double RimOverhangCm = 0.3;
 	constexpr double WaterSurfaceThicknessCm = 0.3;
+	/** The tank light's brightness per unit of light level, cd (placeholder; unverified on this machine's GPU). */
+	constexpr float TankLightCandelasPerLevel = 300.0f;
+	/** The tank light's emitting depth (across the bar), cm. */
+	constexpr float TankLightSourceDepthCm = 8.0f;
+	/** The bubble column: how many bubbles, how far apart, how large. */
+	constexpr int32 BubbleCount = 10;
+	constexpr double BubbleSpacingCm = 4.0;
+	constexpr double BubbleDiameterCm = 0.8;
+	const FLinearColor BubbleColor(0.85f, 0.92f, 0.95f);
 
 	// Placeholder palette (linear colour).
 	const FLinearColor FrameColor(0.02f, 0.02f, 0.022f);
@@ -501,6 +511,18 @@ AAquariaTankActor::AAquariaTankActor()
 	Filter->SetupAttachment(TankRoot);
 	FilterPartsMesh = CreateInstancedMesh(this, Filter, TEXT("FilterParts"), CylinderMesh, ShapeMaterial);
 	HeaterPartsMesh = CreateInstancedMesh(this, TankRoot, TEXT("HeaterParts"), CylinderMesh, ShapeMaterial);
+	LightPartsMesh = CreateInstancedMesh(this, TankRoot, TEXT("LightParts"), CylinderMesh, ShapeMaterial);
+	AirPumpPartsMesh = CreateInstancedMesh(this, TankRoot, TEXT("AirPumpParts"), CylinderMesh, ShapeMaterial);
+	BubblesMesh = CreateInstancedMesh(this, TankRoot, TEXT("Bubbles"), SphereMesh, ShapeMaterial);
+	BubblesMesh->SetCastShadow(false);
+	TankLight = CreateDefaultSubobject<URectLightComponent>(TEXT("TankLight"));
+	TankLight->SetupAttachment(TankRoot);
+	TankLight->SetMobility(EComponentMobility::Movable);
+	// A rect light shines along its X axis: pitched down, it shines into the water.
+	TankLight->SetRelativeRotation(FRotator(-90.0, 0.0, 0.0));
+	TankLight->SetIntensityUnits(ELightUnits::Candelas);
+	TankLight->SetIntensity(0.0f);
+	TankLight->SetVisibility(false);
 
 	FishSchool = CreateDefaultSubobject<UAquariaFishSchoolComponent>(TEXT("FishSchool"));
 	FishSchool->SetupAttachment(TankRoot);
@@ -826,11 +848,14 @@ void AAquariaTankActor::StartSimulation()
 	SyncSpeciesWithContent();
 	SyncClimateWithSetup();
 	TakeHeatersFromSetupIfNeeded();
+	TakeLightsAndAirFromSetupIfNeeded();
 	DrawHeater();
+	DrawLightAndAir();
 	if (const FAquariaTankState* Current = Simulation->FindTank(ActiveTankId))
 	{
 		StartFishSchool(*Current);
 		UpdateAlgaeLook(*Current, true);
+		UpdateLightAndAirLook(*Current, true);
 	}
 }
 
@@ -1029,7 +1054,14 @@ bool AAquariaTankActor::CanFitHeater(const UAquariaHeaterDefinition& Model, FTex
 		OutReason = FText::Format(LOCTEXT("HeaterDoesNotFit", "{0} does not fit this tank beside the filter's pipes."), Model.DisplayName);
 		return false;
 	}
-	const TArray<FText> Crowding = GetItemsCrowding(AquariaHeaterLayout::Compute(Geometry, &Model).Obstacles);
+	// The air stone and its airline keep clear of the heater too (as the setup's validation checks).
+	const TArray<FAquariaSwimObstacle> HeaterObstacles = AquariaHeaterLayout::Compute(Geometry, &Model).Obstacles;
+	if (!AquariaAirPumpLayout::IsClearOf(GetAirPumpLayout().Obstacles, HeaterObstacles))
+	{
+		OutReason = FText::Format(LOCTEXT("HeaterAirStone", "{0} would stand against the air stone's airline."), Model.DisplayName);
+		return false;
+	}
+	const TArray<FText> Crowding = GetItemsCrowding(HeaterObstacles);
 	if (!Crowding.IsEmpty())
 	{
 		OutReason = FText::Format(LOCTEXT("HeaterBlocked", "{0} stands where {1} would go (left side glass, near the back). Move it first."), Crowding[0], Model.DisplayName);
@@ -1096,6 +1128,374 @@ bool AAquariaTankActor::ReplaceHeater(FName ModelId, FText& OutReason)
 	return true;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Lights and air pumps (M13)
+
+void AAquariaTankActor::TakeLightsAndAirFromSetupIfNeeded()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State)
+	{
+		return;
+	}
+	const double Now = State->SimTimeSeconds;
+	if (State->bLightsFromSetup)
+	{
+		TArray<FAquariaLightState> Lights = AquariaTankSetup::BuildLights(ActiveTankId, Setup);
+		for (FAquariaLightState& Light : Lights)
+		{
+			Light.InstalledAtSimSeconds = Now;
+		}
+		if (Simulation->SetLights(ActiveTankId, Lights))
+		{
+			UE_LOG(LogAquaria, Log, TEXT("%s: the loaded tank had no lights saved (an older save), so it gets the setup's (%d)."), *GetName(), Lights.Num());
+		}
+		else
+		{
+			UE_LOG(LogAquaria, Error, TEXT("%s: the setup's light could not be given to the loaded tank."), *GetName());
+		}
+	}
+	State = Simulation->FindTank(ActiveTankId);
+	if (State && State->bAirPumpsFromSetup)
+	{
+		TArray<FAquariaAirPumpState> AirPumps = AquariaTankSetup::BuildAirPumps(ActiveTankId, Setup);
+		for (FAquariaAirPumpState& Pump : AirPumps)
+		{
+			Pump.InstalledAtSimSeconds = Now;
+		}
+		if (Simulation->SetAirPumps(ActiveTankId, AirPumps))
+		{
+			UE_LOG(LogAquaria, Log, TEXT("%s: the loaded tank had no air pumps saved (an older save), so it gets the setup's (%d)."), *GetName(), AirPumps.Num());
+			// Older saves had no air stone to keep clear of: the equipment panel names what is in its way.
+			for (const FText& ItemName : GetItemsCrowdingAirStone())
+			{
+				UE_LOG(LogAquaria, Warning, TEXT("%s: the loaded aquascape's %s stands within %g cm of the air stone given to it."), *GetName(), *ItemName.ToString(), AquariaAirPumpLayout::ClearanceCm);
+			}
+		}
+		else
+		{
+			UE_LOG(LogAquaria, Error, TEXT("%s: the setup's air pump could not be given to the loaded tank."), *GetName());
+		}
+	}
+}
+
+const UAquariaLightDefinition* AAquariaTankActor::FindLightDefinition(FName ModelId) const
+{
+	if (ModelId.IsNone())
+	{
+		return nullptr;
+	}
+	if (const UAquariaLightDefinition* Found = Setup.EquipmentCatalog ? Setup.EquipmentCatalog->FindLight(ModelId) : nullptr)
+	{
+		return Found;
+	}
+	return Setup.LightModel && Setup.LightModel->GetEquipmentId() == ModelId ? Setup.LightModel.Get() : nullptr;
+}
+
+FName AAquariaTankActor::GetInstalledLightModelId() const
+{
+	const FAquariaTankState* State = GetSimulationState();
+	if (State && !State->bLightsFromSetup)
+	{
+		return State->Lights.IsEmpty() ? NAME_None : State->Lights[0].ModelId;
+	}
+	return Setup.LightModel ? Setup.LightModel->GetEquipmentId() : NAME_None;
+}
+
+const UAquariaLightDefinition* AAquariaTankActor::GetInstalledLightModel() const
+{
+	return FindLightDefinition(GetInstalledLightModelId());
+}
+
+FAquariaLightLayout AAquariaTankActor::GetLightLayout() const
+{
+	return AquariaLightLayout::Compute(Setup.Geometry, GetInstalledLightModel());
+}
+
+bool AAquariaTankActor::CanFitLight(const UAquariaLightDefinition& Model, FText& OutReason) const
+{
+	TArray<FString> Problems;
+	if (!AquariaLightLayout::CheckFits(Setup.Geometry, Model, Problems))
+	{
+		OutReason = FText::Format(LOCTEXT("LightTooLong", "{0} is longer than this tank is wide ({1} cm)."), Model.DisplayName,
+			FText::AsNumber(FMath::FloorToInt(Setup.Geometry.InteriorWidthCm + 2.0 * Setup.Geometry.GlassThicknessCm)));
+		return false;
+	}
+	return true;
+}
+
+bool AAquariaTankActor::ReplaceLight(FName ModelId, FText& OutReason)
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State || State->Lights.IsEmpty())
+	{
+		OutReason = LOCTEXT("NoLightToReplace", "This tank has no light to replace.");
+		return false;
+	}
+	const UAquariaLightDefinition* Model = Setup.EquipmentCatalog ? Setup.EquipmentCatalog->FindLight(ModelId) : nullptr;
+	if (!Model)
+	{
+		OutReason = LOCTEXT("LightNotOffered", "That light is not offered for this tank.");
+		return false;
+	}
+	if (!CanFitLight(*Model, OutReason))
+	{
+		return false;
+	}
+	if (!Simulation->ReplaceLight(ActiveTankId, State->Lights[0].LightId, Model->Spec))
+	{
+		OutReason = FText::Format(LOCTEXT("LightRefused", "The tank could not take {0}."), Model->DisplayName);
+		return false;
+	}
+	return true; // OnTankChanged redrew it (HandleTankChanged).
+}
+
+const UAquariaAirPumpDefinition* AAquariaTankActor::FindAirPumpDefinition(FName ModelId) const
+{
+	if (ModelId.IsNone())
+	{
+		return nullptr;
+	}
+	if (const UAquariaAirPumpDefinition* Found = Setup.EquipmentCatalog ? Setup.EquipmentCatalog->FindAirPump(ModelId) : nullptr)
+	{
+		return Found;
+	}
+	return Setup.AirPumpModel && Setup.AirPumpModel->GetEquipmentId() == ModelId ? Setup.AirPumpModel.Get() : nullptr;
+}
+
+FName AAquariaTankActor::GetInstalledAirPumpModelId() const
+{
+	const FAquariaTankState* State = GetSimulationState();
+	if (State && !State->bAirPumpsFromSetup)
+	{
+		return State->AirPumps.IsEmpty() ? NAME_None : State->AirPumps[0].ModelId;
+	}
+	return Setup.AirPumpModel ? Setup.AirPumpModel->GetEquipmentId() : NAME_None;
+}
+
+const UAquariaAirPumpDefinition* AAquariaTankActor::GetInstalledAirPumpModel() const
+{
+	return FindAirPumpDefinition(GetInstalledAirPumpModelId());
+}
+
+FAquariaAirPumpLayout AAquariaTankActor::GetAirPumpLayout() const
+{
+	return AquariaAirPumpLayout::Compute(Setup.Geometry, GetInstalledAirPumpModel());
+}
+
+bool AAquariaTankActor::CanFitAirPump(const UAquariaAirPumpDefinition& Model, FText& OutReason) const
+{
+	const TArray<EAquariaAirPumpFitProblem> Problems = AquariaAirPumpLayout::GetFitProblems(Setup.Geometry, Model,
+		UAquariaFilterComponent::ComputeLayout(Setup.Geometry, Filter ? Filter->FilterModel.Get() : nullptr), GetHeaterLayout().Obstacles);
+	if (!Problems.IsEmpty())
+	{
+		switch (Problems[0])
+		{
+		case EAquariaAirPumpFitProblem::Glass:
+			OutReason = FText::Format(LOCTEXT("AirPumpGlass", "{0}'s air stone is too long for this tank."), Model.DisplayName);
+			break;
+		case EAquariaAirPumpFitProblem::FilterPipes:
+			OutReason = FText::Format(LOCTEXT("AirPumpPipes", "{0}'s air stone would stand against the filter's pipes."), Model.DisplayName);
+			break;
+		case EAquariaAirPumpFitProblem::Heater:
+			OutReason = FText::Format(LOCTEXT("AirPumpHeater", "{0}'s air stone would stand against the heater."), Model.DisplayName);
+			break;
+		default:
+			OutReason = FText::Format(LOCTEXT("AirPumpCanister", "{0} does not fit on the stand's shelf beside the filter's canister."), Model.DisplayName);
+			break;
+		}
+		return false;
+	}
+	const TArray<FAquariaSwimObstacle> Obstacles = AquariaAirPumpLayout::Compute(Setup.Geometry, &Model).Obstacles;
+	for (const FAquariaScapeItemState& Item : GetScapeItems())
+	{
+		const UAquariaScapeItemDefinition* Definition = Setup.ScapeCatalog ? Setup.ScapeCatalog->FindItem(Item.DefinitionId) : nullptr;
+		TArray<FAquariaSwimObstacle> ItemObstacles;
+		if (Definition)
+		{
+			AquariaScapePlacement::AppendObstacles(*Definition, Item, ItemObstacles);
+		}
+		if (Definition && !AquariaAirPumpLayout::IsClearOf(Obstacles, ItemObstacles))
+		{
+			OutReason = FText::Format(LOCTEXT("AirStoneBlocked", "{0} stands where {1}'s air stone would go (back glass, right of the middle). Move it first."), Definition->DisplayName, Model.DisplayName);
+			return false;
+		}
+	}
+	return true;
+}
+
+TArray<FText> AAquariaTankActor::GetItemsCrowdingAirStone() const
+{
+	TArray<FText> Names;
+	const TArray<FAquariaSwimObstacle> Obstacles = GetAirPumpLayout().Obstacles;
+	if (Obstacles.IsEmpty())
+	{
+		return Names;
+	}
+	for (const FAquariaScapeItemState& Item : GetScapeItems())
+	{
+		const UAquariaScapeItemDefinition* Definition = Setup.ScapeCatalog ? Setup.ScapeCatalog->FindItem(Item.DefinitionId) : nullptr;
+		if (!Definition)
+		{
+			continue;
+		}
+		TArray<FAquariaSwimObstacle> ItemObstacles;
+		AquariaScapePlacement::AppendObstacles(*Definition, Item, ItemObstacles);
+		if (!AquariaAirPumpLayout::IsClearOf(Obstacles, ItemObstacles))
+		{
+			Names.Add(Definition->DisplayName);
+		}
+	}
+	return Names;
+}
+
+bool AAquariaTankActor::ReplaceAirPump(FName ModelId, FText& OutReason)
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State || State->AirPumps.IsEmpty())
+	{
+		OutReason = LOCTEXT("NoAirPumpToReplace", "This tank has no air pump to replace.");
+		return false;
+	}
+	const UAquariaAirPumpDefinition* Model = Setup.EquipmentCatalog ? Setup.EquipmentCatalog->FindAirPump(ModelId) : nullptr;
+	if (!Model)
+	{
+		OutReason = LOCTEXT("AirPumpNotOffered", "That air pump is not offered for this tank.");
+		return false;
+	}
+	if (!CanFitAirPump(*Model, OutReason))
+	{
+		return false;
+	}
+	if (!Simulation->ReplaceAirPump(ActiveTankId, State->AirPumps[0].AirPumpId, Model->Spec))
+	{
+		OutReason = FText::Format(LOCTEXT("AirPumpRefused", "The tank could not take {0}."), Model->DisplayName);
+		return false;
+	}
+	return true; // OnTankChanged redrew it and moved the fish's obstacles (HandleTankChanged).
+}
+
+void AAquariaTankActor::DrawLightAndAir()
+{
+	using namespace AquariaTankActorImpl;
+
+	DrawnLightModelId = GetInstalledLightModelId();
+	DrawnAirPumpModelId = GetInstalledAirPumpModelId();
+	const UAquariaLightDefinition* Light = FindLightDefinition(DrawnLightModelId);
+	const UAquariaAirPumpDefinition* Pump = FindAirPumpDefinition(DrawnAirPumpModelId);
+	const FAquariaLightLayout LightLayout = AquariaLightLayout::Compute(Setup.Geometry, Light);
+	const FAquariaAirPumpLayout PumpLayout = AquariaAirPumpLayout::Compute(Setup.Geometry, Pump);
+	TArray<FTransform> LightParts;
+	for (const FAquariaLightAirPart& Part : LightLayout.Parts)
+	{
+		LightParts.Add(Part.ToCylinderTransform());
+	}
+	TArray<FTransform> PumpParts;
+	for (const FAquariaLightAirPart& Part : PumpLayout.Parts)
+	{
+		PumpParts.Add(Part.ToCylinderTransform());
+	}
+	const UWorld* World = GetWorld();
+	const bool bGameWorld = World && World->IsGameWorld();
+	auto Colour = [bGameWorld, this](UInstancedStaticMeshComponent* Mesh, const FLinearColor& Color)
+	{
+		if (!bGameWorld || !Mesh)
+		{
+			return;
+		}
+		// One material instance, made on first use; a swap only recolours it.
+		if (Cast<UMaterialInstanceDynamic>(Mesh->GetMaterial(0)))
+		{
+			UpdateColor(Mesh, Color);
+		}
+		else
+		{
+			SetColor(Mesh, ShapeMaterial, Color);
+		}
+	};
+	if (LightPartsMesh)
+	{
+		SetInstances(LightPartsMesh, LightParts);
+		if (Light)
+		{
+			Colour(LightPartsMesh, Light->BodyColor);
+		}
+	}
+	if (AirPumpPartsMesh)
+	{
+		SetInstances(AirPumpPartsMesh, PumpParts);
+		if (Pump)
+		{
+			Colour(AirPumpPartsMesh, Pump->BodyColor);
+		}
+	}
+	if (BubblesMesh)
+	{
+		// Cleared with the redraw: the next look update draws them again if a pump runs (at the new stone).
+		SetInstances(BubblesMesh, TArray<FTransform>());
+		Colour(BubblesMesh, BubbleColor);
+	}
+	if (TankLight)
+	{
+		TankLight->SetRelativeLocation(LightLayout.Emitter);
+		TankLight->SetSourceWidth(static_cast<float>(FMath::Max(LightLayout.LengthCm, 1.0)));
+		TankLight->SetSourceHeight(TankLightSourceDepthCm);
+		TankLight->SetAttenuationRadius(static_cast<float>(Setup.Geometry.InteriorHeightCm + 100.0));
+		if (Light)
+		{
+			TankLight->SetLightColor(Light->LightColor);
+		}
+	}
+	bDrawnBubbles = false;
+	DrawnLightLevel = -1.0;
+}
+
+void AAquariaTankActor::UpdateLightAndAirLook(const FAquariaTankState& State, bool bForce)
+{
+	using namespace AquariaTankActorImpl;
+
+	const double Level = FAquariaTankSimulator::GetLightLevel(State);
+	if (bForce || Level != DrawnLightLevel)
+	{
+		DrawnLightLevel = Level;
+		if (TankLight)
+		{
+			TankLight->SetIntensity(static_cast<float>(TankLightCandelasPerLevel * Level));
+			TankLight->SetVisibility(Level > 0.0 && !GetLightLayout().IsEmpty());
+		}
+	}
+	bool bRunning = false;
+	for (const FAquariaAirPumpState& Pump : State.AirPumps)
+	{
+		bRunning |= Pump.RunsAtLightLevel(Level) && Pump.AirflowLph > 0.0;
+	}
+	if ((bForce || bRunning != bDrawnBubbles) && BubblesMesh)
+	{
+		bDrawnBubbles = bRunning;
+		TArray<FTransform> Bubbles;
+		const FAquariaAirPumpLayout Layout = GetAirPumpLayout();
+		if (bRunning && !Layout.IsEmpty())
+		{
+			// A still column above the stone, swaying a little (a placeholder until a particle effect).
+			const double Scale = BubbleDiameterCm / MeshSizeCm;
+			for (int32 Index = 0; Index < BubbleCount; ++Index)
+			{
+				const double Z = Layout.Stone.Z + (Index + 1) * BubbleSpacingCm;
+				if (Z > Setup.Geometry.WaterLevelCm - 0.5 * BubbleDiameterCm)
+				{
+					break;
+				}
+				const double Sway = (Index % 2 == 0 ? 0.6 : -0.6);
+				Bubbles.Add(FTransform(FQuat::Identity, FVector(Layout.Stone.X - 0.5, Layout.Stone.Y + Sway, Z), FVector(Scale * (1.0 + 0.05 * Index))));
+			}
+		}
+		SetInstances(BubblesMesh, Bubbles);
+	}
+}
+
 void AAquariaTankActor::StartFishSchool(const FAquariaTankState& State)
 {
 	// The fish come from the live state (which a save may have provided), not from Setup.
@@ -1156,11 +1556,14 @@ void AAquariaTankActor::HandleTankReplaced(const FGuid& ReplacedTankId)
 	SyncSpeciesWithContent();
 	SyncClimateWithSetup();
 	TakeHeatersFromSetupIfNeeded();
+	TakeLightsAndAirFromSetupIfNeeded();
 	DrawHeater();
+	DrawLightAndAir();
 	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
 	if (const FAquariaTankState* State = Simulation ? Simulation->FindTank(ActiveTankId) : nullptr)
 	{
 		StartFishSchool(*State);
+		UpdateLightAndAirLook(*State, true);
 	}
 	RefreshScape();
 }
@@ -1195,13 +1598,20 @@ void AAquariaTankActor::HandleTankChanged(const FGuid& ChangedTankId)
 	{
 		FishSchool->SyncWithTank(*State);
 	}
-	if (GetInstalledHeaterModelId() != DrawnHeaterModelId)
+	const bool bHeaterChanged = GetInstalledHeaterModelId() != DrawnHeaterModelId;
+	const bool bLightOrAirChanged = GetInstalledLightModelId() != DrawnLightModelId || GetInstalledAirPumpModelId() != DrawnAirPumpModelId;
+	if (bHeaterChanged)
 	{
 		DrawHeater();
-		if (FishSchool && FishSchool->IsRunning())
-		{
-			FishSchool->SetObstacles(BuildSwimObstacles());
-		}
+	}
+	if (bLightOrAirChanged)
+	{
+		DrawLightAndAir();
+	}
+	UpdateLightAndAirLook(*State, bLightOrAirChanged);
+	if ((bHeaterChanged || bLightOrAirChanged) && FishSchool && FishSchool->IsRunning())
+	{
+		FishSchool->SetObstacles(BuildSwimObstacles());
 	}
 	if (!Setup.ScapeCatalog)
 	{
@@ -1335,6 +1745,7 @@ TArray<FAquariaSwimObstacle> AAquariaTankActor::BuildSwimObstacles() const
 	TArray<FAquariaSwimObstacle> Obstacles = AquariaScapePlacement::GetObstacles(Setup.ScapeCatalog, GetScapeItems());
 	Obstacles.Append(UAquariaFilterComponent::ComputeLayout(Setup.Geometry, Filter ? Filter->FilterModel.Get() : nullptr).Obstacles);
 	Obstacles.Append(GetHeaterLayout().Obstacles);
+	Obstacles.Append(GetAirPumpLayout().Obstacles);
 	return Obstacles;
 }
 
@@ -1357,6 +1768,7 @@ FAquariaScapeContext AAquariaTankActor::MakeScapeContext() const
 	Context.Geometry = Setup.Geometry;
 	Context.FilterLayout = UAquariaFilterComponent::ComputeLayout(Setup.Geometry, Filter ? Filter->FilterModel.Get() : nullptr);
 	Context.HeaterObstacles = GetHeaterLayout().Obstacles;
+	Context.AirObstacles = GetAirPumpLayout().Obstacles;
 	Context.Catalog = Setup.ScapeCatalog;
 	Context.Items = GetScapeItems();
 	return Context;
@@ -1885,6 +2297,7 @@ void AAquariaTankActor::UpdateLayout()
 	}
 	SetInstances(FilterPartsMesh, FilterParts);
 	DrawHeater();
+	DrawLightAndAir();
 }
 
 void AAquariaTankActor::ApplyRuntimeMaterials()
