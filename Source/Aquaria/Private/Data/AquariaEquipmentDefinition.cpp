@@ -89,6 +89,10 @@ bool UAquariaHeaterDefinition::Validate(TArray<FString>& OutErrors) const
 	{
 		OutErrors.Add(TEXT("A heater needs Spec.PowerW > 0."));
 	}
+	if (!(Spec.LifeHours > 0.0))
+	{
+		OutErrors.Add(TEXT("A heater needs Spec.LifeHours > 0: the hours switched on before it fails and must be replaced (M16)."));
+	}
 	if (FMath::IsFinite(Spec.MinSetpointC) && FMath::IsFinite(Spec.MaxSetpointC) && !IsWithin(DefaultSetpointC, Spec.MinSetpointC, Spec.MaxSetpointC))
 	{
 		OutErrors.Add(FString::Printf(TEXT("DefaultSetpointC must be on the dial, %g..%g degC (is %g)."), Spec.MinSetpointC, Spec.MaxSetpointC, DefaultSetpointC));
@@ -137,6 +141,10 @@ bool UAquariaAirPumpDefinition::Validate(TArray<FString>& OutErrors) const
 	{
 		OutErrors.Add(TEXT("An air pump needs Spec.AirflowLph > 0."));
 	}
+	if (!(Spec.LifeHours > 0.0))
+	{
+		OutErrors.Add(TEXT("An air pump needs Spec.LifeHours > 0: the hours running before its diaphragm wears out (M16)."));
+	}
 	if (DefaultMode != EAquariaAirPumpMode::Off && DefaultMode != EAquariaAirPumpMode::Always && DefaultMode != EAquariaAirPumpMode::LightsOff)
 	{
 		OutErrors.Add(TEXT("DefaultMode must be Off, Always or LightsOff."));
@@ -157,6 +165,10 @@ bool UAquariaFeederDefinition::Validate(TArray<FString>& OutErrors) const
 	if (FAquariaTankSimulator::IsUsableFeeder(Spec, TEXT("Spec"), OutErrors))
 	{
 		FAquariaTankSimulator::IsValidFeedingSchedule(DefaultFeedingHours, Spec.MaxFeedingsPerDay, TEXT("DefaultFeedingHours"), OutErrors);
+		if (Spec.LifeFeedings <= 0)
+		{
+			OutErrors.Add(TEXT("A feeder needs Spec.LifeFeedings > 0: the feedings its drum gives before it jams (M16)."));
+		}
 		if (!IsWithin(DefaultPortionMg, Spec.MinPortionMg, Spec.MaxPortionMg))
 		{
 			OutErrors.Add(FString::Printf(TEXT("DefaultPortionMg must be within Spec's %g..%g (is %g)."), Spec.MinPortionMg, Spec.MaxPortionMg, DefaultPortionMg));

@@ -12,7 +12,7 @@ namespace AquariaSave
 	 * The save layout the game writes. Raise it whenever the layout changes, and add the
 	 * migration from the previous version to FAquariaSaveMigrator::MakeDefault.
 	 */
-	inline constexpr int32 CurrentSchemaVersion = 11;
+	inline constexpr int32 CurrentSchemaVersion = 12;
 
 	/** Carbonate hardness the 5 -> 6 migration gives every tank's water, dKH (soft tap water). */
 	inline constexpr double MigratedKhDkh = 1.0;

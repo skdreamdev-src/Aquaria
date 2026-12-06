@@ -1,4 +1,5 @@
 #include "AquariaFiltration.h"
+#include "AquariaEquipmentState.h"
 #include "AquariaFilterState.h"
 #include "AquariaSimTuning.h"
 
@@ -31,7 +32,7 @@ double FAquariaFiltration::ComputeEffectiveFlowLph(const FAquariaFilterState& Fi
 		return 0.0;
 	}
 	const double Nominal = GetDrivenFlowLph(Filter, AirLph);
-	const double PumpFactor = FMath::Clamp(Filter.PumpCondition, 0.0, 1.0);
+	const double PumpFactor = AquariaWear::GetWornPumpFactor(Filter.PumpCondition);
 	const double Load = GetMechanicalLoadFraction(Filter);
 	const double CloggingPenalty = FMath::Clamp(Tuning.MaxCloggingFlowLoss, 0.0, 1.0) * FMath::Pow(Load, FMath::Max(Tuning.CloggingFlowExponent, UE_SMALL_NUMBER));
 	const double ResistanceFactor = FMath::Clamp(Filter.MediaResistanceFactor, 0.0, 1.0);

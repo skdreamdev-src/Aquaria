@@ -518,6 +518,26 @@ bool UAquariaSimulationSubsystem::ReplaceFeeder(const FGuid& TankId, const FGuid
 	return true;
 }
 
+bool UAquariaSimulationSubsystem::ServiceEquipment(const FGuid& TankId, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind)
+{
+	if (!Simulation.ServiceTankEquipment(TankId, EquipmentId, OutKind))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::TakeEquipmentLives(const FGuid& TankId, TFunctionRef<double(EAquariaEquipmentKind, FName)> LifeOf)
+{
+	if (!Simulation.TakeEquipmentLives(TankId, LifeOf))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
 bool UAquariaSimulationSubsystem::SetLightSchedule(const FGuid& TankId, const FGuid& LightId, double OnHour, double OffHour)
 {
 	if (!Simulation.SetTankLightSchedule(TankId, LightId, OnHour, OffHour))

@@ -71,6 +71,17 @@ bool UAquariaFilterModelDefinition::Validate(TArray<FString>& OutErrors) const
 	{
 		OutErrors.Add(FString::Printf(TEXT("An air-driven filter uses no power of its own (the air pump drives it): PowerW must be 0 (is %g)."), Spec.PowerW));
 	}
+	// Wear (M16): a filter's own pump wears out; an air-driven filter has none.
+	if (!IsWithin(Spec.PumpLifeHours, 0.0, AquariaWear::MaxLifeHours))
+	{
+		OutErrors.Add(FString::Printf(TEXT("PumpLifeHours must be within 0..%g (is %g)."), AquariaWear::MaxLifeHours, Spec.PumpLifeHours));
+	}
+	else if (Spec.IsAirDriven() ? Spec.PumpLifeHours != 0.0 : !(Spec.PumpLifeHours > 0.0))
+	{
+		OutErrors.Add(Spec.IsAirDriven()
+			? TEXT("An air-driven filter has no pump of its own to wear: PumpLifeHours must be 0.")
+			: TEXT("A filter with its own pump needs PumpLifeHours > 0: the hours it runs before its impeller wears out."));
+	}
 
 	bool bHasMechanical = false;
 	bool bHasBiological = false;

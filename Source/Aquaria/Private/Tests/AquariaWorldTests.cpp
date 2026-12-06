@@ -4506,6 +4506,156 @@ bool FAquariaFeederWorldTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEquipmentWearWorldTest, "Aquaria.World.EquipmentWear", AquariaTest::Flags)
+
+bool FAquariaEquipmentWearWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+	const FString Slot = UAquariaSaveSubsystem::QuickSlot;
+
+	// The setup's heater (the 200 W test heater) wears out in 2 h switched on, so it fails here.
+	const FContent Content;
+	const AquariaTest::FTestEquipment& Equipment = Content.Scape.Equipment;
+	Equipment.Large->Spec.LifeHours = 2.0;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	if (!Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	const FGuid FilterId = AquariaTankSetup::MakeFilterId(TankId);
+	const FGuid HeaterId = AquariaTankSetup::MakeHeaterId(TankId);
+	const FGuid LightId = AquariaTankSetup::MakeLightId(TankId);
+	auto HeaterOf = [&]() { const FAquariaTankState* S = Simulation->FindTank(TankId); return S && S->Heaters.Num() == 1 ? S->Heaters[0] : FAquariaHeaterState(); };
+	if (const FAquariaTankState* State = Simulation->FindTank(TankId); TestNotNull(TEXT("The tank is registered"), State))
+	{
+		TestTrue(TEXT("Each part has its model's life, as new"), State->Filters.Num() == 1 && State->Filters[0].PumpLifeHours == 2160.0 && State->Filters[0].PumpCondition == 1.0
+			&& State->Heaters.Num() == 1 && State->Heaters[0].LifeHours == 2.0 && State->Heaters[0].Condition == 1.0 && State->Heaters[0].bPowered
+			&& State->AirPumps.Num() == 1 && State->AirPumps[0].LifeHours == 1440.0 && State->Feeders.Num() == 1 && State->Feeders[0].LifeFeedings == 120
+			&& !State->bLivesFromModels);
+	}
+
+	// Through the HUD.
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	auto Feedback = [&]() { Hud->RefreshNow(); return Hud->GetHudState().Feedback.ToString(); };
+	Hud->OpenPanel(EAquariaHudPanel::Equipment);
+	TestFalse(TEXT("A part as new is not serviced"), Hud->ServiceEquipment(FilterId));
+	TestTrue(FString::Printf(TEXT("...saying so (%s)"), *Feedback()), Feedback().Contains(TEXT("Test canister is as new: there is nothing to service yet.")));
+	TestFalse(TEXT("A light does not wear"), Hud->ServiceEquipment(LightId));
+	TestTrue(FString::Printf(TEXT("...saying so (%s)"), *Feedback()), Feedback().Contains(TEXT("does not wear: there is nothing to service.")));
+	TestFalse(TEXT("Equipment the tank does not have is refused"), Hud->ServiceEquipment(FGuid(1, 2, 3, 4)));
+	TestTrue(FString::Printf(TEXT("...saying so (%s)"), *Feedback()), Feedback().Contains(TEXT("That equipment is not in the aquarium in view.")));
+
+	// Switched on, the heater wears: past the service point it says so, then it fails.
+	Simulation->RunSteps(100); // 1 h 40 min of its 2 h
+	TestTrue(TEXT("The heater is worn"), HeaterOf().Condition > 0.0 && HeaterOf().Condition < AquariaWear::ServiceSoonCondition);
+	TestTrue(FString::Printf(TEXT("The HUD says to replace it soon (%s)"), *Feedback()), Feedback().Contains(TEXT("Test heater 200 W is wearing out: replace it soon (Equipment panel)")));
+	{
+		const FAquariaEquipmentView& Panel = Hud->GetHudState().Equipment;
+		TestTrue(TEXT("...and its card shows the wear"), Panel.Heaters.Num() == 1 && Panel.Heaters[0].Wear.Band == EAquariaWaterBand::Caution && Panel.Heaters[0].Wear.bCanService);
+	}
+	Simulation->RunSteps(20); // its 2 h are used up
+	TestTrue(TEXT("The heater has failed"), HeaterOf().HasFailed() && HeaterOf().bPowered);
+	TestTrue(FString::Printf(TEXT("The HUD says so (%s)"), *Feedback()), Feedback().Contains(TEXT("Test heater 200 W has failed: its thermostat wore out, so it no longer heats.")));
+	Simulation->RunSteps(10);
+	TestFalse(TEXT("...and it does not heat"), HeaterOf().bHeating);
+	{
+		const FAquariaEquipmentView& Panel = Hud->GetHudState().Equipment;
+		TestTrue(TEXT("The panel is a danger, the card saying it failed"), Panel.Band == EAquariaWaterBand::Danger && Panel.Heaters.Num() == 1
+			&& Panel.Heaters[0].Status.ToString().Contains(TEXT("Failed: its thermostat wore out")));
+	}
+	TestTrue(TEXT("Replacing it works"), Hud->ServiceEquipment(HeaterId));
+	TestTrue(FString::Printf(TEXT("...and says so (%s)"), *Feedback()), Feedback().Contains(TEXT("Test heater 200 W replaced with a new one, set the same: it heats again.")));
+	TestTrue(TEXT("...as new, set and switched as it was"), HeaterOf().Condition == 1.0 && HeaterOf().SetpointC == 25.0 && HeaterOf().bPowered && HeaterOf().LifeHours == 2.0);
+	TestFalse(TEXT("...and not again while as new"), Hud->ServiceEquipment(HeaterId));
+	// A failed heater the player switched off: replaced, it says to switch it on, as off it does nothing.
+	Simulation->RunSteps(120);
+	TestTrue(TEXT("The new heater fails in its turn"), HeaterOf().HasFailed());
+	Simulation->SetHeaterPowered(TankId, HeaterId, false);
+	TestTrue(TEXT("Replacing it while it is switched off works"), Hud->ServiceEquipment(HeaterId));
+	TestTrue(FString::Printf(TEXT("...and says to switch it on (%s)"), *Feedback()),
+		Feedback().Contains(TEXT("Test heater 200 W replaced with a new one, set the same. It is switched off: switch it on to heat.")));
+	Simulation->SetHeaterPowered(TankId, HeaterId, true);
+
+	// A save from before wear (version 11): every part loads as new, with its model's life.
+	Simulation->RunSteps(30);
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The tank is saved"), Saves->SaveGame(Slot, Saved));
+	const FString Path = FAquariaSaveStorage(Directory).GetSlotPath(Slot);
+	FString Text;
+	TSharedPtr<FJsonObject> Root;
+	if (TestTrue(TEXT("The save can be read back"), FFileHelper::LoadFileToString(Text, *Path) && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) && Root.IsValid()))
+	{
+		Root->SetNumberField(TEXT("schema_version"), 11);
+		for (const TSharedPtr<FJsonValue>& TankValue : Root->GetArrayField(TEXT("tanks")))
+		{
+			FJsonObject& Saved11 = *TankValue->AsObject();
+			Saved11.RemoveField(TEXT("lives_from_models"));
+			for (const TSharedPtr<FJsonValue>& Filter : Saved11.GetArrayField(TEXT("filters")))
+			{
+				Filter->AsObject()->RemoveField(TEXT("pump_life_hours"));
+			}
+			for (const TCHAR* List : { TEXT("heaters"), TEXT("air_pumps"), TEXT("feeders") })
+			{
+				for (const TSharedPtr<FJsonValue>& Part : Saved11.GetArrayField(List))
+				{
+					Part->AsObject()->RemoveField(TEXT("life_hours"));
+					Part->AsObject()->RemoveField(TEXT("life_feedings"));
+					Part->AsObject()->RemoveField(TEXT("condition"));
+				}
+			}
+		}
+		FString Out;
+		FJsonSerializer::Serialize(Root.ToSharedRef(), TJsonWriterFactory<>::Create(&Out));
+		FFileHelper::SaveStringToFile(Out, *Path);
+	}
+	TestTrue(TEXT("The heater was worn when saved"), HeaterOf().Condition < 1.0);
+	FAquariaLoadResult Old;
+	TestTrue(TEXT("A version 11 save loads"), Saves->LoadGame(Slot, Old));
+	TestTrue(TEXT("...upgraded"), ContainsText(Old.Notes, TEXT("from version 11 to 12")));
+	if (const FAquariaTankState* After = Simulation->FindTank(TankId); TestNotNull(TEXT("The tank is still registered"), After))
+	{
+		TestTrue(TEXT("...each part as new, with its model's life, and the tank no longer waits for them"), !After->bLivesFromModels
+			&& After->Filters.Num() == 1 && After->Filters[0].PumpLifeHours == 2160.0
+			&& After->Heaters.Num() == 1 && After->Heaters[0].LifeHours == 2.0 && After->Heaters[0].Condition == 1.0
+			&& After->AirPumps.Num() == 1 && After->AirPumps[0].LifeHours == 1440.0 && After->AirPumps[0].Condition == 1.0
+			&& After->Feeders.Num() == 1 && After->Feeders[0].LifeFeedings == 120 && After->Feeders[0].Condition == 1.0);
+		TestTrue(TEXT("...the filter's pump keeping the wear version 11 saved"), After->Filters[0].PumpCondition < 1.0);
+	}
+	World.End(*this);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFilterTypesWorldTest, "Aquaria.World.FilterTypes", AquariaTest::Flags)
 
 bool FAquariaFilterTypesWorldTest::RunTest(const FString& Parameters)

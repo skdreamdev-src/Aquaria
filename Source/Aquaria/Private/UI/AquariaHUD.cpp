@@ -25,6 +25,7 @@
 #include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaUIFormat.h"
+#include "UI/AquariaWearView.h"
 
 #define LOCTEXT_NAMESPACE "AquariaHUD"
 
@@ -56,6 +57,56 @@ namespace AquariaEquipmentViewImplHud
 	{
 		const UAquariaFeederDefinition* Model = Tank.FindFeederDefinition(ModelId);
 		return Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : AquariaUIFormat::NameFromId(ModelId);
+	}
+
+	/** A filter's name, as HeaterName. */
+	FText FilterName(const AAquariaTankActor& Tank, FName ModelId)
+	{
+		const UAquariaFilterModelDefinition* Model = Tank.FindFilterDefinition(ModelId);
+		return Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : AquariaUIFormat::NameFromId(ModelId);
+	}
+
+	/**
+	 * A piece of the tank's equipment (M16): its name, and its condition (1 for a part that does
+	 * not wear: a light, an air-driven filter, which OutbWears says). False for an unknown id.
+	 */
+	bool DescribeEquipment(const AAquariaTankActor& Tank, const FAquariaTankState& State, const FGuid& Id, EAquariaEquipmentKind& OutKind,
+		FText& OutName, double& OutCondition, bool& OutbWears)
+	{
+		if (!FAquariaTankSimulator::FindEquipmentKind(State, Id, OutKind))
+		{
+			return false;
+		}
+		OutCondition = 1.0;
+		OutbWears = true;
+		switch (OutKind)
+		{
+		case EAquariaEquipmentKind::Filter:
+		{
+			const FAquariaFilterState* Filter = State.FindFilter(Id);
+			OutName = FilterName(Tank, Filter->ModelId);
+			OutCondition = Filter->PumpCondition;
+			OutbWears = !Filter->IsAirDriven();
+			break;
+		}
+		case EAquariaEquipmentKind::Heater:
+			OutName = HeaterName(Tank, State.FindHeater(Id)->ModelId);
+			OutCondition = State.FindHeater(Id)->Condition;
+			break;
+		case EAquariaEquipmentKind::AirPump:
+			OutName = AirPumpName(Tank, State.FindAirPump(Id)->ModelId);
+			OutCondition = State.FindAirPump(Id)->Condition;
+			break;
+		case EAquariaEquipmentKind::Feeder:
+			OutName = FeederName(Tank, State.FindFeeder(Id)->ModelId);
+			OutCondition = State.FindFeeder(Id)->Condition;
+			break;
+		default:
+			OutName = LightName(Tank, State.FindLight(Id)->ModelId);
+			OutbWears = false;
+			break;
+		}
+		return true;
 	}
 }
 
@@ -308,6 +359,10 @@ void AAquariaHUD::CreateHudWidget()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ReplaceFeeder(FeederId, ModelId); }
 	};
+	Callbacks.ServiceEquipment = [WeakThis](const FGuid& EquipmentId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ServiceEquipment(EquipmentId); }
+	};
 
 	HudWidget = SNew(SAquariaHud, MoveTemp(Callbacks));
 
@@ -378,6 +433,10 @@ void AAquariaHUD::HandleUIStepped(const FGuid& TankId, const FAquariaStepReport&
 	{
 		ShowFeederFeedings(TankId, Report);
 	}
+	if (!Report.WearEvents.IsEmpty())
+	{
+		ShowWearEvents(TankId, Report);
+	}
 	if (!Report.Deaths.IsEmpty())
 	{
 		ShowDeaths(TankId, Report);
@@ -412,6 +471,13 @@ void AAquariaHUD::ShowFeederFeedings(const FGuid& TankId, const FAquariaStepRepo
 	const FAquariaFeederState* Feeder = State ? State->FindFeeder(Shown->FeederId) : nullptr;
 	const FText Name = Feeder ? AquariaEquipmentViewImplHud::FeederName(*Tank, Feeder->ModelId) : LOCTEXT("TheFeeder", "The automatic feeder");
 	const FText Time = AquariaPlantView::HourText(Shown->Hour);
+	if (Shown->bMissed && Shown->bJammed)
+	{
+		ShowFeedback(Missed == 1
+			? FText::Format(LOCTEXT("FeederMissedJammed", "{0} missed its {1} feeding: its drum is jammed. Clean it on the equipment panel, or feed by hand."), Name, Time)
+			: FText::Format(LOCTEXT("FeederMissedManyJammed", "{0} missed {1} feedings: its drum is jammed. Clean it on the equipment panel, or feed by hand."), Name, Missed));
+		return;
+	}
 	if (Shown->bMissed)
 	{
 		ShowFeedback(Missed == 1
@@ -422,6 +488,133 @@ void AAquariaHUD::ShowFeederFeedings(const FGuid& TankId, const FAquariaStepRepo
 	const FAquariaFeedResult& Result = Shown->Result;
 	ShowFeedback(FText::Format(LOCTEXT("FeederFed", "{0} fed {1} at {2}: {3} eaten, {4} left over."),
 		Name, FoodText(Result.FoodMg), Time, FoodText(Result.EatenMg), FoodText(Result.UneatenMg)));
+}
+
+void AAquariaHUD::ShowWearEvents(const FGuid& TankId, const FAquariaStepReport& Report)
+{
+	const AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Tank && Tank->GetActiveTankId() == TankId ? Tank->GetSimulationState() : nullptr;
+	if (!State || Report.WearEvents.IsEmpty())
+	{
+		return;
+	}
+	// A failure matters more than a part to service soon: say the last failure, else the last.
+	const FAquariaWearEvent* Shown = nullptr;
+	for (const FAquariaWearEvent& Event : Report.WearEvents)
+	{
+		Shown = Event.bFailed || !Shown || !Shown->bFailed ? &Event : Shown;
+	}
+	EAquariaEquipmentKind Kind = Shown->Kind;
+	FText Name;
+	double Condition = 1.0;
+	bool bWears = true;
+	if (!AquariaEquipmentViewImplHud::DescribeEquipment(*Tank, *State, Shown->EquipmentId, Kind, Name, Condition, bWears))
+	{
+		return; // replaced or removed since
+	}
+	FText Message;
+	switch (Kind)
+	{
+	case EAquariaEquipmentKind::Filter:
+		Message = Shown->bFailed
+			? FText::Format(LOCTEXT("WearFilterFailed", "{0}'s pump has worn out: its impeller stopped, so the filter no longer flows. Service the pump (Filtration panel)."), Name)
+			: FText::Format(LOCTEXT("WearFilterSoon", "{0}'s pump is wearing out: service it soon (Filtration panel), before the flow stops."), Name);
+		break;
+	case EAquariaEquipmentKind::Heater:
+		Message = Shown->bFailed
+			? FText::Format(LOCTEXT("WearHeaterFailed", "{0} has failed: its thermostat wore out, so it no longer heats. Replace it (Equipment panel)."), Name)
+			: FText::Format(LOCTEXT("WearHeaterSoon", "{0} is wearing out: replace it soon (Equipment panel), before its thermostat fails."), Name);
+		break;
+	case EAquariaEquipmentKind::AirPump:
+		Message = Shown->bFailed
+			? FText::Format(LOCTEXT("WearAirFailed", "{0}'s diaphragm has worn through: it pushes no air. Fit a new one (Equipment panel)."), Name)
+			: FText::Format(LOCTEXT("WearAirSoon", "{0}'s diaphragm is wearing out: fit a new one soon (Equipment panel)."), Name);
+		break;
+	case EAquariaEquipmentKind::Feeder:
+		Message = Shown->bFailed
+			? FText::Format(LOCTEXT("WearFeederFailed", "{0}'s drum has jammed: it will miss its feedings. Clean it (Equipment panel), or feed by hand."), Name)
+			: FText::Format(LOCTEXT("WearFeederSoon", "{0}'s drum is wearing: clean it soon (Equipment panel), before it jams."), Name);
+		break;
+	default:
+		return;
+	}
+	ShowFeedback(Message);
+}
+
+bool AAquariaHUD::ServiceEquipment(const FGuid& EquipmentId)
+{
+	using namespace AquariaUIFormat;
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Simulation && Tank && Tank->IsRunningInSimulation() ? Simulation->FindTank(Tank->GetActiveTankId()) : nullptr;
+	EAquariaEquipmentKind Kind = EAquariaEquipmentKind::Filter;
+	FText Name;
+	double Condition = 1.0;
+	bool bWears = true;
+	if (!State || !AquariaEquipmentViewImplHud::DescribeEquipment(*Tank, *State, EquipmentId, Kind, Name, Condition, bWears))
+	{
+		ShowFeedback(LOCTEXT("ServiceNotFound", "That equipment is not in the aquarium in view."));
+		return false;
+	}
+	if (!bWears)
+	{
+		ShowFeedback(Kind == EAquariaEquipmentKind::Filter
+			? FText::Format(LOCTEXT("ServiceAirDriven", "{0} has no pump of its own: the air pump that drives it is what wears (Equipment panel)."), Name)
+			: FText::Format(LOCTEXT("ServiceNoWear", "{0} does not wear: there is nothing to service."), Name));
+		return false;
+	}
+	if (Condition >= AquariaWearView::AsNewCondition)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("ServiceAsNew", "{0} is as new: there is nothing to service yet."), Name));
+		return false;
+	}
+	const bool bWasFailed = !(Condition > 0.0);
+	if (!Simulation->ServiceEquipment(Tank->GetActiveTankId(), EquipmentId))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("ServiceFailed", "{0} could not be serviced."), Name));
+		return false;
+	}
+	// A part the player has switched off is as new, but does nothing until it is switched on.
+	const FAquariaTankState* After = Simulation->FindTank(Tank->GetActiveTankId());
+	const FAquariaFilterState* Filter = After ? After->FindFilter(EquipmentId) : nullptr;
+	const FAquariaHeaterState* Heater = After ? After->FindHeater(EquipmentId) : nullptr;
+	const FAquariaAirPumpState* Pump = After ? After->FindAirPump(EquipmentId) : nullptr;
+	const FAquariaFeederState* Feeder = After ? After->FindFeeder(EquipmentId) : nullptr;
+	FText Message;
+	switch (Kind)
+	{
+	case EAquariaEquipmentKind::Filter:
+		Message = Filter && !Filter->bPowered
+			? FText::Format(LOCTEXT("ServicedFilterOff", "{0}'s pump serviced: a new impeller. The filter is switched off: switch it on to filter again."), Name)
+			: bWasFailed
+			? FText::Format(LOCTEXT("ServicedFilterFailed", "{0}'s pump serviced: a new impeller, and the filter flows again at full flow."), Name)
+			: FText::Format(LOCTEXT("ServicedFilter", "{0}'s pump serviced: a new impeller, as new at full flow. Its media were not touched."), Name);
+		break;
+	case EAquariaEquipmentKind::Heater:
+		Message = Heater && !Heater->bPowered
+			? FText::Format(LOCTEXT("ServicedHeaterOff", "{0} replaced with a new one, set the same. It is switched off: switch it on to heat."), Name)
+			: bWasFailed
+			? FText::Format(LOCTEXT("ServicedHeaterFailed", "{0} replaced with a new one, set the same: it heats again."), Name)
+			: FText::Format(LOCTEXT("ServicedHeater", "{0} replaced with a new one, set the same."), Name);
+		break;
+	case EAquariaEquipmentKind::AirPump:
+		Message = Pump && Pump->Mode == EAquariaAirPumpMode::Off
+			? FText::Format(LOCTEXT("ServicedAirOff", "{0} has a new diaphragm. It is set to Off: choose At night or Always to run it."), Name)
+			: bWasFailed
+			? FText::Format(LOCTEXT("ServicedAirFailed", "{0} has a new diaphragm: it pushes air again."), Name)
+			: FText::Format(LOCTEXT("ServicedAir", "{0} has a new diaphragm: it pushes all its air again."), Name);
+		break;
+	default:
+		Message = Feeder && !Feeder->bPowered
+			? FText::Format(LOCTEXT("ServicedFeederOff", "{0}'s drum cleaned: as new. It is switched off: switch it on to feed."), Name)
+			: bWasFailed && Feeder && !Feeder->FeedingHours.IsEmpty()
+			? FText::Format(LOCTEXT("ServicedFeederFailed", "{0}'s drum cleaned: it feeds again at its next time."), Name)
+			: FText::Format(LOCTEXT("ServicedFeeder", "{0}'s drum cleaned: as new."), Name);
+		break;
+	}
+	ShowFeedback(Message);
+	RefreshNow();
+	return true;
 }
 
 void AAquariaHUD::ShowDeaths(const FGuid& TankId, const FAquariaStepReport& Report)

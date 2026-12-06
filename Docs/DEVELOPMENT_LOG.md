@@ -4,6 +4,116 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M16: Equipment wear and faults (Phase 4, final milestone)
+
+### Decisions
+- **Wear is deterministic.** A part's condition falls from 1 (new) to 0 (failed) over its model's life, counted in use. There are no random faults, so the panels can say how long each part has left and the player can plan maintenance. Random faults can come later if playtests want surprises (Phase 5).
+- **What wears, and how it is counted:**
+
+  | Part | Counted in | Worn | Failed | Service (free until Phase 5) |
+  |---|---|---|---|---|
+  | A filter's own pump | hours running, up to twice as fast while its mechanical media are clogged | less flow: 1 − 0.4 × (1 − condition)² | no flow, so no filtration; it still draws power | Service pump: a new impeller; the media and bacteria are untouched |
+  | Heater | hours switched on, heating or resting | works fully | fails off: no heat, no power | Replace heater: a new one, set the same |
+  | Air pump | hours running | less air, on the same curve | runs and draws power but pushes no air (no gas exchange, no lift through a sponge filter) | New diaphragm |
+  | Feeder's drum | feedings given | works fully | jams: misses its feedings until cleaned | Clean drum |
+
+  A sponge filter has no pump of its own: its air pump wears instead. Lights and filter media do not wear.
+- **Placeholder lives** (`Data/filter_models.json`, `Data/equipment.json`): the canister's pump 2160 h (90 days running all day), the internal and hang-on-back filters' 1440 h (60 days), heaters and air pumps 1440 h (60 days in constant use), the compact feeder 120 feedings and the large one 180 (60 and 90 days at two a day). They are far shorter than real equipment's, so maintenance comes up within a game's first months; they are to be tuned with the economy.
+- **The flow loss shows late** (squared): 90% of the flow at half condition, 77.5% at the service point (25%), 60% just before failure.
+- **The service point is 25% condition** (`AquariaWear::ServiceSoonCondition`). Below it, the card is Caution and the HUD says once that the part is wearing out; at 0 the card and panel are Danger and the HUD says it failed and where to service it. A part at 99% or better is as new: no service is offered (`AquariaWearView::AsNewCondition`).
+- **Wear runs after the step's processes** (step 7b), so the step used each part as it was at its start; feeders wear with each feeding. A step's wear events are reported in `FAquariaStepReport::WearEvents`.
+- **The panels explain failures where the water shows them**: the water panel's temperature, oxygen, pH and ammonia explanations name a failed heater, air pump or filter pump as the cause and the action.
+- **Save version 12** stores each part's life and condition. The 11→12 migration loads every part as new with no life, marked `lives_from_models`; the tank then gives each part its model's life from the catalog (a model no longer offered gives none, so that part does not wear).
+
+### Completed
+- **`AquariaSim`:**
+  - Lives and conditions on the filter, heater, air pump and feeder specs and states; `AquariaWear` (shared values, `GetWornPumpFactor`) and `AquariaEquipmentWear` (rates, days left, `ApplyWear`, `WearFeeder`).
+  - The worn flow and air in filtration and gas exchange; a failed heater's thermostat; a jammed feeder's missed feedings (`bJammed`).
+  - `ServiceEquipment`, `FindEquipmentKind`, and the host's `ServiceTankEquipment` and `TakeEquipmentLives`.
+  - Validation and sanitizing of lives and conditions.
+- **`Aquaria`:**
+  - The lives in the definitions' validation, the importer and the JSON.
+  - The subsystem's `ServiceEquipment` and `TakeEquipmentLives`; the tank actor's `TakeLivesFromModelsIfNeeded`.
+  - `FAquariaWearView` and a condition row with a service button on the filter card and on each heater, air pump and feeder card.
+  - The cards' statuses, the panels' warnings and bands, and the water panel's explanations for worn and failed parts.
+  - The HUD's service action with its refusals and feedback, and the step's wear events in the feedback line.
+  - Save v12 and its migration.
+- **Found and fixed while building:**
+  - A feeder's life was rounded before it was clamped, so a huge value could overflow; it is now clamped first.
+  - "About 89 days" for a 90-day life: rounding in 1 ÷ (24 ÷ 2160). The days-left text now allows a millionth of a day.
+  - The feeder card's record said "missed 2 while the hopper was empty". A jammed drum also misses, so it now says "missed 2".
+- **8 new automation tests, 210 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Rates, the step's wear and failures, services, validation (`Aquaria.Sim.Wear.*`) | 4 |
+  | The host's service and lives (`Aquaria.Sim.Host.Wear`) | 1 |
+  | The lives' validation (`Aquaria.Content.EquipmentLives`) | 1 |
+  | The cards' condition rows, warnings and the water panel's explanations (`Aquaria.UI.Panels.EquipmentWear`) | 1 |
+  | Wear in the world: the HUD's feedback, services, refusals, a version 11 save (`Aquaria.World.EquipmentWear`) | 1 |
+
+  Existing tests now also cover the lives against the JSON, the HUD widget's service buttons, the save round trip and the 11→12 migration, and the filter tests' worn flow.
+- **Docs:**
+  - `SIMULATION_MODEL.md`: the wear state, step 7b, the worn flow, the service action, a new §7.9 with a balancing note, simplifications, deferred items and test coverage.
+  - `TECHNICAL_ARCHITECTURE.md`: the simulation, the actor, the HUD, the views, the content and save version 12.
+- **Phase 4 is complete.** Its acceptance asks that equipment has meaningful trade-offs and persistence. The trade-offs: the filter types (flow, power, gas exchange, air drive), the heater sizes against the room, the light's day against algae, the air pump's modes, the feeder's convenience against overfeeding, and now each part's upkeep. Persistence: every piece of equipment's state and condition is saved and migrated.
+
+### Review
+An independent review read the M16 changes; it did not build or run anything. It found no correctness bugs in the simulation core. It found these sound:
+- the wear per step (with the clogged pump's extra wear), which parts wear when, and the events: each fires once as a part passes the service point or fails, and a failed part reports nothing more;
+- what failure does (no flow, no air, a heater fails off and draws nothing, a jammed drum's missed feedings), and that a sponge filter's air is not worn twice;
+- the divisions and bounds, the lives copied on install and swap, validation against sanitizing, the save round trip and the 11→12 migration (a model no longer in the catalog gives no life);
+- the HUD's refusals and its failure-first feedback, the docs' figures, and the module rules (`AquariaSim` still uses Core and CoreUObject only).
+
+Its findings, each confirmed in the code and fixed:
+- **The water panel did not name a worn-out air pump beside a filter with its own pump.** Only a sponge filter's advice did.
+  - With a canister at full flow and the only air pump failed, low oxygen advised "Restore filter flow", and acid water advised "keep species that suit softer water".
+  - The oxygen explanation now says the diaphragm is worn through, and the oxygen and pH actions ask for a new diaphragm (new cases in `Aquaria.UI.Panels.EquipmentWear`).
+- **A failed heater the player had switched off got "Switch the heater on"** as the temperature action. That would do nothing.
+  - The failure now counts whether the heater is on or off: "Replace the failed heater and switch it on" (new cases).
+- **A jammed feeder still got warnings about its hopper and overfeeding**, though it drops nothing. They are now left out while it is jammed (new case).
+- **A jammed feeder that was switched off was Danger on its card but not on the panel.** A failed heater or air pump that is switched off already made the panel Danger.
+  - It is now a warning ("clean it before you switch the feeder on") and the panel's Danger (new case).
+- **The HUD's message after a service promised a switched-off part would work again** ("the filter flows again", "it heats again").
+  - The messages for a switched-off part now say it is as new and to switch it on. For an air pump set to Off, they say to choose a mode (new world case).
+- **A pump that failed showed its old flow until the next step.** The filter card said "Pump broken" beside a flow, and a pause or save could catch it.
+  - The step now sets a failed pump's filter flow, or the air-driven filters' share of the air, to 0 at once, as a service restores it at once (new cases in `Aquaria.Sim.Wear.Step`).
+- **Docs:**
+  - "Wear is not drawn": a failed air pump's stone already gives no bubbles. The docs now say so.
+  - "`TakeEquipmentLives` refuses an unknown tank with a warning": it did so silently. It now logs the warning (`Aquaria.Sim.Host.Wear` expects it).
+  - "A condition that is not a number counts as new" was not true where failure is read: `HasFailed` treated it as failed. It now counts as new everywhere, as the step's correction makes it (new case in `Aquaria.Sim.Wear.Rates`).
+
+Nits, decided:
+- **Fixed:**
+  - An air pump swap's "(this pump: N L/h)" now uses what the worn pump pushes.
+  - A failed air pump in the lights-off mode now says it is resting by day.
+- **Kept:** the HUD's jammed-feeder message counts missed feedings across all of a tank's feeders. The game shows only the first feeder.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, after the review fixes.
+- Full automation suite: **210 of 210 passed** three times, with no declared test missing: twice before the review fixes and once after.
+  - The second run before the fixes logged one warning, in `Aquaria.Fish.School.DeadFishSinkRollAndStayContained`. It came from the engine's own internet check (an HTTP request to google.com timed out), not from the game. The run after the fixes logged no warnings.
+  - The review fixes added cases to existing tests, not new tests. The targeted tests they touch (`Aquaria.Sim.Wear.*`, `Aquaria.Sim.Host.Wear`, `Aquaria.UI.Panels.*`, `Aquaria.UI.Hud.*`, `Aquaria.World.EquipmentWear`) also passed on their own: 26 of 26.
+- Found and fixed while testing:
+  - Two expectations in the first runs of the new wear tests were wrong, not the code: one about how a NaN condition is corrected, and one expecting the flow to follow a step's wear within that step. Both were corrected.
+  - `Aquaria.UI.Panels.EquipmentViewFeeder` expected the old record text (Completed).
+- `ImportContent.py` ran OK three times: twice before the review fixes, once after. All 33 `.uasset` and `.umap` files hashed the same after each run, so the import is idempotent.
+  - Against M15, the 11 equipment and filter assets with a life changed (four heaters, two air pumps, two feeders, three filters with their own pump).
+  - The sponge filter's asset (life 0, the default), the catalog and the startup map are byte-identical.
+- Not verified: anything on screen, including a failed air pump's stone with no bubbles (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified.** This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver. Wear shows on screen only as a failed air pump's stone giving no bubbles. Every other part looks as it did.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+- **The 75% framing** holds at 21:9 only (61% at 16:9, 55% at 16:10, 46% at 4:3).
+- **Pellet rounding has no fixed bound** once meals change between feedings (`SIMULATION_MODEL.md` §6.1).
+- **Wear scope:**
+  - the lives are placeholders, and services are free until the economy (Phase 5);
+  - no random faults, and no wear from heat, hard water or switching;
+  - only a tank's first filter and feeder are shown and serviced in the game, though the simulation wears any number.
+
+---
+
 ## 2026-12-06 — M15: Automatic feeder (Phase 4)
 
 ### Decisions

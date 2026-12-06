@@ -1,5 +1,6 @@
 #include "UI/AquariaFilterView.h"
 
+#include "AquariaEquipmentState.h"
 #include "AquariaFiltration.h"
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
@@ -65,6 +66,13 @@ namespace AquariaFilterViewImpl
 		if (Tank.AirPumps.IsEmpty())
 		{
 			return LOCTEXT("NoAirNoPump", "No flow: it is driven by an air pump, and the tank has none.");
+		}
+		// Worn out (M16): every pump set to run has a diaphragm worn through.
+		const bool bAnyWorkingOn = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode != EAquariaAirPumpMode::Off && !Pump.HasFailed(); });
+		const bool bAnyFailedOn = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode != EAquariaAirPumpMode::Off && Pump.HasFailed(); });
+		if (bAnyFailedOn && !bAnyWorkingOn)
+		{
+			return LOCTEXT("NoAirWorn", "No flow: the air pump that drives it has worn through its diaphragm and pushes no air. Fit a new one (Equipment panel).");
 		}
 		const bool bNightPump = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode == EAquariaAirPumpMode::LightsOff; });
 		if (bNightPump)
@@ -384,6 +392,8 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 					Number(Filter.DrivingAirLph, 0), Number(Filter.CurrentFlowLph, 0), Number(Filter.NominalFlowLph, 0));
 		}
 		Card.Surface = AquariaFilterView::SurfaceText(Filter.SurfaceAgitation);
+		Card.Pump = AquariaWearView::ForFilterPump(Filter);
+		const bool bPumpBroken = !bAirDriven && Filter.HasPumpFailed();
 
 		// Status: the most serious problem decides.
 		EAquariaWaterBand NoAirBand = EAquariaWaterBand::Danger;
@@ -392,6 +402,12 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		{
 			Card.Band = EAquariaWaterBand::Danger;
 			Card.Status = LOCTEXT("StatusOff", "Off: no flow and no filtration.");
+		}
+		else if (bPumpBroken)
+		{
+			// Worn out (M16): it still has power, but its impeller does not turn.
+			Card.Band = EAquariaWaterBand::Danger;
+			Card.Status = LOCTEXT("StatusPumpBroken", "Pump broken: its impeller wore out, so there is no flow and no filtration. Service the pump.");
 		}
 		else if (bNoAir)
 		{
@@ -407,7 +423,7 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 				: Percent(KeptFraction);
 			Card.Status = Load >= CloggingLoad
 				? FText::Format(LOCTEXT("StatusClogged", "Flow reduced to {0}: mechanical media {1} clogged."), Reduced, Percent(Load))
-				: Filter.PumpCondition < 0.8
+				: !bAirDriven && AquariaWear::GetWornPumpFactor(Filter.PumpCondition) < 0.95
 				? FText::Format(LOCTEXT("StatusPump", "Flow reduced to {0}: pump worn ({1} condition)."), Reduced, Percent(Filter.PumpCondition))
 				: FText::Format(LOCTEXT("StatusLowFlow", "Flow reduced to {0}."), Reduced);
 		}
@@ -415,6 +431,11 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		{
 			Card.Band = EAquariaWaterBand::Caution;
 			Card.Status = FText::Format(LOCTEXT("StatusNearlyFull", "Mechanical media {0} full: flow will drop soon."), Percent(Load));
+		}
+		else if (Card.Pump.bWears && Card.Pump.Band == EAquariaWaterBand::Caution)
+		{
+			Card.Band = EAquariaWaterBand::Caution;
+			Card.Status = FText::Format(LOCTEXT("StatusPumpWorn", "Running; the pump is worn ({0} condition): service it soon."), Percent(Card.Pump.Condition));
 		}
 		else if (bHasBio && Maturity < EstablishedMaturity)
 		{
@@ -514,6 +535,10 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		{
 			Card.Maintenance = LOCTEXT("MaintenanceOff", "The filter has no power. Its bacteria starve without flow.");
 		}
+		else if (bPumpBroken)
+		{
+			Card.Maintenance = LOCTEXT("MaintenancePumpBroken", "Service the pump (below its flow): a new impeller restores full flow. Its bacteria starve without flow.");
+		}
 		else if (bNoAir)
 		{
 			Card.Maintenance = Tank.AirPumps.IsEmpty()
@@ -534,6 +559,11 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 				: SpentChemical->ChemicalTarget == EAquariaChemicalTarget::Ammonia
 				? FText::Format(LOCTEXT("MaintenanceZeoliteUsedUp", "The {0} is used up: replace it if ammonia is still high. In the end the filter's bacteria must handle the ammonia."), SpentName)
 				: FText::Format(LOCTEXT("MaintenanceCarbonUsedUp", "The {0} is used up: replace it, or the yellow-brown tint returns."), SpentName);
+		}
+		else if (Card.Pump.bWears && Card.Pump.Band == EAquariaWaterBand::Caution)
+		{
+			// Servicing the pump touches no media, so it costs no bacteria.
+			Card.Maintenance = LOCTEXT("MaintenancePumpWorn", "Service the pump soon, before its impeller wears out and the flow stops. It touches no media, so no bacteria are lost.");
 		}
 		else if (bHasBio && Maturity < EstablishedMaturity)
 		{

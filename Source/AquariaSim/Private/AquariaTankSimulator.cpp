@@ -1,5 +1,6 @@
 #include "AquariaTankSimulator.h"
 #include "AquariaCarbonate.h"
+#include "AquariaEquipmentWear.h"
 #include "AquariaFiltration.h"
 #include "AquariaFishHealth.h"
 #include "AquariaSim.h"
@@ -90,10 +91,12 @@ namespace AquariaTankSimulatorImpl
 			Feeding.FeederId = Feeder.FeederId;
 			Feeding.Hour = Each.Hour;
 			Feeding.SimSeconds = Each.SimSeconds;
-			const double Portion = FMath::Min(FMath::Max(Feeder.PortionMg, 0.0), FMath::Max(Feeder.FoodInHopperMg, 0.0));
+			// A jammed drum (worn out, M16) turns no food out, however full the hopper.
+			const double Portion = Feeder.HasFailed() ? 0.0 : FMath::Min(FMath::Max(Feeder.PortionMg, 0.0), FMath::Max(Feeder.FoodInHopperMg, 0.0));
 			if (!(Portion > 0.0))
 			{
 				Feeding.bMissed = true;
+				Feeding.bJammed = Feeder.HasFailed();
 				++Feeder.FeedingsMissed;
 				continue;
 			}
@@ -101,6 +104,7 @@ namespace AquariaTankSimulatorImpl
 			Feeder.FoodDispensedMg += Portion;
 			++Feeder.FeedingsGiven;
 			FAquariaTankSimulator::Feed(Tank, Tuning, Portion, &Feeding.Result);
+			AquariaEquipmentWear::WearFeeder(Feeder, Each.SimSeconds, Report);
 		}
 	}
 
@@ -429,6 +433,7 @@ namespace AquariaTankSimulatorImpl
 		{
 			SanitizeNonNegative(Filter.CurrentFlowLph, Corrections);
 			SanitizeNonNegative(Filter.DrivingAirLph, Corrections);
+			SanitizeUnit(Filter.PumpCondition, Corrections, 1.0);
 			for (FAquariaMediaSlotState& Slot : Filter.MediaSlots)
 			{
 				NitrogenAdded += SanitizeNonNegative(Slot.DebrisOrganicNMgN, Corrections);
@@ -447,15 +452,18 @@ namespace AquariaTankSimulatorImpl
 			Water.TemperatureC = FMath::IsFinite(Tank.Room.MeanTemperatureC) ? Tank.Room.MeanTemperatureC : 25.0;
 			++Corrections;
 		}
+		// Equipment condition (M16): a broken value is not a failure: not-a-number becomes new.
 		for (FAquariaHeaterState& Heater : Tank.Heaters)
 		{
 			SanitizeNonNegative(Heater.EnergyUsedWh, Corrections);
+			SanitizeUnit(Heater.Condition, Corrections, 1.0);
 		}
 		for (FAquariaFeederState& Feeder : Tank.Feeders)
 		{
 			// Food in the hopper is outside the tank: a correction adds no nitrogen to the water.
 			SanitizeNonNegative(Feeder.FoodInHopperMg, Corrections);
 			SanitizeNonNegative(Feeder.FoodDispensedMg, Corrections);
+			SanitizeUnit(Feeder.Condition, Corrections, 1.0);
 		}
 		for (FAquariaLightState& Light : Tank.Lights)
 		{
@@ -464,6 +472,7 @@ namespace AquariaTankSimulatorImpl
 		for (FAquariaAirPumpState& Pump : Tank.AirPumps)
 		{
 			SanitizeNonNegative(Pump.EnergyUsedWh, Corrections);
+			SanitizeUnit(Pump.Condition, Corrections, 1.0);
 		}
 
 		if (Corrections > 0)
@@ -576,6 +585,7 @@ FAquariaFilterState& FAquariaTankSimulator::InstallFilter(FAquariaTankState& Tan
 	Filter.MediaResistanceFactor = FMath::Clamp(Model.MediaResistanceFactor, 0.0, 1.0);
 	Filter.SurfaceAgitation = FMath::Clamp(FMath::IsFinite(Model.SurfaceAgitation) ? Model.SurfaceAgitation : 1.0, 0.0, FAquariaFilterModelSpec::MaxSurfaceAgitation);
 	Filter.AirLiftWaterPerAir = FMath::Clamp(FMath::IsFinite(Model.AirLiftWaterPerAir) ? Model.AirLiftWaterPerAir : 0.0, 0.0, FAquariaFilterModelSpec::MaxAirLiftWaterPerAir);
+	Filter.PumpLifeHours = FMath::Clamp(FMath::IsFinite(Model.PumpLifeHours) ? Model.PumpLifeHours : 0.0, 0.0, AquariaWear::MaxLifeHours);
 
 	for (int32 SlotIndex = 0; SlotIndex < Model.MediaSlots.Num(); ++SlotIndex)
 	{
@@ -992,6 +1002,34 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 	//    chemistry and the fish used the temperature at its start.
 	ApplyHeat(Tank, Tuning, DtSeconds, Report);
 
+	// 7b. Wear (M16): the filters' own pumps that ran, the heaters switched on and the air pumps
+	//     that ran wear for the step (feeders wore with their feedings, step 0b). The step used
+	//     each part as it was at its start.
+	AquariaEquipmentWear::ApplyWear(Tank, DtSeconds, Report);
+	//     A pump that failed shows it at once, as a service shows the full flow at once: its
+	//     filter's flow, or the air-driven filters' share of the air, is 0 from now on.
+	bool bFilterPumpFailed = false;
+	bool bAirPumpFailed = false;
+	for (const FAquariaWearEvent& Event : Report.WearEvents)
+	{
+		bFilterPumpFailed |= Event.bFailed && Event.Kind == EAquariaEquipmentKind::Filter;
+		bAirPumpFailed |= Event.bFailed && Event.Kind == EAquariaEquipmentKind::AirPump;
+	}
+	if (bFilterPumpFailed)
+	{
+		for (FAquariaFilterState& Filter : Tank.Filters)
+		{
+			if (!Filter.IsAirDriven() && Filter.HasPumpFailed())
+			{
+				Filter.CurrentFlowLph = FAquariaFiltration::ComputeEffectiveFlowLph(Filter, Tuning);
+			}
+		}
+	}
+	if (bAirPumpFailed)
+	{
+		UpdateAirDrivenFilters(Tank, LightLevel, Tuning);
+	}
+
 	// 8. Advance time, validate, and settle the pH on the water's new alkalinity and carbon.
 	Tank.SimTimeSeconds += DtSeconds;
 	SanitizeTank(Tank);
@@ -1351,6 +1389,7 @@ FAquariaAirPumpState& FAquariaTankSimulator::InstallAirPump(FAquariaTankState& T
 	Pump.ModelId = Model.ModelId;
 	Pump.PowerW = FMath::Clamp(FMath::IsFinite(Model.PowerW) ? Model.PowerW : 0.0, 0.0, FAquariaAirPumpSpec::MaxPowerW);
 	Pump.AirflowLph = FMath::Clamp(FMath::IsFinite(Model.AirflowLph) ? Model.AirflowLph : 0.0, 0.0, FAquariaAirPumpSpec::MaxAirflowLph);
+	Pump.LifeHours = FMath::Clamp(FMath::IsFinite(Model.LifeHours) ? Model.LifeHours : 0.0, 0.0, AquariaWear::MaxLifeHours);
 	Pump.Mode = IsAirPumpMode(Mode) ? Mode : EAquariaAirPumpMode::Off;
 	Pump.InstalledAtSimSeconds = Tank.SimTimeSeconds;
 	AquariaTankSimulatorImpl::RefreshAirDriven(Tank);
@@ -1386,6 +1425,7 @@ bool FAquariaTankSimulator::ReplaceAirPump(FAquariaTankState& Tank, const FGuid&
 	Replacement.ModelId = Model.ModelId;
 	Replacement.PowerW = Model.PowerW;
 	Replacement.AirflowLph = Model.AirflowLph;
+	Replacement.LifeHours = Model.LifeHours;
 	Replacement.Mode = Pump->Mode;
 	Replacement.InstalledAtSimSeconds = Tank.SimTimeSeconds;
 	*Pump = Replacement;
@@ -1409,6 +1449,7 @@ bool FAquariaTankSimulator::IsUsableAirPump(const FAquariaAirPumpSpec& Model, co
 	}
 	Within(TEXT("PowerW"), Model.PowerW, 0.0, FAquariaAirPumpSpec::MaxPowerW);
 	Within(TEXT("AirflowLph"), Model.AirflowLph, 0.0, FAquariaAirPumpSpec::MaxAirflowLph);
+	Within(TEXT("LifeHours"), Model.LifeHours, 0.0, AquariaWear::MaxLifeHours);
 	return OutErrors.Num() == ErrorsBefore;
 }
 
@@ -1486,6 +1527,10 @@ bool FAquariaTankSimulator::IsUsableFeeder(const FAquariaFeederSpec& Model, cons
 	{
 		Fail(FString::Printf(TEXT("MaxFeedingsPerDay must be within 1..%d (is %d)."), FAquariaFeederSpec::MaxFeedingsLimit, Model.MaxFeedingsPerDay));
 	}
+	if (Model.LifeFeedings < 0 || Model.LifeFeedings > AquariaWear::MaxLifeFeedings)
+	{
+		Fail(FString::Printf(TEXT("LifeFeedings must be within 0..%d (is %d)."), AquariaWear::MaxLifeFeedings, Model.LifeFeedings));
+	}
 	return OutErrors.Num() == ErrorsBefore;
 }
 
@@ -1499,6 +1544,7 @@ FAquariaFeederState& FAquariaTankSimulator::InstallFeeder(FAquariaTankState& Tan
 	Feeder.MinPortionMg = FMath::Clamp(Finite(Model.MinPortionMg, 0.0), 0.0, FAquariaFeederSpec::MaxPortionLimitMg);
 	Feeder.MaxPortionMg = FMath::Clamp(Finite(Model.MaxPortionMg, 0.0), Feeder.MinPortionMg, FAquariaFeederSpec::MaxPortionLimitMg);
 	Feeder.MaxFeedingsPerDay = FMath::Clamp(Model.MaxFeedingsPerDay, 0, FAquariaFeederSpec::MaxFeedingsLimit);
+	Feeder.LifeFeedings = FMath::Clamp(Model.LifeFeedings, 0, AquariaWear::MaxLifeFeedings);
 	Feeder.FoodInHopperMg = Feeder.HopperCapacityMg;
 	Feeder.PortionMg = FMath::Clamp(Finite(PortionMg, Feeder.MinPortionMg), Feeder.MinPortionMg, Feeder.MaxPortionMg);
 	Feeder.FeedingHours = MakeFeedingSchedule(Hours, Feeder.MaxFeedingsPerDay);
@@ -1587,6 +1633,7 @@ FAquariaHeaterState& FAquariaTankSimulator::InstallHeater(FAquariaTankState& Tan
 	Heater.MinSetpointC = Model.MinSetpointC;
 	Heater.MaxSetpointC = FMath::Max(Model.MaxSetpointC, Model.MinSetpointC);
 	Heater.ThermostatBandC = FMath::Clamp(FMath::IsFinite(Model.ThermostatBandC) ? Model.ThermostatBandC : 0.0, 0.0, FAquariaHeaterSpec::MaxThermostatBandC);
+	Heater.LifeHours = FMath::Clamp(FMath::IsFinite(Model.LifeHours) ? Model.LifeHours : 0.0, 0.0, AquariaWear::MaxLifeHours);
 	Heater.SetpointC = FMath::Clamp(FMath::IsFinite(SetpointC) ? SetpointC : 0.5 * (Heater.MinSetpointC + Heater.MaxSetpointC), Heater.MinSetpointC, Heater.MaxSetpointC);
 	Heater.InstalledAtSimSeconds = Tank.SimTimeSeconds;
 	return Heater;
@@ -1618,6 +1665,79 @@ bool FAquariaTankSimulator::SetHeaterPowered(FAquariaTankState& Tank, const FGui
 	return true;
 }
 
+bool FAquariaTankSimulator::FindEquipmentKind(const FAquariaTankState& Tank, const FGuid& EquipmentId, EAquariaEquipmentKind& OutKind)
+{
+	if (!EquipmentId.IsValid())
+	{
+		return false;
+	}
+	if (Tank.Filters.ContainsByPredicate([&EquipmentId](const FAquariaFilterState& Filter) { return Filter.FilterId == EquipmentId; }))
+	{
+		OutKind = EAquariaEquipmentKind::Filter;
+	}
+	else if (Tank.FindHeater(EquipmentId))
+	{
+		OutKind = EAquariaEquipmentKind::Heater;
+	}
+	else if (Tank.FindLight(EquipmentId))
+	{
+		OutKind = EAquariaEquipmentKind::Light;
+	}
+	else if (Tank.FindAirPump(EquipmentId))
+	{
+		OutKind = EAquariaEquipmentKind::AirPump;
+	}
+	else if (Tank.FindFeeder(EquipmentId))
+	{
+		OutKind = EAquariaEquipmentKind::Feeder;
+	}
+	else
+	{
+		return false;
+	}
+	return true;
+}
+
+bool FAquariaTankSimulator::ServiceEquipment(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind)
+{
+	EAquariaEquipmentKind Kind = EAquariaEquipmentKind::Filter;
+	if (!FindEquipmentKind(Tank, EquipmentId, Kind))
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("ServiceEquipment: tank %s has no equipment %s."), *Tank.TankId.ToString(), *EquipmentId.ToString());
+		return false;
+	}
+	if (OutKind)
+	{
+		*OutKind = Kind;
+	}
+	switch (Kind)
+	{
+	case EAquariaEquipmentKind::Filter:
+	{
+		FAquariaFilterState* Filter = Tank.Filters.FindByPredicate([&EquipmentId](const FAquariaFilterState& Each) { return Each.FilterId == EquipmentId; });
+		if (Filter->IsAirDriven())
+		{
+			return false; // no pump of its own: the air pump that drives it is serviced instead
+		}
+		Filter->PumpCondition = 1.0;
+		Filter->CurrentFlowLph = FAquariaFiltration::ComputeEffectiveFlowLph(*Filter, Tuning);
+		return true;
+	}
+	case EAquariaEquipmentKind::Heater:
+		Tank.FindHeater(EquipmentId)->Condition = 1.0;
+		return true;
+	case EAquariaEquipmentKind::AirPump:
+		Tank.FindAirPump(EquipmentId)->Condition = 1.0;
+		UpdateAirDrivenFilters(Tank, GetLightLevel(Tank), Tuning);
+		return true;
+	case EAquariaEquipmentKind::Feeder:
+		Tank.FindFeeder(EquipmentId)->Condition = 1.0;
+		return true;
+	default:
+		return false; // a light does not wear
+	}
+}
+
 bool FAquariaTankSimulator::ReplaceHeater(FAquariaTankState& Tank, const FGuid& HeaterId, const FAquariaHeaterSpec& Model)
 {
 	FAquariaHeaterState* Heater = Tank.FindHeater(HeaterId);
@@ -1637,6 +1757,7 @@ bool FAquariaTankSimulator::ReplaceHeater(FAquariaTankState& Tank, const FGuid& 
 	Replacement.MinSetpointC = Model.MinSetpointC;
 	Replacement.MaxSetpointC = Model.MaxSetpointC;
 	Replacement.ThermostatBandC = Model.ThermostatBandC;
+	Replacement.LifeHours = Model.LifeHours;
 	Replacement.SetpointC = FMath::Clamp(Heater->SetpointC, Model.MinSetpointC, Model.MaxSetpointC);
 	Replacement.bPowered = Heater->bPowered;
 	Replacement.InstalledAtSimSeconds = Tank.SimTimeSeconds;
@@ -1662,6 +1783,7 @@ bool FAquariaTankSimulator::IsUsableHeater(const FAquariaHeaterSpec& Model, cons
 	Within(TEXT("MinSetpointC"), Model.MinSetpointC, 0.0, AquariaStateValidation::MaxTemperatureC);
 	Within(TEXT("MaxSetpointC"), Model.MaxSetpointC, 0.0, AquariaStateValidation::MaxTemperatureC);
 	Within(TEXT("ThermostatBandC"), Model.ThermostatBandC, 0.0, FAquariaHeaterSpec::MaxThermostatBandC);
+	Within(TEXT("LifeHours"), Model.LifeHours, 0.0, AquariaWear::MaxLifeHours);
 	if (FMath::IsFinite(Model.MinSetpointC) && FMath::IsFinite(Model.MaxSetpointC) && Model.MinSetpointC > Model.MaxSetpointC)
 	{
 		OutErrors.Add(FString::Printf(TEXT("%s: MinSetpointC (%g) must not be above MaxSetpointC (%g)."), *Where, Model.MinSetpointC, Model.MaxSetpointC));
@@ -1730,7 +1852,8 @@ double FAquariaTankSimulator::GetThermalTimeConstantHours(const FAquariaTankStat
 
 bool FAquariaTankSimulator::IsHeaterCalling(const FAquariaHeaterState& Heater, double WaterTemperatureC)
 {
-	if (!Heater.bPowered || !(Heater.PowerW > 0.0) || !FMath::IsFinite(WaterTemperatureC))
+	// A failed heater (worn out, M16) does not heat.
+	if (!Heater.bPowered || Heater.HasFailed() || !(Heater.PowerW > 0.0) || !FMath::IsFinite(WaterTemperatureC))
 	{
 		return false;
 	}
@@ -1913,7 +2036,7 @@ double FAquariaTankSimulator::GetRunningAirflowLph(const FAquariaTankState& Tank
 	{
 		if (Pump.RunsAtLightLevel(LightLevel))
 		{
-			AirflowLph += FMath::Max(Pump.AirflowLph, 0.0);
+			AirflowLph += Pump.GetEffectiveAirflowLph();
 		}
 	}
 	return AirflowLph;
@@ -2084,6 +2207,7 @@ bool FAquariaTankSimulator::IsUsableFilterModel(const FAquariaFilterModelSpec& M
 	Within(TEXT("MediaResistanceFactor"), Model.MediaResistanceFactor, 0.0, 1.0);
 	Within(TEXT("SurfaceAgitation"), Model.SurfaceAgitation, 0.0, FAquariaFilterModelSpec::MaxSurfaceAgitation);
 	Within(TEXT("AirLiftWaterPerAir"), Model.AirLiftWaterPerAir, 0.0, FAquariaFilterModelSpec::MaxAirLiftWaterPerAir);
+	Within(TEXT("PumpLifeHours"), Model.PumpLifeHours, 0.0, AquariaWear::MaxLifeHours);
 	for (int32 SlotIndex = 0; SlotIndex < Model.MediaSlots.Num(); ++SlotIndex)
 	{
 		IsUsableMedium(Model.MediaSlots[SlotIndex], FString::Printf(TEXT("%s: media slot %d"), *Where, SlotIndex + 1), OutErrors);

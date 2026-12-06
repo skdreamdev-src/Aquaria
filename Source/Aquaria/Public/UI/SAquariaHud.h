@@ -134,7 +134,9 @@ struct AQUARIA_API FAquariaHudAction
 		/** Fill feeder EquipmentId's hopper. */
 		RefillFeeder,
 		/** Put a feeder of model DefinitionId in feeder EquipmentId's place. */
-		ReplaceFeeder
+		ReplaceFeeder,
+		/** Service the worn part EquipmentId (a filter's pump, a heater, an air pump or a feeder: M16). */
+		ServiceEquipment
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -153,7 +155,7 @@ struct AQUARIA_API FAquariaHudAction
 	FGuid HeaterId;
 	/** The thermostat setting to turn to, degC (SetHeaterSetpoint). */
 	double SetpointC = 0.0;
-	/** The light, air pump or feeder (SetLightTimer, ToggleLight, ReplaceLight, SetAirPumpMode, ReplaceAirPump, the feeder actions). */
+	/** The light, air pump or feeder (SetLightTimer, ToggleLight, ReplaceLight, SetAirPumpMode, ReplaceAirPump, the feeder actions); any equipment (ServiceEquipment). */
 	FGuid EquipmentId;
 	/** The timer to set, hours of the day 0..24 (SetLightTimer). */
 	double OnHour = 0.0;
@@ -202,6 +204,7 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeToggleFeeder(const FGuid& FeederId);
 	static FAquariaHudAction MakeRefillFeeder(const FGuid& FeederId);
 	static FAquariaHudAction MakeReplaceFeeder(const FGuid& FeederId, FName ModelId);
+	static FAquariaHudAction MakeServiceEquipment(const FGuid& EquipmentId);
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -242,6 +245,7 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(const FGuid& /*FeederId*/)> ToggleFeeder;
 	TFunction<void(const FGuid& /*FeederId*/)> RefillFeeder;
 	TFunction<void(const FGuid& /*FeederId*/, FName /*ModelId*/)> ReplaceFeeder;
+	TFunction<void(const FGuid& /*EquipmentId*/)> ServiceEquipment;
 };
 
 /**
@@ -337,6 +341,8 @@ private:
 	TSharedRef<SWidget> BuildItemPanel();
 	TSharedRef<SWidget> BuildPropertiesPanel();
 	TSharedRef<SWidget> BuildActionButton(const FText& Label, const FText& Tooltip, const FAquariaHudAction& Action, bool bHighlighted = false, bool bEnabled = true);
+	/** A worn part's condition and its service button (M16), for the filter and equipment cards. */
+	TSharedRef<SWidget> BuildWearRow(const FAquariaWearView& Wear, const FGuid& EquipmentId);
 	EActiveTimerReturnType HandleArmExpiry(double InCurrentTime, float InDeltaTime);
 
 	FAquariaHudCallbacks Callbacks;

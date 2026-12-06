@@ -27,6 +27,7 @@
 #include "UI/AquariaUIFormat.h"
 #include "UI/AquariaWaterHistory.h"
 #include "UI/AquariaWaterView.h"
+#include "UI/AquariaWearView.h"
 #include <limits>
 
 namespace AquariaPanelTests
@@ -761,7 +762,7 @@ bool FAquariaEquipmentFeederViewTest::RunTest(const FString& Parameters)
 	TestTrue(FString::Printf(TEXT("An empty hopper is a warning (%s)"), *Warnings(View)), View.Warnings.Num() == 1
 		&& View.Warnings[0].ToString() == TEXT("Test feeder 10 g's hopper is empty: it misses its feedings. Refill it."));
 	TestEqual(TEXT("...the card says it misses its feedings"), View.Feeders[0].Status.ToString(), FString(TEXT("Hopper empty: it misses its feedings until you refill it.")));
-	TestEqual(TEXT("...and its record counts them"), View.Feeders[0].Record.ToString(), FString(TEXT("Given 3 feedings (600 mg); missed 2 while the hopper was empty.")));
+	TestEqual(TEXT("...and its record counts them"), View.Feeders[0].Record.ToString(), FString(TEXT("Given 3 feedings (600 mg); missed 2.")));
 
 	// Switched off, it neither feeds nor warns.
 	Feeder.bPowered = false;
@@ -2420,6 +2421,196 @@ bool FAquariaAlgaeViewTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Cloudy water: clarity says the water is cloudy with particles"), Contains(Water.Clarity.Explanation, TEXT("cloudy with suspended particles")));
 		TestTrue(TEXT("...and asks to feed less"), Contains(Water.Clarity.Action, TEXT("Feed less")));
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEquipmentWearViewTest, "Aquaria.UI.Panels.EquipmentWear", AquariaTest::Flags)
+
+bool FAquariaEquipmentWearViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	const FAquariaSimTuning Tuning;
+	const AquariaTest::FTestEquipment Equipment;
+	auto Warnings = [](const FAquariaEquipmentView& View) { return FText::Join(FText::FromString(TEXT(" | ")), View.Warnings).ToString(); };
+
+	TestEqual(TEXT("Days left, whole days"), AquariaWearView::DaysLeftText(12.7).ToString(), FString(TEXT("about 12 days")));
+	TestEqual(TEXT("...a day"), AquariaWearView::DaysLeftText(1.5).ToString(), FString(TEXT("about a day")));
+	TestEqual(TEXT("...less"), AquariaWearView::DaysLeftText(0.4).ToString(), FString(TEXT("less than a day")));
+	TestEqual(TEXT("...a little rounding is not a day less"), AquariaWearView::DaysLeftText(1.0 / (24.0 / 2160.0)).ToString(), FString(TEXT("about 90 days")));
+
+	// The filter's pump (2160 h, clean media: it loses 24 / 2160 a day).
+	FAquariaTankState Tank = MakeCleanTank(*Model);
+	FAquariaWearView Pump = AquariaWearView::ForFilterPump(Tank.Filters[0]);
+	TestTrue(TEXT("A new pump wears, is fine, and has nothing to service yet"), Pump.bWears && !Pump.bFailed && Pump.Band == EAquariaWaterBand::Safe && !Pump.bCanService);
+	TestEqual(TEXT("...and says how long it lasts"), Pump.Text.ToString(),
+		FString(TEXT("Pump: 100% condition, about 90 days before its impeller wears out (sooner while the media are clogged).")));
+	TestEqual(TEXT("...and what servicing it is"), Pump.ServiceLabel.ToString(), FString(TEXT("Service pump")));
+	Tank.Filters[0].PumpCondition = 0.2;
+	Pump = AquariaWearView::ForFilterPump(Tank.Filters[0]);
+	TestEqual(TEXT("A worn pump says what it costs and to service it soon"), Pump.Text.ToString(),
+		FString(TEXT("Pump: 20% condition, about 18 days before its impeller wears out (sooner while the media are clogged). Worn, it gives 74% of its flow. Service it soon.")));
+	TestTrue(TEXT("...a caution, offering the service"), Pump.Band == EAquariaWaterBand::Caution && Pump.bCanService);
+	Tank.Filters[0].bPowered = false;
+	TestTrue(TEXT("Switched off it does not wear, and says so"), Contains(AquariaWearView::ForFilterPump(Tank.Filters[0]).Text, TEXT("it wears only while the filter runs")));
+	Tank.Filters[0].bPowered = true;
+
+	FAquariaFiltrationViewInput FilterInput;
+	FilterInput.Tank = &Tank;
+	FilterInput.Tuning = &Tuning;
+	FilterInput.Models = { Model.Get() };
+	FAquariaFiltrationView Filtration = AquariaFilterView::Build(FilterInput);
+	if (TestEqual(TEXT("One filter card"), Filtration.Filters.Num(), 1))
+	{
+		const FAquariaFilterView& Card = Filtration.Filters[0];
+		TestTrue(TEXT("A worn pump makes the filter card a caution"), Card.Band == EAquariaWaterBand::Caution && Contains(Card.Status, TEXT("the pump is worn (20% condition): service it soon")));
+		TestTrue(TEXT("...its maintenance says to service the pump, costing no bacteria"), Contains(Card.Maintenance, TEXT("Service the pump soon")) && Contains(Card.Maintenance, TEXT("no bacteria are lost")));
+		TestTrue(TEXT("...and the card carries the pump's wear"), Card.Pump.bWears && Card.Pump.Condition == 0.2);
+	}
+	Tank.Filters[0].PumpCondition = 0.0;
+	Tank.Filters[0].CurrentFlowLph = 0.0;
+	Filtration = AquariaFilterView::Build(FilterInput);
+	if (TestEqual(TEXT("Still one filter card"), Filtration.Filters.Num(), 1))
+	{
+		const FAquariaFilterView& Card = Filtration.Filters[0];
+		TestTrue(TEXT("A broken pump is a danger: no flow, no filtration"), Card.Band == EAquariaWaterBand::Danger && Filtration.Band == EAquariaWaterBand::Danger
+			&& Contains(Card.Status, TEXT("Pump broken: its impeller wore out")));
+		TestTrue(TEXT("...its maintenance says to service it"), Contains(Card.Maintenance, TEXT("Service the pump")));
+		TestTrue(TEXT("...and its wear row says it failed"), Card.Pump.bFailed && Contains(Card.Pump.Text, TEXT("does not flow")));
+	}
+
+	// The water panel names the broken pump; a jammed feeder is not asked to feed less.
+	const FGuid HeaterId(7, 7, 7, 1);
+	const FGuid AirPumpId(7, 7, 7, 2);
+	const FGuid FeederId(7, 7, 7, 3);
+	FAquariaTankSimulator::InstallHeater(Tank, Equipment.Medium->Spec, HeaterId, 25.0);
+	FAquariaTankSimulator::InstallAirPump(Tank, Equipment.SmallAirPump->Spec, AirPumpId, EAquariaAirPumpMode::LightsOff);
+	FAquariaTankSimulator::InstallFeeder(Tank, Equipment.CompactFeeder->Spec, FeederId, { 11.0, 18.0 }, 200.0, true);
+	const FAquariaWaterGuidance Guidance;
+	FAquariaWaterViewInput WaterInput;
+	WaterInput.Tank = &Tank;
+	WaterInput.Tuning = &Tuning;
+	WaterInput.Guidance = &Guidance;
+	SetReadings(Tank, 0.5, 0.0, 10.0);
+	Tank.Feeders[0].Condition = 0.0;
+	{
+		const FAquariaWaterView Water = AquariaWaterView::Build(WaterInput);
+		const FAquariaWaterParameterView* Ammonia = Water.Find(EAquariaWaterReading::Ammonia);
+		if (TestNotNull(TEXT("Ammonia is shown"), Ammonia))
+		{
+			TestTrue(TEXT("Ammonia: the filter's pump has worn out, and servicing it is the way"), Contains(Ammonia->Explanation, TEXT("The filter's pump has worn out")));
+			TestEqual(TEXT("...and the jammed feeder is not named (it drops nothing)"), Ammonia->Action.ToString(), FString(TEXT("Feed less and change about 25% of the water.")));
+		}
+	}
+	Tank.Filters[0].PumpCondition = 1.0;
+	Tank.Filters[0].CurrentFlowLph = 650.0;
+	Tank.Feeders[0].Condition = 1.0;
+	SetReadings(Tank, 0.0, 0.0, 10.0);
+
+	// The equipment panel: each part's wear on its card, and a failed part a danger with a warning.
+	FAquariaEquipmentViewInput Input;
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Catalog = Equipment.Catalog.Get();
+	Input.HeaterModels = { Equipment.Medium.Get() };
+	Input.AirPumpModels = { Equipment.SmallAirPump.Get() };
+	Input.FeederModels = { Equipment.CompactFeeder.Get() };
+	FAquariaEquipmentView View = AquariaEquipmentView::Build(Input);
+	if (!TestTrue(TEXT("One card each"), View.Heaters.Num() == 1 && View.AirPumps.Num() == 1 && View.Feeders.Num() == 1))
+	{
+		return false;
+	}
+	TestTrue(TEXT("New parts wear, and are fine"), View.Heaters[0].Wear.bWears && View.Heaters[0].Wear.Band == EAquariaWaterBand::Safe
+		&& View.AirPumps[0].Wear.bWears && View.Feeders[0].Wear.bWears && !View.Feeders[0].Wear.bCanService);
+	TestTrue(TEXT("...each saying how long it lasts in its use"), Contains(View.Heaters[0].Wear.Text, TEXT("Condition 100%, about 60 days switched on"))
+		&& Contains(View.AirPumps[0].Wear.Text, TEXT("Diaphragm: 100% condition")) && Contains(View.Feeders[0].Wear.Text, TEXT("Drum: 100% condition, about 60 days (120 feedings) before it jams")));
+	const FString Before = Warnings(View);
+	TestFalse(TEXT("...with no wear warning"), Before.Contains(TEXT("worn")) || Before.Contains(TEXT("failed")) || Before.Contains(TEXT("jammed")));
+
+	Tank.Heaters[0].Condition = 0.2;
+	Tank.AirPumps[0].Condition = 0.2;
+	Tank.Feeders[0].Condition = 0.2;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("Worn parts are cautions"), View.Heaters[0].Wear.Band == EAquariaWaterBand::Caution && View.AirPumps[0].Band != EAquariaWaterBand::Safe
+		&& View.Feeders[0].Band != EAquariaWaterBand::Safe && Contains(View.Feeders[0].Wear.Text, TEXT("Clean it soon")));
+	TestTrue(FString::Printf(TEXT("...each with a warning to service it soon (%s)"), *Warnings(View)), Warnings(View).Contains(TEXT("is worn (20% condition): replace it soon"))
+		&& Warnings(View).Contains(TEXT("fit a new diaphragm soon")) && Warnings(View).Contains(TEXT("clean it soon")));
+	TestTrue(TEXT("...the worn air pump pushing less air"), Contains(View.AirPumps[0].Wear.Text, TEXT("Worn, it pushes 74% of its air")));
+
+	Tank.Heaters[0].Condition = 0.0;
+	Tank.AirPumps[0].Condition = 0.0;
+	Tank.Feeders[0].Condition = 0.0;
+	Tank.Feeders[0].FeedingsGiven = 3;
+	Tank.Feeders[0].FeedingsMissed = 2;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("A failed part makes the panel a danger"), View.Band == EAquariaWaterBand::Danger);
+	TestTrue(TEXT("The failed heater says so, and to replace it"), View.Heaters[0].Band == EAquariaWaterBand::Danger && Contains(View.Heaters[0].Status, TEXT("Failed: its thermostat wore out"))
+		&& View.Heaters[0].Wear.bFailed && View.Heaters[0].Wear.ServiceLabel.ToString() == TEXT("Replace heater"));
+	TestTrue(TEXT("The failed air pump runs but pushes no air"), View.AirPumps[0].Band == EAquariaWaterBand::Danger && Contains(View.AirPumps[0].Status, TEXT("Diaphragm worn through")));
+	TestTrue(TEXT("The jammed feeder misses its feedings"), View.Feeders[0].Band == EAquariaWaterBand::Danger && Contains(View.Feeders[0].Status, TEXT("Drum jammed"))
+		&& Contains(View.Feeders[0].Wear.Text, TEXT("Drum jammed")));
+	TestEqual(TEXT("...its record counts the missed feedings, whatever missed them"), View.Feeders[0].Record.ToString(), FString(TEXT("Given 3 feedings (0 mg); missed 2.")));
+	TestTrue(FString::Printf(TEXT("Each failure is a warning (%s)"), *Warnings(View)), Warnings(View).Contains(TEXT("has failed: its thermostat wore out"))
+		&& Warnings(View).Contains(TEXT("diaphragm is worn through")) && Warnings(View).Contains(TEXT("drum has jammed")));
+	TestFalse(TEXT("...not also a worn one"), Warnings(View).Contains(TEXT("soon")));
+
+	// A worn-out air pump beside a filter with its own pump: the water panel names it for oxygen and pH.
+	Tank.Heaters[0].Condition = 1.0;
+	Tank.Feeders[0].Condition = 1.0;
+	Tank.Water.DissolvedOxygenMg = 4.0 * Tank.Water.VolumeL;
+	{
+		const FAquariaWaterView Water = AquariaWaterView::Build(WaterInput);
+		const FAquariaWaterParameterView* Oxygen = Water.Find(EAquariaWaterReading::Oxygen);
+		if (TestNotNull(TEXT("Oxygen is shown"), Oxygen))
+		{
+			TestTrue(FString::Printf(TEXT("Low oxygen: the worn-out air pump no longer stirs the surface (%s)"), *Oxygen->Explanation.ToString()),
+				Contains(Oxygen->Explanation, TEXT("diaphragm is worn through, so it pushes no air")));
+			TestTrue(FString::Printf(TEXT("...so the action is a new diaphragm (%s)"), *Oxygen->Action.ToString()), Contains(Oxygen->Action, TEXT("Fit the air pump a new diaphragm")));
+		}
+	}
+	{
+		FAquariaTankState Acid = Tank;
+		AquariaCarbonate::SetKhAndPh(Acid.Water, 4.0, 6.2);
+		FAquariaWaterViewInput AcidInput = WaterInput;
+		AcidInput.Tank = &Acid;
+		const FAquariaWaterView Water = AquariaWaterView::Build(AcidInput);
+		const FAquariaWaterParameterView* Ph = Water.Find(EAquariaWaterReading::Ph);
+		TestTrue(FString::Printf(TEXT("Acid water with plenty of KH: buffer, and a new diaphragm to drive out CO2 (%s)"), Ph ? *Ph->Action.ToString() : TEXT("no pH")),
+			Ph && Contains(Ph->Action, TEXT("Add buffer")) && Contains(Ph->Action, TEXT("A new diaphragm for the air pump")));
+	}
+	Tank.Water.DissolvedOxygenMg = 8.0 * Tank.Water.VolumeL;
+
+	// A failed heater the player switched off: replacing it is the way, then switching it on.
+	{
+		FAquariaTankState Cold = Tank;
+		Cold.HeatLossWPerK = 15.0;
+		Cold.Water.TemperatureC = 20.0;
+		Cold.Heaters[0].Condition = 0.0;
+		Cold.Heaters[0].bPowered = false;
+		FText Explanation;
+		FText Action;
+		AquariaEquipmentView::ExplainTemperature(Cold, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(FString::Printf(TEXT("Too cold, its heater failed and switched off: it failed, replace it and switch it on (%s | %s)"), *Explanation.ToString(), *Action.ToString()),
+			Contains(Explanation, TEXT("The heater has failed")) && Action.ToString() == TEXT("Replace the failed heater and switch it on (Equipment panel)."));
+		Cold.Heaters[0].bPowered = true;
+		AquariaEquipmentView::ExplainTemperature(Cold, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestEqual(TEXT("...switched on, replace it"), Action.ToString(), FString(TEXT("Replace the failed heater (Equipment panel).")));
+	}
+
+	// A jammed feeder: the jam is the warning, not its hopper; switched off it is still a danger.
+	Tank.AirPumps[0].Condition = 1.0;
+	Tank.Feeders[0].Condition = 0.0;
+	Tank.Feeders[0].FoodInHopperMg = 0.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("Jammed with its hopper empty: the jam, not the hopper (%s)"), *Warnings(View)),
+		Warnings(View).Contains(TEXT("drum has jammed: it misses its feedings")) && !Warnings(View).Contains(TEXT("hopper")));
+	Tank.Feeders[0].FoodInHopperMg = 100.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestFalse(FString::Printf(TEXT("...nor with less than a day of food in it (%s)"), *Warnings(View)), Warnings(View).Contains(TEXT("hopper")));
+	Tank.Feeders[0].bPowered = false;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("Switched off, a jammed feeder is still the panel's danger, to clean first (%s)"), *Warnings(View)),
+		View.Band == EAquariaWaterBand::Danger && View.Feeders[0].Band == EAquariaWaterBand::Danger && Warnings(View).Contains(TEXT("clean it before you switch the feeder on")));
 	return true;
 }
 

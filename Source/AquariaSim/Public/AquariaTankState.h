@@ -243,6 +243,14 @@ struct AQUARIASIM_API FAquariaTankState
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank|Feeding")
 	bool bFeedersFromSetup = false;
 
+	/**
+	 * True for a state loaded from a save made before equipment wore (layout version 11 or older,
+	 * M16): its equipment holds no life, so the game gives each piece its model's
+	 * (FAquariaSimulation::TakeEquipmentLives), which clears this.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank|Equipment")
+	bool bLivesFromModels = false;
+
 	FAquariaFeederState* FindFeeder(const FGuid& FeederId)
 	{
 		return Feeders.FindByPredicate([&FeederId](const FAquariaFeederState& Feeder) { return Feeder.FeederId == FeederId; });
@@ -334,6 +342,41 @@ struct AQUARIASIM_API FAquariaFeedResult
 	TArray<FAquariaFishMeal> Meals;
 };
 
+/** What kind a piece of a tank's equipment is (M16: wear and service address equipment by id). */
+UENUM(BlueprintType)
+enum class EAquariaEquipmentKind : uint8
+{
+	Filter,
+	Heater,
+	Light,
+	AirPump,
+	Feeder
+};
+
+/**
+ * A part that wore past a point during a step (M16): below AquariaWear::ServiceSoonCondition
+ * (service it soon), or to 0 (it failed: a filter's impeller broke, an air pump's diaphragm tore,
+ * a heater's thermostat failed, a feeder's drum jammed).
+ */
+USTRUCT(BlueprintType)
+struct AQUARIASIM_API FAquariaWearEvent
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Wear")
+	FGuid EquipmentId;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Wear")
+	EAquariaEquipmentKind Kind = EAquariaEquipmentKind::Filter;
+
+	/** When, simulation seconds (the end of the step; a feeder's, its feeding). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Wear")
+	double SimSeconds = 0.0;
+
+	/** True when it failed; false when it passed AquariaWear::ServiceSoonCondition. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Wear")
+	bool bFailed = false;
+};
 
 /** One feeding an automatic feeder gave, or missed, during a step (M15). */
 USTRUCT(BlueprintType)
@@ -352,9 +395,13 @@ struct AQUARIASIM_API FAquariaFeederFeeding
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeding")
 	double Hour = 0.0;
 
-	/** True when the hopper was empty, so nothing fell in. */
+	/** True when nothing fell in: the hopper was empty, or the drum jammed (bJammed). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeding")
 	bool bMissed = false;
+
+	/** True when it was missed because the feeder's drum has jammed (worn out, M16). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeding")
+	bool bJammed = false;
 
 	/** What the fish ate (empty when missed). Presentation shows it as a player's feeding is shown. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeding")
@@ -518,6 +565,10 @@ struct AQUARIASIM_API FAquariaStepReport
 	/** Feedings the automatic feeders gave or missed during the period, in time order (M15). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	TArray<FAquariaFeederFeeding> FeederFeedings;
+
+	/** Parts that wore past a point during the period, in order (M16). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	TArray<FAquariaWearEvent> WearEvents;
 
 	/** Fish that died during the period, in order (each is now in FAquariaTankState::DeadFish). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")

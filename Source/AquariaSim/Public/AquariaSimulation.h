@@ -246,6 +246,21 @@ struct AQUARIASIM_API FAquariaSimulation
 	/** Puts a feeder of another model in one feeder's place (FAquariaTankSimulator::ReplaceFeeder). False, changing nothing, for an unknown tank or feeder or an unusable model. */
 	bool ReplaceTankFeeder(const FGuid& TankId, const FGuid& FeederId, const FAquariaFeederSpec& Model);
 
+	/**
+	 * Services one piece of a tank's equipment with the host's tuning (FAquariaTankSimulator::ServiceEquipment,
+	 * M16). False, changing nothing, for an unknown tank or id, or equipment that does not wear.
+	 */
+	bool ServiceTankEquipment(const FGuid& TankId, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind = nullptr);
+
+	/**
+	 * Gives each piece of equipment of a tank marked bLivesFromModels its model's life, and clears
+	 * the mark (M16; for states loaded from saves made before equipment wore). LifeOf(kind, model
+	 * id) returns the life: hours (a filter's pump, a heater, an air pump) or a feeder's feedings;
+	 * 0 for a model it does not know, which then does not wear. False for an unknown tank or one
+	 * not marked.
+	 */
+	bool TakeEquipmentLives(const FGuid& TankId, TFunctionRef<double(EAquariaEquipmentKind, FName)> LifeOf);
+
 	/** What happened to a tank during the most recent AdvanceRealTime or RunSteps call that ran steps. */
 	const FAquariaStepReport* FindLastReport(const FGuid& TankId) const;
 

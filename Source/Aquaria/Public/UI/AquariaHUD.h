@@ -156,6 +156,14 @@ public:
 	bool ReplaceFeeder(const FGuid& FeederId, FName ModelId);
 
 	/**
+	 * Services a worn part of the viewed tank (M16): a filter's own pump, a heater, an air pump's
+	 * diaphragm or a feeder's drum, as new again (free until the economy, Phase 5). Returns false,
+	 * saying why, if nothing was done: an unknown id, a light or an air-driven filter (neither
+	 * wears), or a part still as new (AquariaWearView::AsNewCondition).
+	 */
+	bool ServiceEquipment(const FGuid& EquipmentId);
+
+	/**
 	 * Saves the world into the quick slot and shows the result. Returns false if nothing was
 	 * saved. A save on disk that this session neither made nor loaded holds progress it has not
 	 * seen: the first request then only says so, and a second within a few seconds saves.
@@ -213,6 +221,8 @@ private:
 	bool FindViewedFeeder(const FGuid& FeederId, const FText& NotFound, AAquariaTankActor*& OutTank, const FAquariaFeederState*& OutFeeder);
 	/** Gives a feeder of the viewed tank these feeding hours and says Done; false, saying why, if refused. */
 	bool ApplyFeedingHours(const FGuid& FeederId, const TArray<double>& Hours, const FText& Done);
+	/** Says what wore out, or soon will, in the viewed tank during a batch of steps (the most serious, a failure first). */
+	void ShowWearEvents(const FGuid& TankId, const FAquariaStepReport& Report);
 	/** Says which fish of the viewed tank died in a batch of steps, and what to do. */
 	void ShowDeaths(const FGuid& TankId, const FAquariaStepReport& Report);
 	/** Says, once at the start, that a saved game can be loaded. */

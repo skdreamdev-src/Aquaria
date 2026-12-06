@@ -225,6 +225,20 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	static bool ReplaceFeeder(FAquariaTankState& Tank, const FGuid& FeederId, const FAquariaFeederSpec& Model);
 
 	/**
+	 * Services a piece of the tank's equipment (M16): its condition goes back to 1 (new), so it
+	 * works again if it had failed. A filter's own pump gets its impeller cleaned and replaced (its
+	 * flow is updated at once), an air pump a new diaphragm (its air-driven filters take the air at
+	 * once), a heater is replaced by a new one of its model (keeping its setpoint and switch) and a
+	 * feeder's drum is cleaned, clearing a jam. Free until the economy (Phase 5). Returns false,
+	 * changing nothing, for an id the tank does not have, a light or an air-driven filter (neither
+	 * wears). OutKind, when given, gets what the id is (also when refused).
+	 */
+	static bool ServiceEquipment(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind = nullptr);
+
+	/** What kind the tank's equipment with this id is; false when the tank has none with it. */
+	static bool FindEquipmentKind(const FAquariaTankState& Tank, const FGuid& EquipmentId, EAquariaEquipmentKind& OutKind);
+
+	/**
 	 * True when Model is usable: a model id, a hopper within (0, MaxHopperCapacityMg], portions
 	 * with 0 < MinPortionMg <= MaxPortionMg <= MaxPortionLimitMg and 1..MaxFeedingsLimit feedings a
 	 * day. Otherwise appends one message per problem, each starting with Where.

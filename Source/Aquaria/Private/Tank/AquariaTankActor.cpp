@@ -863,6 +863,7 @@ void AAquariaTankActor::StartSimulation()
 	TakeHeatersFromSetupIfNeeded();
 	TakeLightsAndAirFromSetupIfNeeded();
 	TakeFeedersFromSetupIfNeeded();
+	TakeLivesFromModelsIfNeeded();
 	DrawFilter();
 	DrawHeater();
 	DrawLightAndAir();
@@ -1452,6 +1453,46 @@ void AAquariaTankActor::TakeFeedersFromSetupIfNeeded()
 	}
 }
 
+void AAquariaTankActor::TakeLivesFromModelsIfNeeded()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State || !State->bLivesFromModels)
+	{
+		return;
+	}
+	// A model the catalog no longer offers gives no life: that part does not wear.
+	int32 Unknown = 0;
+	const bool bTaken = Simulation->TakeEquipmentLives(ActiveTankId, [this, &Unknown](EAquariaEquipmentKind Kind, FName ModelId) -> double
+	{
+		double Life = -1.0;
+		switch (Kind)
+		{
+		case EAquariaEquipmentKind::Filter:
+			if (const UAquariaFilterModelDefinition* Model = FindFilterDefinition(ModelId)) { Life = Model->Spec.PumpLifeHours; }
+			break;
+		case EAquariaEquipmentKind::Heater:
+			if (const UAquariaHeaterDefinition* Model = FindHeaterDefinition(ModelId)) { Life = Model->Spec.LifeHours; }
+			break;
+		case EAquariaEquipmentKind::AirPump:
+			if (const UAquariaAirPumpDefinition* Model = FindAirPumpDefinition(ModelId)) { Life = Model->Spec.LifeHours; }
+			break;
+		case EAquariaEquipmentKind::Feeder:
+			if (const UAquariaFeederDefinition* Model = FindFeederDefinition(ModelId)) { Life = Model->Spec.LifeFeedings; }
+			break;
+		default:
+			return 0.0;
+		}
+		Unknown += Life < 0.0 ? 1 : 0;
+		return FMath::Max(Life, 0.0);
+	});
+	if (bTaken)
+	{
+		UE_LOG(LogAquaria, Log, TEXT("%s: the loaded tank's equipment did not wear (an older save): each part now has its model's life, as new%s."),
+			*GetName(), Unknown > 0 ? *FString::Printf(TEXT(" (%d not in the catalog, which do not wear)"), Unknown) : TEXT(""));
+	}
+}
+
 const UAquariaFeederDefinition* AAquariaTankActor::FindFeederDefinition(FName ModelId) const
 {
 	if (ModelId.IsNone())
@@ -1890,7 +1931,7 @@ void AAquariaTankActor::UpdateLightAndAirLook(const FAquariaTankState& State, bo
 	bool bRunning = false;
 	for (const FAquariaAirPumpState& Pump : State.AirPumps)
 	{
-		bRunning |= Pump.RunsAtLightLevel(Level) && Pump.AirflowLph > 0.0;
+		bRunning |= Pump.RunsAtLightLevel(Level) && Pump.GetEffectiveAirflowLph() > 0.0;
 	}
 	if ((bForce || bRunning != bDrawnBubbles) && BubblesMesh)
 	{
@@ -1981,6 +2022,7 @@ void AAquariaTankActor::HandleTankReplaced(const FGuid& ReplacedTankId)
 	TakeHeatersFromSetupIfNeeded();
 	TakeLightsAndAirFromSetupIfNeeded();
 	TakeFeedersFromSetupIfNeeded();
+	TakeLivesFromModelsIfNeeded();
 	DrawFilter();
 	DrawHeater();
 	DrawLightAndAir();

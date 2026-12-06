@@ -437,6 +437,14 @@ FAquariaHudAction FAquariaHudAction::MakeRefillFeeder(const FGuid& InFeederId)
 	return Action;
 }
 
+FAquariaHudAction FAquariaHudAction::MakeServiceEquipment(const FGuid& InEquipmentId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ServiceEquipment;
+	Action.EquipmentId = InEquipmentId;
+	return Action;
+}
+
 FAquariaHudAction FAquariaHudAction::MakeReplaceFeeder(const FGuid& InFeederId, FName InModelId)
 {
 	FAquariaHudAction Action;
@@ -788,6 +796,18 @@ void SAquariaHud::Rebuild()
 		: SNullWidget::NullWidget);
 }
 
+TSharedRef<SWidget> SAquariaHud::BuildWearRow(const FAquariaWearView& Wear, const FGuid& EquipmentId)
+{
+	using namespace AquariaHudStyle;
+	// The button stands out once the part has failed; it is offered only once there is wear to undo.
+	return SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Wear.Text, 9, Wear.Band == EAquariaWaterBand::Safe ? DimText : Advice)]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))
+		[
+			BuildActionButton(Wear.ServiceLabel, Wear.ServiceTip, FAquariaHudAction::MakeServiceEquipment(EquipmentId), Wear.bFailed, Wear.bCanService)
+		];
+}
+
 TSharedRef<SWidget> SAquariaHud::BuildActionButton(const FText& Label, const FText& Tooltip, const FAquariaHudAction& Action, bool bHighlighted, bool bEnabled)
 {
 	using namespace AquariaHudStyle;
@@ -946,6 +966,9 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 		break;
 	case EKind::ReplaceFeeder:
 		if (Callbacks.ReplaceFeeder) { Callbacks.ReplaceFeeder(Action.EquipmentId, Action.DefinitionId); }
+		break;
+	case EKind::ServiceEquipment:
+		if (Callbacks.ServiceEquipment) { Callbacks.ServiceEquipment(Action.EquipmentId); }
 		break;
 	}
 	if (Action.bNeedsConfirmation)
@@ -1338,6 +1361,10 @@ TSharedRef<SWidget> SAquariaHud::BuildFiltrationPanel()
 		{
 			AddToCard(MakeText(Filter.Surface, 9, DimText), 4.0f);
 		}
+		if (Filter.Pump.bWears)
+		{
+			AddToCard(BuildWearRow(Filter.Pump, Filter.FilterId), 4.0f);
+		}
 
 		AddToCard(MakeSectionTitle(LOCTEXT("MediaTitle", "Media")));
 		for (const FAquariaMediaView& Media : Filter.Media)
@@ -1442,6 +1469,10 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Heater.Status, 10)], 6.0f);
 		AddToCard(MakeFact(LOCTEXT("SetpointLabel", "Setting"), Heater.Setpoint), 6.0f);
 		AddToCard(MakeFact(LOCTEXT("HeaterPowerLabel", "Power"), Heater.Power));
+		if (Heater.Wear.bWears)
+		{
+			AddToCard(BuildWearRow(Heater.Wear, Heater.HeaterId), 4.0f);
+		}
 
 		const double Down = Heater.SetpointC - AquariaEquipmentView::SetpointStepC;
 		const double Up = Heater.SetpointC + AquariaEquipmentView::SetpointStepC;
@@ -1595,6 +1626,10 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 		AddToCard(MakeText(Pump.ModeText, 10), 6.0f);
 		AddToCard(MakeText(Pump.Effect, 9, DimText));
 		AddToCard(MakeFact(LOCTEXT("AirPowerLabel", "Power"), Pump.Power));
+		if (Pump.Wear.bWears)
+		{
+			AddToCard(BuildWearRow(Pump.Wear, Pump.AirPumpId), 4.0f);
+		}
 
 		// The mode in use is highlighted and not offered again.
 		TSharedRef<SWrapBox> Modes = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
@@ -1720,6 +1755,10 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 				BuildActionButton(LOCTEXT("Refill", "Refill"), LOCTEXT("RefillTip", "Fill the hopper with food."), FAquariaHudAction::MakeRefillFeeder(Feeder.FeederId), false, Feeder.bCanRefill)
 			], 6.0f);
 		AddToCard(MakeText(Feeder.Record, 9, DimText));
+		if (Feeder.Wear.bWears)
+		{
+			AddToCard(BuildWearRow(Feeder.Wear, Feeder.FeederId), 4.0f);
+		}
 
 		if (!Feeder.Swaps.IsEmpty())
 		{

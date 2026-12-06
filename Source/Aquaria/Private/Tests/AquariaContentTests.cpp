@@ -298,6 +298,11 @@ bool FAquariaDefinitionValidationTest::RunTest(const FString& Parameters)
 		{ TEXT("SurfaceAgitation must be within 0..5"), [](UAquariaFilterModelDefinition& M) { M.Spec.SurfaceAgitation = 6.0; } },
 		{ TEXT("AirLiftWaterPerAir must be within 0..10"), [](UAquariaFilterModelDefinition& M) { M.Spec.AirLiftWaterPerAir = -1.0; } },
 		{ TEXT("Only a sponge filter is driven by air"), [](UAquariaFilterModelDefinition& M) { M.Spec.AirLiftWaterPerAir = 1.5; M.Spec.PowerW = 0.0; } },
+		// Wear (M16): a filter's own pump wears out; an air-driven one has none.
+		{ TEXT("A filter with its own pump needs PumpLifeHours > 0"), [](UAquariaFilterModelDefinition& M) { M.Spec.PumpLifeHours = 0.0; } },
+		{ TEXT("PumpLifeHours must be within 0..1e+06 (is -1)"), [](UAquariaFilterModelDefinition& M) { M.Spec.PumpLifeHours = -1.0; } },
+		{ TEXT("An air-driven filter has no pump of its own to wear: PumpLifeHours must be 0."),
+			[](UAquariaFilterModelDefinition& M) { M.FilterType = EAquariaFilterType::Sponge; M.Spec.AirLiftWaterPerAir = 1.5; M.Spec.PowerW = 0.0; } },
 		{ TEXT("A sponge filter is driven by the air pump's air: it needs AirLiftWaterPerAir > 0."), [](UAquariaFilterModelDefinition& M) { M.FilterType = EAquariaFilterType::Sponge; } },
 		{ TEXT("An air-driven filter uses no power of its own"), [](UAquariaFilterModelDefinition& M) { M.FilterType = EAquariaFilterType::Sponge; M.Spec.AirLiftWaterPerAir = 1.5; } },
 		{ TEXT("must be at most the body's radius, half the smaller of FootprintCm X and Y (2): the outlet"),
@@ -1254,6 +1259,36 @@ bool FAquariaFilterTypeFitTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEquipmentLivesTest, "Aquaria.Content.EquipmentLives", AquariaTest::Flags)
+
+bool FAquariaEquipmentLivesTest::RunTest(const FString& Parameters)
+{
+	// Wear (M16): every heater and air pump says how long it lasts in use.
+	const AquariaTest::FTestEquipment Equipment;
+	TArray<FString> Errors;
+	TestTrue(FString::Printf(TEXT("The test heater and air pump are valid (%s)"), *FString::Join(Errors, TEXT(" | "))),
+		Equipment.Large->Validate(Errors) && Equipment.SmallAirPump->Validate(Errors) && Errors.IsEmpty());
+	auto Refused = [this](UAquariaEquipmentDefinition& Model, const TCHAR* Fragment)
+	{
+		TArray<FString> Found;
+		const bool bValid = Model.Validate(Found);
+		TestFalse(FString::Printf(TEXT("%s is refused"), Fragment), bValid);
+		TestTrue(FString::Printf(TEXT("...saying \"%s\" (%s)"), Fragment, *FString::Join(Found, TEXT(" | "))),
+			Found.ContainsByPredicate([Fragment](const FString& Error) { return Error.Contains(Fragment); }));
+	};
+	const TStrongObjectPtr<UAquariaHeaterDefinition> Heater = AquariaTest::MakeHeater(TEXT("heater.test_lifeless"), 100.0, 25.0, 2.5, 50.0, 150.0);
+	Heater->Spec.LifeHours = 0.0;
+	Refused(*Heater, TEXT("A heater needs Spec.LifeHours > 0"));
+	Heater->Spec.LifeHours = std::numeric_limits<double>::quiet_NaN();
+	Refused(*Heater, TEXT("LifeHours must be within"));
+	const TStrongObjectPtr<UAquariaAirPumpDefinition> Pump = AquariaTest::MakeAirPump(TEXT("air_pump.test_lifeless"), 60.0, 2.0, 4.0, 20.0, 150.0);
+	Pump->Spec.LifeHours = 0.0;
+	Refused(*Pump, TEXT("An air pump needs Spec.LifeHours > 0"));
+	Pump->Spec.LifeHours = 2.0 * AquariaWear::MaxLifeHours;
+	Refused(*Pump, TEXT("LifeHours must be within"));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHeaterLayoutTest, "Aquaria.Content.HeaterLayoutIsCompact", AquariaTest::Flags)
 
 bool FAquariaHeaterLayoutTest::RunTest(const FString& Parameters)
@@ -1517,6 +1552,9 @@ bool FAquariaFeederLayoutTest::RunTest(const FString& Parameters)
 		{ TEXT("DefaultPortionMg must be within Spec's 50..600 (is 700)"), [](UAquariaFeederDefinition& M) { M.DefaultPortionMg = 700.0; } },
 		{ TEXT("DrumDiameterCm must be within 2..20"), [](UAquariaFeederDefinition& M) { M.DrumDiameterCm = 1.0; } },
 		{ TEXT("DrumLengthCm must be within 3..40"), [](UAquariaFeederDefinition& M) { M.DrumLengthCm = std::numeric_limits<double>::quiet_NaN(); } },
+		// Wear (M16): its drum jams after its life's feedings.
+		{ TEXT("A feeder needs Spec.LifeFeedings > 0"), [](UAquariaFeederDefinition& M) { M.Spec.LifeFeedings = 0; } },
+		{ TEXT("Spec: LifeFeedings must be within 0..1000000 (is 2000000)"), [](UAquariaFeederDefinition& M) { M.Spec.LifeFeedings = 2000000; } },
 	};
 	for (const FBreak& Break : Breaks)
 	{
@@ -2435,6 +2473,7 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		Same(TEXT("media_resistance_factor"), Spec.MediaResistanceFactor == Json.GetNumberField(TEXT("media_resistance_factor")));
 		Same(TEXT("surface_agitation"), Spec.SurfaceAgitation == Json.GetNumberField(TEXT("surface_agitation")));
 		Same(TEXT("air_lift_water_per_air"), Spec.AirLiftWaterPerAir == Json.GetNumberField(TEXT("air_lift_water_per_air")));
+		Same(TEXT("pump_life_hours"), Spec.PumpLifeHours == Json.GetNumberField(TEXT("pump_life_hours")));
 
 		const TArray<TSharedPtr<FJsonValue>>& Slots = Json.GetArrayField(TEXT("media_slots"));
 		if (TestEqual(FString::Printf(TEXT("%s: number of media slots"), *Id), Spec.MediaSlots.Num(), Slots.Num()))
@@ -2596,6 +2635,7 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 			Same(TEXT("power, dial, band and default setpoint"), Heater->Spec.PowerW == Values.GetNumberField(TEXT("power_w"))
 				&& Heater->Spec.MinSetpointC == Values.GetNumberField(TEXT("min_setpoint_c")) && Heater->Spec.MaxSetpointC == Values.GetNumberField(TEXT("max_setpoint_c"))
 				&& Heater->Spec.ThermostatBandC == Values.GetNumberField(TEXT("thermostat_band_c")) && Heater->DefaultSetpointC == Values.GetNumberField(TEXT("default_setpoint_c")));
+			Same(TEXT("life_hours"), Heater->Spec.LifeHours == Values.GetNumberField(TEXT("life_hours")));
 			Same(TEXT("size"), Heater->LengthCm == Values.GetNumberField(TEXT("length_cm")) && Heater->DiameterCm == Values.GetNumberField(TEXT("diameter_cm")));
 		}
 		else if (const UAquariaLightDefinition* Light = Cast<UAquariaLightDefinition>(Definition))
@@ -2611,6 +2651,7 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 			Same(TEXT("power, airflow and stone"), Pump->Spec.PowerW == Values.GetNumberField(TEXT("power_w")) && Pump->Spec.AirflowLph == Values.GetNumberField(TEXT("airflow_lph"))
 				&& Pump->StoneLengthCm == Values.GetNumberField(TEXT("stone_length_cm")));
 			Same(TEXT("default_mode"), SameEnum(Values.GetStringField(TEXT("default_mode")), Pump->DefaultMode));
+			Same(TEXT("life_hours"), Pump->Spec.LifeHours == Values.GetNumberField(TEXT("life_hours")));
 		}
 		else if (const UAquariaFeederDefinition* Feeder = Cast<UAquariaFeederDefinition>(Definition))
 		{
@@ -2618,6 +2659,7 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 			Same(TEXT("hopper, portions and feedings a day"), Feeder->Spec.HopperCapacityMg == Values.GetNumberField(TEXT("hopper_capacity_mg"))
 				&& Feeder->Spec.MinPortionMg == Values.GetNumberField(TEXT("min_portion_mg")) && Feeder->Spec.MaxPortionMg == Values.GetNumberField(TEXT("max_portion_mg"))
 				&& Feeder->Spec.MaxFeedingsPerDay == Values.GetIntegerField(TEXT("max_feedings_per_day")));
+			Same(TEXT("life_feedings"), Feeder->Spec.LifeFeedings == Values.GetIntegerField(TEXT("life_feedings")));
 			TArray<double> Hours;
 			for (const TSharedPtr<FJsonValue>& Hour : Values.GetArrayField(TEXT("default_feeding_hours")))
 			{

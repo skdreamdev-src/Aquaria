@@ -135,22 +135,29 @@ namespace AquariaEquipmentViewImpl
 		return Species.CommonName.IsEmpty() ? NameFromId(Species.SpeciesId) : Species.CommonName;
 	}
 
-	/** Power of the heaters that are switched on, W. */
+	/** Whether a heater can heat: switched on and not failed (M16). */
+	bool IsHeaterWorking(const FAquariaHeaterState& Heater)
+	{
+		return Heater.bPowered && !Heater.HasFailed();
+	}
+
+	/** Power of the heaters that can heat (switched on, not failed), W. */
 	double PoweredHeaterW(const FAquariaTankState& Tank)
 	{
 		double Watts = 0.0;
 		for (const FAquariaHeaterState& Heater : Tank.Heaters)
 		{
-			Watts += Heater.bPowered ? FMath::Max(Heater.PowerW, 0.0) : 0.0;
+			Watts += IsHeaterWorking(Heater) ? FMath::Max(Heater.PowerW, 0.0) : 0.0;
 		}
 		return Watts;
 	}
 
-	/** The setpoint the tank is held at: the first heater switched on, else the first heater. */
+	/** The setpoint the tank is held at: the first heater that can heat, else the first switched on, else the first. */
 	const FAquariaHeaterState* LeadHeater(const FAquariaTankState& Tank)
 	{
+		const FAquariaHeaterState* Working = Tank.Heaters.FindByPredicate([](const FAquariaHeaterState& Heater) { return IsHeaterWorking(Heater); });
 		const FAquariaHeaterState* On = Tank.Heaters.FindByPredicate([](const FAquariaHeaterState& Heater) { return Heater.bPowered; });
-		return On ? On : (Tank.Heaters.IsEmpty() ? nullptr : &Tank.Heaters[0]);
+		return Working ? Working : On ? On : (Tank.Heaters.IsEmpty() ? nullptr : &Tank.Heaters[0]);
 	}
 
 	/** The range every species tolerates (Min > Max when there is none); -big..+big without species. */
@@ -441,14 +448,16 @@ TArray<FAquariaEquipmentSwapView> AquariaEquipmentView::GetAirPumpSwaps(const FA
 			continue;
 		}
 		// With a sponge filter (M14) the pump's air is the filter's flow: say what each would lift.
+		// "This pump" is what it pushes now, worn (M16): a swap puts in a new one.
+		const double ThisAirLph = Pump.GetEffectiveAirflowLph();
 		FText Consequence = bDrivesFilter
 			? FText::Format(LOCTEXT("SwapAirPumpEffectFilter", "{0} L/h, {1} W: while it runs it would lift about {2} L/h through the sponge filter (this pump: {3} L/h), and the surface would trade gas about {4} faster (this pump: {5})."),
 				Number(Model->Spec.AirflowLph, 0), Number(Model->Spec.PowerW, 0), Number(GetAirDrivenFlowLph(Tank, Tuning, Model->Spec.AirflowLph), 0),
-				Number(GetAirDrivenFlowLph(Tank, Tuning, Pump.AirflowLph), 0), Percent(GetAirExchangeGain(Tank, Tuning, Model->Spec.AirflowLph)),
-				Percent(GetAirExchangeGain(Tank, Tuning, Pump.AirflowLph)))
+				Number(GetAirDrivenFlowLph(Tank, Tuning, ThisAirLph), 0), Percent(GetAirExchangeGain(Tank, Tuning, Model->Spec.AirflowLph)),
+				Percent(GetAirExchangeGain(Tank, Tuning, ThisAirLph)))
 			: FText::Format(LOCTEXT("SwapAirPumpEffect", "{0} L/h, {1} W: while it runs the surface would trade gas about {2} faster (this pump: {3})."),
 				Number(Model->Spec.AirflowLph, 0), Number(Model->Spec.PowerW, 0), Percent(GetAirExchangeGain(Tank, Tuning, Model->Spec.AirflowLph)),
-				Percent(GetAirExchangeGain(Tank, Tuning, Pump.AirflowLph)));
+				Percent(GetAirExchangeGain(Tank, Tuning, ThisAirLph)));
 		if (!Model->SuitsTankVolume(Tank.Water.VolumeL))
 		{
 			Consequence = FText::Format(LOCTEXT("SwapAirPumpVolume", "{0} It is made for tanks of {1} to {2} L; this one holds {3} L."),
@@ -625,11 +634,25 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 	// Warnings, most serious first: a heater switched off, heaters too weak, a setpoint some fish
 	// do not tolerate, a room that warms the water too far, no heater in a room too cold.
 	TArray<FText> Warnings;
+	bool bAnyFailed = false;
 	for (const FAquariaHeaterState& Heater : Tank.Heaters)
 	{
-		if (!Heater.bPowered)
+		const FText Name = HeaterName(FindModel(Input.HeaterModels, Input.Catalog, Heater.ModelId), Heater.ModelId);
+		if (Heater.HasFailed())
 		{
-			const FText Name = HeaterName(FindModel(Input.HeaterModels, Input.Catalog, Heater.ModelId), Heater.ModelId);
+			// Worn out (M16): it fails off, so it no longer heats whatever it is set to.
+			bAnyFailed = true;
+			Warnings.Add(bFixed ? FText::Format(LOCTEXT("WarnFailedFixed", "{0} has failed: its thermostat wore out. Replace it."), Name)
+				: PowerW > 0.0 ? FText::Format(LOCTEXT("WarnFailedOthersOn", "{0} has failed: its thermostat wore out, so it does not heat; the heaters still working carry the load. Replace it."), Name)
+				: FText::Format(LOCTEXT("WarnFailed", "{0} has failed: its thermostat wore out, so it does not heat and the water drifts toward the room, settling near {1}. Replace it."),
+					Name, Degrees(FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Room.MeanTemperatureC, 0.0))));
+		}
+		else if (Heater.bPowered && Heater.Condition < AquariaWear::ServiceSoonCondition && Heater.LifeHours > 0.0)
+		{
+			Warnings.Add(FText::Format(LOCTEXT("WarnHeaterWorn", "{0} is worn ({1} condition): replace it soon, before its thermostat fails."), Name, Percent(Heater.Condition)));
+		}
+		else if (!Heater.bPowered)
+		{
 			if (bFixed)
 			{
 				Warnings.Add(FText::Format(LOCTEXT("WarnOffFixed", "{0} is switched off."), Name));
@@ -730,7 +753,12 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		Card.Setpoint = FText::Format(LOCTEXT("Setpoint", "Set to {0} (dial {1} to {2})."), Degrees(Heater.SetpointC), Compact(Heater.MinSetpointC, 1), Degrees(Heater.MaxSetpointC));
 		Card.Power = FText::Format(Heater.bPowered ? LOCTEXT("Power", "{0} W · {1} kWh used") : LOCTEXT("PowerOff", "Off · {1} kWh used"),
 			Number(Heater.PowerW, 0), Number(Heater.EnergyUsedWh / 1000.0, 2));
-		if (!Heater.bPowered)
+		Card.Wear = AquariaWearView::ForHeater(Heater);
+		if (Heater.HasFailed())
+		{
+			Card.Status = LOCTEXT("StatusFailed", "Failed: its thermostat wore out, so it does not heat. Replace it.");
+		}
+		else if (!Heater.bPowered)
 		{
 			Card.Status = LOCTEXT("StatusOff", "Off: it does not heat, and the water drifts toward the room.");
 		}
@@ -747,6 +775,7 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 			Card.Status = FText::Format(LOCTEXT("StatusResting", "Resting: it heats again when the water falls below {0}."), Degrees(Heater.GetSwitchOnC()));
 		}
 		Card.Band = !Heater.bPowered || (bWeakAtColdest && Heater.bPowered) || HeatersOffRange.Contains(Heater.HeaterId) ? EAquariaWaterBand::Caution : EAquariaWaterBand::Safe;
+		Card.Band = Card.Wear.bWears || Heater.HasFailed() ? FAquariaWaterGuidance::Worst(Card.Band, Heater.HasFailed() ? EAquariaWaterBand::Danger : Card.Wear.Band) : Card.Band;
 		if (&Heater == &Tank.Heaters[0])
 		{
 			Card.Swaps = GetHeaterSwaps(Heater, Tank, Tuning, Input.Catalog, Input.HeaterFitProblems);
@@ -833,17 +862,24 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		const FText Name = EquipmentName(Model, Pump.ModelId);
 		// Running by day in a planted tank costs the plants CO2: a caution on its card, not a
 		// warning (no chip), as a crowded or warm tank may need the oxygen by day.
-		const bool bRunsByDay = Pump.Mode == EAquariaAirPumpMode::Always && Pump.AirflowLph > 0.0 && LitHours > 0.0;
+		// What it pushes as worn (M16): a pump with its diaphragm worn through runs but pushes none.
+		const double AirLph = Pump.GetEffectiveAirflowLph();
+		const bool bRunsByDay = Pump.Mode == EAquariaAirPumpMode::Always && AirLph > 0.0 && LitHours > 0.0;
 		const bool bCostsPlants = bRunsByDay && bHasPlants;
-		const bool bRunning = Pump.RunsAtLightLevel(FAquariaTankSimulator::GetLightLevel(Tank)) && Pump.AirflowLph > 0.0;
+		const bool bRunning = Pump.RunsAtLightLevel(FAquariaTankSimulator::GetLightLevel(Tank)) && AirLph > 0.0;
 		FAquariaAirPumpView Card;
 		Card.AirPumpId = Pump.AirPumpId;
 		Card.ModelId = Pump.ModelId;
 		Card.Title = Name;
 		Card.Notes = Model ? Model->CareNotes : FText::GetEmpty();
 		Card.Mode = Pump.Mode;
-		Card.Status = Pump.Mode == EAquariaAirPumpMode::Off ? LOCTEXT("AirStatusOff", "Off: it does not run.")
-			: !(Pump.AirflowLph > 0.0) ? LOCTEXT("AirStatusNoAir", "It pushes no air, so it does nothing.")
+		Card.Wear = AquariaWearView::ForAirPump(Pump, LitHours);
+		Card.Status = Pump.Mode == EAquariaAirPumpMode::Off ? (Pump.HasFailed() ? LOCTEXT("AirStatusOffFailed", "Off, and its diaphragm is worn through: fit a new one before you run it.")
+				: LOCTEXT("AirStatusOff", "Off: it does not run."))
+			: Pump.HasFailed() ? (Pump.RunsAtLightLevel(FAquariaTankSimulator::GetLightLevel(Tank))
+				? LOCTEXT("AirStatusFailed", "Diaphragm worn through: it runs and uses power, but pushes no air. Fit a new one.")
+				: LOCTEXT("AirStatusFailedResting", "Diaphragm worn through: resting until the lights go off, then it runs and uses power but pushes no air. Fit a new one."))
+			: !(AirLph > 0.0) ? LOCTEXT("AirStatusNoAir", "It pushes no air, so it does nothing.")
 			: bRunning ? LOCTEXT("AirStatusRunning", "Running: bubbles stir the surface.")
 			: LOCTEXT("AirStatusResting", "Resting until the lights go off.");
 		// A pump that drives a sponge filter (M14) must run all the time for the filter to flow, so
@@ -864,12 +900,24 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		Card.bDrivesFilter = bDrivesFilter;
 		Card.Effect = bDrivesFilter
 			? FText::Format(LOCTEXT("AirEffectFilter", "While it runs ({0} L/h) it drives the sponge filter, lifting about {1} L/h through it, and the surface trades gas about {2} faster."),
-				Number(Pump.AirflowLph, 0), Number(GetAirDrivenFlowLph(Tank, Tuning, Pump.AirflowLph), 0), Percent(GetAirExchangeGain(Tank, Tuning, Pump.AirflowLph)))
+				Number(AirLph, 0), Number(GetAirDrivenFlowLph(Tank, Tuning, AirLph), 0), Percent(GetAirExchangeGain(Tank, Tuning, AirLph)))
 			: FText::Format(LOCTEXT("AirEffect", "While it runs ({0} L/h) the surface trades gas about {1} faster: more oxygen, less CO2."),
-				Number(Pump.AirflowLph, 0), Percent(GetAirExchangeGain(Tank, Tuning, Pump.AirflowLph)));
+				Number(AirLph, 0), Percent(GetAirExchangeGain(Tank, Tuning, AirLph)));
 		Card.Power = FText::Format(LOCTEXT("AirPower", "{0} W · {1} kWh used"), Number(Pump.PowerW, 0), Number(Pump.EnergyUsedWh / 1000.0, 2));
 		Card.Band = (bCostsPlants && !bDrivesFilter) || !Input.ItemsCrowdingAirStone.IsEmpty() || (bDrivesFilter && Pump.Mode != EAquariaAirPumpMode::Always)
 			? EAquariaWaterBand::Caution : EAquariaWaterBand::Safe;
+		Card.Band = Card.Wear.bWears || Pump.HasFailed() ? FAquariaWaterGuidance::Worst(Card.Band, Pump.HasFailed() ? EAquariaWaterBand::Danger : Card.Wear.Band) : Card.Band;
+		if (Pump.HasFailed())
+		{
+			bAnyFailed = true;
+			Warnings.Add(bDrivesFilter
+				? FText::Format(LOCTEXT("WarnAirFailedFilter", "{0}'s diaphragm is worn through: it pushes no air, so the sponge filter it drives does not flow. Fit a new one."), Name)
+				: FText::Format(LOCTEXT("WarnAirFailed", "{0}'s diaphragm is worn through: it pushes no air. Fit a new one."), Name));
+		}
+		else if (Pump.Condition < AquariaWear::ServiceSoonCondition && Pump.LifeHours > 0.0)
+		{
+			Warnings.Add(FText::Format(LOCTEXT("WarnAirWorn", "{0} is worn ({1} condition): fit a new diaphragm soon."), Name, Percent(Pump.Condition)));
+		}
 		if (&Pump == &Tank.AirPumps[0])
 		{
 			Card.Swaps = GetAirPumpSwaps(Pump, Tank, Tuning, Input.Catalog, Input.AirPumpFitProblems);
@@ -878,11 +926,16 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 	}
 	if (bDrivesFilter)
 	{
-		const bool bAnyAlways = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode == EAquariaAirPumpMode::Always && Pump.AirflowLph > 0.0; });
-		const bool bAnyNight = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode == EAquariaAirPumpMode::LightsOff && Pump.AirflowLph > 0.0; });
+		const bool bAnyAlways = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode == EAquariaAirPumpMode::Always && Pump.GetEffectiveAirflowLph() > 0.0; });
+		const bool bAnyNight = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode == EAquariaAirPumpMode::LightsOff && Pump.GetEffectiveAirflowLph() > 0.0; });
+		const bool bAnyFailedOn = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode != EAquariaAirPumpMode::Off && Pump.HasFailed(); });
 		if (Tank.AirPumps.IsEmpty())
 		{
 			Warnings.Add(LOCTEXT("WarnSpongeNoPump", "The sponge filter is driven by an air pump, and the tank has none: nothing is filtered."));
+		}
+		else if (!bAnyAlways && !bAnyNight && bAnyFailedOn)
+		{
+			// Said on the worn pump's own warning.
 		}
 		else if (!bAnyAlways)
 		{
@@ -909,18 +962,26 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		const double FoodMg = FMath::Max(Feeder.FoodInHopperMg, 0.0);
 		const bool bFeeds = Feeder.bPowered && !Feeder.FeedingHours.IsEmpty() && Feeder.PortionMg > 0.0;
 		const double DaysLeft = DailyMg > 0.0 ? FoodMg / DailyMg : 0.0;
+		// A jammed drum (M16) drops nothing: its hopper and portion are not what is wrong.
+		const bool bJammed = Feeder.HasFailed();
 		const bool bEmpty = bFeeds && !(FoodMg > 0.0);
-		const bool bLow = bFeeds && !bEmpty && DaysLeft < LowHopperDays;
-		const bool bOverfeeds = bFeeds && RationMg > 0.0 && DailyMg > OverfeedingShare * RationMg;
+		const bool bLow = bFeeds && !bJammed && !bEmpty && DaysLeft < LowHopperDays;
+		const bool bOverfeeds = bFeeds && !bJammed && RationMg > 0.0 && DailyMg > OverfeedingShare * RationMg;
 		FAquariaFeederView Card;
 		Card.FeederId = Feeder.FeederId;
 		Card.ModelId = Feeder.ModelId;
 		Card.Title = Name;
 		Card.Notes = Model ? Model->CareNotes : FText::GetEmpty();
 		Card.bPowered = Feeder.bPowered;
+		Card.Wear = AquariaWearView::ForFeeder(Feeder);
 		if (!Feeder.bPowered)
 		{
-			Card.Status = LOCTEXT("FeederStatusOff", "Switched off: it does not feed.");
+			Card.Status = bJammed ? LOCTEXT("FeederStatusOffJammed", "Switched off, and its drum is jammed: clean it before you switch it on.")
+				: LOCTEXT("FeederStatusOff", "Switched off: it does not feed.");
+		}
+		else if (bJammed)
+		{
+			Card.Status = LOCTEXT("FeederStatusJammed", "Drum jammed: it misses its feedings until you clean it.");
 		}
 		else if (Feeder.FeedingHours.IsEmpty())
 		{
@@ -969,20 +1030,32 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 					: FText::Format(LOCTEXT("FeederDaysLeft", "{0} {0}|plural(one=day,other=days)"), FMath::FloorToInt32(DaysLeft)))
 			: FText::Format(LOCTEXT("FeederHopper", "Hopper: {0} of {1}."), FoodText(FoodMg), FoodText(Feeder.HopperCapacityMg));
 		Card.Record = Feeder.FeedingsMissed > 0
-			? FText::Format(LOCTEXT("FeederRecordMissed", "Given {0} {0}|plural(one=feeding,other=feedings) ({1}); missed {2} while the hopper was empty."),
+			? FText::Format(LOCTEXT("FeederRecordMissed", "Given {0} {0}|plural(one=feeding,other=feedings) ({1}); missed {2}."),
 				Feeder.FeedingsGiven, FoodText(Feeder.FoodDispensedMg), Feeder.FeedingsMissed)
 			: FText::Format(LOCTEXT("FeederRecord", "Given {0} {0}|plural(one=feeding,other=feedings) ({1})."), Feeder.FeedingsGiven, FoodText(Feeder.FoodDispensedMg));
 		Card.Band = bEmpty || bLow || bOverfeeds ? EAquariaWaterBand::Caution : EAquariaWaterBand::Safe;
+		Card.Band = Card.Wear.bWears || bJammed ? FAquariaWaterGuidance::Worst(Card.Band, bJammed ? EAquariaWaterBand::Danger : Card.Wear.Band) : Card.Band;
 		if (&Feeder == &Tank.Feeders[0])
 		{
 			Card.Swaps = GetFeederSwaps(Feeder, Tank, Input.Catalog, Input.FeederFitProblems);
 		}
 		View.Feeders.Add(MoveTemp(Card));
-		if (bEmpty)
+		if (bJammed)
+		{
+			bAnyFailed = true;
+			Warnings.Add(Feeder.bPowered
+				? FText::Format(LOCTEXT("WarnFeederJammed", "{0}'s drum has jammed: it misses its feedings. Clean the drum, or feed by hand."), Name)
+				: FText::Format(LOCTEXT("WarnFeederJammedOff", "{0}'s drum has jammed: clean it before you switch the feeder on."), Name));
+		}
+		else if (Feeder.bPowered && Feeder.LifeFeedings > 0 && Feeder.Condition < AquariaWear::ServiceSoonCondition && !Feeder.FeedingHours.IsEmpty())
+		{
+			Warnings.Add(FText::Format(LOCTEXT("WarnFeederWorn", "{0}'s drum is worn ({1} condition): clean it soon, before it jams."), Name, Percent(Feeder.Condition)));
+		}
+		if (bEmpty && !bJammed)
 		{
 			Warnings.Add(FText::Format(LOCTEXT("WarnFeederEmpty", "{0}'s hopper is empty: it misses its feedings. Refill it."), Name));
 		}
-		else if (bFeeds && DaysLeft < 1.0)
+		else if (bFeeds && !bJammed && DaysLeft < 1.0)
 		{
 			Warnings.Add(FText::Format(LOCTEXT("WarnFeederLow", "{0}'s hopper holds less than a day of food: refill it."), Name));
 		}
@@ -994,7 +1067,7 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 	}
 
 	View.Warnings = MoveTemp(Warnings);
-	View.Band = View.Warnings.IsEmpty() ? EAquariaWaterBand::Safe : EAquariaWaterBand::Caution;
+	View.Band = bAnyFailed ? EAquariaWaterBand::Danger : View.Warnings.IsEmpty() ? EAquariaWaterBand::Safe : EAquariaWaterBand::Caution;
 	return View;
 }
 
@@ -1007,6 +1080,8 @@ void AquariaEquipmentView::ExplainTemperature(const FAquariaTankState& Tank, con
 	const double WaterC = Tank.Water.TemperatureC;
 	const FAquariaHeaterState* Lead = LeadHeater(Tank);
 	const double PowerW = PoweredHeaterW(Tank);
+	// The heater is worn out (M16): it fails off, so switching it on would not help.
+	const bool bLeadFailed = Lead && Lead->HasFailed();
 	OutAction = FText::GetEmpty();
 	if (!(Tank.HeatLossWPerK > 0.0))
 	{
@@ -1026,7 +1101,9 @@ void AquariaEquipmentView::ExplainTemperature(const FAquariaTankState& Tank, con
 	}
 	else if (PowerW <= 0.0)
 	{
-		OutExplanation = FText::Format(LOCTEXT("ExplainHeaterOff", "Each species tolerates a temperature range. The heater is switched off, so the water slowly drifts toward the room ({0} now)."), RoomNow);
+		OutExplanation = bLeadFailed
+			? FText::Format(LOCTEXT("ExplainHeaterFailed", "Each species tolerates a temperature range. The heater has failed (its thermostat wore out), so the water slowly drifts toward the room ({0} now)."), RoomNow)
+			: FText::Format(LOCTEXT("ExplainHeaterOff", "Each species tolerates a temperature range. The heater is switched off, so the water slowly drifts toward the room ({0} now)."), RoomNow);
 	}
 	else
 	{
@@ -1054,7 +1131,9 @@ void AquariaEquipmentView::ExplainTemperature(const FAquariaTankState& Tank, con
 		}
 		else if (PowerW <= 0.0)
 		{
-			Action = LOCTEXT("ActionSwitchOn", "Switch the heater on (Equipment panel).");
+			Action = !bLeadFailed ? LOCTEXT("ActionSwitchOn", "Switch the heater on (Equipment panel).")
+				: Lead->bPowered ? LOCTEXT("ActionReplaceFailed", "Replace the failed heater (Equipment panel).")
+				: LOCTEXT("ActionReplaceFailedOff", "Replace the failed heater and switch it on (Equipment panel).");
 		}
 		else if (Lead->SetpointC < SafeMinC)
 		{

@@ -61,7 +61,7 @@ namespace AquariaTest
 		return Species;
 	}
 
-	/** A valid compact canister (the slice's placeholder values). Public, like MakeSpecies. */
+	/** A valid compact canister (the slice's placeholder values; its pump lasts 2160 h). Public, like MakeSpecies. */
 	inline TStrongObjectPtr<UAquariaFilterModelDefinition> MakeFilterModel()
 	{
 		TStrongObjectPtr<UAquariaFilterModelDefinition> Model(NewObject<UAquariaFilterModelDefinition>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
@@ -71,6 +71,7 @@ namespace AquariaTest
 		Model->Spec.NominalFlowLph = 700.0;
 		Model->Spec.PowerW = 10.0;
 		Model->Spec.RatedTankVolumeL = 250.0;
+		Model->Spec.PumpLifeHours = 2160.0;
 
 		FAquariaMediaSlotSpec Sponge;
 		Sponge.MediaId = TEXT("media.sponge");
@@ -103,6 +104,7 @@ namespace AquariaTest
 			Model->Spec.ModelId = TEXT("filter.test_internal");
 			Model->Spec.NominalFlowLph = 450.0;
 			Model->Spec.PowerW = 6.0;
+			Model->Spec.PumpLifeHours = 1440.0;
 			Model->Spec.RatedTankVolumeL = 120.0;
 			Model->Spec.SurfaceAgitation = 1.2;
 			Model->FootprintCm = FVector(7.0, 9.0, 18.0);
@@ -114,6 +116,7 @@ namespace AquariaTest
 			Model->Spec.ModelId = TEXT("filter.test_hang_on_back");
 			Model->Spec.NominalFlowLph = 600.0;
 			Model->Spec.PowerW = 7.0;
+			Model->Spec.PumpLifeHours = 1440.0;
 			Model->Spec.RatedTankVolumeL = 200.0;
 			Model->Spec.SurfaceAgitation = 2.0;
 			Model->FootprintCm = FVector(12.0, 22.0, 16.0);
@@ -128,6 +131,7 @@ namespace AquariaTest
 			Model->Spec.RatedTankVolumeL = 100.0;
 			Model->Spec.SurfaceAgitation = 0.5;
 			Model->Spec.AirLiftWaterPerAir = 1.5;
+			Model->Spec.PumpLifeHours = 0.0;
 			Model->Spec.MediaSlots.SetNum(1);
 			Model->FootprintCm = FVector(10.0, 10.0, 14.0);
 			Model->IntakePipeRadiusCm = 1.0;
@@ -202,12 +206,13 @@ namespace AquariaTest
 		}
 	};
 
-	/** A valid heater definition (placeholder values: dial 18..32 degC, 0.5 degC band), rooted for the lifetime of the pointer. Public, like MakeSpecies. */
+	/** A valid heater definition (placeholder values: dial 18..32 degC, 0.5 degC band, 1440 h life), rooted for the lifetime of the pointer. Public, like MakeSpecies. */
 	inline TStrongObjectPtr<UAquariaHeaterDefinition> MakeHeater(FName ModelId, double PowerW, double LengthCm, double DiameterCm, double MinTankVolumeL, double MaxTankVolumeL)
 	{
 		TStrongObjectPtr<UAquariaHeaterDefinition> Heater(NewObject<UAquariaHeaterDefinition>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
 		Heater->Spec.ModelId = ModelId;
 		Heater->Spec.PowerW = PowerW;
+		Heater->Spec.LifeHours = 1440.0;
 		Heater->DisplayName = FText::FromString(FString::Printf(TEXT("Test heater %g W"), PowerW));
 		Heater->Description = FText::FromString(TEXT("A test heater."));
 		Heater->CareNotes = FText::FromString(TEXT("Test notes."));
@@ -234,13 +239,14 @@ namespace AquariaTest
 		return Light;
 	}
 
-	/** A valid air pump definition (comes set to Off), rooted for the lifetime of the pointer. */
+	/** A valid air pump definition (comes set to Off; 1440 h life), rooted for the lifetime of the pointer. */
 	inline TStrongObjectPtr<UAquariaAirPumpDefinition> MakeAirPump(FName ModelId, double AirflowLph, double PowerW, double StoneLengthCm, double MinTankVolumeL, double MaxTankVolumeL)
 	{
 		TStrongObjectPtr<UAquariaAirPumpDefinition> Pump(NewObject<UAquariaAirPumpDefinition>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
 		Pump->Spec.ModelId = ModelId;
 		Pump->Spec.AirflowLph = AirflowLph;
 		Pump->Spec.PowerW = PowerW;
+		Pump->Spec.LifeHours = 1440.0;
 		Pump->DisplayName = FText::FromString(FString::Printf(TEXT("Test air pump %g L/h"), AirflowLph));
 		Pump->Description = FText::FromString(TEXT("A test air pump."));
 		Pump->CareNotes = FText::FromString(TEXT("Test notes."));
@@ -251,7 +257,7 @@ namespace AquariaTest
 	}
 
 	/**
-	 * A valid automatic feeder definition (M15; feeds at 11:00 and 18:00 when installed from a
+	 * A valid automatic feeder definition (M15; its drum lasts 120 feedings; feeds at 11:00 and 18:00 when installed from a
 	 * setup), rooted for the lifetime of the pointer. Its name: "Test feeder <hopper in g> g".
 	 */
 	inline TStrongObjectPtr<UAquariaFeederDefinition> MakeFeeder(FName ModelId, double HopperMg, double MinPortionMg, double MaxPortionMg, int32 MaxFeedings, double PortionMg,
@@ -263,6 +269,7 @@ namespace AquariaTest
 		Feeder->Spec.MinPortionMg = MinPortionMg;
 		Feeder->Spec.MaxPortionMg = MaxPortionMg;
 		Feeder->Spec.MaxFeedingsPerDay = MaxFeedings;
+		Feeder->Spec.LifeFeedings = 120;
 		Feeder->DefaultFeedingHours = { 11.0, 18.0 };
 		Feeder->DefaultPortionMg = PortionMg;
 		Feeder->DrumDiameterCm = DrumDiameterCm;

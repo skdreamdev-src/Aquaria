@@ -254,6 +254,16 @@ public:
 	bool ReplaceFeeder(const FGuid& TankId, const FGuid& FeederId, const FAquariaFeederSpec& Model);
 
 	/**
+	 * Services one piece of a tank's equipment (FAquariaTankSimulator::ServiceEquipment, M16: its
+	 * condition back to new) and broadcasts OnTankChanged. False, changing nothing, for an unknown
+	 * tank or id, or equipment that does not wear (a light, an air-driven filter).
+	 */
+	bool ServiceEquipment(const FGuid& TankId, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind = nullptr);
+
+	/** Gives a tank loaded from a save made before wear its equipment's lives (FAquariaSimulation::TakeEquipmentLives) and broadcasts OnTankChanged. */
+	bool TakeEquipmentLives(const FGuid& TankId, TFunctionRef<double(EAquariaEquipmentKind, FName)> LifeOf);
+
+	/**
 	 * Puts a filter of another model in one filter's place (FAquariaTankSimulator::ReplaceFilter:
 	 * same id and switch, new media, the bacteria moved over) and broadcasts OnTankChanged (M14).
 	 * False, changing nothing, if refused.

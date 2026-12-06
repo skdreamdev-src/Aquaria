@@ -10,7 +10,8 @@ struct AQUARIASIM_API FAquariaFiltration
 {
 	/**
 	 * Effective flow, L/h:
-	 *   nominal x pump condition x (1 - MaxCloggingFlowLoss x load^CloggingFlowExponent) x media resistance.
+	 *   nominal x pump wear x (1 - MaxCloggingFlowLoss x load^CloggingFlowExponent) x media resistance,
+	 * the pump wear being AquariaWear::GetWornPumpFactor(PumpCondition) (M16: 1 new, 0 broken).
 	 * For an air-driven filter (M14) the nominal is the water its air lifts, AirLiftWaterPerAir x
 	 * DrivingAirLph, up to NominalFlowLph: no air, no flow. Zero when unpowered; never negative.
 	 */

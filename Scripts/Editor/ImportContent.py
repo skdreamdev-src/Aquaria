@@ -222,7 +222,7 @@ MOVEMENT_NUMBERS = ("cruise_speed_cm_per_s", "max_speed_cm_per_s", "turn_rate_de
                     "swim_height_min_fraction", "swim_height_max_fraction", "wander_radius_cm", "hover_tendency")
 ANIMATION_NUMBERS = ("tail_beat_hz", "tail_swing_deg")
 FILTER_FIELDS = ("id", "asset_name", "display_name", "data_status", "source_notes", "type", "nominal_flow_lph", "power_w",
-                 "rated_tank_volume_l", "media_resistance_factor", "surface_agitation", "air_lift_water_per_air", "media_slots",
+                 "rated_tank_volume_l", "media_resistance_factor", "surface_agitation", "air_lift_water_per_air", "pump_life_hours", "media_slots",
                  "footprint_cm", "intake_pipe_radius_cm", "outlet_pipe_radius_cm", "body_color", "maintenance_notes")
 MEDIA_FIELDS = ("id", "asset_name", "display_name", "data_status", "description", "care_notes", "process",
                 "capture_efficiency", "debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_target",
@@ -241,13 +241,13 @@ EQUIPMENT_FIELDS = ("id", "asset_name", "kind", "display_name", "data_status", "
 # colour and enum fields below). Its ids start with "<kind>.".
 EQUIPMENT_KINDS = {
     "heater": ("power_w", "min_setpoint_c", "max_setpoint_c", "thermostat_band_c", "default_setpoint_c", "length_cm",
-               "diameter_cm"),
+               "diameter_cm", "life_hours"),
     "light": ("power_w", "intensity", "default_on_hour", "default_off_hour", "length_cm"),
-    "air_pump": ("power_w", "airflow_lph", "stone_length_cm"),
+    "air_pump": ("power_w", "airflow_lph", "stone_length_cm", "life_hours"),
     "feeder": ("hopper_capacity_mg", "min_portion_mg", "max_portion_mg", "default_portion_mg", "drum_diameter_cm", "drum_length_cm"),
 }
 # Whole-number fields and lists of numbers (of any length) of a kind's object.
-EQUIPMENT_KIND_INTEGERS = {"feeder": ("max_feedings_per_day",)}
+EQUIPMENT_KIND_INTEGERS = {"feeder": ("max_feedings_per_day", "life_feedings")}
 EQUIPMENT_KIND_NUMBER_LISTS = {"feeder": ("default_feeding_hours",)}
 EQUIPMENT_KIND_COLORS = {"light": ("light_color",)}
 EQUIPMENT_KIND_ENUMS = {"air_pump": {"default_mode": "AquariaAirPumpMode"}}
@@ -392,7 +392,7 @@ def check_filter_file(data, problems, media_ids):
         checker.enum(entry, "data_status", where, unreal.AquariaDataStatus)
         checker.enum(entry, "type", where, unreal.AquariaFilterType)
         for key in ("nominal_flow_lph", "power_w", "rated_tank_volume_l", "media_resistance_factor", "surface_agitation",
-                    "air_lift_water_per_air", "intake_pipe_radius_cm", "outlet_pipe_radius_cm"):
+                    "air_lift_water_per_air", "pump_life_hours", "intake_pipe_radius_cm", "outlet_pipe_radius_cm"):
             checker.number(entry, key, where)
         checker.numbers(entry, "body_color", where, (3, 4))
         footprint = checker.fields(entry["footprint_cm"], where, "footprint_cm", ("depth", "width", "height")) if "footprint_cm" in entry else None
@@ -742,6 +742,7 @@ def apply_filter(entry, media_entries_by_id):
         media_resistance_factor=float(entry["media_resistance_factor"]),
         surface_agitation=float(entry["surface_agitation"]),
         air_lift_water_per_air=float(entry["air_lift_water_per_air"]),
+        pump_life_hours=float(entry["pump_life_hours"]),
         media_slots=slots)
     footprint = entry["footprint_cm"]
     changed = set_properties(asset, {
@@ -803,7 +804,8 @@ def apply_heater(entry):
         power_w=float(heater["power_w"]),
         min_setpoint_c=float(heater["min_setpoint_c"]),
         max_setpoint_c=float(heater["max_setpoint_c"]),
-        thermostat_band_c=float(heater["thermostat_band_c"]))
+        thermostat_band_c=float(heater["thermostat_band_c"]),
+        life_hours=float(heater["life_hours"]))
     changed = set_properties(asset, {
         "display_name": entry["display_name"],
         "data_status": enum_member(unreal.AquariaDataStatus, entry["data_status"]),
@@ -850,7 +852,8 @@ def apply_air_pump(entry):
     spec = unreal.AquariaAirPumpSpec(
         model_id=unreal.Name(entry["id"]),
         power_w=float(air_pump["power_w"]),
-        airflow_lph=float(air_pump["airflow_lph"]))
+        airflow_lph=float(air_pump["airflow_lph"]),
+        life_hours=float(air_pump["life_hours"]))
     changed = set_properties(asset, {
         "display_name": entry["display_name"],
         "data_status": enum_member(unreal.AquariaDataStatus, entry["data_status"]),
@@ -874,7 +877,8 @@ def apply_feeder(entry):
         hopper_capacity_mg=float(feeder["hopper_capacity_mg"]),
         min_portion_mg=float(feeder["min_portion_mg"]),
         max_portion_mg=float(feeder["max_portion_mg"]),
-        max_feedings_per_day=int(feeder["max_feedings_per_day"]))
+        max_feedings_per_day=int(feeder["max_feedings_per_day"]),
+        life_feedings=int(feeder["life_feedings"]))
     changed = set_properties(asset, {
         "display_name": entry["display_name"],
         "data_status": enum_member(unreal.AquariaDataStatus, entry["data_status"]),

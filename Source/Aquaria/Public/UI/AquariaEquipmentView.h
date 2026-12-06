@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "UI/AquariaUIFormat.h"
+#include "UI/AquariaWearView.h"
 
 class UAquariaAirPumpDefinition;
 class UAquariaEquipmentCatalog;
@@ -51,6 +52,8 @@ struct AQUARIA_API FAquariaHeaterView
 	bool bPowered = false;
 	/** "200 W · 1.42 kWh used" ("Off · ..." while switched off) */
 	FText Power;
+	/** How worn its thermostat is, and replacing it (M16). */
+	FAquariaWearView Wear;
 	/** The definition's care notes (may be empty). */
 	FText Notes;
 	TArray<FAquariaHeaterSwapView> Swaps;
@@ -95,6 +98,8 @@ struct AQUARIA_API FAquariaAirPumpView
 	FText Effect;
 	/** "4 W · 0.05 kWh used" */
 	FText Power;
+	/** How worn its diaphragm is, and fitting a new one (M16). */
+	FAquariaWearView Wear;
 	FText Notes;
 	TArray<FAquariaEquipmentSwapView> Swaps;
 	/** It drives the tank's sponge filter (M14): the mode buttons then say what each mode does to the filter. */
@@ -146,8 +151,10 @@ struct AQUARIA_API FAquariaFeederView
 	double HopperFill = 0.0;
 	/** False when the hopper is full. */
 	bool bCanRefill = false;
-	/** "Given 12 feedings (3.6 g); missed 2 while the hopper was empty." */
+	/** "Given 12 feedings (3.6 g); missed 2." */
 	FText Record;
+	/** How worn its drum is, and cleaning it (M16). */
+	FAquariaWearView Wear;
 	FText Notes;
 	TArray<FAquariaEquipmentSwapView> Swaps;
 };
@@ -156,7 +163,7 @@ struct AQUARIA_API FAquariaFeederView
 struct AQUARIA_API FAquariaEquipmentView
 {
 	bool bHasTank = false;
-	/** Caution while a warning stands, otherwise Safe. */
+	/** Danger while a part has failed, Caution while another warning stands, otherwise Safe. */
 	EAquariaWaterBand Band = EAquariaWaterBand::Unknown;
 	/** "Room: 20.5 °C now, 19 °C to 23 °C over the day (coldest around 04:00)." */
 	FText Room;

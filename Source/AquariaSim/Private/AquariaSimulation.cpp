@@ -814,6 +814,56 @@ bool FAquariaSimulation::ReplaceTankFeeder(const FGuid& TankId, const FGuid& Fee
 	return FAquariaTankSimulator::ReplaceFeeder(*Tank, FeederId, Model);
 }
 
+bool FAquariaSimulation::ServiceTankEquipment(const FGuid& TankId, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("ServiceTankEquipment: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	return FAquariaTankSimulator::ServiceEquipment(*Tank, Tuning, EquipmentId, OutKind);
+}
+
+bool FAquariaSimulation::TakeEquipmentLives(const FGuid& TankId, TFunctionRef<double(EAquariaEquipmentKind, FName)> LifeOf)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("TakeEquipmentLives: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	if (!Tank->bLivesFromModels)
+	{
+		return false;
+	}
+	const auto Hours = [&LifeOf](EAquariaEquipmentKind Kind, FName ModelId)
+	{
+		const double Life = LifeOf(Kind, ModelId);
+		return FMath::IsFinite(Life) ? FMath::Clamp(Life, 0.0, AquariaWear::MaxLifeHours) : 0.0;
+	};
+	for (FAquariaFilterState& Filter : Tank->Filters)
+	{
+		Filter.PumpLifeHours = Filter.IsAirDriven() ? 0.0 : Hours(EAquariaEquipmentKind::Filter, Filter.ModelId);
+	}
+	for (FAquariaHeaterState& Heater : Tank->Heaters)
+	{
+		Heater.LifeHours = Hours(EAquariaEquipmentKind::Heater, Heater.ModelId);
+	}
+	for (FAquariaAirPumpState& Pump : Tank->AirPumps)
+	{
+		Pump.LifeHours = Hours(EAquariaEquipmentKind::AirPump, Pump.ModelId);
+	}
+	for (FAquariaFeederState& Feeder : Tank->Feeders)
+	{
+		const double Feedings = LifeOf(EAquariaEquipmentKind::Feeder, Feeder.ModelId);
+		// Clamped before rounding: a huge value would not fit an int32.
+		Feeder.LifeFeedings = FMath::IsFinite(Feedings) ? FMath::RoundToInt32(FMath::Clamp(Feedings, 0.0, static_cast<double>(AquariaWear::MaxLifeFeedings))) : 0;
+	}
+	Tank->bLivesFromModels = false;
+	return true;
+}
+
 const FAquariaStepReport* FAquariaSimulation::FindLastReport(const FGuid& TankId) const
 {
 	return LastReports.Find(TankId);

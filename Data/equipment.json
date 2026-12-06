@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "notes": "Tank equipment the player can install or swap in (M12: heaters; M13: lights and air pumps; M15: automatic feeders). All values are balancing PLACEHOLDERS, not measured product data. Every entry has the common fields (what it does, how to look after it, the tank volumes it suits, its placeholder colour) and one object for its kind. A heater: power_w (all of it heats the water while it heats), its dial (min_setpoint_c..max_setpoint_c), thermostat_band_c (it heats from half of this below the setpoint until half of it above), default_setpoint_c (how it comes set), and its size: length_cm (tube and thermostat head) and diameter_cm. It stands upright against the left side glass near the back and needs length_cm + 5 cm of water above the substrate. A light: power_w (electricity; its heat goes to the room), intensity (light level while lit; 1 is the slice's light, at most 3; several lights add up), default_on_hour and default_off_hour (the timer it comes set to, 0..24, over midnight when off is earlier; for installing one new, Phase 5: the setup's starting light has its own timer and a swap keeps the timer), length_cm (the bar lies across the top of the tank and must not be longer than the tank is wide) and light_color (a placeholder for its spectrum). An air pump: power_w, airflow_lph (air through its stone; it adds gas exchange in proportion to airflow per litre of water, raising oxygen and driving out CO2), default_mode (off, always or lights_off: when it comes set to run; for installing one new, Phase 5: the setup's starting air pump has its own mode and a swap keeps the mode) and stone_length_cm (its air stone lies on the substrate near the back glass, right of the middle). A feeder (battery, no power drawn): hopper_capacity_mg (dry food it holds; it comes full), min_portion_mg..max_portion_mg (the portions its drum can be set to drop), max_feedings_per_day (at most 12; feedings stand at least an hour apart), default_feeding_hours (rising hours 0..24, 24 excluded) and default_portion_mg (how it comes set), and its drum: drum_diameter_cm and drum_length_cm (it lies along the back rim, left of the middle, half over the water, and must keep 1 cm from the light bar, the filter, the heater's cable and the airline). Imported into /Game/Aquaria/Data/Equipment by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) listing every entry in this order. Saves copy installed equipment's values: changing them here changes newly installed equipment only.",
+  "notes": "Tank equipment the player can install or swap in (M12: heaters; M13: lights and air pumps; M15: automatic feeders; M16: wear). All values are balancing PLACEHOLDERS, not measured product data. Every entry has the common fields (what it does, how to look after it, the tank volumes it suits, its placeholder colour) and one object for its kind. A heater: power_w (all of it heats the water while it heats), its dial (min_setpoint_c..max_setpoint_c), thermostat_band_c (it heats from half of this below the setpoint until half of it above), default_setpoint_c (how it comes set), and its size: length_cm (tube and thermostat head) and diameter_cm. It stands upright against the left side glass near the back and needs length_cm + 5 cm of water above the substrate. life_hours (M16): the hours switched on before its thermostat fails and it stops heating; it is then replaced by a new one of its model. A light: power_w (electricity; its heat goes to the room), intensity (light level while lit; 1 is the slice's light, at most 3; several lights add up), default_on_hour and default_off_hour (the timer it comes set to, 0..24, over midnight when off is earlier; for installing one new, Phase 5: the setup's starting light has its own timer and a swap keeps the timer), length_cm (the bar lies across the top of the tank and must not be longer than the tank is wide) and light_color (a placeholder for its spectrum). An air pump: power_w, airflow_lph (air through its stone; it adds gas exchange in proportion to airflow per litre of water, raising oxygen and driving out CO2), default_mode (off, always or lights_off: when it comes set to run; for installing one new, Phase 5: the setup's starting air pump has its own mode and a swap keeps the mode) and stone_length_cm (its air stone lies on the substrate near the back glass, right of the middle). life_hours (M16): the hours running before its diaphragm wears out; its air falls a little towards the end, and then it pushes none until serviced. A feeder (battery, no power drawn): hopper_capacity_mg (dry food it holds; it comes full), min_portion_mg..max_portion_mg (the portions its drum can be set to drop), max_feedings_per_day (at most 12; feedings stand at least an hour apart), default_feeding_hours (rising hours 0..24, 24 excluded) and default_portion_mg (how it comes set), and its drum: drum_diameter_cm and drum_length_cm (it lies along the back rim, left of the middle, half over the water, and must keep 1 cm from the light bar, the filter, the heater's cable and the airline). life_feedings (M16): the feedings its drum gives before it jams; a jammed feeder misses its feedings until its drum is cleaned. Imported into /Game/Aquaria/Data/Equipment by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) listing every entry in this order. Saves copy installed equipment's values: changing them here changes newly installed equipment only.",
   "catalog_asset_name": "DA_EquipmentCatalog_Slice",
   "equipment": [
     {
@@ -14,7 +14,7 @@
       "min_tank_volume_l": 20.0,
       "max_tank_volume_l": 60.0,
       "body_color": [0.05, 0.06, 0.07],
-      "heater": { "power_w": 50.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 20.0, "diameter_cm": 2.2 }
+      "heater": { "power_w": 50.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 20.0, "diameter_cm": 2.2, "life_hours": 1440.0 }
     },
     {
       "id": "heater.compact_100w",
@@ -27,7 +27,7 @@
       "min_tank_volume_l": 50.0,
       "max_tank_volume_l": 150.0,
       "body_color": [0.05, 0.06, 0.07],
-      "heater": { "power_w": 100.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 25.0, "diameter_cm": 2.5 }
+      "heater": { "power_w": 100.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 25.0, "diameter_cm": 2.5, "life_hours": 1440.0 }
     },
     {
       "id": "heater.compact_200w",
@@ -40,7 +40,7 @@
       "min_tank_volume_l": 120.0,
       "max_tank_volume_l": 300.0,
       "body_color": [0.05, 0.06, 0.07],
-      "heater": { "power_w": 200.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 30.0, "diameter_cm": 2.5 }
+      "heater": { "power_w": 200.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 30.0, "diameter_cm": 2.5, "life_hours": 1440.0 }
     },
     {
       "id": "heater.compact_300w",
@@ -53,7 +53,7 @@
       "min_tank_volume_l": 200.0,
       "max_tank_volume_l": 500.0,
       "body_color": [0.05, 0.06, 0.07],
-      "heater": { "power_w": 300.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 35.0, "diameter_cm": 2.8 }
+      "heater": { "power_w": 300.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 35.0, "diameter_cm": 2.8, "life_hours": 1440.0 }
     },
     {
       "id": "light.led_bar_basic",
@@ -105,7 +105,7 @@
       "min_tank_volume_l": 20.0,
       "max_tank_volume_l": 150.0,
       "body_color": [0.85, 0.86, 0.88],
-      "air_pump": { "power_w": 2.0, "airflow_lph": 60.0, "default_mode": "off", "stone_length_cm": 4.0 }
+      "air_pump": { "power_w": 2.0, "airflow_lph": 60.0, "default_mode": "off", "stone_length_cm": 4.0, "life_hours": 1440.0 }
     },
     {
       "id": "air_pump.medium",
@@ -118,7 +118,7 @@
       "min_tank_volume_l": 80.0,
       "max_tank_volume_l": 400.0,
       "body_color": [0.85, 0.86, 0.88],
-      "air_pump": { "power_w": 4.0, "airflow_lph": 150.0, "default_mode": "off", "stone_length_cm": 8.0 }
+      "air_pump": { "power_w": 4.0, "airflow_lph": 150.0, "default_mode": "off", "stone_length_cm": 8.0, "life_hours": 1440.0 }
     },
     {
       "id": "feeder.compact",
@@ -131,7 +131,7 @@
       "min_tank_volume_l": 20.0,
       "max_tank_volume_l": 300.0,
       "body_color": [0.80, 0.82, 0.84],
-      "feeder": { "hopper_capacity_mg": 10000.0, "min_portion_mg": 50.0, "max_portion_mg": 600.0, "max_feedings_per_day": 4, "default_feeding_hours": [11.0, 18.0], "default_portion_mg": 300.0, "drum_diameter_cm": 5.0, "drum_length_cm": 9.0 }
+      "feeder": { "hopper_capacity_mg": 10000.0, "min_portion_mg": 50.0, "max_portion_mg": 600.0, "max_feedings_per_day": 4, "default_feeding_hours": [11.0, 18.0], "default_portion_mg": 300.0, "drum_diameter_cm": 5.0, "drum_length_cm": 9.0, "life_feedings": 120 }
     },
     {
       "id": "feeder.large",
@@ -144,7 +144,7 @@
       "min_tank_volume_l": 100.0,
       "max_tank_volume_l": 600.0,
       "body_color": [0.80, 0.82, 0.84],
-      "feeder": { "hopper_capacity_mg": 30000.0, "min_portion_mg": 100.0, "max_portion_mg": 1500.0, "max_feedings_per_day": 6, "default_feeding_hours": [11.0, 18.0], "default_portion_mg": 600.0, "drum_diameter_cm": 7.0, "drum_length_cm": 12.0 }
+      "feeder": { "hopper_capacity_mg": 30000.0, "min_portion_mg": 100.0, "max_portion_mg": 1500.0, "max_feedings_per_day": 6, "default_feeding_hours": [11.0, 18.0], "default_portion_mg": 600.0, "drum_diameter_cm": 7.0, "drum_length_cm": 12.0, "life_feedings": 180 }
     }
   ]
 }

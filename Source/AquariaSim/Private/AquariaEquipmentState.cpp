@@ -1,5 +1,19 @@
 #include "AquariaEquipmentState.h"
 
+double AquariaWear::GetWornPumpFactor(double Condition)
+{
+	if (!FMath::IsFinite(Condition))
+	{
+		return 1.0;
+	}
+	if (!(Condition > 0.0))
+	{
+		return 0.0;
+	}
+	const double Worn = 1.0 - FMath::Min(Condition, 1.0);
+	return 1.0 - WornFlowLoss * FMath::Pow(Worn, WornFlowExponent);
+}
+
 double FAquariaRoomClimate::GetTemperatureC(double HourOfDay) const
 {
 	const double Hour = FMath::IsFinite(HourOfDay) ? HourOfDay : WarmestHour;
@@ -39,6 +53,7 @@ FAquariaFeederSpec FAquariaFeederState::GetSpec() const
 	Spec.MinPortionMg = MinPortionMg;
 	Spec.MaxPortionMg = MaxPortionMg;
 	Spec.MaxFeedingsPerDay = MaxFeedingsPerDay;
+	Spec.LifeFeedings = LifeFeedings;
 	return Spec;
 }
 

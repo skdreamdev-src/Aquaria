@@ -272,6 +272,7 @@ namespace AquariaSaveCodecImpl
 		Json->SetNumberField(TEXT("surface_agitation"), Filter.SurfaceAgitation);
 		Json->SetNumberField(TEXT("air_lift_water_per_air"), Filter.AirLiftWaterPerAir);
 		Json->SetNumberField(TEXT("driving_air_lph"), Filter.DrivingAirLph);
+		Json->SetNumberField(TEXT("pump_life_hours"), Filter.PumpLifeHours);
 		TArray<TSharedPtr<FJsonValue>> Media;
 		for (const FAquariaMediaSlotState& Slot : Filter.MediaSlots)
 		{
@@ -295,6 +296,8 @@ namespace AquariaSaveCodecImpl
 		Json->SetBoolField(TEXT("heating"), Heater.bHeating);
 		Json->SetNumberField(TEXT("energy_used_wh"), Heater.EnergyUsedWh);
 		Json->SetNumberField(TEXT("installed_at_sim_seconds"), Heater.InstalledAtSimSeconds);
+		Json->SetNumberField(TEXT("life_hours"), Heater.LifeHours);
+		Json->SetNumberField(TEXT("condition"), Heater.Condition);
 		return Json;
 	}
 
@@ -324,6 +327,8 @@ namespace AquariaSaveCodecImpl
 		Json->SetBoolField(TEXT("running"), Pump.bRunning);
 		Json->SetNumberField(TEXT("energy_used_wh"), Pump.EnergyUsedWh);
 		Json->SetNumberField(TEXT("installed_at_sim_seconds"), Pump.InstalledAtSimSeconds);
+		Json->SetNumberField(TEXT("life_hours"), Pump.LifeHours);
+		Json->SetNumberField(TEXT("condition"), Pump.Condition);
 		return Json;
 	}
 
@@ -349,6 +354,8 @@ namespace AquariaSaveCodecImpl
 		Json->SetNumberField(TEXT("feedings_missed"), Feeder.FeedingsMissed);
 		Json->SetNumberField(TEXT("food_dispensed_mg"), Feeder.FoodDispensedMg);
 		Json->SetNumberField(TEXT("installed_at_sim_seconds"), Feeder.InstalledAtSimSeconds);
+		Json->SetNumberField(TEXT("life_feedings"), Feeder.LifeFeedings);
+		Json->SetNumberField(TEXT("condition"), Feeder.Condition);
 		return Json;
 	}
 
@@ -418,6 +425,7 @@ namespace AquariaSaveCodecImpl
 			Feeders.Add(ObjectValue(WriteFeeder(Feeder)));
 		}
 		Json->SetArrayField(TEXT("feeders"), MoveTemp(Feeders));
+		Json->SetBoolField(TEXT("lives_from_models"), Tank.bLivesFromModels);
 		Json->SetBoolField(TEXT("scape_from_setup"), Tank.bScapeFromSetup);
 		TArray<TSharedPtr<FJsonValue>> Scape;
 		for (const FAquariaScapeItemState& Item : Tank.ScapeItems)
@@ -749,6 +757,7 @@ namespace AquariaSaveCodecImpl
 		Filter.SurfaceAgitation = In.Number(TEXT("surface_agitation"));
 		Filter.AirLiftWaterPerAir = In.Number(TEXT("air_lift_water_per_air"));
 		Filter.DrivingAirLph = In.Number(TEXT("driving_air_lph"));
+		Filter.PumpLifeHours = In.Number(TEXT("pump_life_hours"));
 		In.Each(TEXT("media"), [&Filter](const FReader& Item) { ReadMedium(Item, Filter.MediaSlots.AddDefaulted_GetRef()); });
 	}
 
@@ -800,6 +809,8 @@ namespace AquariaSaveCodecImpl
 			Heater.bHeating = Item.Bool(TEXT("heating"));
 			Heater.EnergyUsedWh = Item.Number(TEXT("energy_used_wh"));
 			Heater.InstalledAtSimSeconds = Item.Number(TEXT("installed_at_sim_seconds"));
+			Heater.LifeHours = Item.Number(TEXT("life_hours"));
+			Heater.Condition = Item.Number(TEXT("condition"));
 		});
 		Tank.bLightsFromSetup = In.Bool(TEXT("lights_from_setup"));
 		In.Each(TEXT("lights"), [&Tank](const FReader& Item)
@@ -831,6 +842,8 @@ namespace AquariaSaveCodecImpl
 			Pump.bRunning = Item.Bool(TEXT("running"));
 			Pump.EnergyUsedWh = Item.Number(TEXT("energy_used_wh"));
 			Pump.InstalledAtSimSeconds = Item.Number(TEXT("installed_at_sim_seconds"));
+			Pump.LifeHours = Item.Number(TEXT("life_hours"));
+			Pump.Condition = Item.Number(TEXT("condition"));
 		});
 		Tank.bFeedersFromSetup = In.Bool(TEXT("feeders_from_setup"));
 		In.Each(TEXT("feeders"), [&Tank](const FReader& Item)
@@ -850,7 +863,10 @@ namespace AquariaSaveCodecImpl
 			Feeder.FeedingsMissed = Item.Integer(TEXT("feedings_missed"));
 			Feeder.FoodDispensedMg = Item.Number(TEXT("food_dispensed_mg"));
 			Feeder.InstalledAtSimSeconds = Item.Number(TEXT("installed_at_sim_seconds"));
+			Feeder.LifeFeedings = Item.Integer(TEXT("life_feedings"));
+			Feeder.Condition = Item.Number(TEXT("condition"));
 		});
+		Tank.bLivesFromModels = In.Bool(TEXT("lives_from_models"));
 		Tank.bScapeFromSetup = In.Bool(TEXT("scape_from_setup"));
 		In.Each(TEXT("scape"), [&Tank](const FReader& Item)
 		{
@@ -1242,6 +1258,53 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 			}
 			Tank->AsObject()->SetBoolField(TEXT("feeders_from_setup"), true);
 			Tank->AsObject()->SetArrayField(TEXT("feeders"), TArray<TSharedPtr<FJsonValue>>());
+		}
+		return true;
+	} });
+	Steps.Add({ 11, TEXT("equipment wear (version 11 equipment did not wear): every part is as new, and takes its model's life when the tank loads."),
+		[](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		// Sets these fields on every object of a tank's list (the reader reports what is missing).
+		const auto SetEach = [](const FJsonObject& Tank, const TCHAR* List, TFunctionRef<void(FJsonObject&)> Set)
+		{
+			const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
+			if (Tank.TryGetArrayField(List, Items))
+			{
+				for (const TSharedPtr<FJsonValue>& Item : *Items)
+				{
+					if (Item.IsValid() && Item->Type == EJson::Object)
+					{
+						Set(*Item->AsObject());
+					}
+				}
+			}
+		};
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			if (!Tank.IsValid() || Tank->Type != EJson::Object)
+			{
+				continue;
+			}
+			FJsonObject& Object = *Tank->AsObject();
+			Object.SetBoolField(TEXT("lives_from_models"), true);
+			SetEach(Object, TEXT("filters"), [](FJsonObject& Filter) { Filter.SetNumberField(TEXT("pump_life_hours"), 0.0); });
+			const auto New = [](const TCHAR* LifeField)
+			{
+				return [LifeField](FJsonObject& Part)
+				{
+					Part.SetNumberField(LifeField, 0.0);
+					Part.SetNumberField(TEXT("condition"), 1.0);
+				};
+			};
+			SetEach(Object, TEXT("heaters"), New(TEXT("life_hours")));
+			SetEach(Object, TEXT("air_pumps"), New(TEXT("life_hours")));
+			SetEach(Object, TEXT("feeders"), New(TEXT("life_feedings")));
 		}
 		return true;
 	} });

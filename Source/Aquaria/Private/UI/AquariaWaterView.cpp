@@ -60,6 +60,8 @@ namespace AquariaWaterViewImpl
 		bool bAirDriven = false;
 		/** Whether a switched-on air-driven filter gets no air now (so it does not flow). */
 		bool bAirStarved = false;
+		/** Whether a switched-on filter's own pump has worn out (M16), so it does not flow. */
+		bool bPumpBroken = false;
 		/** The air-driven filters that get air: what their air lifts, as a share of their maximum flow (1 without any). */
 		double AirLiftFraction = 1.0;
 		FChemicalMedia Organics;
@@ -113,6 +115,7 @@ namespace AquariaWaterViewImpl
 			Context.bHasFilter = true;
 			Context.bRunning |= Filter.bPowered && Filter.CurrentFlowLph > 0.0;
 			Context.bAirDriven |= Filter.IsAirDriven();
+			Context.bPumpBroken |= Filter.bPowered && !Filter.IsAirDriven() && Filter.HasPumpFailed();
 			const double Driven = FAquariaFiltration::GetDrivenFlowLph(Filter);
 			if (Filter.IsAirDriven() && Filter.bPowered)
 			{
@@ -272,7 +275,7 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 	double FeederDailyMg = 0.0;
 	for (const FAquariaFeederState& Feeder : Tank.Feeders)
 	{
-		if (Feeder.bPowered && Feeder.FoodInHopperMg > 0.0)
+		if (Feeder.bPowered && !Feeder.HasFailed() && Feeder.FoodInHopperMg > 0.0)
 		{
 			FeederDailyMg += Feeder.GetDailyFoodMg();
 		}
@@ -289,9 +292,13 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 	bool bAirRunsByDay = false;
 	bool bAirIdle = false;
 	bool bHasAirPump = false;
+	// A pump whose diaphragm is worn through (M16) pushes no air: it counts as running for none of
+	// the advice, which asks for a new diaphragm first when no working pump runs.
+	bool bAnyAirWorn = false;
 	for (const FAquariaAirPumpState& Pump : Tank.AirPumps)
 	{
-		if (Pump.AirflowLph > 0.0)
+		bAnyAirWorn |= Pump.AirflowLph > 0.0 && Pump.HasFailed();
+		if (Pump.GetEffectiveAirflowLph() > 0.0)
 		{
 			bHasAirPump = true;
 			bAirRunsSometimes |= Pump.Mode != EAquariaAirPumpMode::Off;
@@ -300,6 +307,8 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		}
 	}
 	bAirIdle &= !bAirRunsSometimes;
+	const bool bAirWornOut = bAnyAirWorn && !bAirRunsSometimes;
+	bHasAirPump |= bAnyAirWorn;
 	// A sponge filter (M14) flows only while its air pump runs: advice then asks for air all day,
 	// never night-only air, and does not take its low flow for clogging.
 	const bool bSpongeNeedsAir = Filter.bAirDriven && !bAirRunsByDay;
@@ -375,6 +384,10 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 			{
 				P.Action = LOCTEXT("PhLowNoFilter", "Add buffer to hold the pH up: with no filter moving the surface, CO2 builds up and the water turns acid.");
 			}
+			else if (!Filter.bRunning && Filter.bAirStarved && bAirWornOut)
+			{
+				P.Action = LOCTEXT("PhLowAirWorn", "Fit the air pump a new diaphragm (Equipment panel): worn through, it pushes no air, so the sponge filter does not flow; without surface movement CO2 builds up and the water turns acid.");
+			}
 			else if (!Filter.bRunning && Filter.bAirStarved)
 			{
 				P.Action = bHasAirPump
@@ -383,12 +396,18 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 			}
 			else if (!Filter.bRunning)
 			{
-				P.Action = LOCTEXT("PhLowNoFlow", "Get the filter running: without surface movement CO2 builds up and the water turns acid.");
+				P.Action = Filter.bPumpBroken
+					? LOCTEXT("PhLowPumpBroken", "Service the filter's pump (Filtration panel): its impeller wore out, and without surface movement CO2 builds up and the water turns acid.")
+					: LOCTEXT("PhLowNoFlow", "Get the filter running: without surface movement CO2 builds up and the water turns acid.");
 			}
 			else if (Filter.FlowFraction < LowFlowFraction)
 			{
 				P.Action = FText::Format(LOCTEXT("PhLowLowFlow", "Restore filter flow (rinse clogged mechanical media): at {0} of its flow the surface moves less, so CO2 builds up and the water turns acid."),
 					Percent(Filter.FlowFraction));
+			}
+			else if (bAirWornOut)
+			{
+				P.Action = LOCTEXT("PhLowSoftWaterAirWorn", "Add buffer: more KH lifts the pH. A new diaphragm for the air pump (Equipment panel) also lets its bubbles drive out CO2 again: worn through, it pushes no air.");
 			}
 			else if (bAirIdle)
 			{
@@ -456,7 +475,9 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		}
 		else if (!Filter.bRunning)
 		{
-			Cause = FText::Format(LOCTEXT("AmmoniaFilterOff", "{0} The filter is not running, so its bacteria get no water to treat."), Cause);
+			Cause = Filter.bPumpBroken
+				? FText::Format(LOCTEXT("AmmoniaPumpBroken", "{0} The filter's pump has worn out, so its bacteria get no water to treat: service the pump (Filtration panel)."), Cause)
+				: FText::Format(LOCTEXT("AmmoniaFilterOff", "{0} The filter is not running, so its bacteria get no water to treat."), Cause);
 		}
 		else if (!Filter.bHasBioCapacity)
 		{
@@ -551,13 +572,21 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 				? FText::Format(LOCTEXT("OxygenAir", "{0} The air pump's bubbles stir the surface too."), Cause)
 				: FText::Format(LOCTEXT("OxygenAirNight", "{0} The air pump's bubbles stir the surface too while the lights are off."), Cause);
 		}
+		else if (bAirWornOut && !Filter.bAirStarved)
+		{
+			Cause = FText::Format(LOCTEXT("OxygenAirWornOut", "{0} The air pump's diaphragm is worn through, so it pushes no air and its bubbles no longer stir the surface."), Cause);
+		}
 		if (!Filter.bRunning && Filter.bAirStarved)
 		{
-			Cause = FText::Format(LOCTEXT("OxygenNoAir", "{0} The sponge filter gets no air now, so it does not flow and the surface barely moves."), Cause);
+			Cause = bAirWornOut
+				? FText::Format(LOCTEXT("OxygenAirWorn", "{0} The air pump's diaphragm is worn through, so the sponge filter gets no air, does not flow and the surface barely moves."), Cause)
+				: FText::Format(LOCTEXT("OxygenNoAir", "{0} The sponge filter gets no air now, so it does not flow and the surface barely moves."), Cause);
 		}
 		else if (!Filter.bRunning)
 		{
-			Cause = FText::Format(LOCTEXT("OxygenNoFlow", "{0} With no filter flow the surface barely moves."), Cause);
+			Cause = Filter.bPumpBroken
+				? FText::Format(LOCTEXT("OxygenPumpBroken", "{0} The filter's pump has worn out, so there is no flow and the surface barely moves."), Cause)
+				: FText::Format(LOCTEXT("OxygenNoFlow", "{0} With no filter flow the surface barely moves."), Cause);
 		}
 		else if (Filter.FlowFraction < LowFlowFraction)
 		{
@@ -568,7 +597,15 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 			Cause = FText::Format(LOCTEXT("OxygenLowAir", "{0} The sponge filter gets little air, so it lifts only {1} of its flow."), Cause, Percent(Filter.AirLiftFraction));
 		}
 		P.Explanation = Cause;
-		P.Action = bSpongeNeedsAir && !bHasAirPump
+		P.Action = bSpongeNeedsAir && bAirWornOut
+			? LowerAction(P.Band,
+				WithFeeder(LOCTEXT("OxygenCautionAirWorn", "Fit the air pump a new diaphragm (Equipment panel): it drives the sponge filter, whose flow stirs the surface. Feed less."), false),
+				LOCTEXT("OxygenDangerAirWorn", "Change some water now (fresh water carries oxygen) and fit the air pump a new diaphragm (Equipment panel)."))
+			: Filter.bPumpBroken && !Filter.bRunning
+			? LowerAction(P.Band,
+				WithFeeder(LOCTEXT("OxygenCautionPumpBroken", "Service the filter's pump (Filtration panel): its flow stirs the surface. Feed less."), false),
+				LOCTEXT("OxygenDangerPumpBroken", "Change some water now (fresh water carries oxygen) and service the filter's pump (Filtration panel)."))
+			: bSpongeNeedsAir && !bHasAirPump
 			? LowerAction(P.Band,
 				WithFeeder(LOCTEXT("OxygenCautionNoAirPump", "Swap the sponge filter for a filter with its own pump (Filtration panel): without an air pump it does not flow or stir the surface. Feed less."), false),
 				LOCTEXT("OxygenDangerNoAirPump", "Change some water now (fresh water carries oxygen) and swap the sponge filter for a filter with its own pump (Filtration panel)."))
@@ -580,6 +617,10 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 			? LowerAction(P.Band,
 				WithFeeder(LOCTEXT("OxygenCautionMoreAir", "Give the sponge filter more air (a stronger air pump, Equipment panel): it lifts more water and stirs the surface more. Feed less."), false),
 				LOCTEXT("OxygenDangerMoreAir", "Change some water now (fresh water carries oxygen) and give the sponge filter more air (a stronger air pump, Equipment panel)."))
+			: bAirWornOut
+			? LowerAction(P.Band,
+				WithFeeder(LOCTEXT("OxygenCautionAirWornOut", "Fit the air pump a new diaphragm (Equipment panel), restore filter flow (rinse clogged mechanical media) and feed less."), false),
+				LOCTEXT("OxygenDangerAirWornOut", "Change some water now (fresh water carries oxygen) and fit the air pump a new diaphragm (Equipment panel)."))
 			: bAirIdle
 			? LowerAction(P.Band,
 				WithFeeder(LOCTEXT("OxygenCautionAir", "Set the air pump to run at night (Equipment panel), restore filter flow (rinse clogged mechanical media) and feed less."), false),

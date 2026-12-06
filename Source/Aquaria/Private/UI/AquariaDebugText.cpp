@@ -146,8 +146,13 @@ TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextIn
 			for (const FAquariaHeaterState& Heater : Tank.Heaters)
 			{
 				HeatLine += FString::Printf(TEXT(" | heater %s %.0f W %s, set %.1f°C, %.2f kWh"), *Heater.ModelId.ToString(), Heater.PowerW,
-					!Heater.bPowered ? TEXT("OFF") : Heater.bHeating ? TEXT("heating") : TEXT("resting"), Heater.SetpointC, Heater.EnergyUsedWh / 1000.0);
-				bAnyOff |= !Heater.bPowered;
+					!Heater.bPowered ? TEXT("OFF") : Heater.HasFailed() ? TEXT("FAILED") : Heater.bHeating ? TEXT("heating") : TEXT("resting"),
+					Heater.SetpointC, Heater.EnergyUsedWh / 1000.0);
+				if (Heater.LifeHours > 0.0 && Heater.Condition < 0.995)
+				{
+					HeatLine += FString::Printf(TEXT(", condition %.0f%%"), Percent(Heater.Condition));
+				}
+				bAnyOff |= !Heater.bPowered || Heater.HasFailed();
 			}
 			if (Tank.Heaters.IsEmpty())
 			{
@@ -174,8 +179,14 @@ TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextIn
 			for (const FAquariaAirPumpState& Pump : Tank.AirPumps)
 			{
 				const TCHAR* Mode = Pump.Mode == EAquariaAirPumpMode::Always ? TEXT("always") : Pump.Mode == EAquariaAirPumpMode::LightsOff ? TEXT("lights off") : TEXT("off");
-				LightLine += FString::Printf(TEXT(" | air %s %.0f L/h %s (%s), %.2f kWh"), *Pump.ModelId.ToString(), Pump.AirflowLph, Mode,
-					Pump.RunsAtLightLevel(LightLevel) ? TEXT("running") : TEXT("resting"), Pump.EnergyUsedWh / 1000.0);
+				// The air it pushes now (M16: less when worn, none once its diaphragm has worn through).
+				LightLine += FString::Printf(TEXT(" | air %s %.0f L/h %s (%s), %.2f kWh"), *Pump.ModelId.ToString(), Pump.GetEffectiveAirflowLph(), Mode,
+					Pump.HasFailed() ? TEXT("FAILED") : Pump.RunsAtLightLevel(LightLevel) ? TEXT("running") : TEXT("resting"), Pump.EnergyUsedWh / 1000.0);
+				if (Pump.LifeHours > 0.0 && Pump.Condition < 0.995)
+				{
+					LightLine += FString::Printf(TEXT(", condition %.0f%%"), Percent(Pump.Condition));
+				}
+				bAnyOff |= Pump.HasFailed();
 			}
 			Add(bAnyOff ? EAquariaDebugLineKind::Warning : EAquariaDebugLineKind::Normal, MoveTemp(LightLine));
 		}

@@ -121,6 +121,15 @@ struct AQUARIASIM_API FAquariaFilterModelSpec
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Filter")
 	double AirLiftWaterPerAir = 0.0;
 
+	/**
+	 * Hours its own pump runs before its impeller wears out (M16): the pump's condition falls from
+	 * 1 to 0 over them (faster while the mechanical media are clogged), its flow falls a little
+	 * towards the end, and at 0 the impeller breaks and it stops. 0: it does not wear (an
+	 * air-driven filter has no pump of its own).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Filter")
+	double PumpLifeHours = 0.0;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Filter")
 	TArray<FAquariaMediaSlotSpec> MediaSlots;
 
@@ -252,9 +261,19 @@ struct AQUARIASIM_API FAquariaFilterState
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Filter")
 	bool bPowered = true;
 
-	/** Pump health, 0 (failed) .. 1 (new). */
+	/** See FAquariaFilterModelSpec::PumpLifeHours (M16). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Filter")
+	double PumpLifeHours = 0.0;
+
+	/**
+	 * Pump health, 0 (failed: the impeller broke) .. 1 (new). The flow falls with it
+	 * (AquariaWear::GetWornPumpFactor); it wears while the filter runs on its own pump (M16).
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Filter")
 	double PumpCondition = 1.0;
+
+	/** At 0. A condition that is not a number counts as new, as the step's correction makes it (M16). */
+	bool HasPumpFailed() const { return FMath::IsFinite(PumpCondition) && PumpCondition <= 0.0; }
 
 	/** Effective flow computed on the last simulation step, L/h. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Filter")

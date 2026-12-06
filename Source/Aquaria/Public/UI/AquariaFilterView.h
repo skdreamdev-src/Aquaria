@@ -4,6 +4,7 @@
 #include "AquariaFilterState.h"
 #include "Data/AquariaDataTypes.h"
 #include "UI/AquariaUIFormat.h"
+#include "UI/AquariaWearView.h"
 
 class UAquariaEquipmentCatalog;
 class UAquariaFilterMediaCatalog;
@@ -91,6 +92,8 @@ struct AQUARIA_API FAquariaFilterView
 	FText Drive;
 	/** How its return stirs the surface (M14): "Stirs the surface strongly (a waterfall): more oxygen in, more of the plants' CO2 out." */
 	FText Surface;
+	/** How worn its own pump is, and servicing it (M16); an air-driven filter has none (bWears false). */
+	FAquariaWearView Pump;
 	/** Other filters to put in its place (the tank's first filter only, the one the tank draws). */
 	TArray<FAquariaFilterSwapView> Swaps;
 	TArray<FAquariaMediaView> Media;

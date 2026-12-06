@@ -4,6 +4,36 @@
 #include "AquariaEquipmentState.generated.h"
 
 /**
+ * Equipment wear (M16), shared by every kind that wears. A part's condition falls from 1 (new) to
+ * 0 (failed) over its model's life, counted in its use (hours running or switched on, or a
+ * feeder's feedings); a service brings it back to 1. Deterministic: no random faults. The values
+ * below are gameplay values, not measured.
+ */
+namespace AquariaWear
+{
+	/** Longest life a model may give, hours of use (a sanity bound, over a century). */
+	inline constexpr double MaxLifeHours = 1.0e6;
+
+	/** Most feedings a feeder's life may hold (a sanity bound). */
+	inline constexpr int32 MaxLifeFeedings = 1000000;
+
+	/** Below this condition a part should be serviced soon: the panels' caution and a step report event. */
+	inline constexpr double ServiceSoonCondition = 0.25;
+
+	/** Share of its flow (or air) a pump has lost just before it fails. */
+	inline constexpr double WornFlowLoss = 0.4;
+
+	/** Shape of that loss: 1 - WornFlowLoss x (1 - condition)^WornFlowExponent, so wear shows late. */
+	inline constexpr double WornFlowExponent = 2.0;
+
+	/** A filter's pump wears this much faster again with its mechanical media fully clogged (it pushes harder). */
+	inline constexpr double CloggedExtraWear = 1.0;
+
+	/** The share of its flow or air a pump in this condition gives: 1 when new, 0 once failed (a broken impeller or torn diaphragm). */
+	AQUARIASIM_API double GetWornPumpFactor(double Condition);
+}
+
+/**
  * Definition of a heater model (content data, not runtime state; M12): a submersible heater with
  * a thermostat. Copied into the heater's state when it is installed, so saves keep the copy.
  */
@@ -34,6 +64,10 @@ struct AQUARIASIM_API FAquariaHeaterSpec
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Heater")
 	double ThermostatBandC = 0.5;
+
+	/** Hours switched on before its thermostat wears out and it stops heating (M16); 0: it does not wear. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Heater")
+	double LifeHours = 0.0;
 
 	/** Largest power a heater may have, W (a sanity bound, far above any aquarium heater). */
 	static constexpr double MaxPowerW = 5000.0;
@@ -87,6 +121,17 @@ struct AQUARIASIM_API FAquariaHeaterState
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Heater")
 	double InstalledAtSimSeconds = 0.0;
+
+	/** See FAquariaHeaterSpec::LifeHours (M16). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Heater")
+	double LifeHours = 0.0;
+
+	/** 1 when new, falling while it is switched on; at 0 it has failed and does not heat (M16). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Heater")
+	double Condition = 1.0;
+
+	/** At 0. A condition that is not a number counts as new, as the step's correction makes it (M16). */
+	bool HasFailed() const { return FMath::IsFinite(Condition) && Condition <= 0.0; }
 
 	/** The water temperature below which it starts heating, degC. */
 	double GetSwitchOnC() const { return SetpointC - 0.5 * ThermostatBandC; }
@@ -216,6 +261,10 @@ struct AQUARIASIM_API FAquariaAirPumpSpec
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Air pump")
 	double AirflowLph = 120.0;
 
+	/** Hours running before its diaphragm wears out and it pushes no air (M16); 0: it does not wear. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Air pump")
+	double LifeHours = 0.0;
+
 	/** Largest power an air pump may have, W (a sanity bound). */
 	static constexpr double MaxPowerW = 200.0;
 
@@ -256,6 +305,20 @@ struct AQUARIASIM_API FAquariaAirPumpState
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Air pump")
 	double InstalledAtSimSeconds = 0.0;
 
+	/** See FAquariaAirPumpSpec::LifeHours (M16). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Air pump")
+	double LifeHours = 0.0;
+
+	/** 1 when new, falling while it runs; its air falls with it (AquariaWear::GetWornPumpFactor), and at 0 it pushes none (M16). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Air pump")
+	double Condition = 1.0;
+
+	/** At 0. A condition that is not a number counts as new, as the step's correction makes it (M16). */
+	bool HasFailed() const { return FMath::IsFinite(Condition) && Condition <= 0.0; }
+
+	/** The air it pushes while running, as worn, L/h. */
+	double GetEffectiveAirflowLph() const { return FMath::Max(AirflowLph, 0.0) * AquariaWear::GetWornPumpFactor(Condition); }
+
 	/** Whether it runs with the tank's light at this level (0 = dark). */
 	bool RunsAtLightLevel(double LightLevel) const
 	{
@@ -291,6 +354,10 @@ struct AQUARIASIM_API FAquariaFeederSpec
 	/** Most feedings it can be set to give in a day. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
 	int32 MaxFeedingsPerDay = 4;
+
+	/** Feedings its drum gives before it jams (M16); 0: it does not wear. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
+	int32 LifeFeedings = 0;
 
 	/** Largest hopper a feeder may have, mg (1 kg; a sanity bound). */
 	static constexpr double MaxHopperCapacityMg = 1.0e6;
@@ -352,7 +419,7 @@ struct AQUARIASIM_API FAquariaFeederState
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
 	bool bPowered = true;
 
-	/** Feedings given and missed (the hopper empty) since it was installed. */
+	/** Feedings given and missed (the hopper empty, or the drum jammed: M16) since it was installed. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feeder")
 	int32 FeedingsGiven = 0;
 
@@ -365,6 +432,17 @@ struct AQUARIASIM_API FAquariaFeederState
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Feeder")
 	double InstalledAtSimSeconds = 0.0;
+
+	/** See FAquariaFeederSpec::LifeFeedings (M16). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Feeder")
+	int32 LifeFeedings = 0;
+
+	/** 1 when new, falling with each feeding it gives; at 0 its drum has jammed and it misses its feedings (M16). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feeder")
+	double Condition = 1.0;
+
+	/** At 0. A condition that is not a number counts as new, as the step's correction makes it (M16). */
+	bool HasFailed() const { return FMath::IsFinite(Condition) && Condition <= 0.0; }
 
 	/** The model values as a spec (for checks and swaps). */
 	FAquariaFeederSpec GetSpec() const;

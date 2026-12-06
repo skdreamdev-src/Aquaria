@@ -443,6 +443,8 @@ private:
 	FName GetInstalledAirPumpModelId() const;
 	/** A state that still takes its feeders from the setup (an old save) gets Setup's (M15). */
 	void TakeFeedersFromSetupIfNeeded();
+	/** A state loaded from a save made before wear gives its equipment their models' lives (M16). */
+	void TakeLivesFromModelsIfNeeded();
 	/** Draws the installed feeder's parts and remembers which model it drew. */
 	void DrawFeeder();
 	/** The model id of the feeder that should be drawn now (NAME_None for none). */

@@ -14,6 +14,7 @@
 #include "AquariaWaterGuidance.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Scape/AquariaScapePlacement.h"
+#include "UI/AquariaWearView.h"
 #include "UI/SAquariaHud.h"
 #include "Widgets/Input/SButton.h"
 
@@ -113,6 +114,7 @@ namespace AquariaHudTests
 			Callbacks.ToggleFeeder = [this](const FGuid& FeederId) { Calls.Add(TEXT("feeder ") + FeederId.ToString()); };
 			Callbacks.RefillFeeder = [this](const FGuid& FeederId) { Calls.Add(TEXT("refill ") + FeederId.ToString()); };
 			Callbacks.ReplaceFeeder = [this](const FGuid& FeederId, FName ModelId) { Calls.Add(FString::Printf(TEXT("swap feeder %s %s"), *FeederId.ToString(), *ModelId.ToString())); };
+			Callbacks.ServiceEquipment = [this](const FGuid& EquipmentId) { Calls.Add(TEXT("service ") + EquipmentId.ToString()); };
 			return Callbacks;
 		}
 
@@ -717,6 +719,26 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("The actions are told apart for confirmation"), FAquariaHudAction::MakeMoveFeedingTime(FeederId, 0, 1.0).GetKey() != FAquariaHudAction::MakeMoveFeedingTime(FeederId, 1, 1.0).GetKey()
 			&& FAquariaHudAction::MakeMoveFeedingTime(FeederId, 0, 1.0).GetKey() != FAquariaHudAction::MakeMoveFeedingTime(FeederId, 0, -1.0).GetKey()
 			&& FAquariaHudAction::MakeSetFeederPortion(FeederId, 250.0).GetKey() != FAquariaHudAction::MakeSetFeederPortion(FeederId, 350.0).GetKey());
+
+		// Wear (M16): the drum's condition on the card, and its service button, offered only once worn.
+		FAquariaFeederState Drum;
+		Drum.FeederId = FeederId;
+		Drum.LifeFeedings = 120;
+		Drum.Condition = 1.0;
+		Drum.bPowered = true;
+		Drum.FeedingHours = { 11.0, 18.0 };
+		State.Equipment.Feeders[0].Wear = AquariaWearView::ForFeeder(Drum);
+		Hud->SetState(State);
+		TestTrue(TEXT("The feeder card shows its drum's wear"), AnyContains(Hud->CollectTexts(), TEXT("Drum: 100% condition")));
+		const TSharedPtr<SButton> Clean = FindButton(Hud, TEXT("Clean drum"));
+		TestTrue(TEXT("...with its service greyed out while it is as new"), Clean.IsValid() && !Clean->IsEnabled());
+		Drum.Condition = 0.0;
+		State.Equipment.Feeders[0].Wear = AquariaWearView::ForFeeder(Drum);
+		Hud->SetState(State);
+		TestTrue(TEXT("A jammed drum says so"), AnyContains(Hud->CollectTexts(), TEXT("Drum jammed: it misses its feedings until you clean it.")));
+		TestTrue(TEXT("...offering its service, which asks the game"), FindButton(Hud, TEXT("Clean drum")).IsValid() && FindButton(Hud, TEXT("Clean drum"))->IsEnabled()
+			&& Hud->HandleAction(FAquariaHudAction::MakeServiceEquipment(FeederId)) && Recorder.Calls.Last() == TEXT("service ") + FeederId.ToString());
+		TestTrue(TEXT("...told apart from the feeder's other actions"), FAquariaHudAction::MakeServiceEquipment(FeederId).GetKey() != FAquariaHudAction::MakeRefillFeeder(FeederId).GetKey());
 	}
 	State.Equipment = FAquariaEquipmentView();
 	State.Panel = EAquariaHudPanel::Water;

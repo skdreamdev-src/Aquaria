@@ -113,8 +113,11 @@ bool FAquariaFilterPumpConditionTest::RunTest(const FString& Parameters)
 	FAquariaTankState Tank = MakeTankWithFilter();
 	FAquariaFilterState& Filter = Tank.Filters[0];
 
+	// A worn pump loses flow late in its life (M16): 1 - 0.4 x (1 - condition)^2 of its flow.
 	Filter.PumpCondition = 0.5;
-	TestEqual(TEXT("Worn pump (50%) halves flow"), FAquariaFiltration::ComputeEffectiveFlowLph(Filter, Tuning), 350.0, 1e-9);
+	TestEqual(TEXT("Half worn, the pump gives 90% of its flow"), FAquariaFiltration::ComputeEffectiveFlowLph(Filter, Tuning), 630.0, 1e-9);
+	Filter.PumpCondition = 0.1;
+	TestEqual(TEXT("Nearly worn out, 67.6%"), FAquariaFiltration::ComputeEffectiveFlowLph(Filter, Tuning), 700.0 * 0.676, 1e-9);
 
 	Filter.PumpCondition = 0.0;
 	AquariaFiltrationTests::AddParticulates(Tank.Water);

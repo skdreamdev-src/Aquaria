@@ -211,6 +211,7 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 		FilterCheck.Within(TEXT("SurfaceAgitation"), Filter.SurfaceAgitation, 0.0, FAquariaFilterModelSpec::MaxSurfaceAgitation);
 		FilterCheck.Within(TEXT("AirLiftWaterPerAir"), Filter.AirLiftWaterPerAir, 0.0, FAquariaFilterModelSpec::MaxAirLiftWaterPerAir);
 		FilterCheck.NonNegative(TEXT("DrivingAirLph"), Filter.DrivingAirLph);
+		FilterCheck.Within(TEXT("PumpLifeHours"), Filter.PumpLifeHours, 0.0, AquariaWear::MaxLifeHours);
 
 		for (int32 SlotIndex = 0; SlotIndex < Filter.MediaSlots.Num(); ++SlotIndex)
 		{
@@ -271,7 +272,9 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 		Model.MinSetpointC = Heater.MinSetpointC;
 		Model.MaxSetpointC = Heater.MaxSetpointC;
 		Model.ThermostatBandC = Heater.ThermostatBandC;
+		Model.LifeHours = Heater.LifeHours;
 		FAquariaTankSimulator::IsUsableHeater(Model, HeaterWhere, OutErrors);
+		HeaterCheck.Within(TEXT("Condition"), Heater.Condition, 0.0, 1.0);
 		if (FMath::IsFinite(Heater.MinSetpointC) && FMath::IsFinite(Heater.MaxSetpointC) && Heater.MinSetpointC <= Heater.MaxSetpointC)
 		{
 			HeaterCheck.Within(TEXT("SetpointC"), Heater.SetpointC, Heater.MinSetpointC, Heater.MaxSetpointC);
@@ -317,7 +320,9 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 		Model.ModelId = Pump.ModelId;
 		Model.PowerW = Pump.PowerW;
 		Model.AirflowLph = Pump.AirflowLph;
+		Model.LifeHours = Pump.LifeHours;
 		FAquariaTankSimulator::IsUsableAirPump(Model, PumpWhere, OutErrors);
+		PumpCheck.Within(TEXT("Condition"), Pump.Condition, 0.0, 1.0);
 		if (!IsAirPumpMode(Pump.Mode))
 		{
 			PumpCheck.Fail(FString::Printf(TEXT("Mode %d is not a mode."), int32(Pump.Mode)));
@@ -350,6 +355,7 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 			FeederCheck.Fail(FString::Printf(TEXT("feeding counts must not be negative (given %d, missed %d)."), Feeder.FeedingsGiven, Feeder.FeedingsMissed));
 		}
 		FeederCheck.NonNegative(TEXT("FoodDispensedMg"), Feeder.FoodDispensedMg);
+		FeederCheck.Within(TEXT("Condition"), Feeder.Condition, 0.0, 1.0);
 		FeederCheck.NonNegative(TEXT("InstalledAtSimSeconds"), Feeder.InstalledAtSimSeconds);
 	}
 
