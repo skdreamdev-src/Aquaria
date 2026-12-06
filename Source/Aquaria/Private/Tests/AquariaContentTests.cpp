@@ -2721,173 +2721,214 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+namespace AquariaContentTests
+{
+	/**
+	 * The slice's real content in a game world, its fish swimming for 15 s. Everything random in the
+	 * school derives from the tank id: an invalid ForcedTankId gives the tank a new one, as a game does.
+	 */
+	bool RunImportedSwim(FAutomationTestBase& Test, const FGuid& ForcedTankId)
+	{
+		// The slice's real content (imported species and filter assets, stocked as in
+		// tank_setup.json) running in a game world: the school uses each species' own swim profile.
+		const TSharedPtr<FJsonObject> SpeciesFile = LoadDataFile(Test, TEXT("species.json"));
+		const TSharedPtr<FJsonObject> FilterFile = LoadDataFile(Test, TEXT("filter_models.json"));
+		const TSharedPtr<FJsonObject> SetupFile = LoadDataFile(Test, TEXT("tank_setup.json"));
+		if (!SpeciesFile || !FilterFile || !SetupFile)
+		{
+			return false;
+		}
+		TMap<FString, UAquariaSpeciesDefinition*> SpeciesById;
+		for (const TSharedPtr<FJsonValue>& Value : SpeciesFile->GetArrayField(TEXT("species")))
+		{
+			const FJsonObject& Json = *Value->AsObject();
+			UAquariaSpeciesDefinition* Species = LoadContent<UAquariaSpeciesDefinition>(SpeciesFolder, Json.GetStringField(TEXT("asset_name")));
+			if (!Test.TestNotNull(FString::Printf(TEXT("%s is imported"), *Json.GetStringField(TEXT("id"))), Species))
+			{
+				return false;
+			}
+			SpeciesById.Add(Json.GetStringField(TEXT("id")), Species);
+		}
+		UAquariaFilterModelDefinition* Model = nullptr;
+		for (const TSharedPtr<FJsonValue>& Value : FilterFile->GetArrayField(TEXT("filters")))
+		{
+			const FJsonObject& Json = *Value->AsObject();
+			if (Json.GetStringField(TEXT("id")) == SetupFile->GetStringField(TEXT("filter_model")))
+			{
+				Model = LoadContent<UAquariaFilterModelDefinition>(FilterFolder, Json.GetStringField(TEXT("asset_name")));
+			}
+		}
+		if (!Test.TestNotNull(TEXT("The tank's filter model is imported"), Model))
+		{
+			return false;
+		}
+
+		AquariaTest::FWorld World;
+		if (!World.Begin(Test))
+		{
+			return false;
+		}
+		const FTransform Transform(FVector(0.0, 0.0, 81.0));
+		AAquariaTankActor* Tank = World.Get()->SpawnActorDeferred<AAquariaTankActor>(AAquariaTankActor::StaticClass(), Transform);
+		if (!Test.TestNotNull(TEXT("The tank spawns"), Tank))
+		{
+			World.End(Test);
+			return false;
+		}
+		Tank->Setup.Stocking.Reset();
+		int32 FishCount = 0;
+		for (const TSharedPtr<FJsonValue>& Value : SetupFile->GetArrayField(TEXT("stocking")))
+		{
+			const FJsonObject& Entry = *Value->AsObject();
+			Tank->Setup.Stocking.Add({ SpeciesById.FindRef(Entry.GetStringField(TEXT("species"))), static_cast<int32>(Entry.GetIntegerField(TEXT("count"))) });
+			FishCount += static_cast<int32>(Entry.GetIntegerField(TEXT("count")));
+		}
+		Tank->GetFilter()->FilterModel = Model;
+		// The startup tank's aquascape, from the imported catalog.
+		const TSharedPtr<FJsonObject> ScapeFile = LoadDataFile(Test, TEXT("scape_items.json"));
+		UAquariaScapeCatalog* Catalog = ScapeFile ? LoadContent<UAquariaScapeCatalog>(ScapeFolder, ScapeFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
+		Test.TestNotNull(TEXT("The aquascape catalog is imported"), Catalog);
+		Tank->Setup.ScapeCatalog = Catalog;
+		// ...and its filter media catalog.
+		const TSharedPtr<FJsonObject> MediaFile = LoadDataFile(Test, TEXT("filter_media.json"));
+		Tank->Setup.MediaCatalog = MediaFile ? LoadContent<UAquariaFilterMediaCatalog>(MediaFolder, MediaFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
+		Test.TestNotNull(TEXT("The filter media catalog is imported"), Tank->Setup.MediaCatalog.Get());
+		// ...its equipment catalog, heater and room.
+		const TSharedPtr<FJsonObject> EquipmentFile = LoadDataFile(Test, TEXT("equipment.json"));
+		Tank->Setup.EquipmentCatalog = EquipmentFile ? LoadContent<UAquariaEquipmentCatalog>(EquipmentFolder, EquipmentFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
+		if (Test.TestNotNull(TEXT("The equipment catalog is imported"), Tank->Setup.EquipmentCatalog.Get()))
+		{
+			const FName HeaterId(*SetupFile->GetObjectField(TEXT("heater"))->GetStringField(TEXT("model")));
+			Tank->Setup.HeaterModel = const_cast<UAquariaHeaterDefinition*>(Tank->Setup.EquipmentCatalog->FindHeater(HeaterId));
+			Test.TestNotNull(TEXT("The setup's heater is in the equipment catalog"), Tank->Setup.HeaterModel.Get());
+			const TSharedPtr<FJsonObject> Light = SetupFile->GetObjectField(TEXT("light"));
+			Tank->Setup.LightModel = const_cast<UAquariaLightDefinition*>(Tank->Setup.EquipmentCatalog->FindLight(FName(*Light->GetStringField(TEXT("model")))));
+			Tank->Setup.LightOnHour = Light->GetNumberField(TEXT("on_hour"));
+			Tank->Setup.LightOffHour = Light->GetNumberField(TEXT("off_hour"));
+			Test.TestNotNull(TEXT("The setup's light is in the equipment catalog"), Tank->Setup.LightModel.Get());
+			// The air pump stays off, as in the slice (it only changes the gases, not the fish's room).
+			Tank->Setup.AirPumpModel = const_cast<UAquariaAirPumpDefinition*>(Tank->Setup.EquipmentCatalog->FindAirPump(FName(*SetupFile->GetObjectField(TEXT("air_pump"))->GetStringField(TEXT("model")))));
+			Tank->Setup.AirPumpMode = EAquariaAirPumpMode::Off;
+			Test.TestNotNull(TEXT("The setup's air pump is in the equipment catalog"), Tank->Setup.AirPumpModel.Get());
+		}
+		const TSharedPtr<FJsonObject> Room = SetupFile->GetObjectField(TEXT("room"));
+		Tank->Setup.Room.MeanTemperatureC = Room->GetNumberField(TEXT("mean_temperature_c"));
+		Tank->Setup.Room.DailySwingC = Room->GetNumberField(TEXT("daily_swing_c"));
+		Tank->Setup.Room.WarmestHour = Room->GetNumberField(TEXT("warmest_hour"));
+		Tank->Setup.Scape.Reset();
+		for (const TSharedPtr<FJsonValue>& Value : SetupFile->GetArrayField(TEXT("scape")))
+		{
+			const FJsonObject& Entry = *Value->AsObject();
+			FAquariaScapePlacement Placement;
+			Placement.Item = Catalog ? const_cast<UAquariaScapeItemDefinition*>(Catalog->FindItem(FName(*Entry.GetStringField(TEXT("item"))))) : nullptr;
+			const TArray<TSharedPtr<FJsonValue>>& Position = Entry.GetArrayField(TEXT("position_cm"));
+			Placement.PositionCm = Position.Num() == 2 ? FVector2D(Position[0]->AsNumber(), Position[1]->AsNumber()) : FVector2D::ZeroVector;
+			Placement.YawDeg = Entry.GetNumberField(TEXT("yaw_deg"));
+			Placement.Scale = Entry.GetNumberField(TEXT("scale"));
+			Tank->Setup.Scape.Add(Placement);
+		}
+		if (ForcedTankId.IsValid())
+		{
+			// The id a run is given (PostActorCreated makes a new one), as the world tests force it.
+			const FStructProperty* Property = FindFProperty<FStructProperty>(AAquariaTankActor::StaticClass(), TEXT("TankId"));
+			if (Test.TestNotNull(TEXT("The tank has a TankId property"), Property))
+			{
+				*Property->ContainerPtrToValuePtr<FGuid>(Tank) = ForcedTankId;
+			}
+		}
+		Tank->FinishSpawning(Transform);
+		if (ForcedTankId.IsValid())
+		{
+			Test.TestEqual(TEXT("The tank keeps the forced id"), Tank->GetActiveTankId(), ForcedTankId);
+		}
+
+		Test.TestTrue(TEXT("The tank runs with the imported content"), Tank->IsRunningInSimulation());
+		const UAquariaFishSchoolComponent* School = Tank->GetFishSchool();
+		Test.TestEqual(TEXT("Every stocked fish swims"), School->GetSchool().GetFish().Num(), FishCount);
+		if (Test.TestEqual(TEXT("Every species is drawn"), School->GetSpeciesCount(), SpeciesById.Num()))
+		{
+			for (int32 Index = 0; Index < School->GetSpeciesCount(); ++Index)
+			{
+				const UAquariaSpeciesDefinition* Species = School->GetSpecies(Index);
+				const FAquariaSwimProfile Expected = Species ? Species->MakeSwimProfile() : FAquariaSwimProfile();
+				const FAquariaSwimProfile& Actual = School->GetSchool().GetProfiles()[Index];
+				Test.TestTrue(FString::Printf(TEXT("%s swims with its own profile (size, speeds, height band)"), *GetNameSafe(Species)),
+					Species && FMath::IsNearlyEqual(Actual.BodyLengthCm, Expected.BodyLengthCm) && FMath::IsNearlyEqual(Actual.CruiseSpeedCmPerSec, Expected.CruiseSpeedCmPerSec)
+					&& FMath::IsNearlyEqual(Actual.MaxSpeedCmPerSec, Expected.MaxSpeedCmPerSec) && FMath::IsNearlyEqual(Actual.TurnRateDegPerSec, Expected.TurnRateDegPerSec)
+					&& FMath::IsNearlyEqual(Actual.MinHeightFraction, Expected.MinHeightFraction) && FMath::IsNearlyEqual(Actual.MaxHeightFraction, Expected.MaxHeightFraction)
+					&& Actual.bFeedsFromSubstrate == Expected.bFeedsFromSubstrate);
+			}
+		}
+
+		TArray<FVector> Start;
+		for (const FAquariaFishSchoolSim::FFish& Fish : School->GetSchool().GetFish())
+		{
+			Start.Add(Fish.Position);
+		}
+		// Every fish leaves its starting spot. Gouramis and corydoras hover for up to 5 s after reaching
+		// a target, so the farthest each gets over 15 s counts, not where it is after a 5 s window.
+		TArray<double> Farthest;
+		Farthest.Init(0.0, Start.Num());
+		for (int32 Second = 0; Second < 15; ++Second)
+		{
+			World.Tick(1.0);
+			for (int32 Index = 0; Index < Start.Num() && Index < School->GetSchool().GetFish().Num(); ++Index)
+			{
+				Farthest[Index] = FMath::Max(Farthest[Index], FVector::Dist(Start[Index], School->GetSchool().GetFish()[Index].Position));
+			}
+		}
+		int32 Moved = 0;
+		FString Still;
+		for (int32 Index = 0; Index < Farthest.Num(); ++Index)
+		{
+			Moved += Farthest[Index] > 1.0 ? 1 : 0;
+			Still += Farthest[Index] > 1.0 ? FString() : FString::Printf(TEXT(" fish %d at (%.1f, %.1f, %.1f)"), Index, Start[Index].X, Start[Index].Y, Start[Index].Z);
+		}
+		Test.TestEqual(FString::Printf(TEXT("Every fish moves (still:%s)"), *Still), Moved, FishCount);
+		const FAquariaFishSchoolSim::FStats& Stats = School->GetSchool().GetStats();
+		Test.TestEqual(TEXT("No fish needed recovery from invalid values"), Stats.InvalidStateRecoveries, int64(0));
+		const double ClampShare = Stats.FishSubsteps > 0 ? double(Stats.ConstraintClamps) / double(Stats.FishSubsteps) : 1.0;
+		Test.TestTrue(FString::Printf(TEXT("Hard corrections stay rare with the real species (%.3f%% of fish-steps; limit 1%%)"), 100.0 * ClampShare), ClampShare < 0.01);
+		// A fish wedged between surfaces now slides instead of being corrected (fixed after M17), so it
+		// would show as a fish that keeps making no progress: one stuck the whole run retargets about 4
+		// times (every StuckWindowSeconds, 3 s); swimming fish do it at most now and then.
+		int32 MostStuck = 0;
+		for (const FAquariaFishSchoolSim::FFish& Fish : School->GetSchool().GetFish())
+		{
+			MostStuck = FMath::Max(MostStuck, Fish.StuckRetargets);
+		}
+		Test.TestTrue(FString::Printf(TEXT("No fish stays stuck (most retargets for no progress by one fish: %d; limit 2)"), MostStuck), MostStuck <= 2);
+		if (ClampShare >= 0.01 || MostStuck > 2)
+		{
+			// Everything random in the school derives from the tank id: log it and where each fish ended
+			// up, so a recurrence can be reproduced (as ImportedSpeciesSwimFixedTank does).
+			FString Where;
+			for (const FAquariaFishSchoolSim::FFish& Fish : School->GetSchool().GetFish())
+			{
+				Where += FString::Printf(TEXT(" %s@(%.1f, %.1f, %.1f) profile %d, %lld clamps, %d stuck"), *Fish.FishId.ToString(), Fish.Position.X, Fish.Position.Y, Fish.Position.Z, Fish.ProfileIndex,
+					Fish.ConstraintClamps, Fish.StuckRetargets);
+			}
+			Test.AddInfo(FString::Printf(TEXT("Tank id %s; swim bounds %s; fish:%s"), *Tank->GetActiveTankId().ToString(), *School->GetSchool().GetSwimBounds().ToString(), *Where));
+		}
+		World.End(Test);
+		return true;
+	}
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaImportedSpeciesSwimTest, "Aquaria.Content.ImportedSpeciesSwimInATank", AquariaTest::Flags)
 
 bool FAquariaImportedSpeciesSwimTest::RunTest(const FString& Parameters)
 {
-	using namespace AquariaContentTests;
+	return AquariaContentTests::RunImportedSwim(*this, FGuid());
+}
 
-	// The slice's real content (imported species and filter assets, stocked as in
-	// tank_setup.json) running in a game world: the school uses each species' own swim profile.
-	const TSharedPtr<FJsonObject> SpeciesFile = LoadDataFile(*this, TEXT("species.json"));
-	const TSharedPtr<FJsonObject> FilterFile = LoadDataFile(*this, TEXT("filter_models.json"));
-	const TSharedPtr<FJsonObject> SetupFile = LoadDataFile(*this, TEXT("tank_setup.json"));
-	if (!SpeciesFile || !FilterFile || !SetupFile)
-	{
-		return false;
-	}
-	TMap<FString, UAquariaSpeciesDefinition*> SpeciesById;
-	for (const TSharedPtr<FJsonValue>& Value : SpeciesFile->GetArrayField(TEXT("species")))
-	{
-		const FJsonObject& Json = *Value->AsObject();
-		UAquariaSpeciesDefinition* Species = LoadContent<UAquariaSpeciesDefinition>(SpeciesFolder, Json.GetStringField(TEXT("asset_name")));
-		if (!TestNotNull(FString::Printf(TEXT("%s is imported"), *Json.GetStringField(TEXT("id"))), Species))
-		{
-			return false;
-		}
-		SpeciesById.Add(Json.GetStringField(TEXT("id")), Species);
-	}
-	UAquariaFilterModelDefinition* Model = nullptr;
-	for (const TSharedPtr<FJsonValue>& Value : FilterFile->GetArrayField(TEXT("filters")))
-	{
-		const FJsonObject& Json = *Value->AsObject();
-		if (Json.GetStringField(TEXT("id")) == SetupFile->GetStringField(TEXT("filter_model")))
-		{
-			Model = LoadContent<UAquariaFilterModelDefinition>(FilterFolder, Json.GetStringField(TEXT("asset_name")));
-		}
-	}
-	if (!TestNotNull(TEXT("The tank's filter model is imported"), Model))
-	{
-		return false;
-	}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaImportedSpeciesSwimFixedTankTest, "Aquaria.Content.ImportedSpeciesSwimFixedTank", AquariaTest::Flags)
 
-	AquariaTest::FWorld World;
-	if (!World.Begin(*this))
-	{
-		return false;
-	}
-	const FTransform Transform(FVector(0.0, 0.0, 81.0));
-	AAquariaTankActor* Tank = World.Get()->SpawnActorDeferred<AAquariaTankActor>(AAquariaTankActor::StaticClass(), Transform);
-	if (!TestNotNull(TEXT("The tank spawns"), Tank))
-	{
-		World.End(*this);
-		return false;
-	}
-	Tank->Setup.Stocking.Reset();
-	int32 FishCount = 0;
-	for (const TSharedPtr<FJsonValue>& Value : SetupFile->GetArrayField(TEXT("stocking")))
-	{
-		const FJsonObject& Entry = *Value->AsObject();
-		Tank->Setup.Stocking.Add({ SpeciesById.FindRef(Entry.GetStringField(TEXT("species"))), static_cast<int32>(Entry.GetIntegerField(TEXT("count"))) });
-		FishCount += static_cast<int32>(Entry.GetIntegerField(TEXT("count")));
-	}
-	Tank->GetFilter()->FilterModel = Model;
-	// The startup tank's aquascape, from the imported catalog.
-	const TSharedPtr<FJsonObject> ScapeFile = LoadDataFile(*this, TEXT("scape_items.json"));
-	UAquariaScapeCatalog* Catalog = ScapeFile ? LoadContent<UAquariaScapeCatalog>(ScapeFolder, ScapeFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
-	TestNotNull(TEXT("The aquascape catalog is imported"), Catalog);
-	Tank->Setup.ScapeCatalog = Catalog;
-	// ...and its filter media catalog.
-	const TSharedPtr<FJsonObject> MediaFile = LoadDataFile(*this, TEXT("filter_media.json"));
-	Tank->Setup.MediaCatalog = MediaFile ? LoadContent<UAquariaFilterMediaCatalog>(MediaFolder, MediaFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
-	TestNotNull(TEXT("The filter media catalog is imported"), Tank->Setup.MediaCatalog.Get());
-	// ...its equipment catalog, heater and room.
-	const TSharedPtr<FJsonObject> EquipmentFile = LoadDataFile(*this, TEXT("equipment.json"));
-	Tank->Setup.EquipmentCatalog = EquipmentFile ? LoadContent<UAquariaEquipmentCatalog>(EquipmentFolder, EquipmentFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
-	if (TestNotNull(TEXT("The equipment catalog is imported"), Tank->Setup.EquipmentCatalog.Get()))
-	{
-		const FName HeaterId(*SetupFile->GetObjectField(TEXT("heater"))->GetStringField(TEXT("model")));
-		Tank->Setup.HeaterModel = const_cast<UAquariaHeaterDefinition*>(Tank->Setup.EquipmentCatalog->FindHeater(HeaterId));
-		TestNotNull(TEXT("The setup's heater is in the equipment catalog"), Tank->Setup.HeaterModel.Get());
-		const TSharedPtr<FJsonObject> Light = SetupFile->GetObjectField(TEXT("light"));
-		Tank->Setup.LightModel = const_cast<UAquariaLightDefinition*>(Tank->Setup.EquipmentCatalog->FindLight(FName(*Light->GetStringField(TEXT("model")))));
-		Tank->Setup.LightOnHour = Light->GetNumberField(TEXT("on_hour"));
-		Tank->Setup.LightOffHour = Light->GetNumberField(TEXT("off_hour"));
-		TestNotNull(TEXT("The setup's light is in the equipment catalog"), Tank->Setup.LightModel.Get());
-		// The air pump stays off, as in the slice (it only changes the gases, not the fish's room).
-		Tank->Setup.AirPumpModel = const_cast<UAquariaAirPumpDefinition*>(Tank->Setup.EquipmentCatalog->FindAirPump(FName(*SetupFile->GetObjectField(TEXT("air_pump"))->GetStringField(TEXT("model")))));
-		Tank->Setup.AirPumpMode = EAquariaAirPumpMode::Off;
-		TestNotNull(TEXT("The setup's air pump is in the equipment catalog"), Tank->Setup.AirPumpModel.Get());
-	}
-	const TSharedPtr<FJsonObject> Room = SetupFile->GetObjectField(TEXT("room"));
-	Tank->Setup.Room.MeanTemperatureC = Room->GetNumberField(TEXT("mean_temperature_c"));
-	Tank->Setup.Room.DailySwingC = Room->GetNumberField(TEXT("daily_swing_c"));
-	Tank->Setup.Room.WarmestHour = Room->GetNumberField(TEXT("warmest_hour"));
-	Tank->Setup.Scape.Reset();
-	for (const TSharedPtr<FJsonValue>& Value : SetupFile->GetArrayField(TEXT("scape")))
-	{
-		const FJsonObject& Entry = *Value->AsObject();
-		FAquariaScapePlacement Placement;
-		Placement.Item = Catalog ? const_cast<UAquariaScapeItemDefinition*>(Catalog->FindItem(FName(*Entry.GetStringField(TEXT("item"))))) : nullptr;
-		const TArray<TSharedPtr<FJsonValue>>& Position = Entry.GetArrayField(TEXT("position_cm"));
-		Placement.PositionCm = Position.Num() == 2 ? FVector2D(Position[0]->AsNumber(), Position[1]->AsNumber()) : FVector2D::ZeroVector;
-		Placement.YawDeg = Entry.GetNumberField(TEXT("yaw_deg"));
-		Placement.Scale = Entry.GetNumberField(TEXT("scale"));
-		Tank->Setup.Scape.Add(Placement);
-	}
-	Tank->FinishSpawning(Transform);
-
-	TestTrue(TEXT("The tank runs with the imported content"), Tank->IsRunningInSimulation());
-	const UAquariaFishSchoolComponent* School = Tank->GetFishSchool();
-	TestEqual(TEXT("Every stocked fish swims"), School->GetSchool().GetFish().Num(), FishCount);
-	if (TestEqual(TEXT("Every species is drawn"), School->GetSpeciesCount(), SpeciesById.Num()))
-	{
-		for (int32 Index = 0; Index < School->GetSpeciesCount(); ++Index)
-		{
-			const UAquariaSpeciesDefinition* Species = School->GetSpecies(Index);
-			const FAquariaSwimProfile Expected = Species ? Species->MakeSwimProfile() : FAquariaSwimProfile();
-			const FAquariaSwimProfile& Actual = School->GetSchool().GetProfiles()[Index];
-			TestTrue(FString::Printf(TEXT("%s swims with its own profile (size, speeds, height band)"), *GetNameSafe(Species)),
-				Species && FMath::IsNearlyEqual(Actual.BodyLengthCm, Expected.BodyLengthCm) && FMath::IsNearlyEqual(Actual.CruiseSpeedCmPerSec, Expected.CruiseSpeedCmPerSec)
-				&& FMath::IsNearlyEqual(Actual.MaxSpeedCmPerSec, Expected.MaxSpeedCmPerSec) && FMath::IsNearlyEqual(Actual.TurnRateDegPerSec, Expected.TurnRateDegPerSec)
-				&& FMath::IsNearlyEqual(Actual.MinHeightFraction, Expected.MinHeightFraction) && FMath::IsNearlyEqual(Actual.MaxHeightFraction, Expected.MaxHeightFraction)
-				&& Actual.bFeedsFromSubstrate == Expected.bFeedsFromSubstrate);
-		}
-	}
-
-	TArray<FVector> Start;
-	for (const FAquariaFishSchoolSim::FFish& Fish : School->GetSchool().GetFish())
-	{
-		Start.Add(Fish.Position);
-	}
-	// Every fish leaves its starting spot. Gouramis and corydoras hover for up to 5 s after reaching
-	// a target, so the farthest each gets over 15 s counts, not where it is after a 5 s window.
-	TArray<double> Farthest;
-	Farthest.Init(0.0, Start.Num());
-	for (int32 Second = 0; Second < 15; ++Second)
-	{
-		World.Tick(1.0);
-		for (int32 Index = 0; Index < Start.Num() && Index < School->GetSchool().GetFish().Num(); ++Index)
-		{
-			Farthest[Index] = FMath::Max(Farthest[Index], FVector::Dist(Start[Index], School->GetSchool().GetFish()[Index].Position));
-		}
-	}
-	int32 Moved = 0;
-	FString Still;
-	for (int32 Index = 0; Index < Farthest.Num(); ++Index)
-	{
-		Moved += Farthest[Index] > 1.0 ? 1 : 0;
-		Still += Farthest[Index] > 1.0 ? FString() : FString::Printf(TEXT(" fish %d at (%.1f, %.1f, %.1f)"), Index, Start[Index].X, Start[Index].Y, Start[Index].Z);
-	}
-	TestEqual(FString::Printf(TEXT("Every fish moves (still:%s)"), *Still), Moved, FishCount);
-	const FAquariaFishSchoolSim::FStats& Stats = School->GetSchool().GetStats();
-	TestEqual(TEXT("No fish needed recovery from invalid values"), Stats.InvalidStateRecoveries, int64(0));
-	const double ClampShare = Stats.FishSubsteps > 0 ? double(Stats.ConstraintClamps) / double(Stats.FishSubsteps) : 1.0;
-	TestTrue(FString::Printf(TEXT("Hard corrections stay rare with the real species (%.3f%% of fish-steps; limit 1%%)"), 100.0 * ClampShare), ClampShare < 0.01);
-	if (ClampShare >= 0.01)
-	{
-		// This failed once in a full run (7.692% = 1/13: one fish corrected on every step) and never
-		// alone. Everything random in the school derives from the tank id: log it and where each fish
-		// ended up, so a recurrence can be reproduced.
-		FString Where;
-		for (const FAquariaFishSchoolSim::FFish& Fish : School->GetSchool().GetFish())
-		{
-			Where += FString::Printf(TEXT(" %s@(%.1f, %.1f, %.1f)"), *Fish.FishId.ToString(), Fish.Position.X, Fish.Position.Y, Fish.Position.Z);
-		}
-		AddInfo(FString::Printf(TEXT("Tank id %s; swim bounds %s; fish:%s"), *Tank->GetActiveTankId().ToString(), *School->GetSchool().GetSwimBounds().ToString(), *Where));
-	}
-	World.End(*this);
-	return true;
+bool FAquariaImportedSpeciesSwimFixedTankTest::RunTest(const FString& Parameters)
+{
+	// The tank id of the one full run (M17) where a corydoras wedged between the java fern, the
+	// driftwood and the sand was corrected on 1516 of its 1800 substeps (4.236% of all fish-steps).
+	return AquariaContentTests::RunImportedSwim(*this, FGuid(0x5E41A5D8, 0x4B45D5AA, 0xA252E5B5, 0xEB8196AF));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaStartupMapTankTest, "Aquaria.Content.StartupMapHasConfiguredTank", AquariaTest::Flags)

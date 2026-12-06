@@ -130,6 +130,10 @@ public:
 		/** Stuck detection: where the fish was at the start of the current window. */
 		FVector ProgressAnchor = FVector::ZeroVector;
 		double ProgressSeconds = 0.0;
+		/** Substeps where a hard constraint had to move this fish (diagnostics; see FStats::ConstraintClamps). */
+		int64 ConstraintClamps = 0;
+		/** Times it picked a new target for making no progress (diagnostics; see FStats::StuckRetargets). */
+		int32 StuckRetargets = 0;
 		FRandomStream Random;
 
 		AquariaFishBodyPlan::FPose GetPose() const;
@@ -401,6 +405,13 @@ private:
 	void UpdateSchoolTargets(double Dt);
 	void UpdateFeeding(int32 FishIndex, double Dt);
 	FVector ComputeDesiredDirection(int32 FishIndex) const;
+	/**
+	 * Vector less its part that points into the surfaces a fish at Position touches (glass, substrate,
+	 * water surface, obstacles: within ContactMarginCm), so a desire or a move slides along them
+	 * instead of being corrected back each substep. OutNormalSum, if given, gets the sum of their
+	 * outward normals (zero when it touches nothing).
+	 */
+	FVector SlideAlongContacts(int32 ProfileIndex, const FVector& Position, const FVector& Vector, FVector* OutNormalSum = nullptr) const;
 	double ComputeTargetSpeed(const FFish& InFish) const;
 	void Steer(FFish& InFish, const FVector& DesiredDirection, double Dt) const;
 	/** Applies the hard constraints after a move. Returns true if they had to move the fish. */

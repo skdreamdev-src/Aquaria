@@ -26,6 +26,8 @@ namespace AquariaFishSchoolImpl
 	constexpr double YawRateSmoothingPerSec = 6.0;
 	constexpr int32 SpawnAttempts = 32;
 	constexpr int32 CorrectionRounds = 4;
+	/** A fish this close to a surface (glass, substrate, water surface, obstacle) is touching it: it slides along it. */
+	constexpr double ContactMarginCm = 0.25;
 	constexpr double TwoPi = 2.0 * UE_DOUBLE_PI;
 
 	double RandRange(FRandomStream& Random, double Min, double Max)
@@ -431,6 +433,7 @@ void FAquariaFishSchoolSim::Substep(double Dt)
 		if (ApplyHardConstraints(Agent))
 		{
 			++Stats.ConstraintClamps;
+			++Agent.ConstraintClamps;
 		}
 		if (!IsValidFishPosition(Agent.ProfileIndex, Agent.Position) && IsValidFishPosition(Before.ProfileIndex, Before.Position))
 		{
@@ -748,7 +751,77 @@ FVector FAquariaFishSchoolSim::ComputeDesiredDirection(int32 FishIndex) const
 	{
 		Desire.Z *= HoverVerticalShare;
 	}
-	return Desire;
+	// Touching a surface, the fish wants only what it can do: the part of its desire that points
+	// into the surface goes, so it turns to slide along it. Wedged where every way it wants leads
+	// into one (between two obstacles and the sand, say), it turns to back out along their normals.
+	FVector NormalSum = FVector::ZeroVector;
+	const FVector Slid = SlideAlongContacts(Agent.ProfileIndex, Agent.Position, Desire, &NormalSum);
+	if (Slid.Size() < 0.05 * Desire.Size() && !NormalSum.IsNearlyZero())
+	{
+		return NormalSum.GetSafeNormal() * Desire.Size();
+	}
+	return Slid;
+}
+
+FVector FAquariaFishSchoolSim::SlideAlongContacts(int32 ProfileIndex, const FVector& Position, const FVector& Vector, FVector* OutNormalSum) const
+{
+	using namespace AquariaFishSchoolImpl;
+
+	const FDerived& Values = Derived[ProfileIndex];
+	const FBox& Bounds = Values.ClearedBounds;
+	TArray<FVector, TInlineAllocator<8>> Normals;
+	for (int32 Axis = 0; Axis < 3; ++Axis)
+	{
+		if (Position[Axis] - Bounds.Min[Axis] < ContactMarginCm)
+		{
+			FVector Normal = FVector::ZeroVector;
+			Normal[Axis] = 1.0;
+			Normals.Add(Normal);
+		}
+		if (Bounds.Max[Axis] - Position[Axis] < ContactMarginCm)
+		{
+			FVector Normal = FVector::ZeroVector;
+			Normal[Axis] = -1.0;
+			Normals.Add(Normal);
+		}
+	}
+	for (const FAquariaSwimObstacle& Obstacle : Obstacles)
+	{
+		const FVector Offset = Position - ClosestPointOnSegment(Obstacle.PointA, Obstacle.PointB, Position);
+		if (Offset.Size() - (Obstacle.RadiusCm + Values.Clearance) < ContactMarginCm)
+		{
+			Normals.Add(Offset.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector));
+		}
+	}
+	if (OutNormalSum)
+	{
+		*OutNormalSum = FVector::ZeroVector;
+		for (const FVector& Normal : Normals)
+		{
+			*OutNormalSum += Normal;
+		}
+	}
+
+	// Remove the part pointing into each surface touched; a few rounds settle where two meet.
+	FVector Result = Vector;
+	for (int32 Round = 0; Round < CorrectionRounds; ++Round)
+	{
+		bool bChanged = false;
+		for (const FVector& Normal : Normals)
+		{
+			const double Into = FVector::DotProduct(Result, Normal);
+			if (Into < 0.0)
+			{
+				Result -= Normal * Into;
+				bChanged = true;
+			}
+		}
+		if (!bChanged)
+		{
+			break;
+		}
+	}
+	return Result;
 }
 
 double FAquariaFishSchoolSim::ComputeTargetSpeed(const FFish& InFish) const
@@ -803,7 +876,9 @@ void FAquariaFishSchoolSim::Steer(FFish& InFish, const FVector& DesiredDirection
 	const double TargetSpeed = ComputeTargetSpeed(InFish);
 	const double MaxSpeedChange = FMath::Max(10.0, 2.0 * Profile.MaxSpeedCmPerSec) * Dt;
 	InFish.Speed = FMath::Clamp(InFish.Speed + FMath::Clamp(TargetSpeed - InFish.Speed, -MaxSpeedChange, MaxSpeedChange), 0.0, Profile.MaxSpeedCmPerSec);
-	InFish.Position += InFish.Heading * (InFish.Speed * Dt);
+	// The move slides along what the fish touches: it never swims into it, so the hard constraints
+	// do not have to turn it away, and its turn towards the way out builds up step by step.
+	InFish.Position += SlideAlongContacts(InFish.ProfileIndex, InFish.Position, InFish.Heading * (InFish.Speed * Dt));
 
 	const double BeatScale = 0.4 + 0.6 * FMath::Clamp(InFish.Speed / FMath::Max(Profile.CruiseSpeedCmPerSec, 0.1), 0.0, 2.0);
 	InFish.TailPhaseRad = FMath::Fmod(InFish.TailPhaseRad + TwoPi * Profile.TailBeatHz * BeatScale * Dt, TwoPi);
@@ -949,6 +1024,7 @@ void FAquariaFishSchoolSim::UpdateWanderAndHover(FFish& InFish, double Dt)
 		if (FVector::Dist(InFish.Position, InFish.ProgressAnchor) < Settings.StuckDistanceCm)
 		{
 			++Stats.StuckRetargets;
+			++InFish.StuckRetargets;
 			PickWanderTarget(InFish);
 		}
 		InFish.ProgressAnchor = InFish.Position;

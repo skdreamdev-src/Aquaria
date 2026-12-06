@@ -4,6 +4,48 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — Fix: a fish wedged between obstacles and the sand
+
+### What failed
+`Aquaria.Content.ImportedSpeciesSwimInATank` failed in a full run in M8 and again in M17 (4.236% of fish-steps hard-corrected, against a 1% limit). The M17 failure logged its tank id, from which the school's randomness derives.
+
+### Cause
+- The failure reproduced exactly with that tank id: one corydoras was corrected on 1516 of its 1800 substeps.
+- It sat on the sand in a pocket formed by:
+  - the java fern's grown capsule, which reaches the sand and pushed it sideways and down;
+  - the end of the driftwood, which pushed it the other way;
+  - the sand below.
+- Obstacle avoidance made its desire mostly "down", with a small sideways part pointing into the driftwood.
+- Each substep, three things happened in turn:
+  - it turned 1.5° towards that desire and swam into a surface;
+  - the hard constraints pushed it back and removed most of its heading;
+  - renormalising what was left of the heading undid the turn.
+- So it never faced the open way out. Picking new targets did not help, because avoidance outweighed the pull of the target.
+- It was also exactly on the sand, where the pitch limit (nose and tail clear of the sand) allows no pitch at all.
+
+### Fix
+- A fish touching a surface slides along it (`FAquariaFishSchoolSim::SlideAlongContacts`). "Touching" means within 0.25 cm of the glass, sand, water surface or an obstacle.
+  - Its desire loses the part that points into the surfaces it touches, so it turns towards a way it can go.
+  - Its move loses that part too, so it never swims into the surface. The hard constraints no longer strip its heading, and its turn builds up step by step.
+  - Wedged where every way it wants leads into a surface, it turns to back out along the surfaces' normals.
+- The pitch limit is unchanged.
+- Each fish now counts its own hard corrections and its stuck retargets, for diagnostics.
+
+### Tests
+- The swim test now runs through `RunImportedSwim`, which can force the tank id. `Aquaria.Content.ImportedSpeciesSwimFixedTank` replays the failing id.
+- The swim test also checks that no fish stays stuck: no fish may retarget more than twice in 15 s for making no progress. A wedged fish no longer shows as hard corrections, since it slides.
+- With the slides switched off, the fixed-tank case fails both checks: 4.236% hard corrections, and one fish retargeting 4 times. With them on, it passes.
+- 30 random tank ids gave 0 hard corrections, 0 reverts and at most 2 stuck retargets per run (a temporary sweep, since removed).
+
+### Verification
+- The editor and game targets build with no warnings.
+- Full suite: 221 of 221 pass, the new fixed-tank case among them.
+- The fish, content and aquascape tests (44) passed after the fix, before the full run.
+- No content or import changed, so the import was not rerun.
+- Nothing on screen is verified (no GPU machine). The slide changes how fish move along the glass and obstacles, so it needs a look on a GPU machine.
+
+---
+
 ## 2026-12-06 — M17: Economy core (Phase 5, first milestone)
 
 ### Phase 5 plan
@@ -111,7 +153,7 @@ Nit, kept: transaction labels ("Day 3's care") are saved as English text in `Aqu
 - **`Aquaria.Content.ImportedSpeciesSwimInATank` failed again in a full run.**
   - In the first M17 full run, 4.2% of fish-steps were hard-corrected against a 1% limit. It passed on its own and in the next full run.
   - The test logged the tank id (`5E41A5D84B45D5AAA252E5B5EB8196AF`) and where each fish ended up. M17 does not touch fish movement.
-  - It is the next thing to reproduce and fix.
+  - It is the next thing to reproduce and fix. *(Fixed in the entry above.)*
 - **The editor crashed once on exit after an import that succeeded** (exit code 0xC0000005, after its log closed, with no crash report). The import's assets were unchanged and the next run exited cleanly. If it recurs, run the editor under a debugger to catch the crash.
 - **Economy scope:**
   - The values are placeholders.
