@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AquariaCareState.h"
 #include "AquariaEquipmentState.h"
 #include "AquariaFilterState.h"
 #include "AquariaFishState.h"
@@ -250,6 +251,10 @@ struct AQUARIASIM_API FAquariaTankState
 	 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank|Equipment")
 	bool bLivesFromModels = false;
+
+	/** How well the tank is kept this game day, for the day's income (M17, AquariaEconomy). Tallied by the host's steps. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank|Care")
+	FAquariaCareTally Care;
 
 	FAquariaFeederState* FindFeeder(const FGuid& FeederId)
 	{
@@ -573,6 +578,10 @@ struct AQUARIASIM_API FAquariaStepReport
 	/** Fish that died during the period, in order (each is now in FAquariaTankState::DeadFish). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	TArray<FAquariaDeadFish> Deaths;
+
+	/** Game days that ended during the period and were paid (M17; the host's steps only, FAquariaSimulation::RunSteps). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	TArray<FAquariaCareDay> CareDays;
 
 	/** Dead fish that rotted away during the period (their ids). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")

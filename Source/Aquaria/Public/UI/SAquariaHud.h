@@ -8,6 +8,7 @@
 #include "UI/AquariaConstructionView.h"
 #include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFilterView.h"
+#include "UI/AquariaFinanceView.h"
 #include "UI/AquariaFishView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaWaterView.h"
@@ -24,7 +25,9 @@ enum class EAquariaHudPanel : uint8
 	Plants,
 	Algae,
 	/** The room, the heater and what keeping the water warm takes (M12). */
-	Equipment
+	Equipment,
+	/** Coins, reputation and what each day earns (M17). */
+	Finance
 };
 
 /** Everything the HUD widget shows. Built by AAquariaHUD from simulation state on events. */
@@ -54,6 +57,8 @@ struct AQUARIA_API FAquariaHudState
 	FAquariaFishCompatibilityView FishCompatibility;
 	FAquariaPlantsView Plants;
 	FAquariaAlgaeView Algae;
+	/** Coins, reputation and today's care (the coins chip and the finance panel). */
+	FAquariaFinanceView Finance;
 	/** Construction mode's panels (bActive false outside it). */
 	FAquariaConstructionView Construction;
 
@@ -252,10 +257,10 @@ struct AQUARIA_API FAquariaHudCallbacks
  * The game's UI over the aquarium, in Slate (no assets needed, so it builds and tests headless):
  *  - a compact status strip (top left): water, filter, fish and plant chips, and an algae chip
  *    and an equipment chip while they need attention, each opening its panel, then the clock and
- *    the tank light;
+ *    the tank light, and the coins chip (funds and reputation, opening the finance panel);
  *  - a toolbar (bottom): panels, construction, feeding, pause, speed, save, load and hide-UI;
- *  - one detail panel at a time on the right (water quality, filtration, equipment, fish, plants or
- *    algae), closed by default so the aquarium stays dominant;
+ *  - one detail panel at a time on the right (water quality, filtration, equipment, fish, plants,
+ *    algae or finance), closed by default so the aquarium stays dominant;
  *  - in construction mode: the aquascape items on the left, the item in hand or selected on the
  *    right (unless a detail panel is open) and the construction toolbar in place of the toolbar;
  *  - a feedback line for the result of the last action.
@@ -337,6 +342,7 @@ private:
 	TSharedRef<SWidget> BuildFishPanel();
 	TSharedRef<SWidget> BuildPlantsPanel();
 	TSharedRef<SWidget> BuildAlgaePanel();
+	TSharedRef<SWidget> BuildFinancePanel();
 	TSharedRef<SWidget> BuildConstructionToolbar();
 	TSharedRef<SWidget> BuildItemPanel();
 	TSharedRef<SWidget> BuildPropertiesPanel();

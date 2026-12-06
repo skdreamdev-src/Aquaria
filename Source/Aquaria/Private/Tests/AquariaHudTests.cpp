@@ -7,6 +7,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AquariaEconomy.h"
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
 #include "AquariaTankSimulator.h"
@@ -14,6 +15,7 @@
 #include "AquariaWaterGuidance.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Scape/AquariaScapePlacement.h"
+#include "UI/AquariaFinanceView.h"
 #include "UI/AquariaWearView.h"
 #include "UI/SAquariaHud.h"
 #include "Widgets/Input/SButton.h"
@@ -893,6 +895,103 @@ bool FAquariaHudConstructionTest::RunTest(const FString& Parameters)
 	Texts = Hud->CollectTexts();
 	TestTrue(TEXT("Out of construction mode the usual toolbar is back"), FindButton(Hud, TEXT("Build")).IsValid() && FindButton(Hud, TEXT("Feed")).IsValid());
 	TestFalse(TEXT("...and its panels are gone"), AnyContains(Texts, TEXT("Rocks")) || AnyContains(Texts, TEXT("Construction")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHudFinanceTest, "Aquaria.UI.Hud.FinancePanel", AquariaTest::Flags)
+
+bool FAquariaHudFinanceTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaHudTests;
+	if (!TestTrue(TEXT("Slate is running (the editor runs it even without a display)"), FSlateApplication::IsInitialized()))
+	{
+		return false;
+	}
+
+	FAquariaEconomyState Economy;
+	Economy.Funds = 533.0;
+	Economy.Reputation = 32.6;
+	FAquariaCareDay First;
+	First.TankId = FGuid(1, 2, 3, 4);
+	First.Day = 1;
+	First.SampledSeconds = 15.0 * AquariaUnits::SecondsPerHour;
+	First.WaterScore = 1.0;
+	First.FishScore = 0.85;
+	First.Care = 0.85;
+	First.Income = 26.0;
+	AquariaEconomy::PayDay(Economy, First, First.SampledSeconds);
+	Economy.Funds = 533.0;
+	Economy.Reputation = 32.6;
+	FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0, 2.0);
+	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 1), TEXT("species.tetra"), 0.4, 0.5);
+	Tank.SimTimeSeconds = AquariaUnits::DayEndSeconds(1) + 6.0 * AquariaUnits::SecondsPerHour;
+	Tank.Care.Day = 2;
+	Tank.Care.SampledSeconds = 6.0 * AquariaUnits::SecondsPerHour;
+	Tank.Care.WaterScoreSeconds = Tank.Care.SampledSeconds;
+	Tank.Care.FishScoreSeconds = 0.9 * Tank.Care.SampledSeconds;
+	FAquariaFinanceViewInput Input;
+	Input.Economy = &Economy;
+	Input.Tank = &Tank;
+
+	FRecorder Recorder;
+	const TSharedRef<SAquariaHud> Hud = SNew(SAquariaHud, Recorder.MakeCallbacks()).ConfirmDelaySeconds(0.0);
+	FAquariaHudState State;
+	State.bHasTank = true;
+	State.ControlsHint = FText::FromString(TEXT("Keys help"));
+	State.Finance = AquariaFinanceView::Build(Input);
+	Hud->SetState(State);
+	auto Click = [&](const FString& Label)
+	{
+		const TSharedPtr<SButton> Button = FindButton(Hud, Label);
+		if (!Button.IsValid())
+		{
+			AddError(FString::Printf(TEXT("No button \"%s\" is shown."), *Label));
+			return FString();
+		}
+		Recorder.Calls.Reset();
+		Button->SimulateClick();
+		return Recorder.Calls.IsEmpty() ? FString() : Recorder.Calls.Last();
+	};
+	const FString OpenFinance = FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::Finance));
+	const FString ClosePanel = FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::None));
+
+	TArray<FString> Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The strip shows the coins and the reputation"), AnyContains(Texts, TEXT("533 coins · Reputation 32")));
+	TestFalse(TEXT("The panel is closed"), AnyContains(Texts, TEXT("Last days")));
+	TestEqual(TEXT("The coins chip opens the finance panel"), Click(TEXT("533 coins · Reputation 32")), OpenFinance);
+	TestEqual(TEXT("So does the toolbar's Finance button"), Click(TEXT("Finance")), OpenFinance);
+
+	State.Panel = EAquariaHudPanel::Finance;
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The panel shows the funds and the reputation"), AnyContains(Texts, TEXT("533 coins")) && AnyContains(Texts, TEXT("Known locally (32 / 100)"))
+		&& AnyContains(Texts, TEXT("Income x0.83.")));
+	TestTrue(TEXT("...today's care and its factors"), AnyContains(Texts, TEXT("Today (day 2) so far")) && AnyContains(Texts, TEXT("Well kept today"))
+		&& AnyContains(Texts, TEXT("OK 90%")) && AnyContains(Texts, TEXT("How safe the water was today")) && AnyContains(Texts, TEXT("Today so far is worth")));
+	TestTrue(TEXT("...the last days"), AnyContains(Texts, TEXT("Last days")) && AnyContains(Texts, TEXT("Day 1")) && AnyContains(Texts, TEXT("+26 coins")));
+	TestTrue(TEXT("...the payments"), AnyContains(Texts, TEXT("Coins in and out")) && AnyContains(Texts, TEXT("Day 1's care")) && AnyContains(Texts, TEXT("+26")));
+	TestTrue(TEXT("...and how it works"), AnyContains(Texts, TEXT("Good to know")) && AnyContains(Texts, TEXT("paid at midnight")));
+	TestEqual(TEXT("With the panel open, the chip closes it"), Click(TEXT("533 coins · Reputation 32")), ClosePanel);
+
+	// Advice shows when care falls.
+	Tank.Care.Deaths = 1;
+	State.Finance = AquariaFinanceView::Build(Input);
+	Hud->SetState(State);
+	TestTrue(TEXT("A death is the advice"), AnyContains(Hud->CollectTexts(), TEXT("1 fish died today")));
+
+	// No days yet; no simulation.
+	Economy.History.Reset();
+	Economy.Transactions.Reset();
+	State.Finance = AquariaFinanceView::Build(Input);
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("Before the first midnight the panel says when the first day is paid"), AnyContains(Texts, TEXT("No day has ended yet")));
+	TestFalse(TEXT("...and lists no payments"), AnyContains(Texts, TEXT("Coins in and out")));
+	State.Finance = AquariaFinanceView::Build(FAquariaFinanceViewInput());
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestFalse(TEXT("Without a simulation there is no coins chip"), AnyContains(Texts, TEXT("Reputation")));
+	TestTrue(TEXT("...and the panel says so"), AnyContains(Texts, TEXT("No running simulation.")));
 	return true;
 }
 

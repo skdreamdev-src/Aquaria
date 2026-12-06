@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Templates/Function.h"
+#include "AquariaEconomy.h"
 #include "AquariaSimClock.h"
 #include "AquariaSimTuning.h"
 #include "AquariaTankState.h"
@@ -30,9 +31,16 @@ struct AQUARIASIM_API FAquariaSimulation
 	UPROPERTY()
 	FAquariaSimTuning Tuning;
 
-	/** Where water readings become a concern (the water-quality bands). Not used by the steps yet. */
+	/** Where water readings become a concern (the water-quality bands). The steps use it to score each tank's care (M17). */
 	UPROPERTY()
 	FAquariaWaterGuidance Guidance;
+
+	/**
+	 * The player's coins and reputation (M17), shared by all tanks. RunSteps tallies each tank's
+	 * care and pays each game day as it ends (AquariaEconomy); the day is in the step report.
+	 */
+	UPROPERTY()
+	FAquariaEconomyState Economy;
 
 	/** Registers a tank. Returns false, and changes nothing, if its id is invalid or already registered. */
 	bool AddTank(FAquariaTankState&& Tank);

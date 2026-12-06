@@ -1,5 +1,6 @@
 #include "AquariaStateValidation.h"
 
+#include "AquariaEconomy.h"
 #include "AquariaScapeState.h"
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
@@ -251,6 +252,9 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 			SlotCheck.NonNegative(TEXT("InstalledAtSimSeconds"), Slot.InstalledAtSimSeconds);
 		}
 	}
+
+	// The day's care tally (M17).
+	AquariaEconomy::ValidateTally(Tank.Care, Tank.SimTimeSeconds, TankWhere, OutErrors);
 
 	// Heat (M12): the room, the heat loss and the heaters.
 	Tank.Room.Validate(TankWhere + TEXT(", room"), OutErrors);

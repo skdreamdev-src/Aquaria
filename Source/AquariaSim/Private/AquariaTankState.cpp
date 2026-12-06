@@ -76,6 +76,7 @@ void FAquariaStepReport::Accumulate(const FAquariaStepReport& Other)
 	FeederFeedings.Append(Other.FeederFeedings);
 	WearEvents.Append(Other.WearEvents);
 	Deaths.Append(Other.Deaths);
+	CareDays.Append(Other.CareDays);
 	RottedAway.Append(Other.RottedAway);
 	Steps += Other.Steps;
 }

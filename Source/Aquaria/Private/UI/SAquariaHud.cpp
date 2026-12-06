@@ -1082,6 +1082,27 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 			]
 		];
 	}
+	// Coins and reputation (M17): information, not an alert, so no band.
+	if (State.Finance.bHasEconomy)
+	{
+		const bool bOpen = State.Panel == EAquariaHudPanel::Finance;
+		NoteKey(FString::Printf(TEXT("coins h%d %s"), bOpen ? 1 : 0, *State.Finance.ChipTooltip.ToString()));
+		Strip->AddSlot()
+		[
+			SNew(SButton)
+			.IsFocusable(false)
+			.ButtonStyle(&Button(bOpen))
+			.ToolTipText(State.Finance.ChipTooltip)
+			.OnClicked_Lambda([this, bOpen]()
+			{
+				HandleAction(FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Finance));
+				return FReply::Handled();
+			})
+			[
+				MakeText(State.Finance.Chip, 10, Text, true, false)
+			]
+		];
+	}
 
 	for (const FText& Problem : State.Problems)
 	{
@@ -1117,6 +1138,8 @@ TSharedRef<SWidget> SAquariaHud::BuildToolbar()
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Plants ? EAquariaHudPanel::None : EAquariaHudPanel::Plants), State.Panel == EAquariaHudPanel::Plants));
 	Add(BuildActionButton(LOCTEXT("AlgaeButton", "Algae"), LOCTEXT("AlgaeButtonTip", "Algae on the glass and in the water: what feeds them, and scrubbing the glass."),
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Algae ? EAquariaHudPanel::None : EAquariaHudPanel::Algae), State.Panel == EAquariaHudPanel::Algae));
+	Add(BuildActionButton(LOCTEXT("FinanceButton", "Finance"), LOCTEXT("FinanceButtonTip", "Coins and reputation: what each day earns, and how well the tank was kept."),
+		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Finance ? EAquariaHudPanel::None : EAquariaHudPanel::Finance), State.Panel == EAquariaHudPanel::Finance));
 	Add(BuildActionButton(LOCTEXT("BuildButton", "Build"), LOCTEXT("BuildButtonTip", "Construction mode (B): place, move, turn and size rocks, driftwood and plants."),
 		FAquariaHudAction::MakeToggleBuild()), 16.0f);
 
@@ -1201,6 +1224,10 @@ TSharedRef<SWidget> SAquariaHud::BuildPanel()
 	case EAquariaHudPanel::Algae:
 		Title = LOCTEXT("AlgaeTitle", "Algae");
 		Body = BuildAlgaePanel();
+		break;
+	case EAquariaHudPanel::Finance:
+		Title = LOCTEXT("FinanceTitle", "Finance");
+		Body = BuildFinancePanel();
 		break;
 	case EAquariaHudPanel::Fish:
 	default:
@@ -2034,6 +2061,101 @@ TSharedRef<SWidget> SAquariaHud::BuildAlgaePanel()
 		Add(MakeText(Driver, 9, Text), 3.0f);
 	}
 	Add(MakeSectionTitle(LOCTEXT("AlgaeNotesTitle", "Good to know")), 6.0f);
+	for (const FText& Note : View.Notes)
+	{
+		Add(MakeText(Note, 9, DimText), 3.0f);
+	}
+	return Box;
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildFinancePanel()
+{
+	using namespace AquariaHudStyle;
+	using namespace AquariaUIFormat;
+	const FAquariaFinanceView& View = State.Finance;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+
+	if (!View.bHasEconomy)
+	{
+		Add(MakeText(View.Summary, 10, DimText), 0.0f);
+		return Box;
+	}
+
+	Add(MakeText(View.Funds, 13, Text, true, false), 0.0f);
+	Add(MakeFact(LOCTEXT("ReputationLabel", "Reputation"), FText::Format(LOCTEXT("ReputationFormat", "{0} ({1})"), View.ReputationWord, View.ReputationValue)), 4.0f);
+	Add(MakeText(View.ReputationDetail, 9, DimText), 2.0f);
+
+	if (!View.bHasTank)
+	{
+		Add(MakeText(View.Summary, 10, DimText), 8.0f);
+	}
+	else
+	{
+		Add(MakeSectionTitle(View.TodayTitle), 4.0f);
+		Add(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MakeBadge(View.Band, View.CareValue)]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(View.Summary, 10)], 0.0f);
+		if (!View.Advice.IsEmpty())
+		{
+			Add(MakeText(View.Advice, 9, Advice), 4.0f);
+		}
+		for (const FAquariaFinanceFactorView* Factor : { &View.Water, &View.Fish, &View.Deaths })
+		{
+			TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+			CardBox->AddSlot().AutoHeight()
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Factor->Label, 10, Text, true, false)]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[MakeBadge(Factor->Band, Factor->Value)]
+			];
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))
+			[
+				MakeText(Factor->Detail, 9, DimText)
+			];
+			Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f, 8.0f))[CardBox], 4.0f);
+		}
+		Add(MakeText(View.Earned, 9, Text), 6.0f);
+	}
+
+	Add(MakeSectionTitle(LOCTEXT("FinanceDaysTitle", "Last days")), 4.0f);
+	if (View.Days.IsEmpty())
+	{
+		Add(MakeText(LOCTEXT("FinanceNoDays", "No day has ended yet: the first is paid at midnight."), 9, DimText), 0.0f);
+	}
+	for (const FAquariaFinanceDayView& Day : View.Days)
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		CardBox->AddSlot().AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Day.Label, 10, Text, true, false)]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[MakeBadge(Day.Band, Day.Care)]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Day.Income, 10, Text, true, false)]
+		];
+		CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))
+		[
+			MakeText(Day.Detail, 9, DimText)
+		];
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f, 6.0f))[CardBox], 3.0f);
+	}
+
+	if (!View.Transactions.IsEmpty())
+	{
+		Add(MakeSectionTitle(LOCTEXT("FinanceTransactionsTitle", "Coins in and out")), 6.0f);
+		for (const FAquariaFinanceTransactionView& Transaction : View.Transactions)
+		{
+			Add(SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 8.0f, 0.0f))[SNew(SBox).WidthOverride(92.0f)[MakeText(Transaction.When, 9, DimText, false, false)]]
+				+ SHorizontalBox::Slot().FillWidth(1.0f)[MakeText(Transaction.Label, 9)]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Transaction.Amount, 9, Text, true, false)], 2.0f);
+		}
+	}
+
+	Add(MakeSectionTitle(LOCTEXT("FinanceNotesTitle", "Good to know")), 6.0f);
 	for (const FText& Note : View.Notes)
 	{
 		Add(MakeText(Note, 9, DimText), 3.0f);

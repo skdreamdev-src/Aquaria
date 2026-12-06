@@ -1,6 +1,8 @@
 #include "Save/AquariaSaveCodec.h"
 
 #include "AquariaCarbonate.h"
+#include "AquariaEconomy.h"
+#include "AquariaSimUnits.h"
 #include "AquariaStateValidation.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -134,6 +136,87 @@ namespace AquariaSaveCodecImpl
 	TSharedPtr<FJsonValue> ObjectValue(const TSharedRef<FJsonObject>& Object)
 	{
 		return MakeShared<FJsonValueObject>(Object);
+	}
+
+	// The economy (M17).
+	const TCHAR* TransactionWord(EAquariaTransactionKind Kind)
+	{
+		switch (Kind)
+		{
+		case EAquariaTransactionKind::Purchase: return TEXT("purchase");
+		case EAquariaTransactionKind::Service: return TEXT("service");
+		case EAquariaTransactionKind::Supplies: return TEXT("supplies");
+		case EAquariaTransactionKind::Reward: return TEXT("reward");
+		default: return TEXT("income");
+		}
+	}
+
+	bool TransactionFromWord(const FString& Word, EAquariaTransactionKind& OutKind)
+	{
+		for (const EAquariaTransactionKind Kind : { EAquariaTransactionKind::Income, EAquariaTransactionKind::Purchase, EAquariaTransactionKind::Service,
+			EAquariaTransactionKind::Supplies, EAquariaTransactionKind::Reward })
+		{
+			if (Word == TransactionWord(Kind))
+			{
+				OutKind = Kind;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	TSharedRef<FJsonObject> WriteCareTally(const FAquariaCareTally& Tally)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetNumberField(TEXT("day"), Tally.Day);
+		Json->SetNumberField(TEXT("sampled_seconds"), Tally.SampledSeconds);
+		Json->SetNumberField(TEXT("water_score_seconds"), Tally.WaterScoreSeconds);
+		Json->SetNumberField(TEXT("fish_score_seconds"), Tally.FishScoreSeconds);
+		Json->SetNumberField(TEXT("deaths"), Tally.Deaths);
+		return Json;
+	}
+
+	TSharedRef<FJsonObject> WriteCareDay(const FAquariaCareDay& Day)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("tank_id"), IdText(Day.TankId));
+		Json->SetNumberField(TEXT("day"), Day.Day);
+		Json->SetNumberField(TEXT("sampled_seconds"), Day.SampledSeconds);
+		Json->SetNumberField(TEXT("water_score"), Day.WaterScore);
+		Json->SetNumberField(TEXT("fish_score"), Day.FishScore);
+		Json->SetNumberField(TEXT("deaths"), Day.Deaths);
+		Json->SetNumberField(TEXT("care"), Day.Care);
+		Json->SetNumberField(TEXT("reputation_factor"), Day.ReputationFactor);
+		Json->SetNumberField(TEXT("income"), Day.Income);
+		return Json;
+	}
+
+	TSharedRef<FJsonObject> WriteEconomy(const FAquariaEconomyState& Economy)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetNumberField(TEXT("funds"), Economy.Funds);
+		Json->SetNumberField(TEXT("reputation"), Economy.Reputation);
+		TArray<TSharedPtr<FJsonValue>> History;
+		for (const FAquariaCareDay& Day : Economy.History)
+		{
+			History.Add(ObjectValue(WriteCareDay(Day)));
+		}
+		Json->SetArrayField(TEXT("history"), MoveTemp(History));
+		TArray<TSharedPtr<FJsonValue>> Transactions;
+		for (const FAquariaTransaction& Transaction : Economy.Transactions)
+		{
+			TSharedRef<FJsonObject> Item = MakeShared<FJsonObject>();
+			Item->SetNumberField(TEXT("sim_seconds"), Transaction.SimSeconds);
+			Item->SetNumberField(TEXT("day"), Transaction.Day);
+			Item->SetStringField(TEXT("kind"), TransactionWord(Transaction.Kind));
+			Item->SetNumberField(TEXT("amount"), Transaction.Amount);
+			// A transaction for no tank (the player's own) has no id: an empty string.
+			Item->SetStringField(TEXT("tank_id"), Transaction.TankId.IsValid() ? IdText(Transaction.TankId) : FString());
+			Item->SetStringField(TEXT("label"), Transaction.Label);
+			Transactions.Add(ObjectValue(Item));
+		}
+		Json->SetArrayField(TEXT("transactions"), MoveTemp(Transactions));
+		return Json;
 	}
 
 	TSharedRef<FJsonObject> WriteWater(const FAquariaWaterState& Water)
@@ -426,6 +509,7 @@ namespace AquariaSaveCodecImpl
 		}
 		Json->SetArrayField(TEXT("feeders"), MoveTemp(Feeders));
 		Json->SetBoolField(TEXT("lives_from_models"), Tank.bLivesFromModels);
+		Json->SetObjectField(TEXT("care"), WriteCareTally(Tank.Care));
 		Json->SetBoolField(TEXT("scape_from_setup"), Tank.bScapeFromSetup);
 		TArray<TSharedPtr<FJsonValue>> Scape;
 		for (const FAquariaScapeItemState& Item : Tank.ScapeItems)
@@ -867,6 +951,14 @@ namespace AquariaSaveCodecImpl
 			Feeder.Condition = Item.Number(TEXT("condition"));
 		});
 		Tank.bLivesFromModels = In.Bool(TEXT("lives_from_models"));
+		In.Child(TEXT("care"), [&Tank](const FReader& Care)
+		{
+			Tank.Care.Day = Care.Integer(TEXT("day"));
+			Tank.Care.SampledSeconds = Care.Number(TEXT("sampled_seconds"));
+			Tank.Care.WaterScoreSeconds = Care.Number(TEXT("water_score_seconds"));
+			Tank.Care.FishScoreSeconds = Care.Number(TEXT("fish_score_seconds"));
+			Tank.Care.Deaths = Care.Integer(TEXT("deaths"));
+		});
 		Tank.bScapeFromSetup = In.Bool(TEXT("scape_from_setup"));
 		In.Each(TEXT("scape"), [&Tank](const FReader& Item)
 		{
@@ -1308,6 +1400,31 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 		}
 		return true;
 	} });
+	Steps.Add({ 12, TEXT("the economy (version 12 saves had none): the player starts with a new game's coins and reputation, and each tank's care is tallied from its current day."),
+		[](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			if (!Tank.IsValid() || Tank->Type != EJson::Object)
+			{
+				continue; // the reader reports what is missing
+			}
+			FJsonObject& Object = *Tank->AsObject();
+			double SimSeconds = 0.0;
+			Object.TryGetNumberField(TEXT("sim_time_seconds"), SimSeconds);
+			FAquariaCareTally Tally;
+			Tally.Day = AquariaUnits::DayNumber(SimSeconds);
+			Object.SetObjectField(TEXT("care"), AquariaSaveCodecImpl::WriteCareTally(Tally));
+		}
+		Root.SetObjectField(TEXT("economy"), AquariaSaveCodecImpl::WriteEconomy(FAquariaEconomyState()));
+		return true;
+	} });
 	return FAquariaSaveMigrator(AquariaSave::CurrentSchemaVersion, MoveTemp(Steps));
 }
 
@@ -1405,6 +1522,7 @@ TSharedRef<FJsonObject> AquariaSaveCodec::ToJson(const FAquariaSaveData& Data)
 		Tanks.Add(ObjectValue(WriteTank(Tank)));
 	}
 	Root->SetArrayField(TEXT("tanks"), MoveTemp(Tanks));
+	Root->SetObjectField(TEXT("economy"), WriteEconomy(Data.Economy));
 	return Root;
 }
 
@@ -1470,9 +1588,47 @@ bool AquariaSaveCodec::FromJson(const FJsonObject& Root, FAquariaSaveData& OutDa
 		}
 	});
 	In.Each(TEXT("tanks"), [&OutData](const FReader& Item) { ReadTank(Item, OutData.Tanks.AddDefaulted_GetRef()); });
+	In.Child(TEXT("economy"), [&OutData](const FReader& Economy)
+	{
+		OutData.Economy = FAquariaEconomyState();
+		OutData.Economy.Funds = Economy.Number(TEXT("funds"));
+		OutData.Economy.Reputation = Economy.Number(TEXT("reputation"));
+		Economy.Each(TEXT("history"), [&OutData](const FReader& Item)
+		{
+			FAquariaCareDay& Day = OutData.Economy.History.AddDefaulted_GetRef();
+			Day.TankId = Item.Id(TEXT("tank_id"));
+			Day.Day = Item.Integer(TEXT("day"));
+			Day.SampledSeconds = Item.Number(TEXT("sampled_seconds"));
+			Day.WaterScore = Item.Number(TEXT("water_score"));
+			Day.FishScore = Item.Number(TEXT("fish_score"));
+			Day.Deaths = Item.Integer(TEXT("deaths"));
+			Day.Care = Item.Number(TEXT("care"));
+			Day.ReputationFactor = Item.Number(TEXT("reputation_factor"));
+			Day.Income = Item.Number(TEXT("income"));
+		});
+		Economy.Each(TEXT("transactions"), [&OutData](const FReader& Item)
+		{
+			FAquariaTransaction& Transaction = OutData.Economy.Transactions.AddDefaulted_GetRef();
+			Transaction.SimSeconds = Item.Number(TEXT("sim_seconds"));
+			Transaction.Day = Item.Integer(TEXT("day"));
+			const FString Kind = Item.String(TEXT("kind"));
+			if (Item.Object.HasTypedField(TEXT("kind"), EJson::String) && !TransactionFromWord(Kind, Transaction.Kind))
+			{
+				Item.Fail(TEXT("kind"), FString::Printf(TEXT("\"%s\" is not a transaction kind (income, purchase, service, supplies or reward)."), *Kind));
+			}
+			Transaction.Amount = Item.Number(TEXT("amount"));
+			// An empty id is a transaction for no tank.
+			if (!Item.String(TEXT("tank_id")).IsEmpty())
+			{
+				Transaction.TankId = Item.Id(TEXT("tank_id"));
+			}
+			Transaction.Label = Item.String(TEXT("label"));
+		});
+	});
 
 	if (OutErrors.Num() == ErrorsBefore)
 	{
+		AquariaEconomy::Validate(OutData.Economy, OutErrors);
 		// The values are checked once the shape is right, so each problem is reported once.
 		for (int32 Index = 0; Index < OutData.Tanks.Num(); ++Index)
 		{

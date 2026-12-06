@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AquariaEconomy.h"
 #include "AquariaTankState.h"
 
 /**
@@ -37,6 +38,9 @@ struct AQUARIA_API FAquariaSaveData
 
 	/** Every saved tank, in a stable order (by TankId). */
 	TArray<FAquariaTankState> Tanks;
+
+	/** The player's coins, reputation and their records (version 13 on, M17). */
+	FAquariaEconomyState Economy;
 
 	const FAquariaTankState* FindTank(const FGuid& TankId) const
 	{

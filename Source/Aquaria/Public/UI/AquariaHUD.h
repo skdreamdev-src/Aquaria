@@ -225,6 +225,8 @@ private:
 	void ShowWearEvents(const FGuid& TankId, const FAquariaStepReport& Report);
 	/** Says which fish of the viewed tank died in a batch of steps, and what to do. */
 	void ShowDeaths(const FGuid& TankId, const FAquariaStepReport& Report);
+	/** Says what the day that just ended paid (M17), for the tank in view. */
+	void ShowCareDays(const FGuid& TankId, const FAquariaStepReport& Report);
 	/** Says, once at the start, that a saved game can be loaded. */
 	void ShowSaveHint();
 	void RecordWater(const FGuid& TankId);

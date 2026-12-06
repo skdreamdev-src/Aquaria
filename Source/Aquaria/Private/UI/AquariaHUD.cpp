@@ -1,6 +1,7 @@
 #include "UI/AquariaHUD.h"
 
 #include "Aquaria.h"
+#include "AquariaEconomy.h"
 #include "AquariaSimUnits.h"
 #include "AquariaTankState.h"
 #include "AquariaWaterGuidance.h"
@@ -23,6 +24,7 @@
 #include "TimerManager.h"
 #include "UI/AquariaDebugText.h"
 #include "UI/AquariaEquipmentView.h"
+#include "UI/AquariaFinanceView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaUIFormat.h"
 #include "UI/AquariaWearView.h"
@@ -428,7 +430,12 @@ void AAquariaHUD::RecordWater(const FGuid& TankId)
 void AAquariaHUD::HandleUIStepped(const FGuid& TankId, const FAquariaStepReport& Report)
 {
 	RecordWater(TankId);
-	// A death matters more than a feeding: it is said last, so it stands.
+	// The least pressing is said first, so what needs the player stands: a day's pay (the finance
+	// panel keeps it), then feedings, wear, and a death last.
+	if (!Report.CareDays.IsEmpty())
+	{
+		ShowCareDays(TankId, Report);
+	}
 	if (!Report.FeederFeedings.IsEmpty())
 	{
 		ShowFeederFeedings(TankId, Report);
@@ -649,6 +656,24 @@ void AAquariaHUD::ShowDeaths(const FGuid& TankId, const FAquariaStepReport& Repo
 			: FText::Format(LOCTEXT("FishDiedMany", "{0} fish died. Take them out (fish panel) before they rot into ammonia; the fish panel says what killed each."),
 				FText::AsNumber(Report.Deaths.Num()));
 	ShowFeedback(Message);
+}
+
+void AAquariaHUD::ShowCareDays(const FGuid& TankId, const FAquariaStepReport& Report)
+{
+	const AAquariaTankActor* Tank = GetViewedTank();
+	const UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	if (!Tank || !Simulation || Tank->GetActiveTankId() != TankId || Report.CareDays.IsEmpty())
+	{
+		return;
+	}
+	using namespace AquariaUIFormat;
+	// Only the last day closed in the step is said (a catch-up can close more than one).
+	const FAquariaCareDay& Day = Report.CareDays.Last();
+	const FAquariaEconomyState& Economy = Simulation->GetEconomy();
+	ShowFeedback(FText::Format(LOCTEXT("DayPaid", "Day {0} is over: the tank earned {1} for {2} care. Reputation {3} ({4}). Finance panel for details."),
+		FText::AsNumber(Day.Day), AquariaFinanceView::Coins(Day.Income), Percent(Day.Care),
+		FText::AsNumber(FMath::FloorToInt32(FMath::Clamp(Economy.Reputation, 0.0, AquariaEconomy::MaxReputation))),
+		AquariaFinanceView::ReputationWord(Economy.Reputation)));
 }
 
 int32 AAquariaHUD::RemoveDeadFish()
@@ -893,6 +918,7 @@ void AAquariaHUD::CyclePanel()
 	case EAquariaHudPanel::Equipment:  OpenPanel(EAquariaHudPanel::Fish); break;
 	case EAquariaHudPanel::Fish:       OpenPanel(EAquariaHudPanel::Plants); break;
 	case EAquariaHudPanel::Plants:     OpenPanel(EAquariaHudPanel::Algae); break;
+	case EAquariaHudPanel::Algae:      OpenPanel(EAquariaHudPanel::Finance); break;
 	default:                           OpenPanel(EAquariaHudPanel::None); break;
 	}
 }
@@ -1837,6 +1863,19 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	FAquariaFishViewInput FishInput;
 	FAquariaPlantViewInput PlantInput;
 	FAquariaAlgaeViewInput AlgaeInput;
+	FAquariaFinanceViewInput FinanceInput;
+	FinanceInput.Economy = Simulation ? &Simulation->GetEconomy() : nullptr;
+	FinanceInput.Tank = TankState;
+	if (Simulation)
+	{
+		for (const FGuid& Id : Simulation->GetTankIds())
+		{
+			if (const FAquariaTankState* Each = Simulation->FindTank(Id))
+			{
+				FinanceInput.Tallies.Add(&Each->Care);
+			}
+		}
+	}
 	if (TankState)
 	{
 		State.bHasTank = true;
@@ -1961,6 +2000,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	State.FishCompatibility = AquariaFishView::BuildCompatibility(FishInput);
 	State.Plants = AquariaPlantView::Build(PlantInput);
 	State.Algae = AquariaAlgaeView::Build(AlgaeInput);
+	State.Finance = AquariaFinanceView::Build(FinanceInput);
 	State.Construction = AquariaConstructionView::Build(AquariaConstructionView::MakeInput(GetConstruction()));
 	return State;
 }

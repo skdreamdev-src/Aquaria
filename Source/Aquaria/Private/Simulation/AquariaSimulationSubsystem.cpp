@@ -139,6 +139,7 @@ FAquariaSaveData UAquariaSimulationSubsystem::CaptureSaveData() const
 	Data.TimeScale = Simulation.Clock.TimeScale;
 	Data.bPaused = Simulation.Clock.bPaused;
 	Data.AccumulatedSeconds = Simulation.Clock.AccumulatedSeconds;
+	Data.Economy = Simulation.Economy;
 	for (const FGuid& TankId : Simulation.GetTankIds())
 	{
 		if (!UnsavedTanks.Contains(TankId))
@@ -175,6 +176,7 @@ bool UAquariaSimulationSubsystem::ApplySaveData(const FAquariaSaveData& Data, FA
 	{
 		OutReport.Errors.Add(FString::Printf(TEXT("The saved clock remainder %g s is not a number of at least 0."), Data.AccumulatedSeconds));
 	}
+	AquariaEconomy::Validate(Data.Economy, OutReport.Errors);
 	if (OutReport.Errors.Num() > 0)
 	{
 		for (const FString& Error : OutReport.Errors)
@@ -214,6 +216,8 @@ bool UAquariaSimulationSubsystem::ApplySaveData(const FAquariaSaveData& Data, FA
 	Simulation.Clock.TimeScale = Data.TimeScale;
 	Simulation.Clock.bPaused = Data.bPaused;
 	Simulation.Clock.AccumulatedSeconds = FMath::Clamp(Data.AccumulatedSeconds, 0.0, FMath::Max(Simulation.Clock.StepSeconds, 0.0) * (1.0 - UE_DOUBLE_KINDA_SMALL_NUMBER));
+	// The economy is the player's, not a tank's: the save's replaces the world's (M17).
+	Simulation.Economy = Data.Economy;
 
 	for (const FGuid& TankId : Loaded)
 	{
@@ -701,4 +705,9 @@ const FAquariaSimTuning& UAquariaSimulationSubsystem::GetTuning() const
 const FAquariaWaterGuidance& UAquariaSimulationSubsystem::GetWaterGuidance() const
 {
 	return Simulation.Guidance;
+}
+
+const FAquariaEconomyState& UAquariaSimulationSubsystem::GetEconomy() const
+{
+	return Simulation.Economy;
 }

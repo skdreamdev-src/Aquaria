@@ -4,6 +4,123 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M17: Economy core (Phase 5, first milestone)
+
+### Phase 5 plan
+Phase 5 (progression and content; `ROADMAP_AND_ACCEPTANCE.md`, GDD §12–13, UI spec §6 and §8) is split into five milestones:
+- **M17, economy core:** coins, reputation, daily income from care, the finance panel, save v13. Nothing costs coins yet.
+- **M18, prices and spending:** prices in the content. The player pays for swaps, services, media, feeder refills and buffer. The panels show prices and refuse what the player cannot afford.
+- **M19, objectives:** data-driven objectives with rewards.
+- **M20, unlocks and a species encyclopedia:** gated by reputation and objectives.
+- **M21, more content and purchasing:** species, plants, equipment, buying fish, adding and removing equipment, tank sizes.
+
+### Decisions
+- **Income rewards care, not stock.** Each step the host scores the tank as it stands. The water's chemistry band, as the water panel shows it, scores Good 1, Caution 0.5 and Danger 0. The living fish's mean of health × (1 − 0.5 × stress) is the fish score. A day's care is the average water score × the average fish score, less a quarter per fish that died that day. At midnight the day pays 60 coins × care × the share of the day it was kept × the reputation's multiplier (×0.5 to ×1.5). The values are labelled placeholders, to be balanced against prices in M18 (`SIMULATION_MODEL.md` §7.10).
+- **Days turn at midnight.** The first day runs 09:00 to midnight (15 h) and pays its share. A step belongs to the day it started in. Only a step's part before midnight is tallied, so a long catch-up step cannot count more than its day holds.
+- **Coins are whole.** A day's income is rounded when the day is paid, so the wallet never shows fractions. The wallet holds at most 10⁹.
+- **One reputation for the player** (0–100, starting at 20). Each day it closes 15% of the gap to the day's care. Each of N tanks' days moves it by 1/N, so it follows the tanks' average care, not their number. Days that end at the same midnight are paid together, at the reputation before any of them (after the review).
+- **The economy is the simulation's.** `FAquariaEconomyState` lives in `AquariaSim` beside the tanks (Core/CoreUObject only). Each tank's open day is saved with it (`FAquariaCareTally`), so a save mid-day keeps the day's tally. The panel's projections call the payout's own functions.
+- **Save version 13.** The 12→13 migration gives an old save a new game's economy (500 coins, reputation 20) and each tank an empty tally of its current day.
+
+### Completed
+- **`AquariaSim`:**
+  - `AquariaCareState.h` (`FAquariaCareTally`, `FAquariaCareDay`) and `AquariaEconomy.h/.cpp`: the values, the transaction kinds, `FAquariaEconomyState`, the scores, care, income, `TallyStep`, `PayDays` and `PayDay` (with the reputation's weight), the records and validation against the tank's time.
+  - `AquariaUnits::DayNumber` and `DayEndSeconds`.
+  - The tank's `Care` tally, validated with the tank. The step report's `CareDays`.
+  - The host's `Economy` and `Guidance`. `RunSteps` steps every tank once per step, tallies, and pays each step's closed days together.
+- **`Aquaria`:**
+  - The subsystem's `GetEconomy`. The save captures and applies the economy, and save v13 has its migration.
+  - `FAquariaFinanceView`: funds, reputation and its meaning, today's care with its factors and advice, earned so far and projected, the last days and transactions, and notes.
+  - In the HUD:
+    - a coins chip in the status strip that opens the panel;
+    - a Finance toolbar button;
+    - the finance panel, last in the Tab cycle;
+    - a feedback line when a day ends.
+
+    The HUD now gives its step messages least pressing first, so a feeding, a wear warning or a death stands over the day's pay.
+- **Found and fixed while building:**
+  - `TallyStep` capped a step only at a day's length, so a step running past midnight sampled time after it. It now samples only up to its own day's midnight (`Aquaria.Sim.Economy.TallyEdges`).
+  - The day's pay replaced a feeder's missed-feeding message in the same step (`Aquaria.World.Feeder`). The messages are now ordered by importance.
+- **10 new automation tests, 220 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Scores, care and income, closing days, edge cases, paying, validation, the host (`Aquaria.Sim.Economy.*`) | 7 |
+  | The finance panel's content (`Aquaria.UI.Panels.FinanceView`) | 1 |
+  | The coins chip, button and panel widgets (`Aquaria.UI.Hud.FinancePanel`) | 1 |
+  | A day paid in the game, the HUD, save and load (`Aquaria.World.Economy`) | 1 |
+
+  Existing tests now also cover:
+  - the economy and the tally in the save round trip;
+  - the economy's refusals in the bad-file cases;
+  - the 12→13 migration;
+  - the finance panel in the Tab cycle.
+- **Docs:**
+  - `SIMULATION_MODEL.md`: the care state and the economy, game days, a new §7.10 with a balancing note, simplifications, deferred items and test coverage.
+  - `TECHNICAL_ARCHITECTURE.md`: the economy in the class map, the finance view and panel, save version 13 and its migration.
+
+### Review
+An independent review read the M17 changes; it did not build or run anything. It found these sound:
+- the day boundaries: no fixed step crosses midnight (day 1 is 900 steps, later days 1440), the step that ends at midnight closes its day, a long step is cut at its midnight, a stale tally is closed or dropped, and invalid inputs are ignored;
+- the income, rounding, reputation and record arithmetic, and every figure in `SIMULATION_MODEL.md` §7.10;
+- the save codec: every new field is written and read symmetrically, malformed fields are refused, the economy is validated before anything is applied, and the 12→13 migration gives a valid state;
+- the panel's projection against the payout for one tank (day 1's 15 h included), the reputation tiers, whole-coin funds and the message order;
+- the module rules (`AquariaSim` still uses Core and CoreUObject only).
+
+Its findings, each confirmed in the code and fixed:
+- **The economy judged the water against species with no fish left.** The tank's species table never drops a species, but the water panel rates the water only against species with living fish.
+  - After the warmer species died out, the water panel said Good while the economy scored Caution or Danger, and the finance advice pointed at a water panel with nothing to fix.
+  - `GetWaterScore` now counts only species with living fish (new case in `Aquaria.Sim.Economy.Scores`).
+- **With two or more tanks, a day's pay depended on which tank was paid first.** The host stepped one tank through all its steps, then the next. The first tank paid at midnight moved the reputation before the second tank's income was worked out.
+  - The host now steps every tank once before the next step. The days that close in a step are paid together (`PayDays`): each at the reputation before any of them, which then moves once by all of them, and the records are kept in tank id order.
+  - New cases in `Aquaria.Sim.Economy.PayDay` and `Aquaria.Sim.Economy.HostPaysEachDay` check that either order gives the same reputation and that both days are paid at the starting reputation.
+- **The reputation sentence looked only at the tank in view.** A well-kept tank in view said "rises" while a neglected one pulled the reputation down.
+  - The sentence now averages every tank's care over the time each was kept (new case in `Aquaria.UI.Panels.FinanceView`).
+- **A tally that did not fit its tank's time loaded.** On day 1 at 10:00, a full day's samples would have paid 42 coins instead of at most 26, and a tally of day 9 would have paid "Day 9's care" at the next step.
+  - `ValidateTally` now takes the tank's game time:
+    - the tally's day may not be after the tank's;
+    - it may not hold more than its day has (15 h on day 1), nor, on the tank's own day, more than has passed.
+  - New cases in `Aquaria.Sim.Economy.Validation` and `Aquaria.Save.Codec.RejectsBadFiles` cover these.
+- **"Earned so far today" could go down.** A death lowers the day's care, so the amount was never banked. The panel now says "Today so far is worth N".
+- **The deaths count could overflow.** A hand-edited count near the 32-bit limit wrapped round on the next death. It now stops at `MaxDeathsPerDay` (one million), and validation refuses more (new cases).
+
+Nit, kept: transaction labels ("Day 3's care") are saved as English text in `AquariaSim`. The localization pass (Phase 6) will build them from the transaction's kind and subject.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, before and after the review fixes.
+- Full automation suite:
+  - **Before the review fixes:** 218 of 220 passed.
+    - `Aquaria.World.Feeder` failed: the day's pay had replaced a missed feeding's message. Fixed (Completed).
+    - `Aquaria.Content.ImportedSpeciesSwimInATank` failed: the known flake (Known issues).
+    - Both then passed on their own, together with `Aquaria.World.Economy`, `Aquaria.World.EquipmentWear` and `Aquaria.World.FishDeathAndRemoval` (5 of 5).
+  - **After the review fixes:** **220 of 220 passed**, with no declared test missing and no warnings logged.
+    - Before it, a targeted run of `Aquaria.Sim`, `Aquaria.Save`, `Aquaria.UI`, `Aquaria.World.Economy` and `Aquaria.World.HudPanelsAndPicking` passed 138 of 139. `Aquaria.Save.Codec.RejectsBadFiles` still expected the old wording of the tally's error. Its expectation was updated, a case for a tally ahead of its tank was added, and `Aquaria.Save` passed 4 of 4.
+- `ImportContent.py` ran three times. All 33 `.uasset` and `.umap` files hashed the same after each run as before, and none differs from M16: M17 adds no content.
+  - **Before the review fixes:** OK.
+  - **First run after them:** the script logged `[AQUARIA] ImportContent OK` with no Python errors, and the log closed normally. Then the editor exited with an access violation (exit code -1073741819, 0xC0000005), so the runner reported a failure.
+    - No crash report was written, so the cause is not recorded (Known issues).
+    - The assets were unchanged.
+  - **Second run after them:** OK, with exit code 0.
+- Not verified: anything on screen (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified.** This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver. The coins chip and the finance panel are tested through their widgets' texts and buttons, not on screen.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+- **The 75% framing** holds at 21:9 only (61% at 16:9, 55% at 16:10, 46% at 4:3).
+- **Pellet rounding has no fixed bound** once meals change between feedings (`SIMULATION_MODEL.md` §6.1).
+- **`Aquaria.Content.ImportedSpeciesSwimInATank` failed again in a full run.**
+  - In the first M17 full run, 4.2% of fish-steps were hard-corrected against a 1% limit. It passed on its own and in the next full run.
+  - The test logged the tank id (`5E41A5D84B45D5AAA252E5B5EB8196AF`) and where each fish ended up. M17 does not touch fish movement.
+  - It is the next thing to reproduce and fix.
+- **The editor crashed once on exit after an import that succeeded** (exit code 0xC0000005, after its log closed, with no crash report). The import's assets were unchanged and the next run exited cleanly. If it recurs, run the editor under a debugger to catch the crash.
+- **Economy scope:**
+  - The values are placeholders.
+  - Nothing costs coins yet (M18).
+  - Income does not depend on the number or species of fish, or on the aquascape (M19, M21).
+  - Energy is metered but not billed.
+
+---
+
 ## 2026-12-06 — M16: Equipment wear and faults (Phase 4, final milestone)
 
 ### Decisions

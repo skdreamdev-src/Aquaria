@@ -27,6 +27,15 @@ namespace AquariaUnits
 
 	/** Hour of the day (0 <= hour < 24) at a tank's game time, seconds. Invalid or negative times give StartHourOfDay. */
 	AQUARIASIM_API double HourOfDay(double SimSeconds);
+
+	/** The game day at a tank's game time, 1 on the first; days turn at midnight (M17). Invalid or negative times give 1. */
+	AQUARIASIM_API int32 DayNumber(double SimSeconds);
+
+	/** A tank's game time at which game day Day ends (its midnight), seconds: 15 h for day 1, which starts at StartHourOfDay. */
+	inline constexpr double DayEndSeconds(int32 Day) { return Day * SecondsPerDay - StartHourOfDay * SecondsPerHour; }
+
+	/** A tank's game time at which game day Day starts, seconds: 0 for day 1 (the game starts in the morning), the previous midnight for later days. */
+	inline double DayStartSeconds(int32 Day) { return FMath::Max(DayEndSeconds(Day - 1), 0.0); }
 	inline constexpr double MilligramsPerGram = 1000.0;
 	inline constexpr double CubicCentimetresPerLitre = 1000.0;
 

@@ -9,6 +9,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AquariaEconomy.h"
 #include "AquariaSimUnits.h"
 #include "AquariaTankState.h"
 #include "AquariaTankSimulator.h"
@@ -2524,7 +2525,7 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("One speed label per speed key"), State->SpeedLabels.Num(), FAquariaInputSet::NumTimeScalePresets);
 	TestTrue(TEXT("The widget shows the same state"), Hud->GetHudWidget().IsValid() && Hud->GetHudWidget()->GetState().FishList.Num() == 8);
 
-	// Panels: Tab cycles water, filtration, equipment, fish, plants, algae, none; H hides everything.
+	// Panels: Tab cycles water, filtration, equipment, fish, plants, algae, finance, none; H hides everything.
 	TestTrue(TEXT("No panel is open at first"), Hud->GetPanel() == EAquariaHudPanel::None);
 	Controller->CyclePanel();
 	TestTrue(TEXT("Tab opens the water panel"), Hud->GetPanel() == EAquariaHudPanel::Water && Hud->GetHudState().Panel == EAquariaHudPanel::Water);
@@ -2538,6 +2539,9 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...then plants"), Hud->GetPanel() == EAquariaHudPanel::Plants);
 	Controller->CyclePanel();
 	TestTrue(TEXT("...then algae"), Hud->GetPanel() == EAquariaHudPanel::Algae);
+	Controller->CyclePanel();
+	TestTrue(TEXT("...then finance"), Hud->GetPanel() == EAquariaHudPanel::Finance);
+	TestTrue(TEXT("The finance panel shows the starting coins"), Hud->GetHudState().Finance.bHasEconomy && Hud->GetHudState().Finance.FundsCoins == 500);
 	Controller->CyclePanel();
 	TestTrue(TEXT("...then none"), Hud->GetPanel() == EAquariaHudPanel::None);
 	Controller->ToggleUI();
@@ -4833,6 +4837,109 @@ bool FAquariaFilterTypesWorldTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The save loads"), Saves->LoadGame(Slot, Loaded));
 	TestTrue(TEXT("The hang-on-back is back"), FilterOf().FilterId == FilterId && FilterOf().ModelId == HangOnBack->GetModelId());
 	TestTrue(TEXT("...and drawn and swum around"), DrawnAndSwumAround(HangOnBack.Get()));
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEconomyWorldTest, "Aquaria.World.Economy", AquariaTest::Flags)
+
+bool FAquariaEconomyWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+	const FString Slot = UAquariaSaveSubsystem::QuickSlot;
+
+	const FContent Content;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	if (!Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	TestEqual(TEXT("A new game starts with the starting coins"), Simulation->GetEconomy().Funds, AquariaEconomy::StartingFunds);
+	TestEqual(TEXT("...and reputation"), Simulation->GetEconomy().Reputation, AquariaEconomy::StartingReputation);
+
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	auto Feedback = [&]() { Hud->RefreshNow(); return Hud->GetHudState().Feedback.ToString(); };
+	Hud->OpenPanel(EAquariaHudPanel::Finance);
+
+	// The first day ends at midnight, 15 h after the game starts at 09:00.
+	const int32 StepsToMidnight = FMath::RoundToInt32(AquariaUnits::DayEndSeconds(1) / Simulation->GetClock().StepSeconds);
+	Simulation->RunSteps(StepsToMidnight - 1);
+	TestEqual(TEXT("Nothing is paid before midnight"), Simulation->GetEconomy().History.Num(), 0);
+	Hud->RefreshNow();
+	{
+		const FAquariaFinanceView& Panel = Hud->GetHudState().Finance;
+		TestTrue(TEXT("The finance panel shows today's care so far"), Panel.bHasTank && Panel.Band != EAquariaWaterBand::Unknown && Panel.Earned.ToString().Contains(TEXT("Today so far is worth")));
+	}
+	Simulation->RunSteps(1);
+	const FAquariaEconomyState& Economy = Simulation->GetEconomy();
+	if (!TestEqual(TEXT("The day is paid at midnight"), Economy.History.Num(), 1))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FAquariaCareDay Paid = Economy.History[0];
+	TestTrue(TEXT("For this tank's first day"), Paid.TankId == TankId && Paid.Day == 1);
+	TestTrue(TEXT("A stocked tank earns"), Paid.Income > 0.0);
+	TestEqual(TEXT("Into the funds"), Economy.Funds, AquariaEconomy::StartingFunds + Paid.Income);
+	TestTrue(FString::Printf(TEXT("The HUD says what the day paid (%s)"), *Feedback()), Feedback().Contains(FString::Printf(TEXT("Day 1 is over: the tank earned %d coins"), FMath::RoundToInt32(Paid.Income))));
+	{
+		const FAquariaFinanceView& Panel = Hud->GetHudState().Finance;
+		TestEqual(TEXT("The panel shows the new funds"), Panel.FundsCoins, static_cast<int64>(Economy.Funds));
+		TestTrue(TEXT("...and the day"), Panel.Days.Num() == 1 && Panel.Days[0].Label.ToString() == TEXT("Day 1"));
+		TestEqual(TEXT("...and today is day 2"), Panel.TodayTitle.ToString(), FString(TEXT("Today (day 2) so far")));
+	}
+
+	// Saved and loaded: the coins, the reputation, the records and the day's tally come back.
+	Simulation->RunSteps(60);
+	const FAquariaEconomyState SavedEconomy = Economy;
+	const FAquariaCareTally SavedTally = Simulation->FindTank(TankId)->Care;
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The game is saved"), Saves->SaveGame(Slot, Saved));
+	Simulation->RunSteps(StepsToMidnight + 24 * 60);
+	TestTrue(TEXT("Another day is paid"), Simulation->GetEconomy().History.Num() == 2);
+	FAquariaLoadResult Loaded;
+	TestTrue(TEXT("The save loads"), Saves->LoadGame(Slot, Loaded));
+	const FAquariaEconomyState& Restored = Simulation->GetEconomy();
+	TestEqual(TEXT("The funds come back"), Restored.Funds, SavedEconomy.Funds);
+	TestEqual(TEXT("...the reputation"), Restored.Reputation, SavedEconomy.Reputation);
+	TestTrue(TEXT("...the record"), Restored.History.Num() == 1 && Restored.Transactions.Num() == SavedEconomy.Transactions.Num()
+		&& Restored.Transactions.Last().Label == SavedEconomy.Transactions.Last().Label);
+	if (const FAquariaTankState* After = Simulation->FindTank(TankId); TestNotNull(TEXT("The tank is registered"), After))
+	{
+		TestTrue(TEXT("...and the day's tally"), After->Care.Day == SavedTally.Day && After->Care.SampledSeconds == SavedTally.SampledSeconds
+			&& After->Care.WaterScoreSeconds == SavedTally.WaterScoreSeconds && After->Care.FishScoreSeconds == SavedTally.FishScoreSeconds);
+	}
 	World.End(*this);
 	return true;
 }

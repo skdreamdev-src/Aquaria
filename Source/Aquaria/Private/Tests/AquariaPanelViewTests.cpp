@@ -10,6 +10,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AquariaCarbonate.h"
+#include "AquariaEconomy.h"
 #include "AquariaFiltration.h"
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
@@ -22,6 +23,7 @@
 #include "UI/AquariaConstructionView.h"
 #include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFilterView.h"
+#include "UI/AquariaFinanceView.h"
 #include "UI/AquariaFishView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaUIFormat.h"
@@ -2611,6 +2613,168 @@ bool FAquariaEquipmentWearViewTest::RunTest(const FString& Parameters)
 	View = AquariaEquipmentView::Build(Input);
 	TestTrue(FString::Printf(TEXT("Switched off, a jammed feeder is still the panel's danger, to clean first (%s)"), *Warnings(View)),
 		View.Band == EAquariaWaterBand::Danger && View.Feeders[0].Band == EAquariaWaterBand::Danger && Warnings(View).Contains(TEXT("clean it before you switch the feeder on")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFinanceViewTest, "Aquaria.UI.Panels.FinanceView", AquariaTest::Flags)
+
+bool FAquariaFinanceViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaFinanceView;
+	const FAquariaFinanceView NoSimulation = Build(FAquariaFinanceViewInput());
+	TestFalse(TEXT("Without a simulation there is no economy to show"), NoSimulation.bHasEconomy);
+
+	// Words and whole coins.
+	TestEqual(TEXT("Coins"), Coins(533.0).ToString(), FString(TEXT("533 coins")));
+	TestEqual(TEXT("One coin"), Coins(1.0).ToString(), FString(TEXT("1 coin")));
+	TestEqual(TEXT("Coins in"), SignedCoins(42.4).ToString(), FString(TEXT("+42")));
+	TestEqual(TEXT("Coins out"), SignedCoins(-12.0).ToString(), FString(TEXT("-12")));
+	TestEqual(TEXT("Under half a coin"), SignedCoins(0.3).ToString(), FString(TEXT("0")));
+	TestEqual(TEXT("Reputation 0"), ReputationWord(0.0).ToString(), FString(TEXT("Little known")));
+	TestEqual(TEXT("Reputation 20"), ReputationWord(20.0).ToString(), FString(TEXT("Known locally")));
+	TestEqual(TEXT("Reputation 45"), ReputationWord(45.0).ToString(), FString(TEXT("Respected")));
+	TestEqual(TEXT("Reputation 60"), ReputationWord(60.0).ToString(), FString(TEXT("Admired")));
+	TestEqual(TEXT("Reputation 99"), ReputationWord(99.0).ToString(), FString(TEXT("Renowned")));
+
+	// A tank kept well up to noon on day 3, with two days in the record.
+	const FGuid TankId(1, 2, 3, 4);
+	const FGuid OtherTankId(9, 9, 9, 9);
+	FAquariaEconomyState Economy;
+	Economy.Funds = 533.0;
+	Economy.Reputation = 32.6;
+	FAquariaCareDay First;
+	First.TankId = TankId;
+	First.Day = 1;
+	First.SampledSeconds = 15.0 * AquariaUnits::SecondsPerHour;
+	First.WaterScore = 1.0;
+	First.FishScore = 0.85;
+	First.Care = 0.85;
+	First.Income = 26.0;
+	FAquariaCareDay Second;
+	Second.TankId = OtherTankId;
+	Second.Day = 2;
+	Second.SampledSeconds = AquariaUnits::SecondsPerDay;
+	Second.WaterScore = 0.6;
+	Second.FishScore = 1.0;
+	Second.Deaths = 2;
+	Second.Care = 0.3;
+	Second.Income = 9.0;
+	AquariaEconomy::PayDay(Economy, First, First.SampledSeconds);
+	AquariaEconomy::PayDay(Economy, Second, First.SampledSeconds + AquariaUnits::SecondsPerDay);
+	Economy.Funds = 533.0;
+	Economy.Reputation = 32.6;
+
+	FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(TankId, 200.0, 25.0, 7.0, 2.0);
+	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 1), TEXT("species.tetra"), 0.4, 0.5);
+	Tank.SimTimeSeconds = AquariaUnits::DayEndSeconds(2) + 12.0 * AquariaUnits::SecondsPerHour; // noon, day 3
+	auto SetTally = [&Tank](double Water, double Fish, int32 Deaths, double Seconds = 12.0 * AquariaUnits::SecondsPerHour)
+	{
+		Tank.Care.Day = 3;
+		Tank.Care.SampledSeconds = Seconds;
+		Tank.Care.WaterScoreSeconds = Water * Seconds;
+		Tank.Care.FishScoreSeconds = Fish * Seconds;
+		Tank.Care.Deaths = Deaths;
+	};
+	SetTally(1.0, 0.9, 0);
+	FAquariaFinanceViewInput Input;
+	Input.Economy = &Economy;
+	Input.Tank = &Tank;
+	FAquariaFinanceView View = Build(Input);
+	TestTrue(TEXT("The economy and the tank are shown"), View.bHasEconomy && View.bHasTank);
+	TestEqual(TEXT("Funds"), View.Funds.ToString(), FString(TEXT("533 coins")));
+	TestEqual(TEXT("Whole coins"), View.FundsCoins, int64(533));
+	TestEqual(TEXT("Reputation word"), View.ReputationWord.ToString(), FString(TEXT("Known locally")));
+	TestEqual(TEXT("Reputation value (never rounded up)"), View.ReputationValue.ToString(), FString(TEXT("32 / 100")));
+	TestEqual(TEXT("The chip"), View.Chip.ToString(), FString(TEXT("533 coins · Reputation 32")));
+	TestTrue(TEXT("The reputation's multiplier"), View.ReputationDetail.ToString().Contains(TEXT("Income x0.83.")));
+	TestTrue(TEXT("Good care today lifts the reputation"), View.ReputationDetail.ToString().Contains(TEXT("above it, so it rises at midnight")));
+	TestEqual(TEXT("Today's title"), View.TodayTitle.ToString(), FString(TEXT("Today (day 3) so far")));
+	TestEqual(TEXT("Care = water x fish"), View.CareValue.ToString(), FString(TEXT("90%")));
+	TestEqual(TEXT("Well kept"), View.Band, EAquariaWaterBand::Safe);
+	TestEqual(TEXT("Summary"), View.Summary.ToString(), FString(TEXT("Well kept today")));
+	TestEqual(TEXT("Water factor"), View.Water.Value.ToString(), FString(TEXT("100%")));
+	TestEqual(TEXT("Fish factor"), View.Fish.Value.ToString(), FString(TEXT("90%")));
+	TestEqual(TEXT("No deaths"), View.Deaths.Value.ToString(), FString(TEXT("None")));
+	// Half a day at 0.9 care and factor 0.826 has earned 22.3; the other half would make 44.6.
+	TestTrue(TEXT("Worth so far and the projection, from the payout's formula"), View.Earned.ToString().Contains(TEXT("22 coins")) && View.Earned.ToString().Contains(TEXT("about 45 coins")));
+	TestTrue(TEXT("No advice while the tank is well kept"), View.Advice.IsEmpty());
+	if (TestEqual(TEXT("Both days are listed"), View.Days.Num(), 2))
+	{
+		TestEqual(TEXT("Newest first, another tank's marked"), View.Days[0].Label.ToString(), FString(TEXT("Day 2 · another tank")));
+		TestEqual(TEXT("Poor care"), View.Days[0].Band, EAquariaWaterBand::Danger);
+		TestTrue(TEXT("Its deaths"), View.Days[0].Detail.ToString().Contains(TEXT("2 fish died")));
+		TestFalse(TEXT("A whole day does not say how long"), View.Days[0].Detail.ToString().Contains(TEXT("over")));
+		TestEqual(TEXT("This tank's day"), View.Days[1].Label.ToString(), FString(TEXT("Day 1")));
+		TestEqual(TEXT("Its care"), View.Days[1].Care.ToString(), FString(TEXT("85%")));
+		TestEqual(TEXT("Its income"), View.Days[1].Income.ToString(), FString(TEXT("+26 coins")));
+		TestTrue(TEXT("The first day was 15 h long"), View.Days[1].Detail.ToString().Contains(TEXT("over 15 h")));
+	}
+	if (TestEqual(TEXT("Both payments are listed"), View.Transactions.Num(), 2))
+	{
+		TestEqual(TEXT("Newest first"), View.Transactions[0].Label.ToString(), FString(TEXT("Day 2's care")));
+		TestEqual(TEXT("Its amount"), View.Transactions[0].Amount.ToString(), FString(TEXT("+9")));
+		TestEqual(TEXT("When it was paid"), View.Transactions[1].When.ToString(), FString(TEXT("Day 2, 00:00")));
+	}
+	TestTrue(TEXT("Notes explain income and reputation"), View.Notes.Num() >= 3);
+
+	// The weakest factor is named.
+	SetTally(1.0, 0.9, 1);
+	View = Build(Input);
+	TestEqual(TEXT("A death: Caution"), View.Deaths.Band, EAquariaWaterBand::Caution);
+	TestTrue(TEXT("A death is the advice, with its cost"), View.Advice.ToString().Contains(TEXT("1 fish died today")) && View.Advice.ToString().Contains(TEXT("25%")));
+	SetTally(0.5, 0.9, 0);
+	View = Build(Input);
+	TestEqual(TEXT("Water at Caution half the day: fair care"), View.Band, EAquariaWaterBand::Caution);
+	TestTrue(TEXT("The water is named"), View.Advice.ToString().Contains(TEXT("The water holds the care back")));
+	TestTrue(TEXT("Fair care above the reputation still lifts it"), View.ReputationDetail.ToString().Contains(TEXT("rises")));
+	SetTally(1.0, 0.3, 0);
+	View = Build(Input);
+	TestEqual(TEXT("Weak fish: poor care"), View.Band, EAquariaWaterBand::Danger);
+	TestTrue(TEXT("The fish are named"), View.Advice.ToString().Contains(TEXT("The fish hold the care back")));
+	TestTrue(TEXT("Care below the reputation lowers it"), View.ReputationDetail.ToString().Contains(TEXT("below it, so it falls at midnight")));
+	SetTally(0.0, 0.0, 0, 0.0);
+	View = Build(Input);
+	TestEqual(TEXT("Nothing tallied: no band"), View.Band, EAquariaWaterBand::Unknown);
+	TestEqual(TEXT("Nothing tallied: not yet"), View.CareValue.ToString(), FString(TEXT("Not yet")));
+	TestTrue(TEXT("Nothing tallied: said"), View.Earned.ToString().Contains(TEXT("Nothing tallied yet today")));
+	Tank.Fish.Reset();
+	SetTally(1.0, 0.0, 0);
+	View = Build(Input);
+	TestTrue(TEXT("No fish: said"), View.Advice.ToString().Contains(TEXT("no fish earns nothing")));
+
+	// Every tank's day moves the reputation: with another tank kept at 0% for as long, the average
+	// is 45%, still above 32.6; at a reputation of 50 it falls.
+	FAquariaCareTally Other;
+	Other.Day = 3;
+	Other.SampledSeconds = 12.0 * AquariaUnits::SecondsPerHour;
+	Tank.Fish.Add(FAquariaFishState());
+	SetTally(1.0, 0.9, 0);
+	Input.Tallies = { &Tank.Care, &Other };
+	View = Build(Input);
+	TestTrue(TEXT("The tanks' average care is compared"), View.ReputationDetail.ToString().Contains(TEXT("The tanks' care today (45% on average) is above it, so it rises at midnight.")));
+	Economy.Reputation = 50.0;
+	View = Build(Input);
+	TestTrue(TEXT("...so a well-kept tank in view does not hide a neglected one"), View.ReputationDetail.ToString().Contains(TEXT("below it, so it falls at midnight")));
+	Economy.Reputation = 32.6;
+	Input.Tallies.Reset();
+
+	// No tank in view: the coins and the record still show.
+	Input.Tank = nullptr;
+	View = Build(Input);
+	TestTrue(TEXT("No tank: the economy shows"), View.bHasEconomy && !View.bHasTank);
+	TestEqual(TEXT("No tank: said"), View.Summary.ToString(), FString(TEXT("No running aquarium in view.")));
+	TestEqual(TEXT("No tank: no day is marked as another tank's"), View.Days[0].Label.ToString(), FString(TEXT("Day 2")));
+
+	// The record is cut to what the panel lists.
+	for (int32 Day = 3; Day <= 40; ++Day)
+	{
+		First.Day = Day;
+		AquariaEconomy::PayDay(Economy, First, Day * AquariaUnits::SecondsPerDay);
+	}
+	View = Build(Input);
+	TestEqual(TEXT("Days shown"), View.Days.Num(), AquariaFinanceView::DaysShown);
+	TestEqual(TEXT("Transactions shown"), View.Transactions.Num(), AquariaFinanceView::TransactionsShown);
+	TestEqual(TEXT("The newest day first"), View.Days[0].Label.ToString(), FString(TEXT("Day 40")));
 	return true;
 }
 

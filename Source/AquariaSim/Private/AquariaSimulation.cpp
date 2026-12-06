@@ -118,14 +118,33 @@ void FAquariaSimulation::RunSteps(int32 Steps)
 		return;
 	}
 	LastReports.Reset();
-	for (TPair<FGuid, FAquariaTankState>& Pair : Tanks)
+	for (const TPair<FGuid, FAquariaTankState>& Pair : Tanks)
 	{
-		FAquariaStepReport Report;
-		for (int32 Step = 0; Step < Steps; ++Step)
+		LastReports.Add(Pair.Key);
+	}
+	// Each tank's day carries an equal share of the reputation's daily move (M17).
+	const double ReputationWeight = Tanks.Num() > 0 ? 1.0 / Tanks.Num() : 1.0;
+	TArray<AquariaEconomy::FClosedDay> Closed;
+	// Every tank takes each step before the next, so the days that close in a step are paid
+	// together: each at the reputation before any of them (the economy, M17).
+	for (int32 Step = 0; Step < Steps; ++Step)
+	{
+		const double Reputation = Economy.Reputation;
+		Closed.Reset();
+		for (TPair<FGuid, FAquariaTankState>& Pair : Tanks)
 		{
-			Report.Accumulate(FAquariaTankSimulator::Step(Pair.Value, Tuning, Clock.StepSeconds));
+			FAquariaStepReport StepReport = FAquariaTankSimulator::Step(Pair.Value, Tuning, Clock.StepSeconds);
+			AquariaEconomy::TallyStep(Pair.Value, Tuning, Guidance, Clock.StepSeconds, StepReport.Deaths.Num(), Reputation, StepReport.CareDays);
+			for (const FAquariaCareDay& Day : StepReport.CareDays)
+			{
+				Closed.Add({ Day, Pair.Value.SimTimeSeconds });
+			}
+			LastReports.FindChecked(Pair.Key).Accumulate(StepReport);
 		}
-		LastReports.Add(Pair.Key, Report);
+		if (!Closed.IsEmpty())
+		{
+			AquariaEconomy::PayDays(Economy, Closed, ReputationWeight);
+		}
 	}
 }
 

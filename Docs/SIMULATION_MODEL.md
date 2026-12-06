@@ -48,6 +48,8 @@ These factors come from molar masses. The ammonia display basis is a one-line ch
   - Lights and air pumps (M13): `Lights` (`FAquariaLightState`: model, power and intensity copied when installed, the timer's `OnHour` and `OffHour`, the switch and an energy meter) and `AirPumps` (`FAquariaAirPumpState`: model, power and airflow, the mode (`Off`, `Always`, `LightsOff`), whether it ran in the last step, and an energy meter). `bLightsFromSetup` and `bAirPumpsFromSetup` mark a state loaded from a version 8 save, whose tank then installs its setup's equipment.
   - Automatic feeders (M15): `Feeders` (`FAquariaFeederState`: model, the hopper's capacity, the portion range and the most feedings a day, copied when installed; the food in the hopper, the portion, the feeding hours (0..24, rising, at least `MinFeedingGapHours` (1 h) apart, also around midnight, at most the model's number), the switch, and a record of feedings given and missed and food dropped). `bFeedersFromSetup` marks a state loaded from a version 10 save, whose tank then installs its setup's feeder. Feeders share one id space with the tank's other equipment.
   - Wear (M16): a filter's own pump (`PumpLifeHours`, `PumpCondition`), each heater and air pump (`LifeHours`, `Condition`) and each feeder's drum (`LifeFeedings`, `Condition`) hold their model's life, copied when installed, and a condition from 1 (new) to 0 (failed, `HasFailed`, `HasPumpFailed`). A life of 0 means the part does not wear: a sponge filter has no pump of its own (its air pump wears instead), and lights do not wear. `bLivesFromModels` marks a state loaded from a version 11 save, whose tank then takes each part's life from its model (§7.9).
+  - Care (M17): `Care` (`FAquariaCareTally`) is the tally of the game day in progress: its day number, the game time sampled, the time-weighted sums of the water and fish scores and the fish that died (§7.10).
+- **`FAquariaEconomyState`** (M17, one per game, held by the host beside the tanks): the funds (coins), the reputation (0–100), the last finished days (`FAquariaCareDay`) and the last transactions (`FAquariaTransaction`).
   - Heat (M12): the room (`FAquariaRoomClimate`: mean temperature, daily swing and warmest hour), the heat loss `HeatLossWPerK`, and the heaters (`FAquariaHeaterState`). A heater holds its model's power, dial and switching band, copied when it is installed (like filters, below), plus the player's setpoint and switch, its thermostat state (`bHeating`) and its energy meter. A heat loss of 0 holds the temperature fixed: tanks built without a size, which most tests use, and version 7 saves until their tank sets it.
 - **`FAquariaWaterState`:**
   - Volume, temperature, and the masses of ammonia, nitrite, nitrate and dissolved oxygen.
@@ -96,6 +98,8 @@ Filter model values are copied into the filter state at installation, which keep
 - Pause stops accumulation.
 
 **Time of day** (M7): a game starts on day 1 at 09:00 (`AquariaUnits::StartHourOfDay`), and `AquariaUnits::HourOfDay` gives the hour at any game time. Since M13 the tank's light comes from its lights (`FAquariaLightState`), each on its own daily timer: lit from `OnHour` until `OffHour`, over midnight when `OffHour` is earlier, never when they are equal, and all day for 0 to 24. A switched-off light stays dark whatever its timer says. The tank's light level is the sum of its lit lights' intensities, clamped to 0..3 (`GetLightLevelAt`); a tank without lights is dark, so its plants and algae do not grow. The slice's light is on 10:00–20:00 at intensity 1, as the M7 placeholder schedule was.
+
+**Game days** (M17): days turn at midnight. `AquariaUnits::DayNumber` gives the day at any game time (1 on the first) and `DayEndSeconds` the game time its midnight falls at. The first day is 15 h long (09:00 to midnight); every later one is 24 h. Each tank's day is tallied on its own clock (§7.10).
 
 ## 5. Step order (one fixed step of Δt)
 The order follows Technical Architecture §5 and avoids double counting.
@@ -535,6 +539,37 @@ What wear does:
 - A clogged filter wears its pump up to twice as fast (`CloggedExtraWear`): rinsing the sponge also spares the pump. Servicing the pump touches no media, so no bacteria are lost.
 - A failed heater, air pump or filter pump is the equipment panel's or the filtration panel's Danger, and the water panel's advice names it where it explains the water (no heat, no air for the oxygen or the pH, no flow for the ammonia).
 
+### 7.10 Economy (M17, placeholder values)
+The player has one wallet of coins and one reputation, shared by every tank (`FAquariaEconomyState`, `AquariaEconomy.h`). Coins are earned by keeping the tanks well. Nothing costs coins yet: prices and spending come in M18.
+
+- **Care, step by step.** After each fixed step, the host (`FAquariaSimulation::RunSteps`, `AquariaEconomy::TallyStep`) scores the tank as it stands at the step's end. It adds each score, weighted by the step's length, to the tank's tally of the game day:
+  - water: the chemistry band the water panel shows (§8.1, against the species with living fish in the tank, or the default ranges with none). Good scores 1, Caution 0.5 (`CautionWaterScore`) and Danger 0; Unknown counts as Caution;
+  - fish: the living fish's mean of health × (1 − 0.5 × stress) (`StressWeight`), or 0 with no living fish;
+  - deaths: the fish that died in the step.
+
+  A step belongs to the day it started in, and only its part before midnight is tallied: a long step skips the days it passes over.
+- **A day's care** = the day's average water score × its average fish score × max(0, 1 − 0.25 × deaths) (`DeathPenaltyShare`). One death costs a quarter of the care, two halve it and four take it all.
+- **Income.** At midnight each tank's day is closed and paid (`PayDay`). It earns 60 coins (`DailyIncomeBase`) × care × the share of a day it was kept × the reputation's multiplier, rounded to whole coins:
+  - the first day's share is 0.625 (15 h);
+  - the multiplier is 0.5 + reputation / 100 (`GetReputationFactor`): ×0.5 at 0, ×0.7 at the start (20) and ×1.5 at 100.
+
+  The wallet holds at most 10⁹ coins (`MaxFunds`).
+- **Reputation** (0–100; a new game starts at 20 with 500 coins) closes 15% (`ReputationDailyRate`) of its gap to the day's care × 100 in a whole day. A partial day moves it by its share. Each of N tanks' days moves it by 1/N, so it follows the tanks' average care whatever their number. Days that close in the same step are paid together (`PayDays`): each at the reputation before any of them, which then moves once by all of them, so the order the tanks come in changes nothing.
+- **Records.** The last 14 finished days and the last 30 transactions are kept for the finance panel, and saved.
+
+Arithmetic, not a run, for a tank kept perfectly from the start:
+- Day 1 pays 60 × 0.625 × 0.7 = 26 coins, and the reputation rises from 20 to 27.5.
+- Day 2 pays 60 × 0.775 = 46.5, rounded to 47, and the reputation rises to 38.4.
+- After a week the reputation is about 73 (about 74 coins a day). After two weeks it is about 91 (about 85 coins a day).
+
+`Aquaria.Sim.Economy.DayClosesAtMidnight` checks the tally and payout on a cycled, stocked test tank, and `Aquaria.World.Economy` checks a day paid in the game.
+
+**Balancing note (M17).**
+- Every value is a placeholder, to be balanced against prices in M18: the daily base, the death penalty, the reputation's rate and the multiplier's range.
+- The care is built from the water's band, not its exact readings. A tank in Caution all day earns half, which rewards fixing what the water panel names.
+- A tank with no fish earns nothing, and its care of 0 pulls the reputation down. With the 1/N weight, an empty tank lowers the average (to revisit when tanks are bought, M21).
+- Income does not depend on how many fish a tank holds, their species or the aquascape. That is deliberate for now: objectives (M19) and content (M21) will reward those.
+
 ## 8. Simplifications (intentional, gameplay-first)
 - The tank is well mixed, and there is no settling of particulates onto the substrate. Shed plant leaves are the exception: they settle as litter, which is not drawn, not cleanable yet (substrate vacuuming arrives with maintenance) and not removed by water changes.
 - Food is eaten instantly when offered: the simulation decides at the moment of feeding which fish eat how much. The visible pellets and the fish chasing them (M2) only show that outcome and never change the simulation.
@@ -556,6 +591,11 @@ What wear does:
 - Automatic feeders (M15): a feeder runs on batteries that never run out (no power or energy meter), drops exactly its portion at its hour (no clumping, drift of the clock or humidity; its drum jams only when worn out, M16), and its food never spoils in the hopper. A refill is free until the economy (Phase 5). Every feeding falls at the start of its step, up to a step early (a minute at the game's step), and the fish eat at once, as with hand feeding. The drum is drawn on the back rim, left of the middle, out of the water; its food falls at a point on the surface under the drum's opening. Only the tank's first feeder is drawn and swappable in the game; the simulation runs any number.
 - Filter types (M14): a type differs by its values (flow, power, media, how much its return stirs the surface, whether air drives it) and its placement, not by its hydraulics. There is no flow path through the media, no bypass when clogged, no splash or noise and no water level in a hang-on-back's box. A sponge filter's flow is linear in the air it gets, up to its maximum, with no lift height or tube size; several air-driven filters share the air equally (one gang valve), and an air pump driving a filter still counts its full air for the surface exchange. Swapping a filter moves its bacteria to the new media at once and evenly; real biofilm moves only with the media that carry it. Only the tank's first filter is drawn and swappable in the game; the simulation runs any number. Adding a second filter is not offered yet (Phase 5, with purchasing).
 - Equipment wear (M16): each part has one condition that falls linearly with its use (hours running or switched on, or feedings) at a rate set by its model's life; only a filter's pump wears faster, while its media are clogged. There are no random faults, no failure before the life is used up, and no wear from heat, hard water, power cuts or switching. A failed filter pump or air pump still draws its power (a stalled motor). A heater fails off, never stuck on, so it cannot overheat the tank. Media do not wear: their state is their debris, bacteria and load (§5 step 4). Lights and the feeder's batteries do not wear. A service makes the part as new and is free until the economy (Phase 5). A condition that is not a number counts as new everywhere (not failed, full flow) and is corrected to 1 at the step's end.
+- The economy (M17) has one currency (coins) and one reputation:
+  - Income is a reward for the care a tank gets (§7.10). It does not depend on the fish's number or rarity or on the aquascape.
+  - There are no running costs: the energy each part uses is metered but not billed.
+  - Each tank's day is tallied and paid on its own clock. Tanks whose days end in different steps are paid at the reputation each finds.
+  - A step is scored once, at its end: a band crossed and recrossed within one step (a minute at the game's step) is not seen.
 - Decomposition doesn't depend on oxygen.
 - Algae (M8) are two pools, a film and floating algae, with no species (no hair algae, diatoms or cyanobacteria). They depend on light, nitrogen and plant competition only: no temperature effect, no phosphate, no CO2. Film capacity scales with the water's volume, not the glass area. There is no UV clarifier, blackout or algae-eating fish yet (UV arrives with more equipment in Phase 4). Since M13 the light's timer is a player lever: algae grow only while the light is on. The film is drawn as a green tint on the side glass and back panel, and floating algae as a green water surface (quantized to 2%). The blockout tank has no front pane, so the view into the tank is never tinted. This is unverified on screen: rendering needs a GPU machine.
 
@@ -606,7 +646,12 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
 ## 9. Deferred, and where it lands
 - Chemical media: done in M11 (activated carbon and zeolite, saturation, exhaustion warnings, replacement, swapping media of the same process), with the limits listed in §8.
 - Plants: done in M7 (growth, light schedule, nitrogen uptake including nitrate, oxygen, shedding, trimming), with the limits listed in §8. Algae: done in M8 (film and floating algae, plant competition, scrubbing, green water), with the limits listed in §8. Fish health and stress: done in M9, with the limits listed in §8. Alkalinity, CO2 and pH: done in M10 (the KH buffer used up by nitrification, CO2 from respiration, plants and the air, pH solved from both, buffer dosing), with the limits listed in §8. CO2 injection, general hardness and water conditioners: Phase 4 equipment and content.
-- Heater and room temperature: done in M12 (thermostat, room cycle, pump heat, setpoint, switch and swaps, the equipment panel), with the limits listed in §8. Installing a heater in a tank without one, several heaters per tank in the game, and cooling: Phase 5 with purchasing and equipment content. Lights and air pumps: done in M13 (timers, switch, modes, swaps, energy, the equipment panel and advice), with the limits listed in §8. Filter types: done in M14 (canister, internal, hang-on-back and air-driven sponge filters, surface agitation, swapping a filter with its bacteria), with the limits listed in §8. An automatic feeder: done in M15 (feeding times, portion, hopper, switch, swaps, the equipment panel and advice), with the limits listed in §8. Equipment wear: done in M16 (filter pumps, heaters, air pumps and feeder drums wear with use and fail, services, the panels' condition rows and warnings), with the limits listed in §8. Costs for services and replacements, and random faults if playtests want surprises: Phase 5.
+- Heater and room temperature: done in M12 (thermostat, room cycle, pump heat, setpoint, switch and swaps, the equipment panel), with the limits listed in §8. Installing a heater in a tank without one, several heaters per tank in the game, and cooling: Phase 5 with purchasing and equipment content. Lights and air pumps: done in M13 (timers, switch, modes, swaps, energy, the equipment panel and advice), with the limits listed in §8. Filter types: done in M14 (canister, internal, hang-on-back and air-driven sponge filters, surface agitation, swapping a filter with its bacteria), with the limits listed in §8. An automatic feeder: done in M15 (feeding times, portion, hopper, switch, swaps, the equipment panel and advice), with the limits listed in §8. Equipment wear: done in M16 (filter pumps, heaters, air pumps and feeder drums wear with use and fail, services, the panels' condition rows and warnings), with the limits listed in §8. Costs for services and replacements come with prices in M18 (Phase 5). Random faults may follow if playtests want surprises.
+- Economy: the coins, reputation, daily income from care and the finance panel are done in M17, with the limits listed in §8. The rest of Phase 5:
+  - M18: prices, and charges for actions;
+  - M19: objectives;
+  - M20: unlocks;
+  - M21: content and purchasing.
 - Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
 - Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
 
@@ -678,4 +723,19 @@ Additional tests:
   - In the game: `Aquaria.UI.Panels.EquipmentWear` (each card's condition row, status, warnings and advice, and the water panel's explanations of a failed part), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (the service buttons and their actions) and `Aquaria.World.EquipmentWear` (wear through the HUD's feedback, services and refusals, and a version 11 save taking its lives from the models).
   - Content: `Aquaria.Content.EquipmentLives` (the lives' validation) and `Aquaria.Content.ImportedEquipmentMatchesJson` (the lives against the JSON).
   - Saves: `Aquaria.Save.*`: version 12 saves lives and conditions; version 11 saves load as new.
+- Economy (M17):
+  - Simulation:
+    - `Aquaria.Sim.Economy.Scores`: the reputation's multiplier, the fish and water scores.
+    - `Aquaria.Sim.Economy.CareAndIncome`: care, deaths, partial days, no fish.
+    - `Aquaria.Sim.Economy.DayClosesAtMidnight`: the first day closes at 15 h with its time-averaged scores; a whole second day.
+    - `Aquaria.Sim.Economy.TallyEdges`: invalid steps, deaths adding up, a long step sampling only its own day, a stale tally.
+    - `Aquaria.Sim.Economy.PayDay`: the funds, the reputation's move and weight, the bound, the records' limits.
+    - `Aquaria.Sim.Economy.Validation`: the economy's and the tally's checks, and the tank's.
+    - `Aquaria.Sim.Economy.HostPaysEachDay`: two tanks paid at midnight; the reputation following their average; the report's closed days.
+  - In the game:
+    - `Aquaria.UI.Panels.FinanceView`: the panel's texts, today's factors, the projection, the advice for each weak factor, the records.
+    - `Aquaria.UI.Hud.FinancePanel`: the coins chip, the toolbar button and the panel's widgets.
+    - `Aquaria.World.Economy`: a day paid in the game, the HUD's feedback and panel, save and load.
+    - `Aquaria.World.HudPanelsAndPicking`: Tab reaches the finance panel.
+  - Saves: `Aquaria.Save.*`: version 13 saves the economy and each tank's tally; version 12 saves load with the starting coins and reputation.
 - Algae (M8), `Aquaria.Sim.Algae.*`: growth needs light and nitrogen; plants compete; capacity, seed and die-off; nitrogen balance with algae growing, dying and scrubbed; scrubbing; floating algae pass the filter, are diluted by water changes and cloud the water; tuning validation. `Aquaria.Scenario.SliceTankAlgae` gives the figures above. In the game: `Aquaria.UI.Panels.AlgaeView` (the algae panel and the water panel's clarity cause), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget, chip and scrub action), `Aquaria.World.Plants` (algae drawn on load, scrubbing through the HUD) and `Aquaria.Save.*` (version 4 saves algae; version 3 saves load with clean glass).

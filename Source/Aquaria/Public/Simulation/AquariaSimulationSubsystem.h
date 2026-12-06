@@ -287,6 +287,9 @@ public:
 	const FAquariaSimTuning& GetTuning() const;
 	const FAquariaWaterGuidance& GetWaterGuidance() const;
 
+	/** The player's coins and reputation (M17): paid as each tank's game day ends, saved with the game. */
+	const FAquariaEconomyState& GetEconomy() const;
+
 	FAquariaOnTankFed OnTankFed;
 	FAquariaOnTankStepped OnTankStepped;
 	FAquariaOnTankChanged OnTankChanged;
