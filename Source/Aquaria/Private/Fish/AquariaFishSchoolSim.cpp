@@ -201,6 +201,7 @@ AquariaFishBodyPlan::FPose FAquariaFishSchoolSim::FFish::GetPose() const
 	Pose.Heading = Heading;
 	Pose.YawRateDegPerSec = YawRateDegPerSec;
 	Pose.TailPhaseRad = TailPhaseRad;
+	Pose.RollDeg = RollDeg;
 	return Pose;
 }
 
@@ -270,6 +271,22 @@ int32 FAquariaFishSchoolSim::SetObstacles(TArray<FAquariaSwimObstacle> InObstacl
 	int32 Moved = 0;
 	for (FFish& OneFish : Fish)
 	{
+		if (OneFish.bHidden)
+		{
+			continue;
+		}
+		if (OneFish.bDead)
+		{
+			// A dead fish an item now covers moves to a free spot and sinks from there.
+			if (!IsValidFishPosition(OneFish.ProfileIndex, OneFish.Position))
+			{
+				const FVector2D Band = GetDeadBand(OneFish.ProfileIndex);
+				OneFish.Position = RandomPointInBand(OneFish.Random, OneFish.ProfileIndex);
+				OneFish.Position.Z = FMath::Clamp(OneFish.Position.Z, Band.X, Band.Y);
+				++Moved;
+			}
+			continue;
+		}
 		// The same corrections as after every substep.
 		bool bMoved = ApplyHardConstraints(OneFish);
 		if (!IsValidFishPosition(OneFish.ProfileIndex, OneFish.Position))
@@ -376,13 +393,16 @@ void FAquariaFishSchoolSim::Tick(double DeltaSeconds)
 void FAquariaFishSchoolSim::Substep(double Dt)
 {
 	++Stats.Substeps;
-	Stats.FishSubsteps += Fish.Num();
+	Stats.FishSubsteps += GetSwimmingCount();
 
 	UpdatePellets(Dt);
 	UpdateSchoolTargets(Dt);
 	for (int32 Index = 0; Index < Fish.Num(); ++Index)
 	{
-		UpdateFeeding(Index, Dt);
+		if (Fish[Index].IsSwimming())
+		{
+			UpdateFeeding(Index, Dt);
+		}
 	}
 
 	// Steering reads positions from the start of the substep, so fish order does not matter.
@@ -390,12 +410,21 @@ void FAquariaFishSchoolSim::Substep(double Dt)
 	Desired.SetNum(Fish.Num());
 	for (int32 Index = 0; Index < Fish.Num(); ++Index)
 	{
-		Desired[Index] = ComputeDesiredDirection(Index);
+		Desired[Index] = Fish[Index].IsSwimming() ? ComputeDesiredDirection(Index) : FVector::ZeroVector;
 	}
 
 	for (int32 Index = 0; Index < Fish.Num(); ++Index)
 	{
 		FFish& Agent = Fish[Index];
+		if (Agent.bHidden)
+		{
+			continue;
+		}
+		if (Agent.bDead)
+		{
+			UpdateDeadFish(Agent, Dt);
+			continue;
+		}
 		const FFish Before = Agent;
 
 		Steer(Agent, Desired[Index], Dt);
@@ -637,10 +666,11 @@ FVector FAquariaFishSchoolSim::ComputeDesiredDirection(int32 FishIndex) const
 	const double NeighbourRadius = 5.0 * Profile.BodyLengthCm;
 	for (int32 Other = 0; Other < Fish.Num(); ++Other)
 	{
-		if (Other == FishIndex)
+		if (Other == FishIndex || Fish[Other].bHidden)
 		{
 			continue;
 		}
+		// Fish keep clear of a dead fish but do not school with it.
 		const FFish& OtherFish = Fish[Other];
 		const FVector Offset = Agent.Position - OtherFish.Position;
 		const double Distance = Offset.Size();
@@ -650,7 +680,7 @@ FVector FAquariaFishSchoolSim::ComputeDesiredDirection(int32 FishIndex) const
 			const FVector Away = Distance > UE_KINDA_SMALL_NUMBER ? Offset / Distance : FVector(FishIndex < Other ? 1.0 : -1.0, 0.0, 0.0);
 			Separation += Away * (1.0 - Distance / SeparationRadius);
 		}
-		if (OtherFish.ProfileIndex == Agent.ProfileIndex && Distance < NeighbourRadius)
+		if (OtherFish.ProfileIndex == Agent.ProfileIndex && !OtherFish.bDead && Distance < NeighbourRadius)
 		{
 			HeadingSum += OtherFish.Heading;
 			PositionSum += OtherFish.Position;
@@ -724,6 +754,9 @@ FVector FAquariaFishSchoolSim::ComputeDesiredDirection(int32 FishIndex) const
 double FAquariaFishSchoolSim::ComputeTargetSpeed(const FFish& InFish) const
 {
 	const FAquariaSwimProfile& Profile = Profiles[InFish.ProfileIndex];
+	// A weak fish swims slower (at least MinVigorSpeedShare of its pace).
+	const double MinShare = FMath::Clamp(Settings.MinVigorSpeedShare, 0.0, 1.0);
+	const double VigorShare = MinShare + (1.0 - MinShare) * FMath::Clamp(InFish.Vigor, 0.0, 1.0);
 	if (InFish.TargetPelletId != 0)
 	{
 		const int32 PelletIndex = FindPelletIndex(InFish.TargetPelletId);
@@ -731,14 +764,14 @@ double FAquariaFishSchoolSim::ComputeTargetSpeed(const FFish& InFish) const
 		{
 			// Arrive: slow down near the feeding point so the fish stops there instead of overshooting.
 			const double Distance = FVector::Dist(InFish.Position, GetFeedingPoint(InFish.ProfileIndex, Pellets[PelletIndex].Position));
-			return FMath::Min(0.75 * Profile.MaxSpeedCmPerSec, Settings.ArriveRatePerSec * Distance + 0.1 * Profile.CruiseSpeedCmPerSec);
+			return FMath::Min(0.75 * Profile.MaxSpeedCmPerSec * VigorShare, Settings.ArriveRatePerSec * Distance + 0.1 * Profile.CruiseSpeedCmPerSec);
 		}
 	}
 	if (InFish.Activity == EFishActivity::Hover)
 	{
 		return 0.1 * Profile.CruiseSpeedCmPerSec;
 	}
-	return FMath::Min(Profile.CruiseSpeedCmPerSec * InFish.SpeedVariation, Profile.MaxSpeedCmPerSec);
+	return FMath::Min(Profile.CruiseSpeedCmPerSec * InFish.SpeedVariation * VigorShare, Profile.MaxSpeedCmPerSec);
 }
 
 void FAquariaFishSchoolSim::Steer(FFish& InFish, const FVector& DesiredDirection, double Dt) const
@@ -896,7 +929,9 @@ void FAquariaFishSchoolSim::UpdateWanderAndHover(FFish& InFish, double Dt)
 	const double ArriveDistance = FMath::Max(3.0, Profile.BodyLengthCm);
 	if (InFish.RetargetSeconds <= 0.0 || FVector::Dist(InFish.Position, GetEffectiveTarget(InFish)) < ArriveDistance)
 	{
-		if (static_cast<double>(InFish.Random.FRand()) < Profile.HoverTendency)
+		// A weak fish rests more often than its species does.
+		const double HoverChance = FMath::Max(Profile.HoverTendency, (1.0 - FMath::Clamp(InFish.Vigor, 0.0, 1.0)) * Settings.WeakHoverChance);
+		if (static_cast<double>(InFish.Random.FRand()) < HoverChance)
 		{
 			InFish.Activity = EFishActivity::Hover;
 			InFish.HoverSeconds = RandRange(InFish.Random, 1.5, 5.0);
@@ -1074,7 +1109,7 @@ void FAquariaFishSchoolSim::DropPellet(const FQueuedPellet& Queued)
 	Pellet.Position.Y = FMath::Clamp(Queued.Point.Y + Radius * FMath::Sin(Angle), Inside.Min.Y, Inside.Max.Y);
 	Pellet.Position.Z = FMath::Max(FoodArea.Max.Z - PelletRadius, FoodArea.Min.Z);
 	Pellet.bMeal = Queued.bMeal;
-	Pellet.Owner = Queued.bMeal && Fish.IsValidIndex(Queued.Owner) ? Queued.Owner : INDEX_NONE;
+	Pellet.Owner = Queued.bMeal && Fish.IsValidIndex(Queued.Owner) && Fish[Queued.Owner].IsSwimming() ? Queued.Owner : INDEX_NONE;
 	if (Pellet.Owner != INDEX_NONE)
 	{
 		++Fish[Pellet.Owner].OwnedPellets;
@@ -1083,7 +1118,7 @@ void FAquariaFishSchoolSim::DropPellet(const FQueuedPellet& Queued)
 	++Stats.PelletsDropped;
 	if (Pellet.bMeal && Pellet.Owner == INDEX_NONE)
 	{
-		// The fish that ate this is not shown (unknown species): a fish that can reach it eats it.
+		// The fish that ate this is not shown (unknown species) or has died since: a fish that can reach it eats it.
 		HandOffPellet(Pellets.Num() - 1);
 	}
 }
@@ -1254,6 +1289,10 @@ int32 FAquariaFishSchoolSim::FindFishAlongRay(const FVector& Origin, const FVect
 	double BestDistance = MaxDistanceCm;
 	for (int32 Index = 0; Index < Fish.Num(); ++Index)
 	{
+		if (Fish[Index].bHidden)
+		{
+			continue;
+		}
 		const double Radius = Derived[Fish[Index].ProfileIndex].Clearance;
 		const FVector ToCenter = Fish[Index].Position - Origin;
 		const double Along = FVector::DotProduct(ToCenter, Unit);
@@ -1284,6 +1323,171 @@ int32 FAquariaFishSchoolSim::FindFishAlongRay(const FVector& Origin, const FVect
 int32 FAquariaFishSchoolSim::FindFishIndex(const FGuid& FishId) const
 {
 	return Fish.IndexOfByPredicate([&FishId](const FFish& Agent) { return Agent.FishId == FishId; });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Death and vigor
+
+bool FAquariaFishSchoolSim::SetFishDead(const FGuid& FishId, bool bAtRest)
+{
+	const int32 Index = FindFishIndex(FishId);
+	if (Index == INDEX_NONE || !Fish[Index].IsSwimming())
+	{
+		return false;
+	}
+	FFish& Agent = Fish[Index];
+	Agent.bDead = true;
+	StopChasing(Agent);
+	Agent.Activity = EFishActivity::Wander;
+	Agent.Speed = 0.0;
+	Agent.YawRateDegPerSec = 0.0;
+	Agent.TailPhaseRad = AquariaFishBodyPlan::StraightTailPhaseRad;
+	// Level, so it lies flat; a fish swimming straight up or down keeps its last horizontal facing.
+	Agent.Heading = FVector(Agent.Heading.X, Agent.Heading.Y, 0.0).GetSafeNormal(UE_SMALL_NUMBER, FVector::ForwardVector);
+	const FVector2D Band = GetDeadBand(Agent.ProfileIndex);
+	const FVector Before = Agent.Position;
+	Agent.Position.Z = FMath::Clamp(Agent.Position.Z, Band.X, Band.Y);
+	if (!IsValidFishPosition(Agent.ProfileIndex, Agent.Position))
+	{
+		Agent.Position = Before;
+	}
+	if (bAtRest)
+	{
+		SettleDeadFish(Agent);
+		Agent.DeadSeconds = FMath::Max(Settings.DeadRollSeconds, 0.0);
+		Agent.RollDeg = FMath::Clamp(Settings.DeadRollDeg, 0.0, 90.0);
+	}
+	ReleasePellets(Index);
+	return true;
+}
+
+bool FAquariaFishSchoolSim::HideFish(const FGuid& FishId)
+{
+	const int32 Index = FindFishIndex(FishId);
+	if (Index == INDEX_NONE || Fish[Index].bHidden)
+	{
+		return false;
+	}
+	FFish& Agent = Fish[Index];
+	Agent.bHidden = true;
+	StopChasing(Agent);
+	Agent.Speed = 0.0;
+	Agent.YawRateDegPerSec = 0.0;
+	ReleasePellets(Index);
+	return true;
+}
+
+bool FAquariaFishSchoolSim::SetFishVigor(const FGuid& FishId, double Vigor)
+{
+	const int32 Index = FindFishIndex(FishId);
+	if (Index == INDEX_NONE || !FMath::IsFinite(Vigor))
+	{
+		return false;
+	}
+	const double Clamped = FMath::Clamp(Vigor, 0.0, 1.0);
+	if (Fish[Index].Vigor == Clamped)
+	{
+		return false;
+	}
+	Fish[Index].Vigor = Clamped;
+	return true;
+}
+
+int32 FAquariaFishSchoolSim::GetSwimmingCount() const
+{
+	int32 Count = 0;
+	for (const FFish& Agent : Fish)
+	{
+		Count += Agent.IsSwimming() ? 1 : 0;
+	}
+	return Count;
+}
+
+FVector2D FAquariaFishSchoolSim::GetDeadBand(int32 ProfileIndex) const
+{
+	if (!Derived.IsValidIndex(ProfileIndex))
+	{
+		return FVector2D(SwimBounds.GetCenter().Z);
+	}
+	const FBox& Cleared = Derived[ProfileIndex].ClearedBounds;
+	const double HalfHeight = AquariaFishBodyPlan::GetRestingHalfHeightCm(Profiles[ProfileIndex].GetShape(), Settings.DeadRollDeg) + FAquariaSwimProfile::ClearanceMarginCm;
+	const double Low = FMath::Max(Cleared.Min.Z, SwimBounds.Min.Z + HalfHeight);
+	const double High = FMath::Min(Cleared.Max.Z, SwimBounds.Max.Z - HalfHeight);
+	return Low <= High ? FVector2D(Low, High) : FVector2D(0.5 * (Cleared.Min.Z + Cleared.Max.Z));
+}
+
+void FAquariaFishSchoolSim::UpdateDeadFish(FFish& InFish, double Dt) const
+{
+	InFish.Speed = 0.0;
+	InFish.YawRateDegPerSec = 0.0;
+	InFish.DeadSeconds += Dt;
+	const double RollShare = Settings.DeadRollSeconds > 0.0 ? FMath::Clamp(InFish.DeadSeconds / Settings.DeadRollSeconds, 0.0, 1.0) : 1.0;
+	// Eased, so the fish keels over slowly and settles.
+	InFish.RollDeg = FMath::Clamp(Settings.DeadRollDeg, 0.0, 90.0) * RollShare * RollShare * (3.0 - 2.0 * RollShare);
+	const FVector2D Band = GetDeadBand(InFish.ProfileIndex);
+	if (InFish.Position.Z > Band.X)
+	{
+		const FVector Next(InFish.Position.X, InFish.Position.Y, FMath::Max(InFish.Position.Z - FMath::Max(Settings.DeadSinkSpeedCmPerSec, 0.0) * Dt, Band.X));
+		// Blocked by an item below: it rests there.
+		if (IsValidFishPosition(InFish.ProfileIndex, Next))
+		{
+			InFish.Position = Next;
+		}
+	}
+}
+
+void FAquariaFishSchoolSim::SettleDeadFish(FFish& InFish) const
+{
+	// Coarse steps down while the spot below is free (steps finer than any grown obstacle, so
+	// none is skipped), then halving between the last free spot and the first blocked one, so it
+	// ends where sinking would stop it (within a thousandth of a millimetre).
+	constexpr double StepCm = 0.25;
+	constexpr int32 Refinements = 12;
+	const double Floor = GetDeadBand(InFish.ProfileIndex).X;
+	FVector Free = InFish.Position;
+	while (Free.Z > Floor)
+	{
+		const FVector Next(Free.X, Free.Y, FMath::Max(Free.Z - StepCm, Floor));
+		if (!IsValidFishPosition(InFish.ProfileIndex, Next))
+		{
+			double Blocked = Next.Z;
+			for (int32 Pass = 0; Pass < Refinements; ++Pass)
+			{
+				const FVector Mid(Free.X, Free.Y, 0.5 * (Free.Z + Blocked));
+				if (IsValidFishPosition(InFish.ProfileIndex, Mid))
+				{
+					Free = Mid;
+				}
+				else
+				{
+					Blocked = Mid.Z;
+				}
+			}
+			break;
+		}
+		Free = Next;
+	}
+	InFish.Position = Free;
+}
+
+void FAquariaFishSchoolSim::ReleasePellets(int32 FishIndex)
+{
+	// Downward, so a removal does not move the pellets still to visit.
+	for (int32 Index = Pellets.Num() - 1; Index >= 0; --Index)
+	{
+		if (Pellets[Index].Owner == FishIndex)
+		{
+			HandOffPellet(Index);
+		}
+	}
+	for (FQueuedPellet& Queued : PelletQueue)
+	{
+		if (Queued.Owner == FishIndex)
+		{
+			Queued.Owner = INDEX_NONE;
+		}
+	}
+	Fish[FishIndex].OwnedPellets = 0;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1412,6 +1616,10 @@ int32 FAquariaFishSchoolSim::FindPelletIndex(uint32 PelletId) const
 
 bool FAquariaFishSchoolSim::CanReachPellet(const FFish& InFish, const FPellet& Pellet) const
 {
+	if (!InFish.IsSwimming())
+	{
+		return false;
+	}
 	const FAquariaSwimProfile& Profile = Profiles[InFish.ProfileIndex];
 	const FDerived& Values = Derived[InFish.ProfileIndex];
 	if (Pellet.bSettled && !Profile.bFeedsFromSubstrate)

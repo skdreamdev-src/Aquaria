@@ -37,3 +37,26 @@ bool FAquariaSpeciesSimSpec::Validate(TArray<FString>& OutErrors) const
 	}
 	return OutErrors.Num() == ErrorsBefore;
 }
+
+bool FAquariaTankSpecies::Validate(TArray<FString>& OutErrors) const
+{
+	const int32 ErrorsBefore = OutErrors.Num();
+	if (SpeciesId.IsNone())
+	{
+		OutErrors.Add(TEXT("SpeciesId must be set."));
+	}
+	Sim.Validate(OutErrors);
+	if (SocialGroupMinimum < 1 || SocialGroupMinimum > MaxSocialGroupMinimum)
+	{
+		OutErrors.Add(FString::Printf(TEXT("SocialGroupMinimum must be within 1..%d (is %d)."), MaxSocialGroupMinimum, SocialGroupMinimum));
+	}
+	if (!FMath::IsFinite(AdultLengthCm) || AdultLengthCm < 0.5 || AdultLengthCm > 200.0)
+	{
+		OutErrors.Add(FString::Printf(TEXT("AdultLengthCm must be within 0.5..200 cm (is %g)."), AdultLengthCm));
+	}
+	if (!FMath::IsFinite(Aggression) || Aggression < 0.0 || Aggression > 1.0)
+	{
+		OutErrors.Add(FString::Printf(TEXT("Aggression must be within 0..1 (is %g)."), Aggression));
+	}
+	return OutErrors.Num() == ErrorsBefore;
+}

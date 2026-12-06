@@ -361,6 +361,13 @@ FAquariaHudAction FAquariaHudAction::MakeScrubGlass()
 	return Action;
 }
 
+FAquariaHudAction FAquariaHudAction::MakeRemoveDeadFish()
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::RemoveDeadFish;
+	return Action;
+}
+
 FAquariaHudAction FAquariaHudAction::MakeOpenPanel(EAquariaHudPanel InPanel)
 {
 	FAquariaHudAction Action;
@@ -721,6 +728,9 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 	case EKind::ScrubGlass:
 		if (Callbacks.ScrubGlass) { Callbacks.ScrubGlass(); }
 		break;
+	case EKind::RemoveDeadFish:
+		if (Callbacks.RemoveDeadFish) { Callbacks.RemoveDeadFish(); }
+		break;
 	}
 	if (Action.bNeedsConfirmation)
 	{
@@ -792,17 +802,9 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 		AddChip(FText::Format(LOCTEXT("FilterChip", "Filter: {0}"), BandLabel(State.Filtration.Band)), State.Filtration.Band, EAquariaHudPanel::Filtration,
 			State.Filtration.Filters.Num() > 0 ? State.Filtration.Filters[0].Status : State.Filtration.Empty);
 
-		int32 NeedCare = 0;
-		EAquariaWaterBand FishBand = State.FishList.IsEmpty() ? EAquariaWaterBand::Unknown : EAquariaWaterBand::Safe;
-		for (const FAquariaFishListEntry& Entry : State.FishList)
-		{
-			NeedCare += AquariaHudImpl::IsConcern(Entry.Band) ? 1 : 0;
-			FishBand = FAquariaWaterGuidance::Worst(FishBand, Entry.Band);
-		}
-		const FText FishLabel = NeedCare > 0
-			? FText::Format(LOCTEXT("FishChipCare", "Fish {0} · {1} need care"), FText::AsNumber(State.FishList.Num()), FText::AsNumber(NeedCare))
-			: FText::Format(LOCTEXT("FishChip", "Fish {0}"), FText::AsNumber(State.FishList.Num()));
-		AddChip(FishLabel, FishBand, EAquariaHudPanel::Fish, LOCTEXT("FishChipTooltip", "Open the fish list. Click a fish in the tank to inspect it."));
+		const FAquariaFishSummaryView& Fish = State.FishSummary;
+		AddChip(Fish.ChipLabel, Fish.Band, EAquariaHudPanel::Fish, Fish.Dead > 0 ? Fish.DeadAdvice
+			: LOCTEXT("FishChipTooltip", "Open the fish list. Click a fish in the tank to inspect it."));
 		if (!State.Plants.Plants.IsEmpty())
 		{
 			AddChip(FText::Format(LOCTEXT("PlantsChip", "Plants {0}"), FText::AsNumber(State.Plants.Plants.Num())), State.Plants.Band, EAquariaHudPanel::Plants, State.Plants.Summary);
@@ -1148,6 +1150,25 @@ TSharedRef<SWidget> SAquariaHud::BuildFishPanel()
 		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
 	};
 
+	const FAquariaFishSummaryView& Summary = State.FishSummary;
+	if (Summary.Dead > 0)
+	{
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				MakeText(FText::Format(LOCTEXT("DeadAdviceLine", "{0}  {1}"), BandSymbol(EAquariaWaterBand::Danger), Summary.DeadAdvice), 10, BandColor(EAquariaWaterBand::Danger))
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 6.0f, 0.0f, 0.0f)).HAlign(HAlign_Left)
+			[
+				BuildActionButton(LOCTEXT("RemoveDeadButton", "Remove dead fish"),
+					LOCTEXT("RemoveDeadTip", "Net the dead fish out. A body left in the tank rots into ammonia."),
+					FAquariaHudAction::MakeRemoveDeadFish(), true, Summary.bCanRemoveDead)
+			]
+		], 0.0f);
+	}
+
 	const FAquariaFishDetailView& Detail = State.FishDetail;
 	if (Detail.bFound)
 	{
@@ -1161,18 +1182,29 @@ TSharedRef<SWidget> SAquariaHud::BuildFishPanel()
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MakeBadge(Detail.Band, BandLabel(Detail.Band))], 0.0f);
 		AddToCard(MakeText(Detail.Species, 10, DimText));
 		AddToCard(MakeText(Detail.Identity, 9, DimText));
+		if (!Detail.Condition.IsEmpty())
+		{
+			AddToCard(MakeSectionTitle(LOCTEXT("ConditionTitle", "Condition")));
+			for (const FAquariaFishFact& Fact : Detail.Condition)
+			{
+				AddToCard(MakeFact(Fact.Label, Fact.Value, Fact.Band, Fact.Band != EAquariaWaterBand::Unknown));
+			}
+		}
 		if (!Detail.Suggestions.IsEmpty())
 		{
-			AddToCard(MakeSectionTitle(LOCTEXT("SuggestionsTitle", "What it needs")));
+			AddToCard(MakeSectionTitle(Detail.bDead ? LOCTEXT("SuggestionsTitleDead", "What to do") : LOCTEXT("SuggestionsTitle", "What it needs")));
 			for (const FText& Suggestion : Detail.Suggestions)
 			{
 				AddToCard(MakeText(FText::Format(LOCTEXT("Bullet", "- {0}"), Suggestion), 9, Advice));
 			}
 		}
-		AddToCard(MakeSectionTitle(LOCTEXT("NeedsTitle", "Needs")));
-		for (const FAquariaFishFact& Fact : Detail.Needs)
+		if (!Detail.Needs.IsEmpty())
 		{
-			AddToCard(MakeFact(Fact.Label, Fact.Value, Fact.Band, Fact.Band != EAquariaWaterBand::Unknown));
+			AddToCard(MakeSectionTitle(LOCTEXT("NeedsTitle", "Needs")));
+			for (const FAquariaFishFact& Fact : Detail.Needs)
+			{
+				AddToCard(MakeFact(Fact.Label, Fact.Value, Fact.Band, Fact.Band != EAquariaWaterBand::Unknown));
+			}
 		}
 		AddToCard(MakeSectionTitle(LOCTEXT("ProfileTitle", "Species")));
 		for (const FAquariaFishFact& Fact : Detail.Profile)
@@ -1188,10 +1220,12 @@ TSharedRef<SWidget> SAquariaHud::BuildFishPanel()
 	}
 	else
 	{
-		Add(MakeText(LOCTEXT("SelectHint", "Click a fish in the tank, or one in the list, to see its needs."), 10, DimText), 0.0f);
+		Add(MakeText(LOCTEXT("SelectHint", "Click a fish in the tank, or one in the list, to see its health and needs."), 10, DimText), Summary.Dead > 0 ? 6.0f : 0.0f);
 	}
 
-	Add(MakeSectionTitle(FText::Format(LOCTEXT("ListTitle", "In this tank ({0})"), FText::AsNumber(State.FishList.Num()))), 6.0f);
+	Add(MakeSectionTitle(Summary.Dead > 0
+		? FText::Format(LOCTEXT("ListTitleDead", "In this tank ({0}, {1} dead)"), FText::AsNumber(Summary.Living), FText::AsNumber(Summary.Dead))
+		: FText::Format(LOCTEXT("ListTitle", "In this tank ({0})"), FText::AsNumber(Summary.Living))), 6.0f);
 	if (State.FishList.IsEmpty())
 	{
 		Add(MakeText(LOCTEXT("NoFishInTank", "No fish in this tank."), 10, DimText));
@@ -1217,6 +1251,24 @@ TSharedRef<SWidget> SAquariaHud::BuildFishPanel()
 				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Entry.Name, 10, Text, bSelected, false)]
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MakeBadge(Entry.Band, Entry.Status)]
 			], 3.0f);
+	}
+
+	const FAquariaFishCompatibilityView& Compatibility = State.FishCompatibility;
+	if (!Compatibility.Facts.IsEmpty())
+	{
+		Add(MakeSectionTitle(LOCTEXT("CompatibilityTitle", "Tank mates")), 8.0f);
+		TSharedRef<SVerticalBox> CompatBox = SNew(SVerticalBox);
+		CompatBox->AddSlot().AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MakeBadge(Compatibility.Band, BandLabel(Compatibility.Band))]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Compatibility.Summary, 10)]
+		];
+		for (const FAquariaFishFact& Fact : Compatibility.Facts)
+		{
+			CompatBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[MakeFact(Fact.Label, Fact.Value, Fact.Band, Fact.Band != EAquariaWaterBand::Unknown)];
+		}
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CompatBox], 2.0f);
 	}
 	return Box;
 }

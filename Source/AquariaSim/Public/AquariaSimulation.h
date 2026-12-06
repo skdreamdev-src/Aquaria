@@ -146,6 +146,16 @@ struct AQUARIASIM_API FAquariaSimulation
 	 */
 	double ScrubGlass(const FGuid& TankId);
 
+	/** Takes a tank's dead fish out (FAquariaTankSimulator::RemoveDeadFish). Returns how many; INDEX_NONE for an unknown tank. */
+	int32 RemoveDeadFish(const FGuid& TankId);
+
+	/**
+	 * Adds or replaces a tank's species table entries (FAquariaTankSimulator::SetSpecies). Refuses,
+	 * changing nothing, an unknown tank or any invalid or repeated entry, with a warning. Returns
+	 * how many entries were added or changed, or INDEX_NONE when refused.
+	 */
+	int32 SetSpecies(const FGuid& TankId, const TArray<FAquariaTankSpecies>& Entries);
+
 	/** What happened to a tank during the most recent AdvanceRealTime or RunSteps call that ran steps. */
 	const FAquariaStepReport* FindLastReport(const FGuid& TankId) const;
 

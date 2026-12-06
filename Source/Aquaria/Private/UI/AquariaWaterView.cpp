@@ -204,7 +204,7 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 	{
 		FAquariaWaterParameterView P = MakeParameter(EAquariaWaterReading::Ammonia, Assessment.Ammonia);
 		P.Label = LOCTEXT("AmmoniaLabel", "Ammonia (NH3)");
-		P.Help = LOCTEXT("AmmoniaHelp", "Total ammonia, as an aquarium test kit reads it. Toxic to fish.");
+		P.Help = LOCTEXT("AmmoniaHelp", "Total ammonia, as an aquarium test kit reads it. Toxic to fish, and more so the higher the pH and temperature (the fish panel shows how much it harms them).");
 		P.Value = FText::Format(LOCTEXT("AmmoniaValue", "{0} mg/L"), NumberForBand(FAquariaWaterGuidance::GetAmmoniaMgPerL(Water), 2,
 			[&](double Value) { return FAquariaWaterGuidance::RateAbove(Value, Guidance.AmmoniaCautionMgPerL, Guidance.AmmoniaDangerMgPerL); }));
 		P.Target = FText::Format(LOCTEXT("AmmoniaTarget", "Ideally 0; caution from {0}{2}, danger from {1}{2}"),

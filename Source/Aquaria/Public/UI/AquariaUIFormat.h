@@ -38,6 +38,9 @@ namespace AquariaUIFormat
 	/** Percent of a 0..1 fraction, whole number: 0.426 -> "43%". */
 	AQUARIA_API FText Percent(double Fraction);
 
+	/** A length of game time, rounded to what matters: "under a minute", "25 min", "3 h", "4 days". */
+	AQUARIA_API FText Duration(double Seconds);
+
 	/** "Good", "Caution", "Danger" or "Unknown". */
 	AQUARIA_API FText BandLabel(EAquariaWaterBand Band);
 

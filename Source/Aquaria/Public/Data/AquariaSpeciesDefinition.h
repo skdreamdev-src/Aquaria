@@ -52,8 +52,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care")
 	EAquariaTemperament Temperament = EAquariaTemperament::Peaceful;
 
-	/** Smallest group the species should be kept in (1 = can be kept singly). */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care", meta = (ClampMin = "1"))
+	/** Smallest group the species should be kept in (1 = can be kept singly; at most FAquariaTankSpecies::MaxSocialGroupMinimum). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care", meta = (ClampMin = "1", ClampMax = "100"))
 	int32 SocialGroupMinimum = 1;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care")
@@ -143,6 +143,18 @@ public:
 
 	/** Movement and body parameters for the fish school. */
 	FAquariaSwimProfile MakeSwimProfile() const;
+
+	/**
+	 * What the simulation needs to judge this species' fish against their water and tankmates
+	 * (FAquariaFishHealth): ranges, group size, length and aggression.
+	 */
+	FAquariaTankSpecies MakeTankSpecies() const;
+
+	/**
+	 * The simulation's aggression for a temperament (simplified gameplay values): peaceful 0,
+	 * semi-aggressive 0.5, aggressive 1.
+	 */
+	static double GetAggression(EAquariaTemperament InTemperament);
 
 	/** Swimming zone for display ("Bottom", "Middle", ...), derived from the height band. */
 	FText GetSwimmingZoneLabel() const;

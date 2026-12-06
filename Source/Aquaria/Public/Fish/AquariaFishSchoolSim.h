@@ -76,7 +76,11 @@ struct AQUARIA_API FAquariaSwimObstacle
  * Visual behaviour only: hunger, eating and waste are decided by the simulation (AquariaSim).
  * DropFeeding shows a feeding's outcome: each meal pellet belongs to the fish that ate that food
  * in the simulation and only that fish chases it; waste pellets are never eaten and fade.
- * Fish are never removed in M2, so pellets refer to fish by index.
+ *
+ * A fish that died in the simulation (SetFishDead) stays in the school: it stops swimming, sinks
+ * and rolls onto its side, and eats nothing. A dead fish taken out, or rotted away, is hidden
+ * (HideFish): neither drawn nor simulated. Fish are never removed from the array, so pellets can
+ * refer to fish by index. Dead fish keep the containment invariant (they rest in GetDeadBand).
  */
 class AQUARIA_API FAquariaFishSchoolSim
 {
@@ -113,12 +117,25 @@ public:
 		/** How long it has chased TargetPelletId. */
 		double ChaseSeconds = 0.0;
 		int32 PelletsEaten = 0;
+		/** Died in the simulation: it sinks, rolls onto its side and eats nothing (see SetFishDead). */
+		bool bDead = false;
+		/** Neither drawn nor simulated: a dead fish taken out or rotted away (see HideFish). */
+		bool bHidden = false;
+		/** 0..1: how lively it swims (from health and stress). Weak fish swim slower and rest more. */
+		double Vigor = 1.0;
+		/** How long it has been dead, seconds (drives the roll). */
+		double DeadSeconds = 0.0;
+		/** Roll from lying on its side, degrees. */
+		double RollDeg = 0.0;
 		/** Stuck detection: where the fish was at the start of the current window. */
 		FVector ProgressAnchor = FVector::ZeroVector;
 		double ProgressSeconds = 0.0;
 		FRandomStream Random;
 
 		AquariaFishBodyPlan::FPose GetPose() const;
+
+		/** Alive and shown: it swims, schools and eats. */
+		bool IsSwimming() const { return !bDead && !bHidden; }
 	};
 
 	struct FPellet
@@ -183,12 +200,22 @@ public:
 		double TargetInsetCm = 0.5;
 		/** Feeding fish slow down near their target: speed <= rate * distance. */
 		double ArriveRatePerSec = 2.0;
+		/** A dead fish sinks this fast until it rests on the substrate or an item. */
+		double DeadSinkSpeedCmPerSec = 1.5;
+		/** A dead fish rolls this far onto its side (0..90), over DeadRollSeconds. */
+		double DeadRollDeg = 80.0;
+		double DeadRollSeconds = 3.0;
+		/** The share of its cruise speed a fish with no vigor left still swims at. */
+		double MinVigorSpeedShare = 0.35;
+		/** A fish with no vigor left rests (hovers) at this chance after reaching a target, if its species rests less. */
+		double WeakHoverChance = 0.8;
 	};
 
 	/** Counters for tests and diagnostics. */
 	struct FStats
 	{
 		int64 Substeps = 0;
+		/** Fish-substeps of swimming fish (dead and hidden fish are not counted). */
 		int64 FishSubsteps = 0;
 		/** Fish-substeps where a hard constraint (glass, substrate, surface, obstacle) had to move a fish. Expected rare. */
 		int64 ConstraintClamps = 0;
@@ -237,6 +264,30 @@ public:
 	 * profile or MaxFish reached).
 	 */
 	int32 AddFish(const FGuid& FishId, int32 ProfileIndex);
+
+	/**
+	 * Shows a fish as dead: it stops, its owned pellets go to other fish, it sinks at
+	 * DeadSinkSpeedCmPerSec until it rests in GetDeadBand (or on an item) and rolls onto its side.
+	 * With bAtRest it is put where it would come to rest, at once and rolled (a dead fish in a
+	 * loaded tank). Returns false,
+	 * changing nothing, for an unknown, dead or hidden fish.
+	 */
+	bool SetFishDead(const FGuid& FishId, bool bAtRest = false);
+
+	/** Stops drawing and simulating a fish (taken out, or rotted away); its pellets go to other fish. Returns false for an unknown or hidden fish. */
+	bool HideFish(const FGuid& FishId);
+
+	/** Sets how lively a fish swims, 0..1 (clamped). Returns true if it changed; false for an unknown fish or a non-finite value. */
+	bool SetFishVigor(const FGuid& FishId, double Vigor);
+
+	/** Fish alive and shown (see FFish::IsSwimming). */
+	int32 GetSwimmingCount() const;
+
+	/**
+	 * Height band (min, max Z) a dead fish of this profile rests in: inside its cleared bounds,
+	 * and far enough from the substrate and surface for the fish lying on its side.
+	 */
+	FVector2D GetDeadBand(int32 ProfileIndex) const;
 
 	/** Advances movement by a real frame delta (clamped and split into substeps). Ignores non-finite or non-positive deltas. */
 	void Tick(double DeltaSeconds);
@@ -357,6 +408,11 @@ private:
 	void LimitPitch(FFish& InFish) const;
 	void TryEatClaimedPellet(int32 FishIndex);
 	void UpdateWanderAndHover(FFish& InFish, double Dt);
+	void UpdateDeadFish(FFish& InFish, double Dt) const;
+	/** Sinks a dead fish at once as far as it would sink: to its dead band's floor, or onto the first item below it. */
+	void SettleDeadFish(FFish& InFish) const;
+	/** Hands every pellet the fish owns to other fish (it died or was hidden). */
+	void ReleasePellets(int32 FishIndex);
 	void PickWanderTarget(FFish& InFish);
 	FVector GetEffectiveTarget(const FFish& InFish) const;
 	/** Where a fish of this profile should put its centre to eat a pellet at PelletPosition. */

@@ -18,6 +18,10 @@ double FAquariaTankState::GetSystemNitrogenMgN() const
 	{
 		Total += Plant.NitrogenMgN;
 	}
+	for (const FAquariaDeadFish& Body : DeadFish)
+	{
+		Total += Body.NitrogenMgN;
+	}
 	return Total + PlantLitterNMgN + AlgaeFilmNMgN;
 }
 
@@ -50,5 +54,8 @@ void FAquariaStepReport::Accumulate(const FAquariaStepReport& Other)
 	AlgaeNitrogenUptakeMgN += Other.AlgaeNitrogenUptakeMgN;
 	AlgaeOxygenProducedMg += Other.AlgaeOxygenProducedMg;
 	AlgaeDiedMg += Other.AlgaeDiedMg;
+	AmmoniaFromDeadFishMgN += Other.AmmoniaFromDeadFishMgN;
+	Deaths.Append(Other.Deaths);
+	RottedAway.Append(Other.RottedAway);
 	Steps += Other.Steps;
 }

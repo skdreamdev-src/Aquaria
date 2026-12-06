@@ -56,6 +56,8 @@ namespace AquariaFishBodyPlan
 		FVector Heading = FVector::ForwardVector;
 		double YawRateDegPerSec = 0.0;
 		double TailPhaseRad = 0.0;
+		/** Roll on top of banking, degrees: a dead fish lies on its side. */
+		double RollDeg = 0.0;
 	};
 
 	/**
@@ -81,4 +83,13 @@ namespace AquariaFishBodyPlan
 
 	/** Upper bound on the vertical half-extent of the drawn fish when it swims level, cm (any banking, sway and tail swing). */
 	AQUARIA_API double GetLevelHalfHeightCm(const FShape& Shape);
+
+	/** The tail phase at which the tail fin is straight (a fish that lies still). */
+	inline constexpr double StraightTailPhaseRad = TailPhaseLagRad;
+
+	/**
+	 * Upper bound on the vertical half-extent of a fish lying still, cm: level, rolled by RollDeg
+	 * (0..90) and with its tail straight (StraightTailPhaseRad, no turning).
+	 */
+	AQUARIA_API double GetRestingHalfHeightCm(const FShape& Shape, double RollDeg);
 }

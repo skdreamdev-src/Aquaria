@@ -5,12 +5,13 @@
 #include "AquariaFishState.h"
 #include "AquariaPlantState.h"
 #include "AquariaScapeState.h"
+#include "AquariaSpeciesSpec.h"
 #include "AquariaWaterState.h"
 #include "AquariaTankState.generated.h"
 
 /**
  * Running record of nitrogen entering and leaving a tank's system (water, filter debris, fish
- * pending excretion, plants, plant litter and algae). Makes mass balance checkable: the change in system nitrogen
+ * pending excretion, plants, plant litter, algae and dead fish). Makes mass balance checkable: the change in system nitrogen
  * always equals GetNetAddedMgN() over the same period.
  */
 USTRUCT(BlueprintType)
@@ -54,14 +55,25 @@ struct AQUARIASIM_API FAquariaNitrogenLedger
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nitrogen")
 	double RemovedByTrimmingMgN = 0.0;
 
+	/**
+	 * Source: nitrogen in the bodies of fish that died (M9). A living fish's tissue is outside the
+	 * system (eaten nitrogen it keeps is a sink, RetainedByFishMgN); a dead body enters it and rots.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nitrogen")
+	double AddedByDeadFishMgN = 0.0;
+
+	/** Sink: nitrogen in dead fish the player took out (M9). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nitrogen")
+	double RemovedWithDeadFishMgN = 0.0;
+
 	/** Diagnostics: nitrogen created by clamping invalid (negative) values. Should stay 0. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nitrogen")
 	double SanitizeCorrectionMgN = 0.0;
 
 	double GetNetAddedMgN() const
 	{
-		return AddedAsFoodMgN + BasalExcretionMgN + AddedBySourceWaterMgN + AddedWithPlantsMgN + SanitizeCorrectionMgN
-			- RetainedByFishMgN - RemovedByWaterChangeMgN - RemovedByMaintenanceMgN - RemovedWithPlantsMgN - RemovedByTrimmingMgN;
+		return AddedAsFoodMgN + BasalExcretionMgN + AddedBySourceWaterMgN + AddedWithPlantsMgN + AddedByDeadFishMgN + SanitizeCorrectionMgN
+			- RetainedByFishMgN - RemovedByWaterChangeMgN - RemovedByMaintenanceMgN - RemovedWithPlantsMgN - RemovedByTrimmingMgN - RemovedWithDeadFishMgN;
 	}
 };
 
@@ -79,6 +91,18 @@ struct AQUARIASIM_API FAquariaTankState
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
 	TArray<FAquariaFishState> Fish;
+
+	/**
+	 * The species kept here, one entry per species id (M9): water ranges, group needs and
+	 * temperament for fish health. A fish whose species has no entry is judged on water quality
+	 * and hunger only. The tank's actor refreshes these from content (FAquariaSimulation::SetSpecies).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
+	TArray<FAquariaTankSpecies> Species;
+
+	/** Fish that died and are still in the tank, rotting (M9). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
+	TArray<FAquariaDeadFish> DeadFish;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
 	TArray<FAquariaFilterState> Filters;
@@ -139,8 +163,24 @@ struct AQUARIASIM_API FAquariaTankState
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank")
 	int32 InvalidValueCorrections = 0;
 
-	/** Nitrogen in the tank system: water (with floating algae) + trapped filter debris + fish pending excretion + plants + plant litter + algae film, mg N. */
+	/** Nitrogen in the tank system: water (with floating algae) + trapped filter debris + fish pending excretion + plants + plant litter + algae film + dead fish, mg N. */
 	double GetSystemNitrogenMgN() const;
+
+	/** The living fish with this id, or null. */
+	const FAquariaFishState* FindFish(const FGuid& FishId) const
+	{
+		return Fish.FindByPredicate([&FishId](const FAquariaFishState& One) { return One.FishId == FishId; });
+	}
+
+	const FAquariaDeadFish* FindDeadFish(const FGuid& FishId) const
+	{
+		return DeadFish.FindByPredicate([&FishId](const FAquariaDeadFish& One) { return One.FishId == FishId; });
+	}
+
+	const FAquariaTankSpecies* FindSpecies(FName SpeciesId) const
+	{
+		return Species.FindByPredicate([SpeciesId](const FAquariaTankSpecies& Entry) { return Entry.SpeciesId == SpeciesId; });
+	}
 
 	FAquariaFilterState* FindFilter(const FGuid& FilterId);
 	const FAquariaFilterState* FindFilter(const FGuid& FilterId) const;
@@ -230,6 +270,18 @@ struct AQUARIASIM_API FAquariaStepReport
 	/** Dry mass of algae that died: dead film settles as litter, dead floating algae become particulates. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	double AlgaeDiedMg = 0.0;
+
+	/** Ammonia nitrogen released by dead fish rotting (also counted in AmmoniaFromDecayMgN). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double AmmoniaFromDeadFishMgN = 0.0;
+
+	/** Fish that died during the period, in order (each is now in FAquariaTankState::DeadFish). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	TArray<FAquariaDeadFish> Deaths;
+
+	/** Dead fish that rotted away during the period (their ids). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	TArray<FGuid> RottedAway;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	int32 Steps = 0;

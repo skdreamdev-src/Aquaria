@@ -138,6 +138,11 @@ namespace AquariaSliceScenario
 		/** Floating algae, mg/L, and the clarity they alone would leave, %. */
 		double GreenAlgaeMgPerL = 0.0;
 		double GreenClarityPercent = 100.0;
+		/** Living and dead fish, the lowest health (0..1) and the highest stress (0..1) among the living. */
+		int32 LivingFish = 0;
+		int32 DeadFish = 0;
+		double LowestHealth = 1.0;
+		double HighestStress = 0.0;
 	};
 
 	FReading Read(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
@@ -152,6 +157,13 @@ namespace AquariaSliceScenario
 		Reading.GlassAlgaePercent = 100.0 * FAquariaTankSimulator::GetAlgaeFilmCoverage(Tank, Tuning);
 		Reading.GreenAlgaeMgPerL = Tank.Water.GetSuspendedAlgaeMgPerL();
 		Reading.GreenClarityPercent = FAquariaTankSimulator::GetAlgaeClarityPercent(Tank.Water, Tuning);
+		Reading.LivingFish = Tank.Fish.Num();
+		Reading.DeadFish = Tank.DeadFish.Num();
+		for (const FAquariaFishState& Fish : Tank.Fish)
+		{
+			Reading.LowestHealth = FMath::Min(Reading.LowestHealth, Fish.Health);
+			Reading.HighestStress = FMath::Max(Reading.HighestStress, Fish.Stress);
+		}
 		if (Tank.Filters.Num() > 0)
 		{
 			const FAquariaFilterState& Filter = Tank.Filters[0];
@@ -164,10 +176,11 @@ namespace AquariaSliceScenario
 
 	FString Describe(const FReading& Reading)
 	{
-		return FString::Printf(TEXT("Day %4.1f: ammonia %.3f, nitrite %.3f, nitrate %.1f mg/L | O2 %.2f mg/L | clarity %.0f%% | flow %.0f L/h, clogging %.0f%% | bacteria %.0f%% mature | glass algae %.0f%%, floating algae %.2f mg/L (%.0f%% clear)"),
+		return FString::Printf(TEXT("Day %4.1f: ammonia %.3f, nitrite %.3f, nitrate %.1f mg/L | O2 %.2f mg/L | clarity %.0f%% | flow %.0f L/h, clogging %.0f%% | bacteria %.0f%% mature | glass algae %.0f%%, floating algae %.2f mg/L (%.0f%% clear) | fish %d alive, %d dead, health >= %.2f, stress <= %.2f"),
 			Reading.Day, Reading.AmmoniaNH3, Reading.NitriteNO2, Reading.NitrateNO3, Reading.OxygenMgPerL,
 			Reading.ClarityPercent, Reading.FlowLph, Reading.CloggingPercent, Reading.MaturityPercent,
-			Reading.GlassAlgaePercent, Reading.GreenAlgaeMgPerL, Reading.GreenClarityPercent);
+			Reading.GlassAlgaePercent, Reading.GreenAlgaeMgPerL, Reading.GreenClarityPercent,
+			Reading.LivingFish, Reading.DeadFish, Reading.LowestHealth, Reading.HighestStress);
 	}
 
 	/** What happened over a run. */
@@ -179,6 +192,9 @@ namespace AquariaSliceScenario
 		double MaxNitriteDay = 0.0;
 		double MinOxygenMgPerL = std::numeric_limits<double>::max();
 		double MinOxygenDay = 0.0;
+		/** The lowest health and highest stress any living fish had at the end of a step. */
+		double LowestHealth = 1.0;
+		double HighestStress = 0.0;
 		int32 Feedings = 0;
 		double FoodMg = 0.0;
 		double EatenMg = 0.0;
@@ -253,6 +269,11 @@ namespace AquariaSliceScenario
 						Run.MinOxygenMgPerL = Tank.Water.GetDissolvedOxygenMgPerL();
 						Run.MinOxygenDay = Now;
 					}
+					for (const FAquariaFishState& Fish : Tank.Fish)
+					{
+						Run.LowestHealth = FMath::Min(Run.LowestHealth, Fish.Health);
+						Run.HighestStress = FMath::Max(Run.HighestStress, Fish.Stress);
+					}
 				}
 			}
 			const double Imbalance = FMath::Abs((Tank.GetSystemNitrogenMgN() - SystemStart) - (Tank.Ledger.GetNetAddedMgN() - NetStart));
@@ -275,9 +296,9 @@ namespace AquariaSliceScenario
 				Test.AddInfo(FString::Printf(TEXT("%s %s"), Label, *Describe(Run.Daily[DayNumber])));
 			}
 		}
-		Test.AddInfo(FString::Printf(TEXT("%s peaks: ammonia %.3f mg/L (day %.2f), nitrite %.3f mg/L (day %.2f), lowest O2 %.2f mg/L (day %.2f); %d feedings, %.0f of %.0f mg eaten"),
+		Test.AddInfo(FString::Printf(TEXT("%s peaks: ammonia %.3f mg/L (day %.2f), nitrite %.3f mg/L (day %.2f), lowest O2 %.2f mg/L (day %.2f); %d feedings, %.0f of %.0f mg eaten; fish: lowest health %.3f, highest stress %.3f, %d died"),
 			Label, Run.MaxAmmoniaNH3, Run.MaxAmmoniaDay, Run.MaxNitriteNO2, Run.MaxNitriteDay, Run.MinOxygenMgPerL, Run.MinOxygenDay,
-			Run.Feedings, Run.EatenMg, Run.FoodMg));
+			Run.Feedings, Run.EatenMg, Run.FoodMg, Run.LowestHealth, Run.HighestStress, Run.Report.Deaths.Num()));
 	}
 
 	/** Checks that nitrogen balanced every day and that the model never had to clamp a value. */
@@ -333,6 +354,10 @@ bool FAquariaSliceThirtyDaysTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("A month without maintenance clogs the sponge: flow is below half of nominal by day 30 (the cue to rinse it)"), Day30.FlowLph < 0.5 * Filter.NominalFlowLph);
 	TestTrue(TEXT("Clarity is not chemistry: the full sponge lets the water cloud while ammonia and nitrite stay safe"), Day30.ClarityPercent < Day5.ClarityPercent);
 	TestTrue(TEXT("The filter used its rated power for 30 days"), FMath::IsNearlyEqual(Filter.EnergyUsedWh, Filter.PowerW * 30.0 * 24.0, 1e-6 * Filter.PowerW * 30.0 * 24.0));
+	TestEqual(TEXT("The stocking's three species are in the tank's table, so their fish are judged by their own ranges"), Slice.Start.Species.Num(), 3);
+	TestEqual(TEXT("No fish dies in a kept slice tank"), Run.Report.Deaths.Num(), 0);
+	TestTrue(FString::Printf(TEXT("Kept fish stay healthy for 30 days (lowest health %.3f, highest stress %.3f)"), Run.LowestHealth, Run.HighestStress),
+		Run.LowestHealth >= 0.99 && Run.HighestStress < 0.25);
 	TestModelHealthy(*this, TEXT("30 days"), Run, Tank);
 	return true;
 }

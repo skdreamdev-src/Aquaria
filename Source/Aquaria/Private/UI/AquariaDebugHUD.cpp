@@ -121,7 +121,7 @@ const TArray<FAquariaDebugLine>& AAquariaDebugHUD::GetLines()
 		Input.LastFeeding = LastFeedings.Find(Tank->GetActiveTankId());
 		if (const UAquariaFishSchoolComponent* School = Tank->GetFishSchool())
 		{
-			Input.SwimmingFish = School->IsRunning() ? School->GetSchool().GetFish().Num() : 0;
+			Input.SwimmingFish = School->IsRunning() ? School->GetSchool().GetSwimmingCount() : 0;
 		}
 	}
 	else

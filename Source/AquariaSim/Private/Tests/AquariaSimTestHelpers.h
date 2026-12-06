@@ -119,6 +119,16 @@ namespace AquariaSimTest
 		return Tuning;
 	}
 
+	/**
+	 * Tuning in which nothing harms fish (they never lose health, so never die), for tests of the
+	 * water's chemistry that keep the same fish throughout (fish health has its own tests).
+	 */
+	inline FAquariaSimTuning WithoutFishHarm(FAquariaSimTuning Tuning = FAquariaSimTuning())
+	{
+		Tuning.FishHealthLossPerDay = 0.0;
+		return Tuning;
+	}
+
 	/** Runs whole fixed steps covering Seconds of game time. */
 	inline FAquariaStepReport RunFor(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double Seconds, double Step = StepSeconds)
 	{
@@ -161,7 +171,14 @@ namespace AquariaSimTest
 		for (const FAquariaFishState& Fish : Tank.Fish)
 		{
 			bValid = bValid && Check(TEXT("Fish.PendingExcretionMgN"), Fish.PendingExcretionMgN, 0.0, Inf)
-				&& Check(TEXT("Fish.Hunger"), Fish.Hunger, 0.0, 1.0);
+				&& Check(TEXT("Fish.Hunger"), Fish.Hunger, 0.0, 1.0)
+				&& Check(TEXT("Fish.Stress"), Fish.Stress, 0.0, 1.0)
+				&& Check(TEXT("Fish.Health"), Fish.Health, UE_SMALL_NUMBER, 1.0);
+		}
+		for (const FAquariaDeadFish& Body : Tank.DeadFish)
+		{
+			bValid = bValid && Check(TEXT("DeadFish.RemainingMg"), Body.RemainingMg, 0.0, Inf)
+				&& Check(TEXT("DeadFish.NitrogenMgN"), Body.NitrogenMgN, 0.0, Inf);
 		}
 		for (const FAquariaPlantState& Plant : Tank.Plants)
 		{
@@ -219,7 +236,43 @@ namespace AquariaSimTest
 			&& Same(TEXT("Ledger.RemovedWithPlantsMgN"), A.Ledger.RemovedWithPlantsMgN, B.Ledger.RemovedWithPlantsMgN)
 			&& Same(TEXT("Ledger.RemovedByTrimmingMgN"), A.Ledger.RemovedByTrimmingMgN, B.Ledger.RemovedByTrimmingMgN)
 			&& Same(TEXT("Ledger.SanitizeCorrectionMgN"), A.Ledger.SanitizeCorrectionMgN, B.Ledger.SanitizeCorrectionMgN)
-			&& A.Fish.Num() == B.Fish.Num() && A.Filters.Num() == B.Filters.Num() && A.Plants.Num() == B.Plants.Num();
+			&& Same(TEXT("Ledger.AddedByDeadFishMgN"), A.Ledger.AddedByDeadFishMgN, B.Ledger.AddedByDeadFishMgN)
+			&& Same(TEXT("Ledger.RemovedWithDeadFishMgN"), A.Ledger.RemovedWithDeadFishMgN, B.Ledger.RemovedWithDeadFishMgN)
+			&& A.Fish.Num() == B.Fish.Num() && A.Filters.Num() == B.Filters.Num() && A.Plants.Num() == B.Plants.Num()
+			&& A.DeadFish.Num() == B.DeadFish.Num() && A.Species.Num() == B.Species.Num();
+		for (int32 Index = 0; bSame && Index < A.DeadFish.Num(); ++Index)
+		{
+			const FAquariaDeadFish& DA = A.DeadFish[Index];
+			const FAquariaDeadFish& DB = B.DeadFish[Index];
+			bSame = Same(TEXT("DeadFish.RemainingMg"), DA.RemainingMg, DB.RemainingMg)
+				&& Same(TEXT("DeadFish.NitrogenMgN"), DA.NitrogenMgN, DB.NitrogenMgN)
+				&& Same(TEXT("DeadFish.BodyMassG"), DA.BodyMassG, DB.BodyMassG)
+				&& Same(TEXT("DeadFish.DiedAtSimSeconds"), DA.DiedAtSimSeconds, DB.DiedAtSimSeconds);
+			if (bSame && (DA.FishId != DB.FishId || DA.SpeciesId != DB.SpeciesId || DA.Cause != DB.Cause))
+			{
+				OutDifference = FString::Printf(TEXT("Dead fish %d: id, species or cause differs"), Index);
+				bSame = false;
+			}
+		}
+		for (int32 Index = 0; bSame && Index < A.Species.Num(); ++Index)
+		{
+			const FAquariaTankSpecies& SA = A.Species[Index];
+			const FAquariaTankSpecies& SB = B.Species[Index];
+			bSame = Same(TEXT("Species.AdultLengthCm"), SA.AdultLengthCm, SB.AdultLengthCm)
+				&& Same(TEXT("Species.Aggression"), SA.Aggression, SB.Aggression)
+				&& Same(TEXT("Species.AdultBodyMassG"), SA.Sim.AdultBodyMassG, SB.Sim.AdultBodyMassG)
+				&& Same(TEXT("Species.TemperatureMin"), SA.Sim.TemperatureC.Min, SB.Sim.TemperatureC.Min)
+				&& Same(TEXT("Species.TemperatureMax"), SA.Sim.TemperatureC.Max, SB.Sim.TemperatureC.Max)
+				&& Same(TEXT("Species.TemperaturePreferred"), SA.Sim.TemperatureC.Preferred, SB.Sim.TemperatureC.Preferred)
+				&& Same(TEXT("Species.PhMin"), SA.Sim.Ph.Min, SB.Sim.Ph.Min)
+				&& Same(TEXT("Species.PhMax"), SA.Sim.Ph.Max, SB.Sim.Ph.Max)
+				&& Same(TEXT("Species.PhPreferred"), SA.Sim.Ph.Preferred, SB.Sim.Ph.Preferred);
+			if (bSame && (SA.SpeciesId != SB.SpeciesId || SA.SocialGroupMinimum != SB.SocialGroupMinimum))
+			{
+				OutDifference = FString::Printf(TEXT("Species %d: id or group minimum differs"), Index);
+				bSame = false;
+			}
+		}
 		for (int32 Index = 0; bSame && Index < A.Plants.Num(); ++Index)
 		{
 			bSame = Same(TEXT("Plant.DryMassMg"), A.Plants[Index].DryMassMg, B.Plants[Index].DryMassMg)
@@ -235,7 +288,9 @@ namespace AquariaSimTest
 		for (int32 Index = 0; bSame && Index < A.Fish.Num(); ++Index)
 		{
 			bSame = Same(TEXT("Fish.Hunger"), A.Fish[Index].Hunger, B.Fish[Index].Hunger)
-				&& Same(TEXT("Fish.PendingExcretionMgN"), A.Fish[Index].PendingExcretionMgN, B.Fish[Index].PendingExcretionMgN);
+				&& Same(TEXT("Fish.PendingExcretionMgN"), A.Fish[Index].PendingExcretionMgN, B.Fish[Index].PendingExcretionMgN)
+				&& Same(TEXT("Fish.Stress"), A.Fish[Index].Stress, B.Fish[Index].Stress)
+				&& Same(TEXT("Fish.Health"), A.Fish[Index].Health, B.Fish[Index].Health);
 		}
 		for (int32 FilterIndex = 0; bSame && FilterIndex < A.Filters.Num(); ++FilterIndex)
 		{

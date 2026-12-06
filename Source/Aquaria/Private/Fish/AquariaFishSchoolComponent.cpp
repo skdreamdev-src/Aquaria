@@ -46,20 +46,32 @@ void UAquariaFishSchoolComponent::StartSchool(const FAquariaFishSchoolSetup& Set
 
 	FishBySpecies.SetNum(Species.Num());
 	int32 Skipped = 0;
-	for (const TPair<FGuid, int32>& Entry : Setup.Fish)
+	auto AddOne = [this, &Skipped](const TPair<FGuid, int32>& Entry, bool bDead)
 	{
 		if (!Species.IsValidIndex(Entry.Value) || !Species[Entry.Value])
 		{
 			++Skipped;
-			continue;
+			return;
 		}
 		const int32 FishIndex = School.AddFish(Entry.Key, Entry.Value);
 		if (FishIndex == INDEX_NONE)
 		{
 			++Skipped;
-			continue;
+			return;
 		}
 		FishBySpecies[Entry.Value].Add(FishIndex);
+		if (bDead)
+		{
+			School.SetFishDead(Entry.Key, /*bAtRest*/ true);
+		}
+	};
+	for (const TPair<FGuid, int32>& Entry : Setup.Fish)
+	{
+		AddOne(Entry, false);
+	}
+	for (const TPair<FGuid, int32>& Entry : Setup.DeadFish)
+	{
+		AddOne(Entry, true);
 	}
 	if (Skipped > 0)
 	{
@@ -122,6 +134,48 @@ int32 UAquariaFishSchoolComponent::ShowFeeding(const FAquariaFeedResult& Result,
 	}
 	UpdateInstanceTransforms();
 	return Shown;
+}
+
+int32 UAquariaFishSchoolComponent::SyncWithTank(const FAquariaTankState& State)
+{
+	if (!bRunning)
+	{
+		return 0;
+	}
+	int32 Changed = 0;
+	const TArray<FAquariaFishSchoolSim::FFish>& Shown = School.GetFish();
+	for (int32 Index = 0; Index < Shown.Num(); ++Index)
+	{
+		if (Shown[Index].bHidden)
+		{
+			continue;
+		}
+		const FGuid FishId = Shown[Index].FishId;
+		if (const FAquariaFishState* Living = State.FindFish(FishId))
+		{
+			School.SetFishVigor(FishId, GetVigor(Living->Health, Living->Stress));
+		}
+		else if (State.FindDeadFish(FishId))
+		{
+			Changed += School.SetFishDead(FishId) ? 1 : 0;
+		}
+		else
+		{
+			Changed += School.HideFish(FishId) ? 1 : 0;
+		}
+	}
+	if (Changed > 0)
+	{
+		UpdateInstanceTransforms();
+	}
+	return Changed;
+}
+
+double UAquariaFishSchoolComponent::GetVigor(double Health, double Stress)
+{
+	const double SafeHealth = FMath::IsFinite(Health) ? FMath::Clamp(Health, 0.0, 1.0) : 1.0;
+	const double SafeStress = FMath::IsFinite(Stress) ? FMath::Clamp(Stress, 0.0, 1.0) : 0.0;
+	return SafeHealth * (1.0 - 0.5 * SafeStress);
 }
 
 FAquariaFishSchoolSim::FFeedingPellets UAquariaFishSchoolComponent::MakeFeedingPellets(const FAquariaFeedResult& Result, double MgPerPellet, int32 MaxPellets,
@@ -303,7 +357,16 @@ bool UAquariaFishSchoolComponent::UpdateInstanceTransforms()
 		{
 			FTransform Body;
 			FTransform Tail;
-			AquariaFishBodyPlan::ComputeTransforms(Shape, AllFish[FishIndex].GetPose(), Body, Tail);
+			if (AllFish[FishIndex].bHidden)
+			{
+				// Instances are never removed (they are indexed by school order): a hidden fish shrinks to nothing.
+				Body = FTransform(FQuat::Identity, AllFish[FishIndex].Position, FVector(HiddenScale));
+				Tail = Body;
+			}
+			else
+			{
+				AquariaFishBodyPlan::ComputeTransforms(Shape, AllFish[FishIndex].GetPose(), Body, Tail);
+			}
 			BodyTransforms.Add(Body);
 			TailTransforms.Add(Tail);
 		}

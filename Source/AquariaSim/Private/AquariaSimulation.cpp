@@ -315,13 +315,49 @@ double FAquariaSimulation::ScrubGlass(const FGuid& TankId)
 	return FAquariaTankSimulator::ScrubGlass(*Tank, Tuning);
 }
 
+int32 FAquariaSimulation::RemoveDeadFish(const FGuid& TankId)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("RemoveDeadFish: tank %s is not registered."), *TankId.ToString());
+		return INDEX_NONE;
+	}
+	return FAquariaTankSimulator::RemoveDeadFish(*Tank);
+}
+
+int32 FAquariaSimulation::SetSpecies(const FGuid& TankId, const TArray<FAquariaTankSpecies>& Entries)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("SetSpecies: tank %s is not registered."), *TankId.ToString());
+		return INDEX_NONE;
+	}
+	TSet<FName> Seen;
+	for (const FAquariaTankSpecies& Entry : Entries)
+	{
+		TArray<FString> Errors;
+		bool bRepeated = false;
+		Seen.Add(Entry.SpeciesId, &bRepeated);
+		if (!Entry.Validate(Errors) || bRepeated)
+		{
+			UE_LOG(LogAquariaSim, Warning, TEXT("SetSpecies: tank %s: species %s refused: %s"), *TankId.ToString(), *Entry.SpeciesId.ToString(),
+				bRepeated ? TEXT("listed twice.") : *FString::Join(Errors, TEXT(" ")));
+			return INDEX_NONE;
+		}
+	}
+	return FAquariaTankSimulator::SetSpecies(*Tank, Entries);
+}
+
 bool FAquariaSimulation::IsIdInUse(const FGuid& Id, const FGuid& IgnoreScapeOfTank) const
 {
 	for (const TPair<FGuid, FAquariaTankState>& Pair : Tanks)
 	{
 		const FAquariaTankState& Tank = Pair.Value;
 		if (Pair.Key == Id || Tank.TankId == Id
-			|| Tank.Fish.ContainsByPredicate([&Id](const FAquariaFishState& Fish) { return Fish.FishId == Id; }))
+			|| Tank.Fish.ContainsByPredicate([&Id](const FAquariaFishState& Fish) { return Fish.FishId == Id; })
+			|| Tank.DeadFish.ContainsByPredicate([&Id](const FAquariaDeadFish& Body) { return Body.FishId == Id; }))
 		{
 			return true;
 		}

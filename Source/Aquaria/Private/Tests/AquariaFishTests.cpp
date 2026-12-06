@@ -1459,4 +1459,330 @@ bool FAquariaFishSetObstaclesTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+namespace AquariaFishTests
+{
+	/** Counts drawn points of every shown fish outside the water or inside an obstacle. */
+	void CountContainmentFailures(const FAquariaFishSchoolSim& School, const FBox& Water, int64& InOutOutside, int64& InOutInside, double& InOutWorstOutside)
+	{
+		const FBox Allowed = Water.ExpandBy(1e-3);
+		TArray<FVector> Points;
+		for (const FAquariaFishSchoolSim::FFish& Fish : School.GetFish())
+		{
+			if (Fish.bHidden)
+			{
+				continue;
+			}
+			Points.Reset();
+			AppendDrawnPoints(School.GetProfiles()[Fish.ProfileIndex].GetShape(), Fish.GetPose(), Points);
+			for (const FVector& Point : Points)
+			{
+				if (!Allowed.IsInsideOrOn(Point))
+				{
+					++InOutOutside;
+					InOutWorstOutside = FMath::Max(InOutWorstOutside, FMath::Sqrt(Water.ComputeSquaredDistanceToPoint(Point)));
+				}
+				for (const FAquariaSwimObstacle& Obstacle : School.GetObstacles())
+				{
+					InOutInside += FAquariaFishSchoolSim::DistanceToObstacle(Obstacle, Point) < -1e-3 ? 1 : 0;
+				}
+			}
+		}
+	}
+
+	/** A dead fish at rest: in its dead band, and either on the band's floor or unable to sink further (on an item). */
+	bool IsDeadFishAtRest(const FAquariaFishSchoolSim& School, const FAquariaFishSchoolSim::FFish& Fish, bool& bOutOnFloor)
+	{
+		const FVector2D Band = School.GetDeadBand(Fish.ProfileIndex);
+		bOutOnFloor = Fish.Position.Z <= Band.X + 1e-6;
+		const double Step = FMath::Max(School.GetSettings().DeadSinkSpeedCmPerSec, 0.0) / 60.0;
+		const FVector Below(Fish.Position.X, Fish.Position.Y, FMath::Max(Fish.Position.Z - Step, Band.X));
+		return Fish.Position.Z >= Band.X - 1e-6 && Fish.Position.Z <= Band.Y + 1e-6
+			&& (bOutOnFloor || !School.IsValidFishPosition(Fish.ProfileIndex, Below));
+	}
+
+	/** Fish-substeps counted by one more frame, and the substeps it took. */
+	TPair<int64, int64> CountOneFrame(FAquariaFishSchoolSim& School)
+	{
+		const int64 FishBefore = School.GetStats().FishSubsteps;
+		const int64 StepsBefore = School.GetStats().Substeps;
+		School.Tick(1.0 / 60.0);
+		return { School.GetStats().FishSubsteps - FishBefore, School.GetStats().Substeps - StepsBefore };
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFishSchoolDeathTest, "Aquaria.Fish.School.DeadFishSinkRollAndStayContained", AquariaFishTests::Flags)
+
+bool FAquariaFishSchoolDeathTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaFishTests;
+
+	const FSliceTank Tank;
+	FAquariaFishSchoolSim School;
+	StockSliceSchool(School, 4242);
+	const FAquariaFishSchoolSim::FSettings& Settings = School.GetSettings();
+	const double Dt = 1.0 / 60.0;
+	for (int32 Frame = 0; Frame < 5 * 60; ++Frame)
+	{
+		School.Tick(Dt);
+	}
+
+	// Every other fish dies, one every 2 s, while a feeding shared by all is in the water, so the
+	// dying fish's pellets must go to the living: 6 neons, 3 corydoras and a gourami die.
+	constexpr int32 MealPellets = 40;
+	constexpr int32 WastePellets = 4;
+	TestEqual(TEXT("The feeding is shown in full"),
+		School.DropFeeding(FVector(-15.0, -12.0, 47.0), 6.0, FeedingForAll(School, MealPellets, WastePellets)), MealPellets + WastePellets);
+	TArray<int32> Dying;
+	for (int32 Index = 0; Index < School.GetFish().Num(); Index += 2)
+	{
+		Dying.Add(Index);
+	}
+	TArray<int32> EatenAtDeath;
+	EatenAtDeath.Init(0, School.GetFish().Num());
+
+	int64 OutsideWater = 0;
+	int64 InsideObstacles = 0;
+	double WorstOutside = 0.0;
+	int32 BookkeepingProblems = 0;
+	FString FirstBookkeepingProblem;
+	int32 DeadFishChasing = 0;
+	int32 Deaths = 0;
+	for (int32 Frame = 0; Frame < 90 * 60; ++Frame)
+	{
+		if (Deaths < Dying.Num() && Frame == (1 + 2 * Deaths) * 60)
+		{
+			const int32 Index = Dying[Deaths++];
+			const FGuid VictimId = School.GetFish()[Index].FishId;
+			EatenAtDeath[Index] = School.GetFish()[Index].PelletsEaten;
+			TestTrue(TEXT("A swimming fish can die"), School.SetFishDead(VictimId));
+			TestEqual(TEXT("A dead fish owns no pellets"), School.GetFish()[Index].OwnedPellets, 0);
+		}
+		School.Tick(Dt);
+		const FString Problem = FindPelletBookkeepingProblem(School);
+		if (!Problem.IsEmpty() && BookkeepingProblems++ == 0)
+		{
+			FirstBookkeepingProblem = Problem;
+		}
+		for (const FAquariaFishSchoolSim::FFish& Fish : School.GetFish())
+		{
+			DeadFishChasing += Fish.bDead && (Fish.OwnedPellets != 0 || Fish.TargetPelletId != 0) ? 1 : 0;
+		}
+		CountContainmentFailures(School, Tank.Water, OutsideWater, InsideObstacles, WorstOutside);
+	}
+
+	TestEqual(TEXT("Every chosen fish died"), Deaths, Dying.Num());
+	TestEqual(TEXT("No drawn point of a living or dead fish leaves the water"), OutsideWater, int64(0));
+	if (OutsideWater > 0)
+	{
+		AddInfo(FString::Printf(TEXT("Worst excursion outside the water: %.4f cm"), WorstOutside));
+	}
+	TestEqual(TEXT("No drawn point of a living or dead fish enters a rock or pipe"), InsideObstacles, int64(0));
+	TestEqual(TEXT("Pellet owners and chase targets always agree with the pellets"), BookkeepingProblems, 0);
+	if (BookkeepingProblems > 0)
+	{
+		AddInfo(FString::Printf(TEXT("First bookkeeping problem: %s"), *FirstBookkeepingProblem));
+	}
+	TestEqual(TEXT("A dead fish never owns or chases a pellet"), DeadFishChasing, 0);
+	const FAquariaFishSchoolSim::FStats& Stats = School.GetStats();
+	TestEqual(TEXT("No non-finite state had to be repaired"), Stats.InvalidStateRecoveries, int64(0));
+	TestEqual(TEXT("Every meal pellet was eaten (by the living, or unseen)"), Stats.PelletsEaten + Stats.PelletsEatenUnseen, int64(MealPellets));
+	TestEqual(TEXT("No pellet is left in the tank"), School.GetPellets().Num(), 0);
+	TestEqual(TEXT("No pellet is left in the queue"), School.GetQueuedPelletCount(), 0);
+	TestEqual(TEXT("Ten fish still swim"), School.GetSwimmingCount(), 10);
+
+	int32 OnFloor = 0;
+	FString Heights;
+	for (const int32 Index : Dying)
+	{
+		const FAquariaFishSchoolSim::FFish& Fish = School.GetFish()[Index];
+		const FString Name = FString::Printf(TEXT("Dead fish %d (profile %d)"), Index, Fish.ProfileIndex);
+		TestTrue(Name + TEXT(" is dead and shown"), Fish.bDead && !Fish.bHidden && !Fish.IsSwimming());
+		TestEqual(Name + TEXT(" ate nothing after it died"), Fish.PelletsEaten, EatenAtDeath[Index]);
+		TestEqual(Name + TEXT(" lies on its side"), Fish.RollDeg, Settings.DeadRollDeg, 1e-9);
+		TestEqual(Name + TEXT(" is still"), Fish.Speed, 0.0);
+		TestEqual(Name + TEXT(" has a straight tail"), Fish.TailPhaseRad, AquariaFishBodyPlan::StraightTailPhaseRad);
+		TestEqual(Name + TEXT(" lies level"), Fish.Heading.Z, 0.0, 1e-9);
+		bool bOnFloor = false;
+		TestTrue(Name + TEXT(" rests on the bottom or on an item"), IsDeadFishAtRest(School, Fish, bOnFloor));
+		OnFloor += bOnFloor ? 1 : 0;
+		Heights += FString::Printf(TEXT(" %.1f"), Fish.Position.Z - School.GetDeadBand(Fish.ProfileIndex).X);
+	}
+	AddInfo(FString::Printf(TEXT("%d of %d dead fish rest on the bottom, the rest on items; cm above the bottom:%s"), OnFloor, Dying.Num(), *Heights));
+
+	const TPair<int64, int64> Counted = CountOneFrame(School);
+	TestEqual(TEXT("Only swimming fish count as fish-substeps"), Counted.Key, 10 * Counted.Value);
+
+	// Taking a dead fish out hides it.
+	const FGuid FirstDead = School.GetFish()[Dying[0]].FishId;
+	TestFalse(TEXT("A dead fish cannot die again"), School.SetFishDead(FirstDead));
+	TestFalse(TEXT("An unknown fish cannot die"), School.SetFishDead(FGuid(1, 2, 3, 4)));
+	TestTrue(TEXT("A dead fish can be taken out"), School.HideFish(FirstDead));
+	TestFalse(TEXT("A hidden fish cannot be hidden again"), School.HideFish(FirstDead));
+	TestFalse(TEXT("A hidden fish cannot die"), School.SetFishDead(FirstDead));
+	TestEqual(TEXT("Hiding a dead fish leaves the swimming count alone"), School.GetSwimmingCount(), 10);
+
+	// Hiding a living fish (gone from the simulation) stops it at once.
+	const int32 Living = 1;
+	const FGuid LivingId = School.GetFish()[Living].FishId;
+	TestTrue(TEXT("A living fish can be hidden"), School.HideFish(LivingId));
+	TestEqual(TEXT("A hidden fish does not swim"), School.GetSwimmingCount(), 9);
+	const FVector HiddenAt = School.GetFish()[Living].Position;
+	for (int32 Frame = 0; Frame < 2 * 60; ++Frame)
+	{
+		School.Tick(Dt);
+	}
+	TestEqual(TEXT("A hidden fish is not simulated"), School.GetFish()[Living].Position, HiddenAt);
+	const TPair<int64, int64> CountedAfterHiding = CountOneFrame(School);
+	TestEqual(TEXT("A hidden fish is not counted"), CountedAfterHiding.Key, 9 * CountedAfterHiding.Value);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFishDeadAtRestTest, "Aquaria.Fish.School.DeadFishLoadedAtRestAreContained", AquariaFishTests::Flags)
+
+bool FAquariaFishDeadAtRestTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaFishTests;
+
+	// A loaded tank shows its dead fish lying on the bottom (or on an item) at once.
+	const FSliceTank Tank;
+	FAquariaFishSchoolSim School;
+	StockSliceSchool(School, 99);
+	for (int32 Frame = 0; Frame < 3 * 60; ++Frame)
+	{
+		School.Tick(1.0 / 60.0);
+	}
+	int32 PlacedOnFloor = 0;
+	for (const FAquariaFishSchoolSim::FFish& Fish : TArray<FAquariaFishSchoolSim::FFish>(School.GetFish()))
+	{
+		TestTrue(TEXT("Each fish can be placed dead"), School.SetFishDead(Fish.FishId, true));
+		const FAquariaFishSchoolSim::FFish& Dead = School.GetFish()[School.FindFishIndex(Fish.FishId)];
+		TestEqual(TEXT("It is rolled onto its side at once"), Dead.RollDeg, School.GetSettings().DeadRollDeg, 1e-9);
+		bool bOnFloor = false;
+		TestTrue(TEXT("It is put where it comes to rest: on the bottom or on an item"), IsDeadFishAtRest(School, Dead, bOnFloor));
+		PlacedOnFloor += bOnFloor ? 1 : 0;
+	}
+	TestEqual(TEXT("No fish swims"), School.GetSwimmingCount(), 0);
+	AddInfo(FString::Printf(TEXT("%d of 20 dead fish were put on the bottom, the rest on items"), PlacedOnFloor));
+	int64 OutsideWater = 0;
+	int64 InsideObstacles = 0;
+	double WorstOutside = 0.0;
+	CountContainmentFailures(School, Tank.Water, OutsideWater, InsideObstacles, WorstOutside);
+
+	// None of them moves after that.
+	TArray<FVector> Placed;
+	for (const FAquariaFishSchoolSim::FFish& Fish : School.GetFish())
+	{
+		Placed.Add(Fish.Position);
+	}
+	for (int32 Frame = 0; Frame < 40 * 60; ++Frame)
+	{
+		School.Tick(1.0 / 60.0);
+		CountContainmentFailures(School, Tank.Water, OutsideWater, InsideObstacles, WorstOutside);
+	}
+	TestEqual(TEXT("No drawn point of a dead fish leaves the water"), OutsideWater, int64(0));
+	TestEqual(TEXT("No drawn point of a dead fish enters a rock or pipe"), InsideObstacles, int64(0));
+	int32 Moved = 0;
+	for (int32 Index = 0; Index < School.GetFish().Num(); ++Index)
+	{
+		const FAquariaFishSchoolSim::FFish& Fish = School.GetFish()[Index];
+		bool bOnFloor = false;
+		TestTrue(FString::Printf(TEXT("Dead fish %d rests"), Index), IsDeadFishAtRest(School, Fish, bOnFloor));
+		Moved += Fish.Position.Equals(Placed[Index], 1e-9) ? 0 : 1;
+	}
+	TestEqual(TEXT("No fish placed at rest moves afterwards"), Moved, 0);
+	const TPair<int64, int64> Counted = CountOneFrame(School);
+	TestEqual(TEXT("No fish-substeps are counted with every fish dead"), Counted.Key, int64(0));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFishVigorTest, "Aquaria.Fish.School.WeakFishSwimSlower", AquariaFishTests::Flags)
+
+bool FAquariaFishVigorTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaFishTests;
+
+	FAquariaFishSchoolSim Healthy;
+	FAquariaFishSchoolSim Weak;
+	StockSliceSchool(Healthy, 31);
+	StockSliceSchool(Weak, 31);
+	const FGuid First = Weak.GetFish()[0].FishId;
+	TestFalse(TEXT("Full vigor is the default: setting it changes nothing"), Weak.SetFishVigor(First, 1.0));
+	TestFalse(TEXT("A non-finite vigor is refused"), Weak.SetFishVigor(First, std::numeric_limits<double>::quiet_NaN()));
+	TestFalse(TEXT("An unknown fish's vigor cannot be set"), Weak.SetFishVigor(FGuid(1, 2, 3, 4), 0.5));
+	for (const FAquariaFishSchoolSim::FFish& Fish : TArray<FAquariaFishSchoolSim::FFish>(Weak.GetFish()))
+	{
+		TestTrue(TEXT("Vigor can be lowered"), Weak.SetFishVigor(Fish.FishId, -0.5));
+	}
+	TestEqual(TEXT("Vigor is clamped to 0..1"), Weak.GetFish()[0].Vigor, 0.0);
+
+	double HealthyPath = 0.0;
+	double WeakPath = 0.0;
+	for (int32 Frame = 0; Frame < 60 * 60; ++Frame)
+	{
+		TArray<FVector> HealthyBefore;
+		TArray<FVector> WeakBefore;
+		for (int32 Index = 0; Index < Healthy.GetFish().Num(); ++Index)
+		{
+			HealthyBefore.Add(Healthy.GetFish()[Index].Position);
+			WeakBefore.Add(Weak.GetFish()[Index].Position);
+		}
+		Healthy.Tick(1.0 / 60.0);
+		Weak.Tick(1.0 / 60.0);
+		for (int32 Index = 0; Index < Healthy.GetFish().Num(); ++Index)
+		{
+			HealthyPath += FVector::Dist(Healthy.GetFish()[Index].Position, HealthyBefore[Index]);
+			WeakPath += FVector::Dist(Weak.GetFish()[Index].Position, WeakBefore[Index]);
+		}
+	}
+	const double Share = HealthyPath > 0.0 ? WeakPath / HealthyPath : 1.0;
+	TestTrue(FString::Printf(TEXT("Fish with no vigor swim much less (%.0f%% of the healthy school's path; at most 75%%)"), 100.0 * Share), Share <= 0.75);
+	AddInfo(FString::Printf(TEXT("In 60 s fish with no vigor swam %.0f%% as far as healthy fish"), 100.0 * Share));
+	TestTrue(TEXT("Weak fish still move"), WeakPath > 0.0);
+	TestEqual(TEXT("Weak fish still swim (they are alive)"), Weak.GetSwimmingCount(), 20);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFishRestingHeightTest, "Aquaria.Fish.BodyPlan.RestingHalfHeightBoundsTheDrawnFish", AquariaFishTests::Flags)
+
+bool FAquariaFishRestingHeightTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaFishTests;
+
+	const FAquariaSwimProfile Profiles[] = { MakeNeon(), MakeCory(), MakeGourami() };
+	const double Rolls[] = { 0.0, 20.0, 45.0, 70.0, 80.0, 90.0, -80.0 };
+	const FVector Headings[] = { FVector::ForwardVector, FVector(1.0, 1.0, 0.0).GetSafeNormal(), FVector(-0.3, 1.0, 0.0).GetSafeNormal() };
+	TArray<FVector> Points;
+	double LoosestShare = 1.0;
+	for (const FAquariaSwimProfile& Profile : Profiles)
+	{
+		const AquariaFishBodyPlan::FShape Shape = Profile.GetShape();
+		for (const double Roll : Rolls)
+		{
+			const double Bound = AquariaFishBodyPlan::GetRestingHalfHeightCm(Shape, FMath::Abs(Roll));
+			for (const FVector& Heading : Headings)
+			{
+				AquariaFishBodyPlan::FPose Pose;
+				Pose.Position = FVector(3.0, -2.0, 10.0);
+				Pose.Heading = Heading;
+				Pose.TailPhaseRad = AquariaFishBodyPlan::StraightTailPhaseRad;
+				Pose.RollDeg = Roll;
+				Points.Reset();
+				AppendDrawnPoints(Shape, Pose, Points);
+				double HalfHeight = 0.0;
+				for (const FVector& Point : Points)
+				{
+					HalfHeight = FMath::Max(HalfHeight, FMath::Abs(Point.Z - Pose.Position.Z));
+				}
+				TestTrue(FString::Printf(TEXT("The bound covers a %.1f cm fish rolled %.0f degrees (%.4f <= %.4f cm)"), Shape.LengthCm, Roll, HalfHeight, Bound),
+					HalfHeight <= Bound + 1e-6);
+				LoosestShare = FMath::Min(LoosestShare, Bound > 0.0 ? HalfHeight / Bound : 0.0);
+			}
+		}
+	}
+	// Not wastefully loose: the band a dead fish rests in stays close to the bottom.
+	AddInfo(FString::Printf(TEXT("The drawn fish reaches at least %.0f%% of the resting half-height bound"), 100.0 * LoosestShare));
+	TestTrue(FString::Printf(TEXT("The bound is reasonably tight (the drawn fish reaches at least %.0f%% of it; at least 60%%)"), 100.0 * LoosestShare), LoosestShare >= 0.6);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

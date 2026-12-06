@@ -4,6 +4,56 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-05 — M9: Fish health, stress and compatibility (Phase 3)
+
+### Decisions
+- **One health and one stress value per fish**, both 0..1, in the simulation (`FAquariaFishState::Health`, `Stress`). Stress moves toward the combined stressors (1 − Π(1 − s)), up in hours and down over half a day. Above 50% stress a fish loses health (up to 100% a day at full stress); below 25% it recovers (up to 20% a day); in between its health holds. Each fish's resilience (±20%, from its id) slows its health loss, so fish in the same water do not all die in the same step. These are labelled gameplay rules, not veterinary ones (`SIMULATION_MODEL.md` §5 step 1, §8).
+- **Nine stressors**, each one cause the player can act on: ammonia, nitrite, nitrate, low oxygen, temperature and pH outside the species' range, hunger, a group too small, and harassment by tankmates. **Ammonia toxicity follows pH and temperature** (the free-ammonia share, relative to pH 7 and 25 °C), so the same test-kit reading harms fish 9.5× more at pH 8 than at pH 7, and the slice tank's pH 6.8 softens it to 0.63×. Stress starts where the water panel's Caution starts, so the bands and the fish agree.
+- **The species table lives in the tank's state** (`FAquariaTankSpecies`: ranges, size, group, aggression), copied from content when the tank starts or loads, like plant specs: `Step()` needs no content lookups, and content changes apply to saved tanks. A fish whose species has no entry is judged on chemistry and hunger only.
+- **A dead fish stays in the tank and rots** (`FAquariaDeadFish`): its tissue nitrogen enters the system when it dies (a new ledger source) and becomes ammonia at 50% a day, so a dead fish left in the tank fouls the water within days, as in a real tank. Taking it out (the fish panel's Remove dead fish) takes the nitrogen still in it out of the system (a new ledger sink). The mass-balance scenario now has fish dying, rotting away and taken out part rotted, and still balances to about 1e-11 mg N a day.
+- **Balance** (`SIMULATION_MODEL.md` §7.2): every kept slice-tank run (30 to 81 days, with and without plants) keeps every fish at full health; a 3-day filter outage stresses fish (7%) without harming them; a new tank stocked at once and left alone kills all 10 fish of ammonia around day 11, and a 50% water change on any day a test reads Caution saves all of them; unfed fish starve from day 6.
+- **The view shows health.** Weak fish swim slower and rest more (vigor = health × (1 − stress/2)); a fish that dies stops, gives its pellets to the others, sinks and rolls onto its side, and rests on the bottom or on whatever it lands on; a removed or rotted fish disappears. A loaded dead fish is put where it would come to rest. Dead fish keep the school's containment guarantee (drawn shape inside the water and clear of rocks and pipes). Unverified on screen.
+- **The fish panel explains health from the simulation's own numbers**: each fish's condition (health, how fast it is falling and how long it has at this stress, stress and its largest causes with the readings behind them), what to do, and its needs; dead fish listed after the living with when and of what they died and how much is left to rot; a Tank mates card (shared temperature and pH ranges, groups, temperament and size, swimming zones). The fish chip counts the dead and the fish that need care; a death is announced with its cause and what to do.
+- **Save version 5**: health, stress and what harms each fish, dead fish, the species table and the two dead-fish ledger entries. Older saves load with healthy, calm fish and no dead fish; the tank fills the species table from content.
+- **The test runner now fails when a declared test did not run**, or two tests share a class name. A new school test was silently missing because its class name clashed with a simulation test's; `RunTests.ps1` now compares the tests declared in `Source/` that the filter selects with those that ran.
+
+### Completed
+- **`AquariaSim`:** `FAquariaFishHealth` (stressors, ammonia toxicity, harassment, resilience, health change); stress, health and death in step 1, rotting bodies in step 2; `RemoveDeadFish`, `SetSpecies` (simulator and multi-tank host); the species table, dead fish and their ledger entries in the tank state, its validation and sanitizing; fish-health tuning with validation; deaths and rotting in the step report. The isolation scenarios that test chemistry alone run without fish harm (`WithoutFishHarm`).
+- **`Aquaria`:** species definitions make table entries (`MakeTankSpecies`, aggression from temperament); the tank actor syncs the table on start and load; the subsystem's `RemoveDeadFish` and `SetSpecies`; save v5 with its migration; the school's dead, hidden and weak fish (`SetFishDead`, `HideFish`, `SetFishVigor`, `GetDeadBand`, `GetSwimmingCount`) and the component's `SyncWithTank`; the body plan's roll and resting height; the fish panel's condition, compatibility, dead fish and summary; the HUD's death feedback and Remove dead fish action; durations in `AquariaUIFormat`; health in the F3 overlay. The water panel's ammonia help says that pH and temperature change its harm.
+- **13 new automation tests, 145 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Fish health in the simulation (`Aquaria.Sim.FishHealth.*`): ammonia toxicity, stressors, stress and health, death and rotting, the cause of death after the water is fixed, the species table and validation | 6 |
+  | New-tank syndrome and starvation (`Aquaria.Sim.Scenario.NewTankSyndrome`, `Starvation`) | 2 |
+  | Dead and weak fish in the view: sinking, rolling, resting and containment, pellets handed off, hiding, loaded at rest, vigor, the resting-height bound (`Aquaria.Fish.*`) | 4 |
+  | Death in a world: the species table from content, the death shown and announced, removal through the HUD, a save with a dead fish loaded back (`Aquaria.World.FishDeathAndRemoval`) | 1 |
+
+  Existing tests now also cover health in the save round trip, bad files (12 new cases) and the migrations (v1 to v4 saves), the fish panel (condition, causes, compatibility, dead fish), the HUD widget (fish chip, dead-fish advice, Remove action), and the slice scenarios (no fish harmed in a kept tank).
+- **Docs:** `SIMULATION_MODEL.md` (state, step order, actions, fish-health figures, simplifications, bands, tests), `TECHNICAL_ARCHITECTURE.md` §11.
+
+### Review
+An independent review read the M9 changes. It found the nitrogen balance exact through death, rotting, the "gone" rule and removal; the stressor and fish arrays kept in step when fish die mid-step; every new field validated, sanitized, written and read; the v4→v5 migration complete; pellet hand-off, containment and picking right for dead and hidden fish; the school rebuilt and synced correctly after loads; and the docs' figures matching the code. Its findings, all confirmed in the code and fixed:
+- **A fish could die "of unknown causes", or of the wrong cause.** Stress lags its stressors (it eases over 12 hours), so a fish harmed by ammonia could die after a water change had removed the ammonia, and the cause was taken from the stressors of that moment: none, or a minor one such as slightly high nitrate. Each fish now keeps what is harming it (`HarmCause`, saved): the main stressor whenever its stressors alone add up to harmful stress, kept while its easing stress still harms. A death is blamed on that. The fish panel uses it too: a fish still losing health after its water was fixed reads "Losing health: ammonia", with "its stress from ammonia is easing, but it keeps losing health until its stress falls below 50%" (`Aquaria.Sim.FishHealth.CauseOfDeathOutlastsTheWater`, and new panel and save cases).
+- **Content allowed a species group size the simulation refuses** (no upper bound against 1–100): such a species would have made every save of its tank unloadable. Both now use one bound (`FAquariaTankSpecies::MaxSocialGroupMinimum`), so content that passes validation always makes a valid species table entry. The log message for a refused table no longer claims fish are judged without it.
+- **The docs and the tuning comment said a lone fish gets the full group stress (0.4)**; the code (and its test) give 0.4 × the share of the group missing, counting the fish itself (0.33 for a species that needs 6). The docs now say so.
+- **The removal message said "the ammonia it already released" for several fish.** It now says "they" for more than one.
+- Smaller: a copied doc comment on `FAquariaTankState::FindFish`.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, after the review fixes.
+- Full automation suite: **145 of 145 passed**, with no warnings (`succeededWithWarnings` 0), no error lines in the run's log, and no declared test missing, after the review fixes. The run before them passed 144 of 144; its one warning was the engine's internet check timing out, not from the project.
+- `ImportContent.py` ran OK; a second run changed nothing (every file under `Content` hashed the same).
+- The slice tank kept 30 days (every §7.1 run): no fish dies or loses health. Fish-health figures: `SIMULATION_MODEL.md` §7.2.
+- Not verified: anything on screen (see Known issues).
+
+### Known issues
+- **Nothing rendered has been seen**, including dead fish rolling and resting, weak fish slowing and the fish panel's new cards. This machine's GPU (Intel UHD 630, deny-listed driver, over RDP) can't run the game's view.
+- **Dead fish rest on whatever is below them**, plants included: 7 of 10 in the school test came to rest on items, up to 14 cm above the bottom. Fine for rocks and wood; a fish balanced on a leaf tip may look odd once it can be seen.
+- **Placeholder values:** every fish-health number in the tuning is a balancing value, not veterinary data. Species share one set of stress thresholds.
+- **Fish-in cycling is hard work by design**: saving a new tank's fish takes a water change on most days (49 in 60). Whether that is fun or tedious needs playtesting; a beginner's tank should start with an established filter, as the slice's does.
+- **An intermittent movement-test failure** (`Aquaria.Content.ImportedSpeciesSwimInATank`, once in M8) did not recur in M9's runs; the diagnostics added in M8 are still in place.
+
 ## 2026-12-05 — M8: Algae and water clarity (Phase 3)
 
 ### Decisions

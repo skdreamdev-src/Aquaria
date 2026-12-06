@@ -817,6 +817,7 @@ void AAquariaTankActor::StartSimulation()
 	TankChangedHandle = Simulation->OnTankChanged.AddUObject(this, &AAquariaTankActor::HandleTankChanged);
 	TakeScapeFromSetupIfNeeded();
 	SyncPlantsWithCatalog();
+	SyncSpeciesWithContent();
 	if (const FAquariaTankState* Current = Simulation->FindTank(ActiveTankId))
 	{
 		StartFishSchool(*Current);
@@ -869,6 +870,32 @@ void AAquariaTankActor::SyncPlantsWithCatalog()
 	}
 }
 
+void AAquariaTankActor::SyncSpeciesWithContent()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	if (!Simulation || !ActiveTankId.IsValid())
+	{
+		return;
+	}
+	TArray<FAquariaTankSpecies> Entries;
+	for (const FAquariaStockingEntry& Entry : Setup.Stocking)
+	{
+		if (Entry.Species && !Entries.ContainsByPredicate([&Entry](const FAquariaTankSpecies& Known) { return Known.SpeciesId == Entry.Species->SpeciesId; }))
+		{
+			Entries.Add(Entry.Species->MakeTankSpecies());
+		}
+	}
+	const int32 Changed = Simulation->SetSpecies(ActiveTankId, Entries);
+	if (Changed == INDEX_NONE)
+	{
+		UE_LOG(LogAquaria, Error, TEXT("%s: the simulation refused the content's species values (the log says why); the tank keeps the species values it had."), *GetName());
+	}
+	else if (Changed > 0)
+	{
+		UE_LOG(LogAquaria, Verbose, TEXT("%s: %d species took new values from the content."), *GetName(), Changed);
+	}
+}
+
 void AAquariaTankActor::StartFishSchool(const FAquariaTankState& State)
 {
 	// The fish come from the live state (which a save may have provided), not from Setup.
@@ -897,6 +924,13 @@ void AAquariaTankActor::StartFishSchool(const FAquariaTankState& State)
 			++UnknownSpecies;
 		}
 	}
+	for (const FAquariaDeadFish& Dead : State.DeadFish)
+	{
+		if (const int32* Index = SpeciesIndex.Find(Dead.SpeciesId))
+		{
+			SchoolSetup.DeadFish.Emplace(Dead.FishId, *Index);
+		}
+	}
 	// A loaded save can change which fish there are: the warning describes the fish of now.
 	const TCHAR* UnknownSpeciesWarning = TEXT("fish belong to species this tank has no definition for; they are simulated but not shown.");
 	ConfigurationWarnings.RemoveAll([UnknownSpeciesWarning](const FString& Warning) { return Warning.EndsWith(UnknownSpeciesWarning); });
@@ -919,6 +953,7 @@ void AAquariaTankActor::HandleTankReplaced(const FGuid& ReplacedTankId)
 	ScapeHistory.Clear();
 	TakeScapeFromSetupIfNeeded();
 	SyncPlantsWithCatalog();
+	SyncSpeciesWithContent();
 	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
 	if (const FAquariaTankState* State = Simulation ? Simulation->FindTank(ActiveTankId) : nullptr)
 	{
@@ -953,6 +988,10 @@ void AAquariaTankActor::HandleTankChanged(const FGuid& ChangedTankId)
 		return;
 	}
 	UpdateAlgaeLook(*State);
+	if (FishSchool)
+	{
+		FishSchool->SyncWithTank(*State);
+	}
 	if (!Setup.ScapeCatalog)
 	{
 		return;

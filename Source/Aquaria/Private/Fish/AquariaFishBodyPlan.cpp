@@ -8,7 +8,8 @@ namespace AquariaFishBodyPlanImpl
 		const FVector Heading = Pose.Heading.GetSafeNormal(UE_SMALL_NUMBER, FVector::ForwardVector);
 		FRotator Rotation = Heading.Rotation();
 		const double YawRate = FMath::IsFinite(Pose.YawRateDegPerSec) ? Pose.YawRateDegPerSec : 0.0;
-		Rotation.Roll = FMath::Clamp(YawRate * BankPerYawRate, -MaxBankDeg, MaxBankDeg);
+		const double ExtraRoll = FMath::IsFinite(Pose.RollDeg) ? FMath::Clamp(Pose.RollDeg, -90.0, 90.0) : 0.0;
+		Rotation.Roll = FMath::Clamp(YawRate * BankPerYawRate, -MaxBankDeg, MaxBankDeg) + ExtraRoll;
 		return Rotation;
 	}
 
@@ -98,4 +99,21 @@ double AquariaFishBodyPlan::GetLevelHalfHeightCm(const FShape& Shape)
 	const double TailY = TailLengthFraction * Length * FMath::Sin(SwingRad) + 0.5 * GetTailThicknessCm(Shape);
 	const double TailZ = 0.5 * TailHeightShare * Shape.HeightRatio * Length;
 	return FMath::Max(BodyY * SinBank + BodyZ, TailY * SinBank + TailZ);
+}
+
+double AquariaFishBodyPlan::GetRestingHalfHeightCm(const FShape& Shape, double RollDeg)
+{
+	// Rolled by r, a point at (y, z) across the fish is at height y sin(r) + z cos(r) at most.
+	// With the tail straight only the body sways, by sin(StraightTailPhaseRad) of its full sway.
+	const double Length = Shape.LengthCm;
+	const double Roll = FMath::DegreesToRadians(FMath::Clamp(FMath::IsFinite(RollDeg) ? FMath::Abs(RollDeg) : 0.0, 0.0, 90.0));
+	const double SinRoll = FMath::Sin(Roll);
+	const double CosRoll = FMath::Cos(Roll);
+	const double SwayRad = FMath::Abs(FMath::Sin(StraightTailPhaseRad)) * BodySwayShare * FMath::DegreesToRadians(FMath::Clamp(Shape.TailSwingDeg, 0.0, 90.0));
+	const double SemiLength = 0.5 * BodyLengthFraction * Length;
+	const double BodyY = FMath::Sqrt(FMath::Square(SemiLength * FMath::Sin(SwayRad)) + FMath::Square(0.5 * Shape.WidthRatio * Length));
+	const double BodyZ = 0.5 * Shape.HeightRatio * Length;
+	const double TailY = 0.5 * GetTailThicknessCm(Shape);
+	const double TailZ = 0.5 * TailHeightShare * Shape.HeightRatio * Length;
+	return FMath::Max(BodyY * SinRoll + BodyZ * CosRoll, TailY * SinRoll + TailZ * CosRoll);
 }

@@ -3610,4 +3610,151 @@ bool FAquariaConstructionModeWorldTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFishDeathWorldTest, "Aquaria.World.FishDeathAndRemoval", AquariaTest::Flags)
+
+bool FAquariaFishDeathWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+	const FContent Content;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!Tank || !TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	const FGuid TankId = Tank->GetActiveTankId();
+	const UAquariaFishSchoolComponent* School = Tank->GetFishSchool();
+	const FAquariaTankState* State = Simulation->FindTank(TankId);
+	if (!TestNotNull(TEXT("The tank runs"), State) || !TestNotNull(TEXT("The tank has a fish school"), School) || !TestTrue(TEXT("The tank has fish"), State->Fish.Num() >= 2))
+	{
+		World.End(*this);
+		return false;
+	}
+
+	// The tank's species table comes from the stocked species' definitions.
+	TestEqual(TEXT("The species table lists both stocked species"), State->Species.Num(), 2);
+	for (const UAquariaSpeciesDefinition* Definition : { Content.Small.Get(), Content.Large.Get() })
+	{
+		const FAquariaTankSpecies* Entry = State->FindSpecies(Definition->SpeciesId);
+		const FAquariaTankSpecies Expected = Definition->MakeTankSpecies();
+		TestTrue(FString::Printf(TEXT("%s is listed with its definition's needs"), *Definition->SpeciesId.ToString()), Entry
+			&& Entry->Sim.TemperatureC.Min == Expected.Sim.TemperatureC.Min && Entry->Sim.TemperatureC.Max == Expected.Sim.TemperatureC.Max
+			&& Entry->Sim.Ph.Min == Expected.Sim.Ph.Min && Entry->Sim.Ph.Max == Expected.Sim.Ph.Max
+			&& Entry->SocialGroupMinimum == Expected.SocialGroupMinimum && Entry->AdultLengthCm == Expected.AdultLengthCm && Entry->Aggression == Expected.Aggression);
+	}
+	Hud->RefreshNow();
+	TestEqual(TEXT("No fish is dead at first"), Hud->GetHudState().FishSummary.Dead, 0);
+	TestFalse(TEXT("...so none can be taken out"), Hud->GetHudState().FishSummary.bCanRemoveDead);
+	TestEqual(TEXT("Taking out dead fish with none does nothing"), Hud->RemoveDeadFish(), 0);
+	TestTrue(TEXT("...and says so"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("no dead fish")));
+
+	// One fish at the brink: badly stressed and with almost no health left. It dies at the next step.
+	FAquariaSaveData Brink = Simulation->CaptureSaveData();
+	if (!TestTrue(TEXT("The save data holds the tank"), Brink.Tanks.Num() == 1 && Brink.Tanks[0].Fish.Num() >= 2))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid Victim = Brink.Tanks[0].Fish[0].FishId;
+	Brink.Tanks[0].Fish[0].Health = 1e-4;
+	Brink.Tanks[0].Fish[0].Stress = 1.0;
+	FAquariaLoadReport BrinkReport;
+	TestTrue(TEXT("The tank takes the fish at the brink"), Simulation->ApplySaveData(Brink, BrinkReport));
+	Hud->SelectFish(Victim);
+	const int32 FishBefore = Brink.Tanks[0].Fish.Num();
+	Simulation->SetTimeScale(600.0);
+	World.Tick(1.0);
+
+	State = Simulation->FindTank(TankId);
+	if (!TestNotNull(TEXT("The tank still runs"), State))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FAquariaDeadFish* Dead = State->FindDeadFish(Victim);
+	TestTrue(TEXT("The fish died: it is no longer among the living..."), !State->FindFish(Victim) && State->Fish.Num() == FishBefore - 1);
+	TestTrue(TEXT("...but its body is in the tank"), Dead != nullptr);
+	TestTrue(TEXT("...and its nitrogen is in the ledger"), Dead && Dead->NitrogenMgN > 0.0 && State->Ledger.AddedByDeadFishMgN > 0.0);
+	const int32 VictimIndex = School->GetSchool().FindFishIndex(Victim);
+	if (TestTrue(TEXT("The school still holds the fish"), VictimIndex != INDEX_NONE))
+	{
+		const FAquariaFishSchoolSim::FFish& Shown = School->GetSchool().GetFish()[VictimIndex];
+		TestTrue(TEXT("...shown dead, not swimming"), Shown.bDead && !Shown.bHidden);
+		TestTrue(TEXT("...rolling onto its side"), Shown.RollDeg > 0.0);
+	}
+	TestEqual(TEXT("The others still swim"), School->GetSchool().GetSwimmingCount(), FishBefore - 1);
+	Hud->RefreshNow();
+	const FAquariaHudState& HudState = Hud->GetHudState();
+	TestTrue(TEXT("The player is told a fish died, and of what"), HudState.Feedback.ToString().Contains(TEXT("A fish died")));
+	TestEqual(TEXT("The fish chip counts the dead fish"), HudState.FishSummary.Dead, 1);
+	TestTrue(TEXT("...which can be taken out"), HudState.FishSummary.bCanRemoveDead);
+	TestTrue(TEXT("The dead fish stays selected, shown dead"), Hud->GetSelectedFish() == Victim && HudState.FishDetail.bFound && HudState.FishDetail.bDead);
+
+	// Saved with its dead fish.
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The aquarium saves with a dead fish in it"), Saves->SaveGame(TEXT("death"), Saved));
+	const double RemovedBefore = State->Ledger.RemovedWithDeadFishMgN;
+
+	// Taking it out.
+	TestEqual(TEXT("One dead fish is taken out"), Hud->RemoveDeadFish(), 1);
+	State = Simulation->FindTank(TankId);
+	TestTrue(TEXT("Its body is gone from the tank"), State && !State->FindDeadFish(Victim));
+	TestTrue(TEXT("...and its nitrogen left the tank with it"), State && State->Ledger.RemovedWithDeadFishMgN > RemovedBefore);
+	TestTrue(TEXT("The player is told"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("Took out 1 dead fish")));
+	TestEqual(TEXT("The chip counts no dead fish"), Hud->GetHudState().FishSummary.Dead, 0);
+	TestFalse(TEXT("The taken-out fish is no longer selected"), Hud->GetSelectedFish().IsValid());
+	if (VictimIndex != INDEX_NONE && School->GetSchool().GetFish().IsValidIndex(VictimIndex))
+	{
+		TestTrue(TEXT("The school hides it"), School->GetSchool().GetFish()[VictimIndex].bHidden);
+	}
+	TestEqual(TEXT("The others still swim"), School->GetSchool().GetSwimmingCount(), FishBefore - 1);
+
+	// Loading the save brings the dead fish back, lying at rest.
+	FAquariaLoadResult Loaded;
+	TestTrue(TEXT("The save with the dead fish loads"), Saves->LoadGame(TEXT("death"), Loaded));
+	State = Simulation->FindTank(TankId);
+	TestTrue(TEXT("The dead fish is back in the tank"), State && State->FindDeadFish(Victim) && !State->FindFish(Victim));
+	const int32 LoadedIndex = School->GetSchool().FindFishIndex(Victim);
+	if (TestTrue(TEXT("The restarted school holds it"), LoadedIndex != INDEX_NONE))
+	{
+		const FAquariaFishSchoolSim::FFish& Shown = School->GetSchool().GetFish()[LoadedIndex];
+		const FVector2D Band = School->GetSchool().GetDeadBand(Shown.ProfileIndex);
+		TestTrue(TEXT("...shown dead"), Shown.bDead && !Shown.bHidden);
+		TestEqual(TEXT("...lying on its side at once"), Shown.RollDeg, School->GetSchool().GetSettings().DeadRollDeg, 1e-9);
+		TestTrue(TEXT("...low in the tank"), Shown.Position.Z >= Band.X - 1e-6 && Shown.Position.Z <= Band.Y + 1e-6);
+	}
+	TestEqual(TEXT("The living fish swim"), School->GetSchool().GetSwimmingCount(), FishBefore - 1);
+	Hud->RefreshNow();
+	TestEqual(TEXT("The chip counts the dead fish again"), Hud->GetHudState().FishSummary.Dead, 1);
+
+	World.End(*this);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

@@ -1,6 +1,6 @@
 # AQUARIA — Simulation Model
 
-Status: **M8** (simulation core M1; plants M7; algae M8). Code lives in `Source/AquariaSim/`. Tests are in `Source/AquariaSim/Private/Tests/`.
+Status: **M9** (simulation core M1; plants M7; algae M8; fish health M9). Code lives in `Source/AquariaSim/`. Tests are in `Source/AquariaSim/Private/Tests/`.
 
 The model is a deliberately simplified, explainable ecosystem. It is tuned for clear cause and effect, not laboratory accuracy. Values marked *placeholder* are balancing numbers, not husbandry advice. All of them live in one struct, `FAquariaSimTuning` ([AquariaSimTuning.h](../Source/AquariaSim/Public/AquariaSimTuning.h)).
 
@@ -11,7 +11,7 @@ The model is a deliberately simplified, explainable ecosystem. It is tuned for c
 - **Simulation is separate from presentation.** `AquariaSim` has no actors, rendering or UI. The game module reads its state and reports.
 - **Mass-balanced nitrogen.** Every nitrogen flow is a transfer between pools, or is recorded in a ledger as entering or leaving the system.
 - **No invalid state.** Processes cannot remove more than is present. A final validation pass corrects anything negative or non-finite, logs it, and records it (tests require zero corrections).
-- **Explainable.** Each step returns an `FAquariaStepReport` (ammonia from fish, from decay, ammonia/nitrite oxidized, solids captured, oxygen used/exchanged, plant growth, uptake, oxygen and shed leaves) so the UI can say *why* a value changed.
+- **Explainable.** Each step returns an `FAquariaStepReport` (ammonia from fish, from decay, ammonia/nitrite oxidized, solids captured, oxygen used/exchanged, plant growth, uptake, oxygen and shed leaves, fish deaths and ammonia from rotting bodies) so the UI can say *why* a value changed.
 
 ## 2. Internal basis and units
 | Quantity | Internal unit | Notes |
@@ -24,6 +24,7 @@ The model is a deliberately simplified, explainable ecosystem. It is tuned for c
 | Particulates (solids) | mg dry mass | Split into *degradable* and *inert* |
 | Plants, plant litter | mg dry mass | Each plant also holds its nitrogen (mg N) |
 | Light | 0..1 of the tank light's full intensity | Placeholder schedule, see §4 |
+| Fish stress, health | 0..1 | Stress 0 calm .. 1; health 1 full .. 0 dead (M9) |
 
 **Why nitrogen mass:** ammonia → nitrite → nitrate is then exactly 1:1, so mass balance is exact and testable. Compound units are for display only ([AquariaSimUnits.h](../Source/AquariaSim/Public/AquariaSimUnits.h)):
 - Total ammonia (NH3 + NH4+) is shown **as NH3**: × 1.2159.
@@ -44,6 +45,9 @@ These factors come from molar masses. The ammonia display basis is a one-line ch
 - **`FAquariaFishState`:**
   - Stable `FishId`, species id, body mass and hunger (0 full .. 1 hungry).
   - Pending excretion: nitrogen from meals not yet released.
+  - Stress (0 calm .. 1), health (1 full .. 0 dead) and what is harming it (M9).
+- **`FAquariaTankSpecies`** (M9), the tank's species table, one entry per species: its tolerated temperature and pH ranges, adult body mass and length, the group size it needs (`SocialGroupMinimum`) and its aggression (0 peaceful, 0.5 semi-aggressive, 1 aggressive). Copied from the species' content when the tank starts or loads (`FAquariaSimulation::SetSpecies`), so `Step()` needs no content lookups; unlike filters, the table follows content changes. A fish whose species has no entry is judged on the water's chemistry and its hunger only.
+- **`FAquariaDeadFish`** (M9), one per fish that died and is still in the tank: its `FishId` and species, its body mass, the dry mass still to rot and the nitrogen still in it, when it died and what stressed it most (the cause of death).
 - **`FAquariaFilterState`:**
   - Stable `FilterId` and `TankId`, plus model values copied at installation.
   - Power, pump condition (0..1), current flow and energy used.
@@ -59,10 +63,10 @@ These factors come from molar masses. The ammonia display basis is a one-line ch
 - **Plant litter** (M7), on the tank: the dry mass and organic nitrogen of shed leaves and dead algae film rotting on the substrate.
 - **Algae film** (M8), on the tank: the dry mass and nitrogen of the algae growing on the glass and decor. Coverage = film ÷ (`AlgaeFilmCapacityMgPerL` × volume), from 0 to 1.
 - **`FAquariaNitrogenLedger`:**
-  - Sources: food, basal excretion, source water, nitrogen in plants added (planting, or a plant item made larger).
-  - Sinks: retained by fish, water changes, discarded debris, nitrogen in plants removed (a plant item removed or made smaller), trimmings.
+  - Sources: food, basal excretion, source water, nitrogen in plants added (planting, or a plant item made larger), the tissue of fish that die (M9: living tissue is outside the system, a body is inside it).
+  - Sinks: retained by fish, water changes, discarded debris, nitrogen in plants removed (a plant item removed or made smaller), trimmings, dead fish taken out (M9).
   - Diagnostics: the sanitize correction.
-  - Invariant: *Δ system N = Δ (sources − sinks)*, where system N = water (including floating algae) + trapped debris + fish pending excretion + plants + plant litter + algae film. Algae add no ledger entries: they only move nitrogen between pools inside the tank.
+  - Invariant: *Δ system N = Δ (sources − sinks)*, where system N = water (including floating algae) + trapped debris + fish pending excretion + plants + plant litter + algae film + dead fish. Algae add no ledger entries: they only move nitrogen between pools inside the tank.
 
 Filter model values are copied into the filter state at installation, which keeps `Step()` free of content lookups. They are saved with the filter and not refreshed from the data assets on load (M4): a saved filter keeps the values it was installed with, so tuning a model's data never changes an aquarium in progress. Replacing a filter with a newer model is a player action for Phase 4.
 
@@ -80,6 +84,18 @@ Filter model values are copied into the filter state at installation, which keep
 The order follows Technical Architecture §5 and avoids double counting.
 
 1. **Fish.**
+   - **Stress and health** (M9), judged on the water at the start of the step. Each stressor is 0..1:
+     - ammonia: total ammonia as NH3 × the toxicity factor, ramping from `FishAmmoniaStressStartMgPerL` (0.25) to full at `FishAmmoniaStressFullMgPerL` (2.0). Only free ammonia (NH3) is toxic, and its share of total ammonia rises steeply with pH and temperature: the factor is that share ÷ its share at pH 7 and 25 °C (Emerson et al.: pKa = 0.09018 + 2729.92/T in kelvin). It is 0.63 at pH 6.8 and about 9.5 at pH 8;
+     - nitrite (as NO2): 0.25 to 2.0 mg/L; nitrate (as NO3): 40 to 200 mg/L, a slow chronic stress;
+     - oxygen: from below 5 mg/L to full at 2 mg/L;
+     - temperature and pH: 0 inside the species' tolerated range, full 4 °C or 1 pH unit outside it;
+     - hunger: from hunger 0.8, rising to `FishHungerStressMax` (0.6) at hunger 1, so starvation alone slowly harms;
+     - group: a group-living fish (`SocialGroupMinimum` > 1) is stressed by `FishGroupStressMax` (0.4) × the share of its minimum group that is missing, counting itself: a lone fish of a species that needs 6 gets 0.33, one that needs 2 gets 0.2, and a complete group none;
+     - tankmates: the worst harassment by another living species, its aggression × a size factor (in full from a tankmate the fish's length or longer, to nothing from one half its length or shorter), × `FishTankmateStressMax` (0.6).
+   - The fish's stress moves toward 1 − Π(1 − stressor): up with a time constant of 2 hours, down with 12 hours (fish calm down slowly).
+   - Above `FishStressHarmThreshold` (0.5) a fish loses health: up to `FishHealthLossPerDay` (1.0) a day at full stress, falling linearly to 0 at the threshold, divided by the fish's resilience. Below `FishStressRecoveryThreshold` (0.25) it recovers up to 0.2 a day at no stress. Between the two its health holds. Resilience is 1 ± `FishResilienceSpread` (0.2), derived from the fish's id, so individuals differ but never change.
+   - **What harms it** (`HarmCause`): the main stressor whenever the stressors alone add up to harmful stress (0.5 or more), kept while its stress eases from there and still harms, cleared once its stress is below 0.5. Stress lags the water, so a fish can still die in the hours after its water is fixed; it is then blamed on what harmed it, not on the stressors of that moment.
+   - **A fish whose health reaches 0 dies.** Its body stays in the tank as an `FAquariaDeadFish`: dry mass = body mass × `FishBodyDryMassFraction` (25%), nitrogen = body mass × `FishBodyNitrogenFraction` (3%), which the ledger records as added by dead fish, plus the meal nitrogen it had not yet excreted. Its cause is what harmed it (its largest stressor if nothing had). The step report lists each death.
    - Hunger += `HungerRisePerDay`·Δt.
    - Pending excretion is released as ammonia with time constant τ (`ExcretionTimeConstantHours`): released = pending·(1 − e^(−Δt/τ)).
    - Basal excretion: `BasalExcretionMgNPerGramPerDay` × body mass × Δt. This is a ledger source.
@@ -88,6 +104,7 @@ The order follows Technical Architecture §5 and avoids double counting.
    - Degradable particulates decay in the water *and in filter media*: fraction 1 − e^(−k·Δt), with k = `OrganicDecayPerDay`.
    - The organic N they hold becomes ammonia.
    - Plant litter rots at its own rate, `PlantLitterDecayPerDay` (0.1), all of it (no inert share); its nitrogen becomes ammonia.
+   - Dead fish (M9) rot at `DeadFishDecayPerDay` (0.5): that share of each body's remaining mass and nitrogen per day, the nitrogen as ammonia. A body rotted down to `DeadFishGoneFraction` (5%) of its dry mass is gone, the rest rotting at once (the report lists it as rotted away). A 2 g fish left in the tank releases its 60 mg N within about 6 days.
    - Oxygen demand: `DecayOxygenUseMgPerMg` × mass decomposed.
    - *Trapped waste keeps releasing ammonia until the media are cleaned.*
 3. **Plants** (M7) **and algae** (M8). Plants, per plant, with M its dry mass and F its full-grown dry mass:
@@ -165,6 +182,8 @@ Factors: T-factor = `NitrificationTemperatureCoefficient`^(T − 25 °C), clampe
 
 Discarded debris nitrogen is recorded as removed. Cleaning a sponge harms only the bacteria living on that sponge.
 
+- **RemoveDeadFish** (M9) takes every dead fish out of the tank. The nitrogen still in the bodies leaves the system (a ledger sink); the ammonia they already released stays in the water. The fish panel's "Remove dead fish" button and advice reach it through `FAquariaSimulation::RemoveDeadFish(TankId)`.
+- **SetSpecies** (M9) adds or replaces species table entries. The tank actor sends one entry per stocked species, from its content, when the tank starts and after every load. `FAquariaSimulation::SetSpecies` refuses an invalid or repeated entry, changing nothing.
 - **TrimPlant(item)** (M7) cuts a plant larger than `TrimTargetFullness` (0.8 of full-grown) back to it. The nitrogen in the cuttings leaves the tank (a ledger sink). `TrimAllPlants` does this for every plant. The plants panel offers Trim on plants more than 5% above the target and tells the player to trim overgrown plants (above 110%).
 - **ScrubGlass** (M8) knocks `AlgaeScrubRemovedFraction` (90%) of the algae film loose into the water as degradable particulates, with its nitrogen. Nothing leaves the tank: the sponge catches the loose algae over the next hours (if it has room), or a water change takes them out, and what is left rots into ammonia. The algae panel offers it from 1% coverage and advises it from 25%; with the sponge half full or more, it advises rinsing the sponge first. `FAquariaSimulation::ScrubGlass(TankId)` refuses an unknown tank with a warning.
 - **Planting** (M7). Placing a plant item in construction plants it at `NewPlantFullness` (0.5); a tank's setup plants its starting aquascape at its `InitialPlantFullness` (1.0 for the slice). Making an item larger or smaller keeps its fullness, so its mass and nitrogen change with scale²; removing it removes its plant. These go through `FAquariaSimulation::PutScapeItem`, `RemoveScapeItem` and `SetScape`, which keep plants and plant items in step, and the ledger records the nitrogen as added or removed with plants. When a tank starts or loads, `SyncPlants` plants any plant item without a plant (a version 2 save, for example), refreshes every plant's spec from the content, and removes the plant of an item whose content is no longer a plant; a plant whose content is missing keeps its saved spec. A refreshed spec keeps the plant's fullness, so content that changes a plant's full-grown mass rescales the saved plants on load, the ledger recording the nitrogen as added or removed with plants. Unlike filters (§3), plants follow content changes: a species' traits are content, not a purchase.
@@ -248,6 +267,17 @@ The figures are with the slice's 12 plants (M7), planted full-grown and never tr
 
 The intent: a planted, fed tank grows a little film that a scrub every few weeks keeps down; a bare tank with rising nitrate grows algae fast, and green water is the late sign of nitrogen left to build up. Water changes alone keep the water clear but not the glass; plants are what slow the film.
 
+### 7.2 Fish health (M9, default tuning)
+| Situation | Result |
+|---|---|
+| The slice tank kept for 30 days (all §7.1 runs, with or without plants, also the 60-day bare tank turning green) | No fish dies; health stays at 1.00. Stress stays at 0 when kept, and reaches 0.17 in the bare tank by day 60 as nitrate passes 40 mg/L: below the recovery threshold, so it does no harm. |
+| Slice filter unpowered for 3 days | Ammonia reaches 0.60 mg/L as NH3; at pH 6.8 that is 0.38 mg/L of effective ammonia, so stress reaches 0.07 and no fish is harmed. |
+| A new tank cycling with 10 fish, left alone (`Aquaria.Sim.Scenario.NewTankSyndrome`) | All 10 fish die of ammonia poisoning between days 10.7 and 11.3, as ammonia nears its day-14 peak (0.81 mg N/L, about 1.0 mg/L as NH3, at pH 7.2). |
+| The same tank, with a 50% water change on any day a test reads ammonia or nitrite at 0.25 mg/L or more | No fish dies and none loses health, at the cost of 49 water changes in 60 days: fish-in cycling is hard work, which is why the slice's filter starts established. |
+| A group of 6, never fed (`Aquaria.Sim.Scenario.Starvation`) | Lowest health 0.57 on day 3; the first fish starves on day 6. |
+
+The intent: a kept tank never harms its fish, a filter outage of a few days is a warning rather than a massacre, and the classic beginner's mistakes (a new tank stocked at once, fish left unfed) kill fish on a timescale the player can see coming in the fish panel and the water readings.
+
 **Balancing note (M2).** The first slice content had 15 + 120 mg N/day of bacteria and 2000 mg of sponge capacity.
 - With that content, the established slice tank settled at 0.32 mg/L ammonia and 0.83 mg/L nitrite, which reads like a tank that is still cycling.
 - The sponge also clogged completely in 11 days.
@@ -280,7 +310,7 @@ The intent: a planted, fed tank grows a little film that a scrub every few weeks
 - Food is eaten instantly when offered: the simulation decides at the moment of feeding which fish eat how much. The visible pellets and the fish chasing them (M2) only show that outcome and never change the simulation.
 - Fish physiology uses shared tuning values. Species data supplies each fish's body mass, which scales its ration, waste and respiration.
 - Temperature and pH are inputs: no heater, ambient drift, or acidification by nitrification yet.
-- Toxicity of free ammonia (NH3, which depends on pH and temperature) and fish health and stress effects are not modelled yet.
+- Fish health (M9) is one health value and one stress value per fish, driven by the stressors of §5 step 1. There are no diseases, parasites or injuries, no growth or ageing, no breeding, no species-specific sensitivity (every species shares the stress thresholds; species differ by their tolerated ranges, group size, size and temperament) and no acclimatization. Stressors combine as independent probabilities. Harassment depends only on aggression and adult length, not on numbers, hiding places or territory. Nitrate harms slowly and late. Resilience only slows health loss, not recovery. A fish that dies sinks straight down in the view and rests on the bottom or on whatever it lands on, plants included.
 - Nitrogen leaves the tank only through water changes, cleaning, retention in fish tissue, and trimmed or removed plants. There's no denitrification.
 - Plants (M7) are limited by light, temperature, nitrogen and room only: no CO2, phosphate, iron or other nutrients, no plant death or melting, and no propagation or runners. Every plant is lit equally (no shading, no depth), and the light is a fixed daily schedule until lights are equipment. A plant item's obstacles, picking and construction checks use its placed size, not its grown size; it is drawn taller or shorter (√fullness, quantized to 2%, between 30% and 125% and below the water surface). Undoing the removal of a plant replants it young, at `NewPlantFullness`, not at the size it had. A plant's full size scales with the square of its item's scale.
 - There's no wear on media or pumps over time. Pump condition and power are set directly, for example by fault events.
@@ -288,7 +318,7 @@ The intent: a planted, fed tank grows a little film that a scrub every few weeks
 - Algae (M8) are two pools, a film and floating algae, with no species (no hair algae, diatoms or cyanobacteria). They depend on light, nitrogen and plant competition only: no temperature effect, no phosphate, no CO2. Film capacity scales with the water's volume, not the glass area. There is no UV clarifier, blackout or algae-eating fish yet: UV and lights as equipment arrive in Phase 4, and the light schedule is not yet a player lever. The film is drawn as a green tint on the side glass and back panel, and floating algae as a green water surface (quantized to 2%). The blockout tank has no front pane, so the view into the tank is never tinted. This is unverified on screen: rendering needs a GPU machine.
 
 ### 8.1 Water-quality bands (M3, gameplay thresholds)
-The water panel rates each reading Safe ("Good"), Caution or Danger. The thresholds live in one place, `FAquariaWaterGuidance` (held by `FAquariaSimulation::Guidance` and validated when the subsystem starts). They are simplified gameplay values, loosely based on common freshwater husbandry guidance: they are not veterinary limits, and nothing in the simulation reacts to them yet (fish health and stress come in Phase 3).
+The water panel rates each reading Safe ("Good"), Caution or Danger. The thresholds live in one place, `FAquariaWaterGuidance` (held by `FAquariaSimulation::Guidance` and validated when the subsystem starts). They are simplified gameplay values, loosely based on common freshwater husbandry guidance, not veterinary limits. The bands are presentation: fish health (M9) uses its own tuning thresholds (§5 step 1), chosen so that stress starts where Caution starts (0.25 mg/L of ammonia or nitrite, 40 mg/L of nitrate, oxygen below 5 mg/L, temperature or pH outside the range). Ammonia stress is judged on effective ammonia (scaled by pH and temperature): the water panel's ammonia help says so, and the fish panel's ammonia stress reading gives the factor when it is far from 1.
 
 | Reading (test-kit units) | Caution from | Danger from |
 |---|---|---|
@@ -307,9 +337,9 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
 
 ## 9. Deferred, and where it lands
 - Chemical media (targets, capacity, saturation, exhaustion warnings): Phase 4.
-- Plants: done in M7 (growth, light schedule, nitrogen uptake including nitrate, oxygen, shedding, trimming), with the limits listed in §8. Algae: done in M8 (film and floating algae, plant competition, scrubbing, green water), with the limits listed in §8. Fish health and stress (M9), alkalinity and pH drift (M10): Phase 3.
+- Plants: done in M7 (growth, light schedule, nitrogen uptake including nitrate, oxygen, shedding, trimming), with the limits listed in §8. Algae: done in M8 (film and floating algae, plant competition, scrubbing, green water), with the limits listed in §8. Fish health and stress: done in M9, with the limits listed in §8. Alkalinity and pH drift (M10): Phase 3.
 - Heater, lights as equipment (replacing the placeholder schedule), oxygenation, pump and media wear, equipment faults: Phase 4.
-- Fish health, stress, ammonia and nitrite toxicity, compatibility: Phase 3. M3 shows the readings against the bands in §8.1 and each fish's needs, but the bands don't harm fish yet.
+- Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
 - Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
 
 ## 10. Test coverage (Filtration spec §12)
@@ -337,6 +367,7 @@ Additional tests:
 - Oxygen recovers faster with filter flow.
 - Feeding changes hunger and waste.
 - Unit conversions and tuning validation.
-- Whole-system scenarios: nitrogen mass balance (with plants planted, grown, trimmed, resized and removed), validity under stress (including 1-hour steps and 40 fast plants), and the new-tank cycle.
+- Whole-system scenarios: nitrogen mass balance (with plants planted, grown, trimmed, resized and removed, and fish dying, rotting away and taken out), validity under stress (including 1-hour steps and 40 fast plants), and the new-tank cycle.
 - Plants (M7), `Aquaria.Sim.Plants.*`: the light schedule; growth needs light, nitrogen and warmth; uptake prefers ammonia and never takes more than the water holds; oxygen by day and night; overgrowth, shedding, litter and trimming; aquascape edits keep plants in step; validation. In the game: `Aquaria.UI.Panels.PlantView` (the plants panel's content), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget and trim actions) and `Aquaria.World.Plants` (planting, drawing growth, trimming through the HUD, undo, and loading a version 2 save).
+- Fish health (M9), `Aquaria.Sim.FishHealth.*`: ammonia toxicity against pH and temperature; each stressor and their combination; stress rising and falling, harm, recovery and resilience; the cause of death when a fish dies after its water is fixed; death, rotting and removal with the nitrogen balanced; the species table and its validation. `Aquaria.Sim.Scenario.NewTankSyndrome` and `Aquaria.Sim.Scenario.Starvation` give the figures in §7.2, and the slice scenarios assert that a kept tank harms no fish. In the game: `Aquaria.UI.Panels.FishView` (the fish panel's condition, causes, compatibility, dead fish and summary), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (the fish chip, dead-fish advice and its Remove action), `Aquaria.Fish.School.DeadFishSinkRollAndStayContained`, `Aquaria.Fish.School.DeadFishLoadedAtRestAreContained`, `Aquaria.Fish.School.WeakFishSwimSlower` and `Aquaria.Fish.BodyPlan.RestingHalfHeightBoundsTheDrawnFish` (dead and weak fish in the view), `Aquaria.World.FishDeathAndRemoval` (the species table from content, a death shown and announced, removal through the HUD, and a save with a dead fish) and `Aquaria.Save.*` (version 5 saves health, stress, dead fish and the species table; older saves load with healthy fish).
 - Algae (M8), `Aquaria.Sim.Algae.*`: growth needs light and nitrogen; plants compete; capacity, seed and die-off; nitrogen balance with algae growing, dying and scrubbed; scrubbing; floating algae pass the filter, are diluted by water changes and cloud the water; tuning validation. `Aquaria.Scenario.SliceTankAlgae` gives the figures above. In the game: `Aquaria.UI.Panels.AlgaeView` (the algae panel and the water panel's clarity cause), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget, chip and scrub action), `Aquaria.World.Plants` (algae drawn on load, scrubbing through the HUD) and `Aquaria.Save.*` (version 4 saves algae; version 3 saves load with clean glass).

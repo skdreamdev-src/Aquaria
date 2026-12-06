@@ -91,6 +91,7 @@ namespace AquariaHudTests
 			Callbacks.TrimPlant = [this](const FGuid& ItemId) { Calls.Add(TEXT("trim ") + ItemId.ToString()); };
 			Callbacks.TrimAllPlants = [this]() { Calls.Add(TEXT("trim all")); };
 			Callbacks.ScrubGlass = [this]() { Calls.Add(TEXT("scrub")); };
+			Callbacks.RemoveDeadFish = [this]() { Calls.Add(TEXT("remove dead")); };
 			return Callbacks;
 		}
 
@@ -147,13 +148,20 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 		FilterInput.Tuning = &Tuning;
 		FilterInput.Models = { Model.Get() };
 		State.Filtration = AquariaFilterView::Build(FilterInput);
-		FAquariaFishViewInput FishInput;
-		FishInput.Tank = &Tank;
-		FishInput.Guidance = &Guidance;
-		FishInput.Species = { Tetra.Get() };
-		State.FishList = AquariaFishView::BuildList(FishInput);
-		State.FishDetail = AquariaFishView::BuildDetail(FishInput, FGuid(1, 0, 0, 2));
 	}
+	FAquariaFishViewInput FishInput;
+	FishInput.Tank = &Tank;
+	FishInput.Tuning = &Tuning;
+	FishInput.Guidance = &Guidance;
+	FishInput.Species = { Tetra.Get() };
+	auto BuildFishState = [&State, &FishInput](const FGuid& Selected)
+	{
+		State.FishList = AquariaFishView::BuildList(FishInput);
+		State.FishDetail = AquariaFishView::BuildDetail(FishInput, Selected);
+		State.FishSummary = AquariaFishView::BuildSummary(FishInput);
+		State.FishCompatibility = AquariaFishView::BuildCompatibility(FishInput);
+	};
+	BuildFishState(FGuid(1, 0, 0, 2));
 
 	FRecorder Recorder;
 	// No minimum time between the two clicks of a confirmation, so the test can confirm at once
@@ -283,7 +291,33 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The selected fish is shown by name"), AnyContains(Texts, TEXT("Tetra 2")));
 	TestTrue(TEXT("Its needs come first"), AnyContains(Texts, TEXT("What it needs")) && AnyContains(Texts, TEXT("This fish is hungry")));
 	TestTrue(TEXT("The list shows every fish"), AnyContains(Texts, TEXT("In this tank (2)")) && AnyContains(Texts, TEXT("Tetra 1")));
-	TestTrue(TEXT("Health is honestly not simulated"), AnyContains(Texts, TEXT("not simulated yet")));
+	TestTrue(TEXT("Its condition is shown: health, stress and what stresses it"), AnyContains(Texts, TEXT("Condition")) && AnyContains(Texts, TEXT("Health"))
+		&& AnyContains(Texts, TEXT("Stress: Ammonia")));
+	TestTrue(TEXT("How health works is said, as simplified rules"), AnyContains(Texts, TEXT("Simplified gameplay rules")));
+	TestTrue(TEXT("The tank mates' compatibility is shown"), AnyContains(Texts, TEXT("Tank mates")) && AnyContains(Texts, TEXT("Tetra 2 of 6")));
+	TestFalse(TEXT("No dead-fish button while no fish has died"), FindButton(Hud, TEXT("Remove dead fish")).IsValid());
+
+	// A fish dies: the chip and the panel say so and offer to take it out.
+	{
+		FAquariaDeadFish& Dead = Tank.DeadFish.AddDefaulted_GetRef();
+		Dead.FishId = FGuid(1, 0, 0, 9);
+		Dead.SpeciesId = TEXT("species.tetra");
+		Dead.BodyMassG = 0.4;
+		Dead.RemainingMg = 50.0;
+		Dead.Cause = EAquariaStressor::Ammonia;
+		BuildFishState(FGuid(1, 0, 0, 9));
+		Hud->SetState(State);
+		Texts = Hud->CollectTexts();
+		TestTrue(TEXT("The fish chip counts the dead fish"), AnyContains(Texts, TEXT("Fish 2 · 1 dead")));
+		TestTrue(TEXT("The panel says to take it out"), AnyContains(Texts, TEXT("A dead fish is in the tank")) && FindButton(Hud, TEXT("Remove dead fish")).IsValid());
+		TestTrue(TEXT("The list counts it apart and names it"), AnyContains(Texts, TEXT("In this tank (2, 1 dead)")) && AnyContains(Texts, TEXT("Tetra 1 (dead)")));
+		TestTrue(TEXT("The selected dead fish says what killed it"), AnyContains(Texts, TEXT("of ammonia poisoning")) && AnyContains(Texts, TEXT("What to do")));
+		TestTrue(TEXT("Removing the dead fish asks for it"), Hud->HandleAction(FAquariaHudAction::MakeRemoveDeadFish()) && Recorder.Calls.Last() == TEXT("remove dead"));
+		Tank.DeadFish.Reset();
+		BuildFishState(FGuid(1, 0, 0, 2));
+		Hud->SetState(State);
+		Texts = Hud->CollectTexts();
+	}
 	FAquariaHudAction Select;
 	Select.Kind = FAquariaHudAction::EKind::SelectFish;
 	Select.FishId = FGuid(1, 0, 0, 1);

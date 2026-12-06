@@ -358,6 +358,26 @@ double UAquariaSimulationSubsystem::ScrubGlass(const FGuid& TankId)
 	return LooseMg;
 }
 
+int32 UAquariaSimulationSubsystem::RemoveDeadFish(const FGuid& TankId)
+{
+	const int32 Removed = Simulation.RemoveDeadFish(TankId);
+	if (Removed > 0)
+	{
+		OnTankChanged.Broadcast(TankId);
+	}
+	return Removed;
+}
+
+int32 UAquariaSimulationSubsystem::SetSpecies(const FGuid& TankId, const TArray<FAquariaTankSpecies>& Entries)
+{
+	const int32 Changed = Simulation.SetSpecies(TankId, Entries);
+	if (Changed > 0)
+	{
+		OnTankChanged.Broadcast(TankId);
+	}
+	return Changed;
+}
+
 bool UAquariaSimulationSubsystem::CleanFilterMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
 {
 	if (!Simulation.CleanTankMedia(TankId, FilterId, SlotId, Method))

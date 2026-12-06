@@ -195,6 +195,10 @@ void AAquariaHUD::CreateHudWidget()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ScrubGlass(); }
 	};
+	Callbacks.RemoveDeadFish = [WeakThis]()
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->RemoveDeadFish(); }
+	};
 
 	HudWidget = SNew(SAquariaHud, MoveTemp(Callbacks));
 
@@ -260,7 +264,73 @@ void AAquariaHUD::RecordWater(const FGuid& TankId)
 void AAquariaHUD::HandleUIStepped(const FGuid& TankId, const FAquariaStepReport& Report)
 {
 	RecordWater(TankId);
+	if (!Report.Deaths.IsEmpty())
+	{
+		ShowDeaths(TankId, Report);
+	}
 	MarkUIDirty();
+}
+
+void AAquariaHUD::ShowDeaths(const FGuid& TankId, const FAquariaStepReport& Report)
+{
+	const AAquariaTankActor* Tank = GetViewedTank();
+	if (!Tank || Tank->GetActiveTankId() != TankId)
+	{
+		return;
+	}
+	// Name the species as the fish panel does.
+	const UAquariaFishSchoolComponent* School = Tank->GetFishSchool();
+	auto SpeciesName = [School](FName SpeciesId)
+	{
+		for (int32 Index = 0; School && Index < School->GetSpeciesCount(); ++Index)
+		{
+			const UAquariaSpeciesDefinition* Definition = School->GetSpecies(Index);
+			if (Definition && Definition->SpeciesId == SpeciesId && !Definition->CommonName.IsEmpty())
+			{
+				return Definition->CommonName;
+			}
+		}
+		return AquariaUIFormat::NameFromId(SpeciesId);
+	};
+	const FAquariaDeadFish& First = Report.Deaths[0];
+	const bool bSameCause = !Report.Deaths.ContainsByPredicate([&First](const FAquariaDeadFish& Dead) { return Dead.Cause != First.Cause; });
+	const FText Message = Report.Deaths.Num() == 1
+		? FText::Format(LOCTEXT("FishDied", "A fish died: {0}, of {1}. Take it out (fish panel) before it rots into ammonia."),
+			SpeciesName(First.SpeciesId), AquariaFishView::CauseOfDeath(First.Cause))
+		: bSameCause
+			? FText::Format(LOCTEXT("FishDiedManySameCause", "{0} fish died, of {1}. Take them out (fish panel) before they rot into ammonia."),
+				FText::AsNumber(Report.Deaths.Num()), AquariaFishView::CauseOfDeath(First.Cause))
+			: FText::Format(LOCTEXT("FishDiedMany", "{0} fish died. Take them out (fish panel) before they rot into ammonia; the fish panel says what killed each."),
+				FText::AsNumber(Report.Deaths.Num()));
+	ShowFeedback(Message);
+}
+
+int32 AAquariaHUD::RemoveDeadFish()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	if (!Simulation || !Tank || !Tank->IsRunningInSimulation())
+	{
+		ShowFeedback(LOCTEXT("RemoveDeadNoTank", "Nothing taken out: no running aquarium in view."));
+		return 0;
+	}
+	const FAquariaTankState* State = Simulation->FindTank(Tank->GetActiveTankId());
+	const bool bSelectedWasDead = State && SelectedFish.IsValid() && State->FindDeadFish(SelectedFish);
+	const int32 Removed = Simulation->RemoveDeadFish(Tank->GetActiveTankId());
+	if (Removed <= 0)
+	{
+		ShowFeedback(LOCTEXT("RemoveDeadNone", "There are no dead fish to take out."));
+		RefreshNow();
+		return 0;
+	}
+	if (bSelectedWasDead)
+	{
+		SelectedFish.Invalidate();
+	}
+	ShowFeedback(FText::Format(LOCTEXT("RemovedDead", "Took out {0} dead fish. The ammonia {0}|plural(one=it,other=they) already released stays in the water until a water change or the filter's bacteria deal with it."),
+		FText::AsNumber(Removed)));
+	RefreshNow();
+	return Removed;
 }
 
 void AAquariaHUD::HandleUIChanged(const FGuid& TankId)
@@ -290,8 +360,7 @@ void AAquariaHUD::HandleUIReplaced(const FGuid& TankId)
 		const UAquariaSimulationSubsystem* Simulation = GetSimulation();
 		const FAquariaTankState* Tank = Simulation ? Simulation->FindTank(TankId) : nullptr;
 		const AAquariaTankActor* Viewed = GetViewedTank();
-		if (Tank && Viewed && Viewed->GetActiveTankId() == TankId
-			&& !Tank->Fish.ContainsByPredicate([this](const FAquariaFishState& Fish) { return Fish.FishId == SelectedFish; }))
+		if (Tank && Viewed && Viewed->GetActiveTankId() == TankId && !Tank->FindFish(SelectedFish) && !Tank->FindDeadFish(SelectedFish))
 		{
 			SelectedFish.Invalidate();
 		}
@@ -709,6 +778,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		}
 
 		FishInput.Tank = TankState;
+		FishInput.Tuning = &Simulation->GetTuning();
 		FishInput.Guidance = &Simulation->GetWaterGuidance();
 		FishInput.Species = Species;
 
@@ -724,6 +794,8 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	State.Filtration = AquariaFilterView::Build(FilterInput);
 	State.FishList = AquariaFishView::BuildList(FishInput);
 	State.FishDetail = AquariaFishView::BuildDetail(FishInput, SelectedFish);
+	State.FishSummary = AquariaFishView::BuildSummary(FishInput);
+	State.FishCompatibility = AquariaFishView::BuildCompatibility(FishInput);
 	State.Plants = AquariaPlantView::Build(PlantInput);
 	State.Algae = AquariaAlgaeView::Build(AlgaeInput);
 	State.Construction = AquariaConstructionView::Build(AquariaConstructionView::MakeInput(GetConstruction()));

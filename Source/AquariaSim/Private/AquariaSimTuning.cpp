@@ -133,5 +133,50 @@ bool FAquariaSimTuning::Validate(TArray<FString>& OutErrors) const
 	CheckPositive(OutErrors, TEXT("AlgaeGreenCapacityMgPerL"), AlgaeGreenCapacityMgPerL);
 	CheckFraction(OutErrors, TEXT("AlgaeGreenSeedFraction"), AlgaeGreenSeedFraction);
 
+	// Fish health: each stress ramp must run from its start to a distinct full level, in its direction.
+	auto CheckRamp = [&OutErrors](const TCHAR* StartName, double Start, const TCHAR* FullName, double Full, bool bRising)
+	{
+		CheckNonNegative(OutErrors, StartName, Start);
+		CheckNonNegative(OutErrors, FullName, Full);
+		if (FMath::IsFinite(Start) && FMath::IsFinite(Full) && (bRising ? Full <= Start : Full >= Start))
+		{
+			OutErrors.Add(FString::Printf(TEXT("%s must be %s %s (%g vs %g)"), FullName, bRising ? TEXT("above") : TEXT("below"), StartName, Full, Start));
+		}
+	};
+	CheckRamp(TEXT("FishAmmoniaStressStartMgPerL"), FishAmmoniaStressStartMgPerL, TEXT("FishAmmoniaStressFullMgPerL"), FishAmmoniaStressFullMgPerL, true);
+	CheckRamp(TEXT("FishNitriteStressStartMgPerL"), FishNitriteStressStartMgPerL, TEXT("FishNitriteStressFullMgPerL"), FishNitriteStressFullMgPerL, true);
+	CheckRamp(TEXT("FishNitrateStressStartMgPerL"), FishNitrateStressStartMgPerL, TEXT("FishNitrateStressFullMgPerL"), FishNitrateStressFullMgPerL, true);
+	CheckRamp(TEXT("FishOxygenStressStartMgPerL"), FishOxygenStressStartMgPerL, TEXT("FishOxygenStressFullMgPerL"), FishOxygenStressFullMgPerL, false);
+	CheckPositive(OutErrors, TEXT("FishTemperatureStressSpanC"), FishTemperatureStressSpanC);
+	CheckPositive(OutErrors, TEXT("FishPhStressSpan"), FishPhStressSpan);
+	CheckFraction(OutErrors, TEXT("FishHungerStressStart"), FishHungerStressStart);
+	if (FMath::IsFinite(FishHungerStressStart) && FishHungerStressStart >= 1.0)
+	{
+		OutErrors.Add(FString::Printf(TEXT("FishHungerStressStart must be below 1 (is %g)"), FishHungerStressStart));
+	}
+	CheckFraction(OutErrors, TEXT("FishHungerStressMax"), FishHungerStressMax);
+	CheckFraction(OutErrors, TEXT("FishGroupStressMax"), FishGroupStressMax);
+	CheckFraction(OutErrors, TEXT("FishTankmateStressMax"), FishTankmateStressMax);
+	CheckPositive(OutErrors, TEXT("FishStressRiseHours"), FishStressRiseHours);
+	CheckPositive(OutErrors, TEXT("FishStressFallHours"), FishStressFallHours);
+	CheckFraction(OutErrors, TEXT("FishStressHarmThreshold"), FishStressHarmThreshold);
+	CheckFraction(OutErrors, TEXT("FishStressRecoveryThreshold"), FishStressRecoveryThreshold);
+	if (FMath::IsFinite(FishStressHarmThreshold) && FMath::IsFinite(FishStressRecoveryThreshold)
+		&& !(FishStressRecoveryThreshold > 0.0 && FishStressRecoveryThreshold <= FishStressHarmThreshold && FishStressHarmThreshold < 1.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("Fish stress thresholds must satisfy 0 < FishStressRecoveryThreshold <= FishStressHarmThreshold < 1 (are %g and %g)"),
+			FishStressRecoveryThreshold, FishStressHarmThreshold));
+	}
+	CheckNonNegative(OutErrors, TEXT("FishHealthLossPerDay"), FishHealthLossPerDay);
+	CheckNonNegative(OutErrors, TEXT("FishHealthRecoveryPerDay"), FishHealthRecoveryPerDay);
+	if (!FMath::IsFinite(FishResilienceSpread) || FishResilienceSpread < 0.0 || FishResilienceSpread > 0.9)
+	{
+		OutErrors.Add(FString::Printf(TEXT("FishResilienceSpread must be within 0..0.9 (is %g)"), FishResilienceSpread));
+	}
+	CheckFraction(OutErrors, TEXT("FishBodyDryMassFraction"), FishBodyDryMassFraction);
+	CheckFraction(OutErrors, TEXT("FishBodyNitrogenFraction"), FishBodyNitrogenFraction);
+	CheckNonNegative(OutErrors, TEXT("DeadFishDecayPerDay"), DeadFishDecayPerDay);
+	CheckFraction(OutErrors, TEXT("DeadFishGoneFraction"), DeadFishGoneFraction);
+
 	return OutErrors.Num() == ErrorsBefore;
 }

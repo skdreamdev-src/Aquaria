@@ -126,6 +126,8 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 	LedgerCheck.NonNegative(TEXT("AddedWithPlantsMgN"), Ledger.AddedWithPlantsMgN);
 	LedgerCheck.NonNegative(TEXT("RemovedWithPlantsMgN"), Ledger.RemovedWithPlantsMgN);
 	LedgerCheck.NonNegative(TEXT("RemovedByTrimmingMgN"), Ledger.RemovedByTrimmingMgN);
+	LedgerCheck.NonNegative(TEXT("AddedByDeadFishMgN"), Ledger.AddedByDeadFishMgN);
+	LedgerCheck.NonNegative(TEXT("RemovedWithDeadFishMgN"), Ledger.RemovedWithDeadFishMgN);
 
 	TSet<FGuid> FishIds;
 	for (int32 Index = 0; Index < Tank.Fish.Num(); ++Index)
@@ -138,6 +140,45 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 		FishCheck.NonNegative(TEXT("BodyMassG"), Fish.BodyMassG);
 		FishCheck.Within(TEXT("Hunger"), Fish.Hunger, 0.0, 1.0);
 		FishCheck.NonNegative(TEXT("PendingExcretionMgN"), Fish.PendingExcretionMgN);
+		FishCheck.Within(TEXT("Stress"), Fish.Stress, 0.0, 1.0);
+		// A living fish has some health: at 0 it would have died in the step that took it there.
+		if (!FMath::IsFinite(Fish.Health) || Fish.Health <= 0.0 || Fish.Health > 1.0)
+		{
+			FishCheck.Fail(FString::Printf(TEXT("Health must be above 0 and at most 1 (is %g)."), Fish.Health));
+		}
+	}
+	// Dead fish keep their ids, which no living fish may share.
+	for (int32 Index = 0; Index < Tank.DeadFish.Num(); ++Index)
+	{
+		const FAquariaDeadFish& Body = Tank.DeadFish[Index];
+		const FChecker BodyCheck{ OutErrors, FString::Printf(TEXT("%s, dead fish %d (%s)"), *TankWhere, Index + 1, *ShortId(Body.FishId)) };
+		BodyCheck.Id(TEXT("FishId"), Body.FishId);
+		BodyCheck.Unique(TEXT("Fish"), Body.FishId, FishIds);
+		BodyCheck.ContentId(TEXT("SpeciesId"), Body.SpeciesId);
+		BodyCheck.NonNegative(TEXT("BodyMassG"), Body.BodyMassG);
+		BodyCheck.NonNegative(TEXT("RemainingMg"), Body.RemainingMg);
+		BodyCheck.NonNegative(TEXT("NitrogenMgN"), Body.NitrogenMgN);
+		BodyCheck.NonNegative(TEXT("DiedAtSimSeconds"), Body.DiedAtSimSeconds);
+	}
+	TSet<FName> SpeciesIds;
+	for (int32 Index = 0; Index < Tank.Species.Num(); ++Index)
+	{
+		const FAquariaTankSpecies& Entry = Tank.Species[Index];
+		const FChecker SpeciesCheck{ OutErrors, FString::Printf(TEXT("%s, species %d (%s)"), *TankWhere, Index + 1, *Entry.SpeciesId.ToString()) };
+		TArray<FString> EntryErrors;
+		if (!Entry.Validate(EntryErrors))
+		{
+			for (const FString& Error : EntryErrors)
+			{
+				SpeciesCheck.Fail(Error);
+			}
+		}
+		bool bAlreadyIn = false;
+		SpeciesIds.Add(Entry.SpeciesId, &bAlreadyIn);
+		if (bAlreadyIn)
+		{
+			SpeciesCheck.Fail(TEXT("The species is listed twice."));
+		}
 	}
 
 	TSet<FGuid> FilterIds;

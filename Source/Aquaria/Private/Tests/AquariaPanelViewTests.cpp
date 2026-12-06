@@ -393,6 +393,8 @@ bool FAquariaFishViewTest::RunTest(const FString& Parameters)
 	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 2), TEXT("species.loach"), 5.0, 0.9);
 	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 3), TEXT("species.tetra"), 0.4, 0.5);
 	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 4), TEXT("species.unknown_fish"), 1.0, 0.1);
+	// The tank's species table, as the tank actor fills it from the content (the unknown fish has none).
+	FAquariaTankSimulator::SetSpecies(Tank, { Tetra->MakeTankSpecies(), Loach->MakeTankSpecies() });
 
 	FAquariaFishViewInput Input;
 	TestEqual(TEXT("Without a tank the list is empty"), AquariaFishView::BuildList(Input).Num(), 0);
@@ -426,7 +428,11 @@ bool FAquariaFishViewTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The group need counts the tetras"), Group && Group->Band == EAquariaWaterBand::Caution && Contains(Group->Value, TEXT("2 of its kind here")));
 	TestTrue(TEXT("A suggestion explains the group"), Detail.Suggestions.ContainsByPredicate([](const FText& S) { return S.ToString().Contains(TEXT("group of 6 or more; the tank has 2")); }));
 	TestTrue(TEXT("Placeholder data is labelled"), Detail.Profile.ContainsByPredicate([](const FAquariaFishFact& F) { return F.Value.ToString().Contains(TEXT("Placeholder")); }));
-	TestTrue(TEXT("Health is said not to be simulated yet"), Contains(Detail.HealthNote, TEXT("not simulated yet")));
+	TestTrue(TEXT("How health works is said, with the simulation's thresholds"), Contains(Detail.HealthNote, TEXT("Above 50% stress")) && Contains(Detail.HealthNote, TEXT("below 25%")));
+	TestTrue(TEXT("A calm, healthy fish says so"), Detail.Condition.Num() >= 3 && Detail.Condition[0].Band == EAquariaWaterBand::Safe && Contains(Detail.Condition[0].Value, TEXT("100% · steady"))
+		&& Detail.Condition[1].Band == EAquariaWaterBand::Safe && Contains(Detail.Condition[1].Value, TEXT("calm, rising")));
+	TestTrue(TEXT("...and lists what will stress it: its group is too small"), Detail.Condition.ContainsByPredicate([](const FAquariaFishFact& F)
+		{ return F.Label.ToString() == TEXT("Stress: Small group") && F.Value.ToString().Contains(TEXT("2 of its kind here, it needs 6")); }));
 	TestEqual(TEXT("The care notes come from the species"), Detail.CareNotes.ToString(), FString(TEXT("Test notes.")));
 
 	Detail = AquariaFishView::BuildDetail(Input, FGuid(1, 0, 0, 2));
@@ -444,6 +450,89 @@ bool FAquariaFishViewTest::RunTest(const FString& Parameters)
 
 	Detail = AquariaFishView::BuildDetail(Input, FGuid(1, 0, 0, 4));
 	TestTrue(TEXT("A fish without species data still shows"), Detail.bFound && Detail.Profile.Num() == 1 && Contains(Detail.Profile[0].Value, TEXT("No species data")));
+
+	// Health and stress, from the simulation's own rules.
+	const FAquariaSimTuning Tuning;
+	Input.Tuning = &Tuning;
+	Tank.Water.TemperatureC = 25.0;
+	SetReadings(Tank, 0.0, 0.0, 0.0);
+	Tank.Fish[2].Stress = 0.7;
+	Tank.Fish[2].Health = 0.5;
+	Detail = AquariaFishView::BuildDetail(Input, FGuid(1, 0, 0, 3));
+	if (TestTrue(TEXT("A stressed fish shows health, stress and a cause"), Detail.Condition.Num() >= 3))
+	{
+		TestTrue(TEXT("Half health is a caution, losing health with an estimate of the time left"), Detail.Condition[0].Band == EAquariaWaterBand::Caution
+			&& Contains(Detail.Condition[0].Value, TEXT("50% · losing about")) && Contains(Detail.Condition[0].Value, TEXT("it dies in about")));
+		TestTrue(TEXT("70% stress is danger, and eases toward its causes"), Detail.Condition[1].Band == EAquariaWaterBand::Danger
+			&& Contains(Detail.Condition[1].Value, TEXT("70% · high enough to harm it, easing")));
+	}
+	TestTrue(TEXT("Danger leads the fish's band"), Detail.Band == EAquariaWaterBand::Danger);
+	TestTrue(TEXT("The first suggestion names the main cause and what to do"), Detail.Suggestions.Num() > 0
+		&& Contains(Detail.Suggestions[0], TEXT("losing health, mostly from a group too small: keep more of its kind together")));
+	TestEqual(TEXT("The list says it is losing health, and why"), AquariaFishView::BuildList(Input)[2].Status.ToString(), FString(TEXT("Losing health: a group too small")));
+
+	// Harmed by ammonia that is gone since: its stress still eases, and the panel names what harmed it.
+	Tank.Fish[2].HarmCause = EAquariaStressor::Ammonia;
+	Detail = AquariaFishView::BuildDetail(Input, FGuid(1, 0, 0, 3));
+	TestEqual(TEXT("The list names what harmed it, not its largest stressor now"), AquariaFishView::BuildList(Input)[2].Status.ToString(), FString(TEXT("Losing health: ammonia")));
+	TestTrue(TEXT("...and the first suggestion says its stress is easing and to keep the water as it is"), Detail.Suggestions.Num() > 0
+		&& Contains(Detail.Suggestions[0], TEXT("Its stress from ammonia is easing, but it keeps losing health until its stress falls below 50%")));
+	Tank.Fish[2].HarmCause = EAquariaStressor::None;
+
+	// Ammonia is more toxic in alkaline water: the cause says so.
+	Tank.Water.Ph = 7.5;
+	SetReadings(Tank, 1.0, 0.0, 0.0);
+	Detail = AquariaFishView::BuildDetail(Input, FGuid(1, 0, 0, 1));
+	const FAquariaFishFact* Ammonia = Detail.Condition.FindByPredicate([](const FAquariaFishFact& F) { return F.Label.ToString() == TEXT("Stress: Ammonia"); });
+	TestTrue(TEXT("The ammonia cause gives the reading and how pH raises its harm"), Ammonia && Contains(Ammonia->Value, TEXT("1 mg/L of ammonia")) && Contains(Ammonia->Value, TEXT("as harmful as at pH 7")));
+	TestTrue(TEXT("...and it is the largest cause, listed first"), Detail.Condition.Num() >= 3 && Detail.Condition[2].Label.ToString() == TEXT("Stress: Ammonia"));
+	Tank.Water.Ph = 7.0;
+	SetReadings(Tank, 0.0, 0.0, 0.0);
+
+	// An aggressive, bigger tankmate: the simulation's table says so, and the panel names it.
+	Loach->Temperament = EAquariaTemperament::Aggressive;
+	FAquariaTankSimulator::SetSpecies(Tank, { Tetra->MakeTankSpecies(), Loach->MakeTankSpecies() });
+	Detail = AquariaFishView::BuildDetail(Input, FGuid(1, 0, 0, 1));
+	TestTrue(TEXT("The tetra is harassed by the loach"), Detail.Condition.ContainsByPredicate([](const FAquariaFishFact& F)
+		{ return F.Label.ToString() == TEXT("Stress: Tankmates") && F.Value.ToString().Contains(TEXT("harassed by Loach")); }));
+	TestTrue(TEXT("...with advice naming it"), Detail.Suggestions.ContainsByPredicate([](const FText& S) { return S.ToString().Contains(TEXT("Loach harass it")); }));
+	const FAquariaFishCompatibilityView Compatibility = AquariaFishView::BuildCompatibility(Input);
+	TestTrue(TEXT("The compatibility view sees the clash as danger"), Compatibility.Band == EAquariaWaterBand::Danger
+		&& Compatibility.Facts.ContainsByPredicate([](const FAquariaFishFact& F) { return F.Label.ToString() == TEXT("Temperament") && F.Value.ToString().Contains(TEXT("Loach harass Tetra")); }));
+	TestTrue(TEXT("...and the shared temperature range"), Compatibility.Facts.ContainsByPredicate([](const FAquariaFishFact& F)
+		{ return F.Label.ToString() == TEXT("Temperature") && F.Band == EAquariaWaterBand::Safe && F.Value.ToString().Contains(TEXT("All species tolerate 22-28 °C")); }));
+	TestTrue(TEXT("...and the small group"), Compatibility.Facts.ContainsByPredicate([](const FAquariaFishFact& F)
+		{ return F.Label.ToString() == TEXT("Groups") && F.Band == EAquariaWaterBand::Caution && F.Value.ToString().Contains(TEXT("Tetra 2 of 6")); }));
+	Loach->Sim.TemperatureC = FAquariaToleranceRange(29.0, 32.0, 30.0);
+	FAquariaTankSimulator::SetSpecies(Tank, { Loach->MakeTankSpecies() });
+	TestTrue(TEXT("Species with no temperature in common are a danger"), AquariaFishView::BuildCompatibility(Input).Facts.ContainsByPredicate([](const FAquariaFishFact& F)
+		{ return F.Label.ToString() == TEXT("Temperature") && F.Band == EAquariaWaterBand::Danger && F.Value.ToString().Contains(TEXT("No level suits every species")); }));
+
+	// A dead fish: listed after the living, with what killed it and what to do.
+	FAquariaDeadFish& Dead = Tank.DeadFish.AddDefaulted_GetRef();
+	Dead.FishId = FGuid(1, 0, 0, 7);
+	Dead.SpeciesId = TEXT("species.tetra");
+	Dead.BodyMassG = 0.4;
+	Dead.RemainingMg = 0.5 * 0.4 * 1000.0 * Tuning.FishBodyDryMassFraction;
+	Dead.DiedAtSimSeconds = Tank.SimTimeSeconds;
+	Dead.Cause = EAquariaStressor::Nitrite;
+	Tank.SimTimeSeconds += 3.0 * 3600.0;
+	const TArray<FAquariaFishListEntry> WithDead = AquariaFishView::BuildList(Input);
+	TestTrue(TEXT("The dead fish is listed last, as dead"), WithDead.Num() == 5 && WithDead[4].bDead && WithDead[4].Band == EAquariaWaterBand::Danger
+		&& WithDead[4].Name.ToString() == TEXT("Tetra 1 (dead)") && WithDead[4].Status.ToString() == TEXT("Dead"));
+	Detail = AquariaFishView::BuildDetail(Input, FGuid(1, 0, 0, 7));
+	TestTrue(TEXT("Its detail is found and marked dead"), Detail.bFound && Detail.bDead && Detail.Band == EAquariaWaterBand::Danger && Detail.Needs.IsEmpty());
+	TestTrue(TEXT("...saying when and of what it died"), Detail.Condition.Num() == 2 && Contains(Detail.Condition[0].Value, TEXT("3 h ago, of nitrite poisoning")));
+	TestTrue(TEXT("...and how much of it is left to rot"), Detail.Condition.Num() == 2 && Contains(Detail.Condition[1].Value, TEXT("50% left, rotting into ammonia")));
+	TestTrue(TEXT("...to take it out, and how to protect the others"), Detail.Suggestions.Num() == 2 && Contains(Detail.Suggestions[0], TEXT("Take the dead fish out"))
+		&& Contains(Detail.Suggestions[1], TEXT("To protect the others: change some water now")));
+	const FAquariaFishSummaryView Summary = AquariaFishView::BuildSummary(Input);
+	TestTrue(TEXT("The summary counts the living and the dead"), Summary.Living == 4 && Summary.Dead == 1 && Summary.bCanRemoveDead && Summary.Band == EAquariaWaterBand::Danger);
+	TestEqual(TEXT("...for the chip"), Summary.ChipLabel.ToString(), FString(TEXT("Fish 4 · 1 dead")));
+	TestTrue(TEXT("...and says what to do"), Contains(Summary.DeadAdvice, TEXT("A dead fish is in the tank: take it out")));
+	TestEqual(TEXT("Each cause of death reads as a cause"), AquariaFishView::CauseOfDeath(EAquariaStressor::Oxygen).ToString(), FString(TEXT("lack of oxygen")));
+	TestEqual(TEXT("...and an unknown one says so"), AquariaFishView::CauseOfDeath(EAquariaStressor::None).ToString(), FString(TEXT("unknown causes")));
+	TestEqual(TEXT("No tank: an empty summary"), AquariaFishView::BuildSummary(FAquariaFishViewInput()).Living, 0);
 	return true;
 }
 

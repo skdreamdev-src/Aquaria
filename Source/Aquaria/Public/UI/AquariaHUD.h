@@ -75,6 +75,9 @@ public:
 	/** Scrubs the algae film off the viewed tank's glass. Returns false if nothing came loose. */
 	bool ScrubGlass();
 
+	/** Takes the dead fish out of the viewed tank. Returns how many were taken out. */
+	int32 RemoveDeadFish();
+
 	/**
 	 * Saves the world into the quick slot and shows the result. Returns false if nothing was
 	 * saved. A save on disk that this session neither made nor loaded holds progress it has not
@@ -125,6 +128,8 @@ private:
 	void HandleUIChanged(const FGuid& TankId);
 	void HandleUIFed(const FGuid& TankId, const FAquariaFeedResult& Result);
 	void HandleUIReplaced(const FGuid& TankId);
+	/** Says which fish of the viewed tank died in a batch of steps, and what to do. */
+	void ShowDeaths(const FGuid& TankId, const FAquariaStepReport& Report);
 	/** Says, once at the start, that a saved game can be loaded. */
 	void ShowSaveHint();
 	void RecordWater(const FGuid& TankId);

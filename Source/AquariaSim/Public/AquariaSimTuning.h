@@ -298,6 +298,120 @@ struct AQUARIASIM_API FAquariaSimTuning
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
 	double AlgaeGreenSeedFraction = 0.001;
 
+	// ---------------------------------------------------------------- Fish health (BALANCING PLACEHOLDERS, see SIMULATION_MODEL.md section 5, step 1)
+	// Each stressor is 0..1. Water stressors ramp linearly from a start to a full level; the
+	// fish's stress moves toward 1 - product(1 - stressor). Stress above FishStressHarmThreshold
+	// harms health; below FishStressRecoveryThreshold health recovers. A fish dies at health 0.
+
+	/**
+	 * Total ammonia (mg/L as NH3, scaled to pH 7 and 25 degC by FAquariaFishHealth::GetAmmoniaToxicityFactor)
+	 * at which ammonia starts to stress fish.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishAmmoniaStressStartMgPerL = 0.25;
+
+	/** As FishAmmoniaStressStartMgPerL: the level of full ammonia stress. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishAmmoniaStressFullMgPerL = 2.0;
+
+	/** Nitrite (mg/L as NO2) at which it starts to stress fish. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishNitriteStressStartMgPerL = 0.25;
+
+	/** Nitrite (mg/L as NO2) of full nitrite stress. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishNitriteStressFullMgPerL = 2.0;
+
+	/** Nitrate (mg/L as NO3) at which it starts to stress fish (a slow, chronic stress). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishNitrateStressStartMgPerL = 40.0;
+
+	/** Nitrate (mg/L as NO3) of full nitrate stress. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishNitrateStressFullMgPerL = 200.0;
+
+	/** Dissolved oxygen (mg/L) below which fish start to struggle. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishOxygenStressStartMgPerL = 5.0;
+
+	/** Dissolved oxygen (mg/L) of full oxygen stress (below FishOxygenStressStartMgPerL). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishOxygenStressFullMgPerL = 2.0;
+
+	/** Degrees outside the species' tolerated temperature range at which temperature stress is full. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishTemperatureStressSpanC = 4.0;
+
+	/** pH units outside the species' tolerated range at which pH stress is full. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishPhStressSpan = 1.0;
+
+	/** Hunger (0..1) from which hunger stresses a fish, rising to FishHungerStressMax at hunger 1. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishHungerStressStart = 0.8;
+
+	/** Stress of a starving fish (hunger 1). Above FishStressHarmThreshold, starvation alone slowly harms. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishHungerStressMax = 0.6;
+
+	/**
+	 * Group stress at full: this x the share of the species' minimum group that is missing (a fish
+	 * counts itself, so one of a species that needs 6 gets 5/6 of it), 0 once the group is complete.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishGroupStressMax = 0.4;
+
+	/** Stress from an aggressive tankmate of the fish's size or larger. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishTankmateStressMax = 0.6;
+
+	/** Time constant of stress rising toward a higher target, hours. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishStressRiseHours = 2.0;
+
+	/** Time constant of stress falling toward a lower target, hours (fish calm down slowly). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishStressFallHours = 12.0;
+
+	/** Stress above which health falls (0..1). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishStressHarmThreshold = 0.5;
+
+	/** Health lost per day at full stress (falling linearly to 0 at FishStressHarmThreshold). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishHealthLossPerDay = 1.0;
+
+	/** Stress below which health recovers (0..FishStressHarmThreshold). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishStressRecoveryThreshold = 0.25;
+
+	/** Health regained per day at no stress (falling linearly to 0 at FishStressRecoveryThreshold). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishHealthRecoveryPerDay = 0.2;
+
+	/**
+	 * Individuals differ: each fish's resilience lies within 1 +- this (from its id, so it never
+	 * changes), and divides the health it loses. 0..0.9.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishResilienceSpread = 0.2;
+
+	/** Dry share of a fish's body mass (what rots), 0..1. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishBodyDryMassFraction = 0.25;
+
+	/** Nitrogen in a fish's body, mg N per mg of body (wet) mass. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishBodyNitrogenFraction = 0.03;
+
+	/** Share of a dead fish's body that rots per day, releasing its nitrogen as ammonia. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double DeadFishDecayPerDay = 0.5;
+
+	/** A dead fish has rotted away (and is gone) once this share of its body is left. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double DeadFishGoneFraction = 0.05;
+
 	/** Returns true when every value is usable; otherwise appends one message per problem. */
 	bool Validate(TArray<FString>& OutErrors) const;
 };

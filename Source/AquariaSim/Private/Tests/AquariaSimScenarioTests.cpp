@@ -22,6 +22,9 @@ bool FAquariaMassBalanceTest::RunTest(const FString& Parameters)
 	const double SystemStart = Tank.GetSystemNitrogenMgN();
 	const double NetStart = Tank.Ledger.GetNetAddedMgN();
 	double WorstImbalance = 0.0;
+	int32 Deaths = 0;
+	int32 RottedAway = 0;
+	int32 Removed = 0;
 
 	for (int32 DayIndex = 0; DayIndex < 30; ++DayIndex)
 	{
@@ -54,15 +57,33 @@ bool FAquariaMassBalanceTest::RunTest(const FString& Parameters)
 		{
 			FAquariaTankSimulator::RemovePlant(Tank, PlantB);
 		}
-		RunFor(Tank, Tuning, Day);
+		// A fish at the brink dies on day 2 and another on day 6; both are taken out on day 7, part
+		// rotted. The rest die of the new tank's ammonia from about day 11
+		// (Aquaria.Sim.Scenario.NewTankSyndrome) and rot away in the tank.
+		if ((DayIndex == 2 || DayIndex == 6) && Tank.Fish.Num() > 0)
+		{
+			Tank.Fish[0].Health = 1e-9;
+			Tank.Fish[0].Stress = 1.0;
+		}
+		if (DayIndex == 7)
+		{
+			Removed += FAquariaTankSimulator::RemoveDeadFish(Tank);
+		}
+		const FAquariaStepReport Report = RunFor(Tank, Tuning, Day);
+		Deaths += Report.Deaths.Num();
+		RottedAway += Report.RottedAway.Num();
 
 		const double Imbalance = FMath::Abs((Tank.GetSystemNitrogenMgN() - SystemStart) - (Tank.Ledger.GetNetAddedMgN() - NetStart));
 		WorstImbalance = FMath::Max(WorstImbalance, Imbalance);
 	}
 
-	const double Throughput = Tank.Ledger.AddedAsFoodMgN + Tank.Ledger.BasalExcretionMgN + Tank.Ledger.AddedBySourceWaterMgN + Tank.Ledger.AddedWithPlantsMgN;
+	const double Throughput = Tank.Ledger.AddedAsFoodMgN + Tank.Ledger.BasalExcretionMgN + Tank.Ledger.AddedBySourceWaterMgN + Tank.Ledger.AddedWithPlantsMgN
+		+ Tank.Ledger.AddedByDeadFishMgN;
 	TestTrue(TEXT("Every plant ledger entry was exercised"), Tank.Ledger.AddedWithPlantsMgN > 0.0 && Tank.Ledger.RemovedWithPlantsMgN > 0.0 && Tank.Ledger.RemovedByTrimmingMgN > 0.0);
-	AddInfo(FString::Printf(TEXT("30 days: %.1f mg N in, worst daily imbalance %.3g mg N"), Throughput, WorstImbalance));
+	TestTrue(TEXT("Fish died, a body rotted away and one was taken out"), Deaths >= 2 && RottedAway >= 1 && Removed >= 1);
+	TestTrue(TEXT("Both dead-fish ledger entries were exercised"), Tank.Ledger.AddedByDeadFishMgN > 0.0 && Tank.Ledger.RemovedWithDeadFishMgN > 0.0);
+	AddInfo(FString::Printf(TEXT("30 days: %.1f mg N in, worst daily imbalance %.3g mg N; %d fish died, %d rotted away, %d taken out"),
+		Throughput, WorstImbalance, Deaths, RottedAway, Removed));
 	TestTrue(TEXT("Nitrogen balances: change in the system = sources - sinks (every day)"), WorstImbalance <= 1e-6 * FMath::Max(Throughput, 1.0));
 	TestEqual(TEXT("No nitrogen created by clamping invalid values"), Tank.Ledger.SanitizeCorrectionMgN, 0.0, 0.0);
 	TestEqual(TEXT("No invalid values corrected"), Tank.InvalidValueCorrections, 0);
@@ -126,7 +147,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaNewTankCycleTest, "Aquaria.Sim.Scenario
 bool FAquariaNewTankCycleTest::RunTest(const FString& Parameters)
 {
 	using namespace AquariaSimTest;
-	const FAquariaSimTuning Tuning;
+	// The water's chemistry through a new tank's nitrogen cycle, with the same fish throughout:
+	// nothing harms them here (Aquaria.Sim.Scenario.NewTankSyndrome shows what the cycle does to fish).
+	const FAquariaSimTuning Tuning = WithoutFishHarm();
 
 	// A new 250 L tank, new filter, 10 small fish fed their daily ration. No water changes.
 	FAquariaTankState Tank = MakeTankWithFilter();

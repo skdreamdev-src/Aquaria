@@ -10,6 +10,7 @@ class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UStaticMesh;
 struct FAquariaFeedResult;
+struct FAquariaTankState;
 
 /** What a fish school starts from. Bounds, obstacles and positions are in the component's space (tank-local cm). */
 struct AQUARIA_API FAquariaFishSchoolSetup
@@ -21,6 +22,8 @@ struct AQUARIA_API FAquariaFishSchoolSetup
 	TArray<FAquariaSwimObstacle> Obstacles;
 	/** (FishId, index into Species) for every fish. */
 	TArray<TPair<FGuid, int32>> Fish;
+	/** (FishId, index into Species) for every dead fish still in the tank: shown lying on the bottom. */
+	TArray<TPair<FGuid, int32>> DeadFish;
 	uint32 Seed = 0;
 };
 
@@ -67,6 +70,17 @@ public:
 	 * Returns the number of pellets the feeding is shown as (dropped now or queued).
 	 */
 	int32 ShowFeeding(const FAquariaFeedResult& Result, const FVector& DropPointLocal);
+
+	/**
+	 * Brings the shown fish in line with the simulation's tank: a fish that died there is shown
+	 * dead (FAquariaFishSchoolSim::SetFishDead), one no longer in the tank at all (taken out,
+	 * rotted away) is hidden, and every living fish swims with the vigor of its health and stress
+	 * (GetVigor). Returns how many fish died or were hidden.
+	 */
+	int32 SyncWithTank(const FAquariaTankState& State);
+
+	/** How lively a fish swims, 0..1: its health, slowed further by stress (simplified presentation). */
+	static double GetVigor(double Health, double Stress);
 
 	/**
 	 * A feeding as pellets: ceil(FoodMg / MgPerPellet) pellets (at most MaxPellets; beyond that

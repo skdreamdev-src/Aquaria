@@ -23,7 +23,8 @@ namespace AquariaSaveTests
 {
 	/**
 	 * A tank that has lived for two days: fed, partly changed, a medium rinsed, two of its three
-	 * aquascape items growing plants, one trimmed. Values with long fractions on purpose.
+	 * aquascape items growing plants, one trimmed, its species in the table, and one fish dead
+	 * (ten hours before the end, so its body is still rotting). Values with long fractions on purpose.
 	 */
 	FAquariaTankState MakeLivedInTank(const FGuid& TankId)
 	{
@@ -57,15 +58,32 @@ namespace AquariaSaveTests
 		// The second plant's item made smaller, so nitrogen is also recorded as removed with plants.
 		Tank.ScapeItems[1].Scale *= 0.9;
 		FAquariaTankSimulator::UpdatePlant(Tank, *Tank.FindPlant(Tank.ScapeItems[1].ItemId), PlantSpec, Tank.ScapeItems[1].Scale);
+		FAquariaTankSpecies Species;
+		Species.SpeciesId = TEXT("species.test");
+		Species.Sim.AdultBodyMassG = 0.43;
+		Species.Sim.TemperatureC = FAquariaToleranceRange(21.5, 27.25, 24.0 + 1.0 / 3.0);
+		Species.Sim.Ph = FAquariaToleranceRange(6.1, 7.7, 6.9);
+		// More than the tank holds, so every fish is somewhat stressed.
+		Species.SocialGroupMinimum = 8;
+		Species.AdultLengthCm = 3.7;
+		Species.Aggression = 0.125;
+		FAquariaTankSimulator::SetSpecies(Tank, { Species });
 		for (int32 Step = 0; Step < 2 * 1440; ++Step)
 		{
 			if (Step % 480 == 0)
 			{
 				FAquariaTankSimulator::Feed(Tank, Tuning, 23.7);
 			}
+			if (Step == 2 * 1440 - 600)
+			{
+				// Dying: the next step kills it.
+				Tank.Fish.Last().Stress = 1.0;
+				Tank.Fish.Last().Health = 1.0e-6;
+			}
 			FAquariaTankSimulator::Step(Tank, Tuning, 60.0);
 		}
 		FAquariaTankSimulator::ApplyWaterChange(Tank, Tuning, 0.3);
+		Tank.Fish[0].HarmCause = EAquariaStressor::Nitrite;
 		const FAquariaFilterState& Installed = Tank.Filters[0];
 		FAquariaTankSimulator::CleanMedia(Tank, Tuning, Installed.FilterId, Installed.MediaSlots[0].SlotId, EAquariaMediaCleaning::GentleRinseInTankWater);
 		FAquariaTankSimulator::TrimPlant(Tank, Tuning, Tank.ScapeItems[0].ItemId);
@@ -113,6 +131,21 @@ namespace AquariaSaveTests
 		return *Root.GetArrayField(TEXT("tanks"))[0]->AsObject();
 	}
 
+	/** Takes out what version 5 added (fish health), as a version 4 or older save holds no such fields. */
+	void RemoveHealthFields(FJsonObject& Tank)
+	{
+		Tank.RemoveField(TEXT("dead_fish"));
+		Tank.RemoveField(TEXT("species"));
+		for (const TSharedPtr<FJsonValue>& Fish : Tank.GetArrayField(TEXT("fish")))
+		{
+			Fish->AsObject()->RemoveField(TEXT("stress"));
+			Fish->AsObject()->RemoveField(TEXT("health"));
+			Fish->AsObject()->RemoveField(TEXT("harm_cause"));
+		}
+		Tank.GetObjectField(TEXT("ledger"))->RemoveField(TEXT("added_by_dead_fish_mg_n"));
+		Tank.GetObjectField(TEXT("ledger"))->RemoveField(TEXT("removed_with_dead_fish_mg_n"));
+	}
+
 	/** Takes out what version 4 added (algae), as a version 3 or older save holds no such fields. */
 	void RemoveAlgaeFields(FJsonObject& Tank)
 	{
@@ -149,7 +182,7 @@ bool FAquariaSaveRoundTripTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The header survives"), Read.SavedAtUtc == Data.SavedAtUtc && Read.GameVersion == Data.GameVersion && Read.MapName == Data.MapName
 		&& Read.TimeScale == Data.TimeScale && Read.bPaused == Data.bPaused);
 	TestTrue(TEXT("Each filter belongs to the tank it is saved in"), Read.Tanks[1].Filters[0].TankId == Read.Tanks[1].TankId);
-	TestTrue(TEXT("Fish keep their ids and order"), Read.Tanks[0].Fish.Num() == 7 && Read.Tanks[0].Fish[3].FishId == Data.Tanks[0].Fish[3].FishId);
+	TestTrue(TEXT("Fish keep their ids and order"), Read.Tanks[0].Fish.Num() == 6 && Read.Tanks[0].Fish[3].FishId == Data.Tanks[0].Fish[3].FishId);
 	TestTrue(TEXT("The aquascape survives exactly"), Read.Tanks[1].ScapeItems == Data.Tanks[1].ScapeItems && !Read.Tanks[1].bScapeFromSetup);
 	if (TestEqual(TEXT("Every plant survives"), Read.Tanks[0].Plants.Num(), 2))
 	{
@@ -172,6 +205,23 @@ bool FAquariaSaveRoundTripTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The fixture exercises every plant ledger entry"), SavedLedger.AddedWithPlantsMgN > 0.0 && SavedLedger.RemovedWithPlantsMgN > 0.0 && SavedLedger.RemovedByTrimmingMgN > 0.0);
 	TestTrue(TEXT("The plant nitrogen in the ledger survives"), ReadLedger.AddedWithPlantsMgN == SavedLedger.AddedWithPlantsMgN
 		&& ReadLedger.RemovedWithPlantsMgN == SavedLedger.RemovedWithPlantsMgN && ReadLedger.RemovedByTrimmingMgN == SavedLedger.RemovedByTrimmingMgN);
+	TestTrue(TEXT("The dead fish's nitrogen in the ledger survives"), SavedLedger.AddedByDeadFishMgN > 0.0 && ReadLedger.AddedByDeadFishMgN == SavedLedger.AddedByDeadFishMgN
+		&& ReadLedger.RemovedWithDeadFishMgN == SavedLedger.RemovedWithDeadFishMgN);
+	if (TestEqual(TEXT("The dead fish, still rotting, survives"), Read.Tanks[0].DeadFish.Num(), 1) && Data.Tanks[0].DeadFish.Num() == 1)
+	{
+		const FAquariaDeadFish& Original = Data.Tanks[0].DeadFish[0];
+		const FAquariaDeadFish& Copy = Read.Tanks[0].DeadFish[0];
+		TestTrue(TEXT("...exactly, its cause included"), Copy.FishId == Original.FishId && Copy.SpeciesId == Original.SpeciesId && Copy.BodyMassG == Original.BodyMassG
+			&& Copy.RemainingMg == Original.RemainingMg && Copy.NitrogenMgN == Original.NitrogenMgN && Copy.DiedAtSimSeconds == Original.DiedAtSimSeconds
+			&& Copy.Cause == Original.Cause && Original.RemainingMg > 0.0);
+	}
+	TestTrue(TEXT("The species table survives exactly"), Read.Tanks[0].Species.Num() == 1 && Data.Tanks[0].Species.Num() == 1
+		&& Read.Tanks[0].Species[0].Sim.TemperatureC.Preferred == Data.Tanks[0].Species[0].Sim.TemperatureC.Preferred
+		&& Read.Tanks[0].Species[0].Sim.Ph.Min == Data.Tanks[0].Species[0].Sim.Ph.Min && Read.Tanks[0].Species[0].Aggression == Data.Tanks[0].Species[0].Aggression
+		&& Read.Tanks[0].Species[0].SocialGroupMinimum == 8 && Read.Tanks[0].Species[0].AdultLengthCm == Data.Tanks[0].Species[0].AdultLengthCm);
+	TestTrue(TEXT("Each fish's stress and health survive"), Read.Tanks[0].Fish.Num() == Data.Tanks[0].Fish.Num() && Data.Tanks[0].Fish[0].Stress > 0.0
+		&& Read.Tanks[0].Fish[0].Stress == Data.Tanks[0].Fish[0].Stress && Read.Tanks[0].Fish[0].Health == Data.Tanks[0].Fish[0].Health);
+	TestEqual(TEXT("...and what harms it"), Read.Tanks[0].Fish[0].HarmCause, EAquariaStressor::Nitrite);
 
 	// The loaded state simulates on exactly as the original would.
 	FAquariaTankState Original = Data.Tanks[0];
@@ -232,7 +282,7 @@ bool FAquariaSaveRejectsBadFilesTest::RunTest(const FString& Parameters)
 				TArray<TSharedPtr<FJsonValue>> Fish = FirstTank(Root).GetArrayField(TEXT("fish"));
 				Fish.Add(MakeShared<FJsonValueNumber>(4.0));
 				FirstTank(Root).SetArrayField(TEXT("fish"), Fish);
-			}, TEXT("tanks[0].fish[7]: must be an object.") },
+			}, TEXT("tanks[0].fish[6]: must be an object.") },
 		{ TEXT("id too long for a name"), [](FJsonObject& Root)
 			{
 				FirstTank(Root).GetArrayField(TEXT("fish"))[0]->AsObject()->SetStringField(TEXT("species_id"), FString::ChrN(2000, TEXT('a')));
@@ -268,6 +318,35 @@ bool FAquariaSaveRejectsBadFilesTest::RunTest(const FString& Parameters)
 		{ TEXT("a negative algae film"), [](FJsonObject& Root) { FirstTank(Root).SetNumberField(TEXT("algae_film_mg"), -1.0); }, TEXT("AlgaeFilmMg") },
 		{ TEXT("negative floating algae"), [](FJsonObject& Root) { FirstTank(Root).GetObjectField(TEXT("water"))->SetNumberField(TEXT("suspended_algae_n_mg_n"), -1.0); }, TEXT("SuspendedAlgaeNMgN") },
 		{ TEXT("missing plant field"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("plants"))[1]->AsObject()->RemoveField(TEXT("nitrogen_mg_n")); }, TEXT("tanks[0].plants[1].nitrogen_mg_n") },
+		{ TEXT("unknown cause of death"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("dead_fish"))[0]->AsObject()->SetStringField(TEXT("cause"), TEXT("boredom")); },
+			TEXT("tanks[0].dead_fish[0].cause: \"boredom\" is not a known cause of death.") },
+		{ TEXT("health above full"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("fish"))[0]->AsObject()->SetNumberField(TEXT("health"), 1.5); }, TEXT("Health must be above 0 and at most 1") },
+		{ TEXT("a living fish with no health left"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("fish"))[0]->AsObject()->SetNumberField(TEXT("health"), 0.0); }, TEXT("Health must be above 0 and at most 1") },
+		{ TEXT("stress out of range"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("fish"))[0]->AsObject()->SetNumberField(TEXT("stress"), -0.5); }, TEXT("Stress") },
+		{ TEXT("missing health"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("fish"))[1]->AsObject()->RemoveField(TEXT("health")); }, TEXT("tanks[0].fish[1].health: is missing.") },
+		{ TEXT("unknown harm cause"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("fish"))[1]->AsObject()->SetStringField(TEXT("harm_cause"), TEXT("gloom")); },
+			TEXT("tanks[0].fish[1].harm_cause: \"gloom\" is not a known stressor.") },
+		{ TEXT("dead fish that is also alive"), [](FJsonObject& Root)
+			{
+				FJsonObject& Tank = FirstTank(Root);
+				Tank.GetArrayField(TEXT("dead_fish"))[0]->AsObject()->SetStringField(TEXT("fish_id"), Tank.GetArrayField(TEXT("fish"))[0]->AsObject()->GetStringField(TEXT("fish_id")));
+			}, TEXT("dead fish 1") },
+		{ TEXT("negative remains"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("dead_fish"))[0]->AsObject()->SetNumberField(TEXT("remaining_mg"), -1.0); }, TEXT("RemainingMg") },
+		{ TEXT("species of too much aggression"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("species"))[0]->AsObject()->SetNumberField(TEXT("aggression"), 2.0); }, TEXT("Aggression must be within 0..1") },
+		{ TEXT("species listed twice"), [](FJsonObject& Root)
+			{
+				TArray<TSharedPtr<FJsonValue>> Species = FirstTank(Root).GetArrayField(TEXT("species"));
+				const TSharedPtr<FJsonValue> First = Species[0];
+				Species.Add(First);
+				FirstTank(Root).SetArrayField(TEXT("species"), Species);
+			}, TEXT("The species is listed twice.") },
+		{ TEXT("species range missing"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("species"))[0]->AsObject()->RemoveField(TEXT("ph")); }, TEXT("tanks[0].species[0].ph: is missing.") },
+		{ TEXT("dead fish id shared by two tanks"), [](FJsonObject& Root)
+			{
+				const TArray<TSharedPtr<FJsonValue>>& Tanks = Root.GetArrayField(TEXT("tanks"));
+				const FString FishId = Tanks[0]->AsObject()->GetArrayField(TEXT("dead_fish"))[0]->AsObject()->GetStringField(TEXT("fish_id"));
+				Tanks[1]->AsObject()->GetArrayField(TEXT("dead_fish"))[0]->AsObject()->SetStringField(TEXT("fish_id"), FishId);
+			}, TEXT("is used by tanks[0] and by tanks[1]") },
 		{ TEXT("id shared by two tanks"), [](FJsonObject& Root)
 			{
 				const TArray<TSharedPtr<FJsonValue>>& Tanks = Root.GetArrayField(TEXT("tanks"));
@@ -389,6 +468,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		{
 			Tank->AsObject()->RemoveField(TEXT("scape"));
 			Tank->AsObject()->RemoveField(TEXT("scape_from_setup"));
+			RemoveHealthFields(*Tank->AsObject());
 			RemoveAlgaeFields(*Tank->AsObject());
 			Tank->AsObject()->RemoveField(TEXT("plants"));
 			Tank->AsObject()->RemoveField(TEXT("plant_litter_mg"));
@@ -406,7 +486,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 1 save loads"), AquariaSaveCodec::FromJsonString(V1Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded, and the upgrades are reported"), Loaded.SchemaVersion == AquariaSave::CurrentSchemaVersion && AnyContains(Notes, TEXT("from version 1 to 2")) && AnyContains(Notes, TEXT("from version 2 to 3")) && AnyContains(Notes, TEXT("from version 3 to 4")));
+			TestTrue(TEXT("...upgraded, and the upgrades are reported"), Loaded.SchemaVersion == AquariaSave::CurrentSchemaVersion && AnyContains(Notes, TEXT("from version 1 to 2")) && AnyContains(Notes, TEXT("from version 2 to 3")) && AnyContains(Notes, TEXT("from version 3 to 4")) && AnyContains(Notes, TEXT("from version 4 to 5")));
 			TestTrue(TEXT("...each tank taking its aquascape from its setup"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].bScapeFromSetup && Loaded.Tanks[0].ScapeItems.IsEmpty() && Loaded.Tanks[1].bScapeFromSetup);
 			TestTrue(TEXT("...with no plants yet"), Loaded.Tanks[0].Plants.IsEmpty() && Loaded.Tanks[0].Ledger.AddedWithPlantsMgN == 0.0);
 			TestEqual(TEXT("...with everything else as saved"), Loaded.Tanks[0].Water.NitrateMgN, MakeSave().Tanks[0].Water.NitrateMgN);
@@ -430,6 +510,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		V2->SetNumberField(TEXT("schema_version"), 2);
 		for (const TSharedPtr<FJsonValue>& Tank : V2->GetArrayField(TEXT("tanks")))
 		{
+			RemoveHealthFields(*Tank->AsObject());
 			RemoveAlgaeFields(*Tank->AsObject());
 			Tank->AsObject()->RemoveField(TEXT("plants"));
 			Tank->AsObject()->RemoveField(TEXT("plant_litter_mg"));
@@ -446,7 +527,8 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 2 save loads"), AquariaSaveCodec::FromJsonString(V2Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded twice, and the upgrades are reported"), Notes.Num() == 2 && AnyContains(Notes, TEXT("from version 2 to 3")) && AnyContains(Notes, TEXT("from version 3 to 4")));
+			TestTrue(TEXT("...upgraded three times, and the upgrades are reported"), Notes.Num() == 3 && AnyContains(Notes, TEXT("from version 2 to 3")) && AnyContains(Notes, TEXT("from version 3 to 4"))
+				&& AnyContains(Notes, TEXT("from version 4 to 5")));
 			TestTrue(TEXT("...keeping its aquascape"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].ScapeItems == Saved.Tanks[0].ScapeItems && !Loaded.Tanks[0].bScapeFromSetup);
 			TestTrue(TEXT("...with no plants and no plant nitrogen in its ledger yet"), Loaded.Tanks[0].Plants.IsEmpty()
 				&& Loaded.Tanks[0].Ledger.AddedWithPlantsMgN == 0.0 && Loaded.Tanks[0].Ledger.RemovedWithPlantsMgN == 0.0 && Loaded.Tanks[0].Ledger.RemovedByTrimmingMgN == 0.0
@@ -465,6 +547,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		V3->SetNumberField(TEXT("schema_version"), 3);
 		for (const TSharedPtr<FJsonValue>& Tank : V3->GetArrayField(TEXT("tanks")))
 		{
+			RemoveHealthFields(*Tank->AsObject());
 			RemoveAlgaeFields(*Tank->AsObject());
 		}
 		FString V3Text;
@@ -474,11 +557,43 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 3 save loads"), AquariaSaveCodec::FromJsonString(V3Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded once, and the upgrade is reported"), Notes.Num() == 1 && AnyContains(Notes, TEXT("from version 3 to 4")));
+			TestTrue(TEXT("...upgraded twice, and the upgrades are reported"), Notes.Num() == 2 && AnyContains(Notes, TEXT("from version 3 to 4")) && AnyContains(Notes, TEXT("from version 4 to 5")));
 			TestTrue(TEXT("...with clean glass and no floating algae"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].AlgaeFilmMg == 0.0 && Loaded.Tanks[0].AlgaeFilmNMgN == 0.0
 				&& Loaded.Tanks[0].Water.SuspendedAlgaeMg == 0.0 && Loaded.Tanks[0].Water.SuspendedAlgaeNMgN == 0.0);
 			TestTrue(TEXT("...keeping its plants and water"), Loaded.Tanks[0].Plants.Num() == Saved.Tanks[0].Plants.Num()
 				&& Loaded.Tanks[0].Water.NitrateMgN == Saved.Tanks[0].Water.NitrateMgN && Loaded.Tanks[0].PlantLitterMg == Saved.Tanks[0].PlantLitterMg);
+		}
+		else
+		{
+			AddInfo(FString::Join(Errors, TEXT(" | ")));
+		}
+	}
+
+	// A version 4 save (algae, no fish health) loads with every fish healthy and calm, no dead
+	// fish and an empty species table (the tank fills it from the content when it takes the state).
+	{
+		const FAquariaSaveData Saved = MakeSave();
+		const TSharedRef<FJsonObject> V4 = AquariaSaveCodec::ToJson(Saved);
+		V4->SetNumberField(TEXT("schema_version"), 4);
+		for (const TSharedPtr<FJsonValue>& Tank : V4->GetArrayField(TEXT("tanks")))
+		{
+			RemoveHealthFields(*Tank->AsObject());
+		}
+		FString V4Text;
+		FJsonSerializer::Serialize(V4, TJsonWriterFactory<>::Create(&V4Text));
+		FAquariaSaveData Loaded;
+		TArray<FString> Notes;
+		Errors.Reset();
+		if (TestTrue(TEXT("A version 4 save loads"), AquariaSaveCodec::FromJsonString(V4Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
+		{
+			TestTrue(TEXT("...upgraded once, and the upgrade is reported"), Notes.Num() == 1 && AnyContains(Notes, TEXT("from version 4 to 5")));
+			const bool bAllWell = Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].Fish.Num() == Saved.Tanks[0].Fish.Num()
+				&& !Loaded.Tanks[0].Fish.ContainsByPredicate([](const FAquariaFishState& Fish) { return Fish.Health != 1.0 || Fish.Stress != 0.0; });
+			TestTrue(TEXT("...every fish healthy and calm"), bAllWell);
+			TestTrue(TEXT("...no dead fish, no species values and no dead-fish nitrogen yet"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].DeadFish.IsEmpty() && Loaded.Tanks[0].Species.IsEmpty()
+				&& Loaded.Tanks[0].Ledger.AddedByDeadFishMgN == 0.0 && Loaded.Tanks[0].Ledger.RemovedWithDeadFishMgN == 0.0);
+			TestTrue(TEXT("...keeping its algae and water"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].AlgaeFilmMg == Saved.Tanks[0].AlgaeFilmMg
+				&& Loaded.Tanks[0].Water.NitrateMgN == Saved.Tanks[0].Water.NitrateMgN);
 		}
 		else
 		{

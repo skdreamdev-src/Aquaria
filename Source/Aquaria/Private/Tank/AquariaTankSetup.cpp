@@ -263,6 +263,10 @@ FAquariaTankState AquariaTankSetup::BuildInitialState(const FGuid& TankId, const
 			continue;
 		}
 		const FName SpeciesId = Entry.Species->SpeciesId;
+		if (!Tank.FindSpecies(SpeciesId))
+		{
+			Tank.Species.Add(Entry.Species->MakeTankSpecies());
+		}
 		int32& Ordinal = NextOrdinal.FindOrAdd(SpeciesId, 0);
 		for (int32 Count = 0; Count < Entry.Count; ++Count)
 		{

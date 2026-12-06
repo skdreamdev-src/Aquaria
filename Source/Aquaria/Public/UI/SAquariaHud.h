@@ -43,6 +43,10 @@ struct AQUARIA_API FAquariaHudState
 	TArray<FAquariaFishListEntry> FishList;
 	/** The selected fish (bFound false when none is selected). */
 	FAquariaFishDetailView FishDetail;
+	/** How many fish, how many need care or died (the fish chip and the panel's headline). */
+	FAquariaFishSummaryView FishSummary;
+	/** How well the tank's species suit each other. */
+	FAquariaFishCompatibilityView FishCompatibility;
 	FAquariaPlantsView Plants;
 	FAquariaAlgaeView Algae;
 	/** Construction mode's panels (bActive false outside it). */
@@ -87,7 +91,9 @@ struct AQUARIA_API FAquariaHudAction
 		/** Trim every plant large enough. */
 		TrimAllPlants,
 		/** Scrub the algae film off the glass. */
-		ScrubGlass
+		ScrubGlass,
+		/** Take the dead fish out of the tank. */
+		RemoveDeadFish
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -117,6 +123,7 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeTrimPlant(const FGuid& ItemId);
 	static FAquariaHudAction MakeTrimAllPlants();
 	static FAquariaHudAction MakeScrubGlass();
+	static FAquariaHudAction MakeRemoveDeadFish();
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -138,6 +145,7 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(const FGuid& /*ItemId*/)> TrimPlant;
 	TFunction<void()> TrimAllPlants;
 	TFunction<void()> ScrubGlass;
+	TFunction<void()> RemoveDeadFish;
 };
 
 /**

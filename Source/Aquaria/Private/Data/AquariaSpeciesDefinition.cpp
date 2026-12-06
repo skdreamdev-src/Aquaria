@@ -53,7 +53,9 @@ bool UAquariaSpeciesDefinition::Validate(TArray<FString>& OutErrors, TArray<FStr
 	Require(!ScientificName.IsEmpty(), TEXT("ScientificName must be set."));
 	Require(IsWithin(AdultLengthCm, 0.5, 60.0), FString::Printf(TEXT("AdultLengthCm must be within 0.5..60 (is %g)."), AdultLengthCm));
 	Sim.Validate(OutErrors);
-	Require(SocialGroupMinimum >= 1, FString::Printf(TEXT("SocialGroupMinimum must be at least 1 (is %d)."), SocialGroupMinimum));
+	// The simulation's bound, so every species the content accepts makes a valid species table entry.
+	Require(SocialGroupMinimum >= 1 && SocialGroupMinimum <= FAquariaTankSpecies::MaxSocialGroupMinimum,
+		FString::Printf(TEXT("SocialGroupMinimum must be within 1..%d (is %d)."), FAquariaTankSpecies::MaxSocialGroupMinimum, SocialGroupMinimum));
 	Require(!Habitat.IsEmpty(), TEXT("Habitat must be described."));
 	Require(!CareNotes.IsEmpty(), TEXT("CareNotes must be written."));
 
@@ -106,6 +108,31 @@ FAquariaSwimProfile UAquariaSpeciesDefinition::MakeSwimProfile() const
 	Profile.HoverTendency = HoverTendency;
 	Profile.bFeedsFromSubstrate = bFeedsFromSubstrate;
 	return Profile;
+}
+
+FAquariaTankSpecies UAquariaSpeciesDefinition::MakeTankSpecies() const
+{
+	FAquariaTankSpecies Entry;
+	Entry.SpeciesId = SpeciesId;
+	Entry.Sim = Sim;
+	Entry.SocialGroupMinimum = SocialGroupMinimum;
+	Entry.AdultLengthCm = AdultLengthCm;
+	Entry.Aggression = GetAggression(Temperament);
+	return Entry;
+}
+
+double UAquariaSpeciesDefinition::GetAggression(EAquariaTemperament InTemperament)
+{
+	switch (InTemperament)
+	{
+	case EAquariaTemperament::SemiAggressive:
+		return 0.5;
+	case EAquariaTemperament::Aggressive:
+		return 1.0;
+	case EAquariaTemperament::Peaceful:
+	default:
+		return 0.0;
+	}
 }
 
 FText UAquariaSpeciesDefinition::GetSwimmingZoneLabel() const

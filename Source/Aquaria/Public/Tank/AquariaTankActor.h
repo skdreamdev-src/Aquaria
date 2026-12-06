@@ -248,6 +248,8 @@ private:
 	void TakeScapeFromSetupIfNeeded();
 	/** Gives every plant item of the state its definition's plant spec, planting those without a plant (older saves). */
 	void SyncPlantsWithCatalog();
+	/** Gives the state the stocking's species values (ranges, group size, aggression), so fish health follows the content. */
+	void SyncSpeciesWithContent();
 	/** Draws the aquascape, gives the fish its obstacles and updates the selection marker. */
 	void RefreshScape();
 	/** Draws the aquascape's items only (plants at their grown height). */

@@ -1,5 +1,6 @@
 #include "AquariaTankSimulator.h"
 #include "AquariaFiltration.h"
+#include "AquariaFishHealth.h"
 #include "AquariaSim.h"
 #include "AquariaSimIds.h"
 #include "AquariaSimTuning.h"
@@ -194,9 +195,10 @@ namespace AquariaTankSimulatorImpl
 		return 0.0;
 	}
 
-	void SanitizeUnit(double& Value, int32& Corrections)
+	/** Clamps a value to 0..1; not-a-number becomes Default. */
+	void SanitizeUnit(double& Value, int32& Corrections, double Default = 0.0)
 	{
-		const double Clamped = FMath::IsFinite(Value) ? FMath::Clamp(Value, 0.0, 1.0) : 0.0;
+		const double Clamped = FMath::IsFinite(Value) ? FMath::Clamp(Value, 0.0, 1.0) : Default;
 		if (Clamped != Value)
 		{
 			Value = Clamped;
@@ -225,6 +227,14 @@ namespace AquariaTankSimulatorImpl
 		{
 			NitrogenAdded += SanitizeNonNegative(Fish.PendingExcretionMgN, Corrections);
 			SanitizeUnit(Fish.Hunger, Corrections);
+			SanitizeUnit(Fish.Stress, Corrections);
+			// A broken health value is not a death sentence: not-a-number becomes healthy.
+			SanitizeUnit(Fish.Health, Corrections, 1.0);
+		}
+		for (FAquariaDeadFish& Body : Tank.DeadFish)
+		{
+			NitrogenAdded += SanitizeNonNegative(Body.NitrogenMgN, Corrections);
+			SanitizeNonNegative(Body.RemainingMg, Corrections);
 		}
 		for (FAquariaPlantState& Plant : Tank.Plants)
 		{
@@ -332,10 +342,34 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 	FAquariaWaterState& Water = Tank.Water;
 	double OxygenDemandMg = 0.0; // respiration and decomposition, settled in the oxygen phase
 
-	// 1. Fish: hunger, ammonia excretion (meal-driven and basal), respiration demand.
-	const double ExcretionRelease = 1.0 - FMath::Exp(-DtHours / FMath::Max(Tuning.ExcretionTimeConstantHours, UE_SMALL_NUMBER));
-	for (FAquariaFishState& Fish : Tank.Fish)
+	// 1. Fish: stress and health (judged on the water at the start of the step), hunger, ammonia
+	//    excretion (meal-driven and basal), respiration demand. A fish whose health reaches 0 dies:
+	//    its body stays in the tank (DeadFish) and rots in step 2.
+	TArray<FAquariaFishStressors, TInlineAllocator<64>> Stressors;
+	Stressors.Reserve(Tank.Fish.Num());
+	for (const FAquariaFishState& Fish : Tank.Fish)
 	{
+		Stressors.Add(FAquariaFishHealth::EvaluateStressors(Tank, Fish, Tuning));
+	}
+	const double StressRise = 1.0 - FMath::Exp(-DtHours / FMath::Max(Tuning.FishStressRiseHours, UE_SMALL_NUMBER));
+	const double StressFall = 1.0 - FMath::Exp(-DtHours / FMath::Max(Tuning.FishStressFallHours, UE_SMALL_NUMBER));
+	const double ExcretionRelease = 1.0 - FMath::Exp(-DtHours / FMath::Max(Tuning.ExcretionTimeConstantHours, UE_SMALL_NUMBER));
+	for (int32 FishIndex = 0; FishIndex < Tank.Fish.Num(); ++FishIndex)
+	{
+		FAquariaFishState& Fish = Tank.Fish[FishIndex];
+		const double Target = Stressors[FishIndex].GetTotal();
+		Fish.Stress = FMath::Clamp(Fish.Stress + (Target - Fish.Stress) * (Target > Fish.Stress ? StressRise : StressFall), 0.0, 1.0);
+		if (Target >= Tuning.FishStressHarmThreshold)
+		{
+			Fish.HarmCause = Stressors[FishIndex].GetMain();
+		}
+		else if (Fish.Stress < Tuning.FishStressHarmThreshold)
+		{
+			Fish.HarmCause = EAquariaStressor::None;
+		}
+		const double Change = FAquariaFishHealth::GetHealthChangePerDay(Fish.Stress, Tuning, FAquariaFishHealth::GetResilience(Fish.FishId, Tuning));
+		Fish.Health = FMath::Clamp(Fish.Health + Change * DtDays, 0.0, 1.0);
+
 		Fish.Hunger = FMath::Clamp(Fish.Hunger + Tuning.HungerRisePerDay * DtDays, 0.0, 1.0);
 
 		const double Released = Fish.PendingExcretionMgN * ExcretionRelease;
@@ -346,6 +380,33 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		Report.AmmoniaExcretedMgN += Released + Basal;
 
 		OxygenDemandMg += Tuning.FishOxygenUseMgPerGramPerHour * Fish.BodyMassG * DtHours;
+	}
+	for (int32 FishIndex = 0; FishIndex < Tank.Fish.Num(); ++FishIndex)
+	{
+		const FAquariaFishState& Fish = Tank.Fish[FishIndex];
+		if (Fish.Health > 0.0)
+		{
+			continue;
+		}
+		// The body enters the tank's system (living tissue was outside it); the meal it had not
+		// yet excreted stays in the body.
+		const double BodyMg = FMath::Max(Fish.BodyMassG, 0.0) * MilligramsPerGram;
+		const double TissueN = BodyMg * FMath::Clamp(Tuning.FishBodyNitrogenFraction, 0.0, 1.0);
+		FAquariaDeadFish Body;
+		Body.FishId = Fish.FishId;
+		Body.SpeciesId = Fish.SpeciesId;
+		Body.BodyMassG = FMath::Max(Fish.BodyMassG, 0.0);
+		Body.RemainingMg = BodyMg * FMath::Clamp(Tuning.FishBodyDryMassFraction, 0.0, 1.0);
+		Body.NitrogenMgN = TissueN + Fish.PendingExcretionMgN;
+		Body.DiedAtSimSeconds = Tank.SimTimeSeconds + DtSeconds;
+		// What harmed it, even if its water was fixed while its stress eased (FAquariaFishState::HarmCause).
+		Body.Cause = Fish.HarmCause != EAquariaStressor::None ? Fish.HarmCause : Stressors[FishIndex].GetMain();
+		Tank.Ledger.AddedByDeadFishMgN += TissueN;
+		Report.Deaths.Add(Body);
+		Tank.DeadFish.Add(MoveTemp(Body));
+		Stressors.RemoveAt(FishIndex);
+		Tank.Fish.RemoveAt(FishIndex);
+		--FishIndex;
 	}
 
 	// 2. Decomposition of degradable particulates, in the water and trapped in filter media.
@@ -381,6 +442,35 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		Report.AmmoniaFromDecayMgN += DecayedN;
 		Report.DegradableDecayedMg += DecayedMass;
 		OxygenDemandMg += DecayedMass * Tuning.DecayOxygenUseMgPerMg;
+	}
+	// Dead fish rot on the substrate: their nitrogen becomes ammonia. A body rotted down to
+	// DeadFishGoneFraction is gone, the rest of it rotting at once.
+	{
+		const double BodyFraction = 1.0 - FMath::Exp(-FMath::Max(Tuning.DeadFishDecayPerDay, 0.0) * DtDays);
+		auto Rot = [&](double RottedMg, double RottedN)
+		{
+			Water.AmmoniaMgN += RottedN;
+			Report.AmmoniaFromDecayMgN += RottedN;
+			Report.AmmoniaFromDeadFishMgN += RottedN;
+			OxygenDemandMg += RottedMg * Tuning.DecayOxygenUseMgPerMg;
+		};
+		for (int32 Index = 0; Index < Tank.DeadFish.Num(); ++Index)
+		{
+			FAquariaDeadFish& Body = Tank.DeadFish[Index];
+			const double RottedMg = Body.RemainingMg * BodyFraction;
+			const double RottedN = Body.NitrogenMgN * BodyFraction;
+			Body.RemainingMg -= RottedMg;
+			Body.NitrogenMgN -= RottedN;
+			Rot(RottedMg, RottedN);
+			const double FullMg = Body.BodyMassG * MilligramsPerGram * FMath::Clamp(Tuning.FishBodyDryMassFraction, 0.0, 1.0);
+			if (Body.RemainingMg <= FMath::Clamp(Tuning.DeadFishGoneFraction, 0.0, 1.0) * FullMg)
+			{
+				Rot(Body.RemainingMg, Body.NitrogenMgN);
+				Report.RottedAway.Add(Body.FishId);
+				Tank.DeadFish.RemoveAt(Index);
+				--Index;
+			}
+		}
 	}
 
 	// 3. Plants and algae: growth limited by light, nitrogen and room (plants also by temperature,
@@ -747,6 +837,44 @@ double FAquariaTankSimulator::GetAlgaeFilmCoverage(const FAquariaTankState& Tank
 {
 	const double CapacityMg = GetAlgaeFilmCapacityMg(Tank.Water, Tuning);
 	return CapacityMg > 0.0 ? FMath::Clamp(Tank.AlgaeFilmMg / CapacityMg, 0.0, 1.0) : 0.0;
+}
+
+int32 FAquariaTankSimulator::RemoveDeadFish(FAquariaTankState& Tank)
+{
+	const int32 Removed = Tank.DeadFish.Num();
+	for (const FAquariaDeadFish& Body : Tank.DeadFish)
+	{
+		Tank.Ledger.RemovedWithDeadFishMgN += Body.NitrogenMgN;
+	}
+	Tank.DeadFish.Reset();
+	return Removed;
+}
+
+int32 FAquariaTankSimulator::SetSpecies(FAquariaTankState& Tank, const TArray<FAquariaTankSpecies>& Entries)
+{
+	auto Same = [](const FAquariaTankSpecies& A, const FAquariaTankSpecies& B)
+	{
+		return A.SpeciesId == B.SpeciesId && A.Sim.AdultBodyMassG == B.Sim.AdultBodyMassG
+			&& A.Sim.TemperatureC.Min == B.Sim.TemperatureC.Min && A.Sim.TemperatureC.Max == B.Sim.TemperatureC.Max && A.Sim.TemperatureC.Preferred == B.Sim.TemperatureC.Preferred
+			&& A.Sim.Ph.Min == B.Sim.Ph.Min && A.Sim.Ph.Max == B.Sim.Ph.Max && A.Sim.Ph.Preferred == B.Sim.Ph.Preferred
+			&& A.SocialGroupMinimum == B.SocialGroupMinimum && A.AdultLengthCm == B.AdultLengthCm && A.Aggression == B.Aggression;
+	};
+	int32 Changed = 0;
+	for (const FAquariaTankSpecies& Entry : Entries)
+	{
+		FAquariaTankSpecies* Existing = Tank.Species.FindByPredicate([&Entry](const FAquariaTankSpecies& Each) { return Each.SpeciesId == Entry.SpeciesId; });
+		if (!Existing)
+		{
+			Tank.Species.Add(Entry);
+			++Changed;
+		}
+		else if (!Same(*Existing, Entry))
+		{
+			*Existing = Entry;
+			++Changed;
+		}
+	}
+	return Changed;
 }
 
 double FAquariaTankSimulator::ScrubGlass(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)

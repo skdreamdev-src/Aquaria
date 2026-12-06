@@ -67,6 +67,25 @@ FText AquariaUIFormat::Percent(double Fraction)
 	return FText::Format(LOCTEXT("PercentFormat", "{0}%"), Number(100.0 * Clamped, 0));
 }
 
+FText AquariaUIFormat::Duration(double Seconds)
+{
+	const double Safe = FMath::IsFinite(Seconds) ? FMath::Max(Seconds, 0.0) : 0.0;
+	if (Safe < 60.0)
+	{
+		return LOCTEXT("DurationUnderMinute", "under a minute");
+	}
+	if (Safe < 3600.0)
+	{
+		return FText::Format(LOCTEXT("DurationMinutes", "{0} min"), FText::AsNumber(FMath::RoundToInt32(Safe / 60.0)));
+	}
+	if (Safe < 2.0 * 86400.0)
+	{
+		const int32 Hours = FMath::Max(1, FMath::RoundToInt32(Safe / 3600.0));
+		return FText::Format(LOCTEXT("DurationHours", "{0} h"), FText::AsNumber(Hours));
+	}
+	return FText::Format(LOCTEXT("DurationDays", "{0} days"), FText::AsNumber(FMath::RoundToInt32(Safe / 86400.0)));
+}
+
 FText AquariaUIFormat::BandLabel(EAquariaWaterBand Band)
 {
 	switch (Band)

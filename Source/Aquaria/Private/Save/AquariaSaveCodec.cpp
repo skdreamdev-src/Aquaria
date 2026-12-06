@@ -41,6 +41,47 @@ namespace AquariaSaveCodecImpl
 		return false;
 	}
 
+	const TCHAR* StressorText(EAquariaStressor Stressor)
+	{
+		switch (Stressor)
+		{
+		case EAquariaStressor::None: return TEXT("none");
+		case EAquariaStressor::Ammonia: return TEXT("ammonia");
+		case EAquariaStressor::Nitrite: return TEXT("nitrite");
+		case EAquariaStressor::Nitrate: return TEXT("nitrate");
+		case EAquariaStressor::Oxygen: return TEXT("oxygen");
+		case EAquariaStressor::Temperature: return TEXT("temperature");
+		case EAquariaStressor::Ph: return TEXT("ph");
+		case EAquariaStressor::Hunger: return TEXT("hunger");
+		case EAquariaStressor::Group: return TEXT("group");
+		case EAquariaStressor::Tankmates: return TEXT("tankmates");
+		}
+		return TEXT("unknown");
+	}
+
+	bool ParseStressor(const FString& Text, EAquariaStressor& OutStressor)
+	{
+		for (uint8 Value = 0; Value <= static_cast<uint8>(EAquariaStressor::Tankmates); ++Value)
+		{
+			const EAquariaStressor Stressor = static_cast<EAquariaStressor>(Value);
+			if (Text == StressorText(Stressor))
+			{
+				OutStressor = Stressor;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	TSharedRef<FJsonObject> WriteRange(const FAquariaToleranceRange& Range)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetNumberField(TEXT("min"), Range.Min);
+		Json->SetNumberField(TEXT("max"), Range.Max);
+		Json->SetNumberField(TEXT("preferred"), Range.Preferred);
+		return Json;
+	}
+
 	TSharedPtr<FJsonValue> ObjectValue(const TSharedRef<FJsonObject>& Object)
 	{
 		return MakeShared<FJsonValueObject>(Object);
@@ -77,6 +118,8 @@ namespace AquariaSaveCodecImpl
 		Json->SetNumberField(TEXT("added_with_plants_mg_n"), Ledger.AddedWithPlantsMgN);
 		Json->SetNumberField(TEXT("removed_with_plants_mg_n"), Ledger.RemovedWithPlantsMgN);
 		Json->SetNumberField(TEXT("removed_by_trimming_mg_n"), Ledger.RemovedByTrimmingMgN);
+		Json->SetNumberField(TEXT("added_by_dead_fish_mg_n"), Ledger.AddedByDeadFishMgN);
+		Json->SetNumberField(TEXT("removed_with_dead_fish_mg_n"), Ledger.RemovedWithDeadFishMgN);
 		return Json;
 	}
 
@@ -107,6 +150,35 @@ namespace AquariaSaveCodecImpl
 		Json->SetNumberField(TEXT("body_mass_g"), Fish.BodyMassG);
 		Json->SetNumberField(TEXT("hunger"), Fish.Hunger);
 		Json->SetNumberField(TEXT("pending_excretion_mg_n"), Fish.PendingExcretionMgN);
+		Json->SetNumberField(TEXT("stress"), Fish.Stress);
+		Json->SetNumberField(TEXT("health"), Fish.Health);
+		Json->SetStringField(TEXT("harm_cause"), StressorText(Fish.HarmCause));
+		return Json;
+	}
+
+	TSharedRef<FJsonObject> WriteDeadFish(const FAquariaDeadFish& Dead)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("fish_id"), IdText(Dead.FishId));
+		Json->SetStringField(TEXT("species_id"), Dead.SpeciesId.ToString());
+		Json->SetNumberField(TEXT("body_mass_g"), Dead.BodyMassG);
+		Json->SetNumberField(TEXT("remaining_mg"), Dead.RemainingMg);
+		Json->SetNumberField(TEXT("nitrogen_mg_n"), Dead.NitrogenMgN);
+		Json->SetNumberField(TEXT("died_at_sim_seconds"), Dead.DiedAtSimSeconds);
+		Json->SetStringField(TEXT("cause"), StressorText(Dead.Cause));
+		return Json;
+	}
+
+	TSharedRef<FJsonObject> WriteSpecies(const FAquariaTankSpecies& Entry)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("species_id"), Entry.SpeciesId.ToString());
+		Json->SetNumberField(TEXT("adult_body_mass_g"), Entry.Sim.AdultBodyMassG);
+		Json->SetObjectField(TEXT("temperature_c"), WriteRange(Entry.Sim.TemperatureC));
+		Json->SetObjectField(TEXT("ph"), WriteRange(Entry.Sim.Ph));
+		Json->SetNumberField(TEXT("social_group_minimum"), Entry.SocialGroupMinimum);
+		Json->SetNumberField(TEXT("adult_length_cm"), Entry.AdultLengthCm);
+		Json->SetNumberField(TEXT("aggression"), Entry.Aggression);
 		return Json;
 	}
 
@@ -164,6 +236,18 @@ namespace AquariaSaveCodecImpl
 			Fish.Add(ObjectValue(WriteFish(One)));
 		}
 		Json->SetArrayField(TEXT("fish"), MoveTemp(Fish));
+		TArray<TSharedPtr<FJsonValue>> DeadFish;
+		for (const FAquariaDeadFish& Dead : Tank.DeadFish)
+		{
+			DeadFish.Add(ObjectValue(WriteDeadFish(Dead)));
+		}
+		Json->SetArrayField(TEXT("dead_fish"), MoveTemp(DeadFish));
+		TArray<TSharedPtr<FJsonValue>> Species;
+		for (const FAquariaTankSpecies& Entry : Tank.Species)
+		{
+			Species.Add(ObjectValue(WriteSpecies(Entry)));
+		}
+		Json->SetArrayField(TEXT("species"), MoveTemp(Species));
 		TArray<TSharedPtr<FJsonValue>> Filters;
 		for (const FAquariaFilterState& Filter : Tank.Filters)
 		{
@@ -375,6 +459,41 @@ namespace AquariaSaveCodecImpl
 		Ledger.AddedWithPlantsMgN = In.Number(TEXT("added_with_plants_mg_n"));
 		Ledger.RemovedWithPlantsMgN = In.Number(TEXT("removed_with_plants_mg_n"));
 		Ledger.RemovedByTrimmingMgN = In.Number(TEXT("removed_by_trimming_mg_n"));
+		Ledger.AddedByDeadFishMgN = In.Number(TEXT("added_by_dead_fish_mg_n"));
+		Ledger.RemovedWithDeadFishMgN = In.Number(TEXT("removed_with_dead_fish_mg_n"));
+	}
+
+	void ReadRange(const FReader& In, FAquariaToleranceRange& Range)
+	{
+		Range.Min = In.Number(TEXT("min"));
+		Range.Max = In.Number(TEXT("max"));
+		Range.Preferred = In.Number(TEXT("preferred"));
+	}
+
+	void ReadSpecies(const FReader& In, FAquariaTankSpecies& Entry)
+	{
+		Entry.SpeciesId = In.Name(TEXT("species_id"));
+		Entry.Sim.AdultBodyMassG = In.Number(TEXT("adult_body_mass_g"));
+		In.Child(TEXT("temperature_c"), [&Entry](const FReader& Child) { ReadRange(Child, Entry.Sim.TemperatureC); });
+		In.Child(TEXT("ph"), [&Entry](const FReader& Child) { ReadRange(Child, Entry.Sim.Ph); });
+		Entry.SocialGroupMinimum = In.Integer(TEXT("social_group_minimum"));
+		Entry.AdultLengthCm = In.Number(TEXT("adult_length_cm"));
+		Entry.Aggression = In.Number(TEXT("aggression"));
+	}
+
+	void ReadDeadFish(const FReader& In, FAquariaDeadFish& Dead)
+	{
+		Dead.FishId = In.Id(TEXT("fish_id"));
+		Dead.SpeciesId = In.Name(TEXT("species_id"));
+		Dead.BodyMassG = In.Number(TEXT("body_mass_g"));
+		Dead.RemainingMg = In.Number(TEXT("remaining_mg"));
+		Dead.NitrogenMgN = In.Number(TEXT("nitrogen_mg_n"));
+		Dead.DiedAtSimSeconds = In.Number(TEXT("died_at_sim_seconds"));
+		const FString Cause = In.String(TEXT("cause"));
+		if (In.Object.HasTypedField(TEXT("cause"), EJson::String) && !ParseStressor(Cause, Dead.Cause))
+		{
+			In.Fail(TEXT("cause"), FString::Printf(TEXT("\"%s\" is not a known cause of death."), *Cause));
+		}
 	}
 
 	void ReadPlant(const FReader& In, FAquariaPlantState& Plant)
@@ -447,7 +566,16 @@ namespace AquariaSaveCodecImpl
 			Fish.BodyMassG = Item.Number(TEXT("body_mass_g"));
 			Fish.Hunger = Item.Number(TEXT("hunger"));
 			Fish.PendingExcretionMgN = Item.Number(TEXT("pending_excretion_mg_n"));
+			Fish.Stress = Item.Number(TEXT("stress"));
+			Fish.Health = Item.Number(TEXT("health"));
+			const FString HarmCause = Item.String(TEXT("harm_cause"));
+			if (Item.Object.HasTypedField(TEXT("harm_cause"), EJson::String) && !ParseStressor(HarmCause, Fish.HarmCause))
+			{
+				Item.Fail(TEXT("harm_cause"), FString::Printf(TEXT("\"%s\" is not a known stressor."), *HarmCause));
+			}
 		});
+		In.Each(TEXT("dead_fish"), [&Tank](const FReader& Item) { ReadDeadFish(Item, Tank.DeadFish.AddDefaulted_GetRef()); });
+		In.Each(TEXT("species"), [&Tank](const FReader& Item) { ReadSpecies(Item, Tank.Species.AddDefaulted_GetRef()); });
 		In.Each(TEXT("filters"), [&Tank](const FReader& Item) { ReadFilter(Item, Tank.TankId, Tank.Filters.AddDefaulted_GetRef()); });
 		Tank.bScapeFromSetup = In.Bool(TEXT("scape_from_setup"));
 		In.Each(TEXT("scape"), [&Tank](const FReader& Item)
@@ -494,6 +622,10 @@ namespace AquariaSaveCodecImpl
 			for (const FAquariaFishState& Fish : Tank.Fish)
 			{
 				Claim(Fish.FishId, Where);
+			}
+			for (const FAquariaDeadFish& Dead : Tank.DeadFish)
+			{
+				Claim(Dead.FishId, Where);
 			}
 			for (const FAquariaFilterState& Filter : Tank.Filters)
 			{
@@ -587,6 +719,45 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 			{
 				(*Water)->SetNumberField(TEXT("suspended_algae_mg"), 0.0);
 				(*Water)->SetNumberField(TEXT("suspended_algae_n_mg_n"), 0.0);
+			}
+		}
+		return true;
+	} });
+	Steps.Add({ 4, TEXT("fish health (version 4 saves held none): every fish is healthy and calm, no fish has died, and each tank takes its species' values from the content when it loads."), [](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			if (!Tank.IsValid() || Tank->Type != EJson::Object)
+			{
+				continue;
+			}
+			const TSharedPtr<FJsonObject> TankObject = Tank->AsObject();
+			TankObject->SetArrayField(TEXT("dead_fish"), {});
+			TankObject->SetArrayField(TEXT("species"), {});
+			const TArray<TSharedPtr<FJsonValue>>* Fish = nullptr;
+			if (TankObject->TryGetArrayField(TEXT("fish"), Fish))
+			{
+				for (const TSharedPtr<FJsonValue>& One : *Fish)
+				{
+					if (One.IsValid() && One->Type == EJson::Object)
+					{
+						One->AsObject()->SetNumberField(TEXT("stress"), 0.0);
+						One->AsObject()->SetNumberField(TEXT("health"), 1.0);
+						One->AsObject()->SetStringField(TEXT("harm_cause"), TEXT("none"));
+					}
+				}
+			}
+			const TSharedPtr<FJsonObject>* Ledger = nullptr;
+			if (TankObject->TryGetObjectField(TEXT("ledger"), Ledger) && Ledger && Ledger->IsValid())
+			{
+				(*Ledger)->SetNumberField(TEXT("added_by_dead_fish_mg_n"), 0.0);
+				(*Ledger)->SetNumberField(TEXT("removed_with_dead_fish_mg_n"), 0.0);
 			}
 		}
 		return true;

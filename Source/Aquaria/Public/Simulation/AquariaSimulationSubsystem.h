@@ -162,6 +162,19 @@ public:
 	 */
 	double ScrubGlass(const FGuid& TankId);
 
+	/**
+	 * Takes a tank's dead fish out (see FAquariaSimulation::RemoveDeadFish) and, if there were
+	 * any, broadcasts OnTankChanged. Returns how many (INDEX_NONE for an unknown tank).
+	 */
+	int32 RemoveDeadFish(const FGuid& TankId);
+
+	/**
+	 * Gives a tank the content's species values (see FAquariaSimulation::SetSpecies) and, if any
+	 * entry changed, broadcasts OnTankChanged. Returns how many entries changed, or INDEX_NONE
+	 * when refused (the log says why).
+	 */
+	int32 SetSpecies(const FGuid& TankId, const TArray<FAquariaTankSpecies>& Entries);
+
 	/** Advances the simulation by a real-time delta (what Tick does). Returns the steps run. */
 	int32 AdvanceRealTime(double RealDeltaSeconds);
 

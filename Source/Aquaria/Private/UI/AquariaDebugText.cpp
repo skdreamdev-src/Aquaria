@@ -2,6 +2,7 @@
 
 #include "AquariaFiltration.h"
 #include "AquariaSimUnits.h"
+#include "AquariaSimTuning.h"
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
 
@@ -126,9 +127,13 @@ TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextIn
 		}
 
 		double HungerSum = 0.0;
+		double LowestHealth = 1.0;
+		double HighestStress = 0.0;
 		for (const FAquariaFishState& Fish : Tank.Fish)
 		{
 			HungerSum += Fish.Hunger;
+			LowestHealth = FMath::Min(LowestHealth, Fish.Health);
+			HighestStress = FMath::Max(HighestStress, Fish.Stress);
 		}
 		FString FishLine = FString::Printf(TEXT("Fish %d"), Tank.Fish.Num());
 		if (Input.SwimmingFish != INDEX_NONE && Input.SwimmingFish != Tank.Fish.Num())
@@ -137,9 +142,15 @@ TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextIn
 		}
 		if (!Tank.Fish.IsEmpty())
 		{
-			FishLine += FString::Printf(TEXT(" | average hunger %.0f%%"), Percent(HungerSum / Tank.Fish.Num()));
+			FishLine += FString::Printf(TEXT(" | average hunger %.0f%% | lowest health %.0f%% | highest stress %.0f%%"),
+				Percent(HungerSum / Tank.Fish.Num()), Percent(LowestHealth), Percent(HighestStress));
 		}
-		Add(EAquariaDebugLineKind::Normal, MoveTemp(FishLine));
+		if (!Tank.DeadFish.IsEmpty())
+		{
+			FishLine += FString::Printf(TEXT(" | %d dead in the tank"), Tank.DeadFish.Num());
+		}
+		const bool bFishInTrouble = !Tank.DeadFish.IsEmpty() || (Input.Tuning && HighestStress >= Input.Tuning->FishStressHarmThreshold);
+		Add(bFishInTrouble ? EAquariaDebugLineKind::Warning : EAquariaDebugLineKind::Normal, MoveTemp(FishLine));
 
 		if (Input.LastFeeding)
 		{

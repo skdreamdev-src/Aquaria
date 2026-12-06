@@ -125,6 +125,19 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	 */
 	static double ScrubGlass(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
 
+	/**
+	 * Takes every dead fish out of the tank (M9): the nitrogen still in their bodies leaves the
+	 * system (RemovedWithDeadFishMgN). Returns how many were removed.
+	 */
+	static int32 RemoveDeadFish(FAquariaTankState& Tank);
+
+	/**
+	 * Adds or replaces species table entries by SpeciesId (M9). Entries for other species are
+	 * kept. Returns how many entries were added or changed. Entries are not validated here
+	 * (FAquariaSimulation::SetSpecies refuses invalid ones).
+	 */
+	static int32 SetSpecies(FAquariaTankState& Tank, const TArray<FAquariaTankSpecies>& Entries);
+
 	/** True when the (placeholder) tank light is on at this hour of the day (see FAquariaSimTuning::LightsOnHour). */
 	static bool IsLightOn(double HourOfDay, const FAquariaSimTuning& Tuning);
 
