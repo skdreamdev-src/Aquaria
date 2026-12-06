@@ -7,6 +7,7 @@
 #include "UI/SAquariaHud.h"
 #include "AquariaHUD.generated.h"
 
+class UAquariaConstructionComponent;
 class UAquariaSimulationSubsystem;
 class UGameViewportClient;
 
@@ -21,7 +22,10 @@ class UGameViewportClient;
  * tank's recent water readings for the trends (presentation only, never saved).
  *
  * Player actions from the panels (water changes, media cleaning) go to the simulation subsystem;
- * feeding, pause and speed go through the player controller, as their keys do.
+ * feeding, pause, speed and construction go through the player controller, as their keys do.
+ * Construction mode (the controller's UAquariaConstructionComponent) marks the UI out of date when
+ * it changes, and its messages (what a command did, why an item can't stand somewhere) are shown
+ * as feedback.
  */
 UCLASS()
 class AQUARIA_API AAquariaHUD : public AAquariaDebugHUD
@@ -102,6 +106,9 @@ protected:
 
 private:
 	UAquariaSimulationSubsystem* GetSimulation() const;
+	/** The owning player controller's construction mode, or null. */
+	UAquariaConstructionComponent* GetConstruction() const;
+	void HandleConstructionMessage(const FText& Message);
 	FAquariaHudState BuildHudState() const;
 	void MarkUIDirty() { bUIDirty = true; }
 	void HandleRefreshTimer();
@@ -132,6 +139,9 @@ private:
 	FDelegateHandle UIFedHandle;
 	FDelegateHandle UIClockHandle;
 	FDelegateHandle UIReplacedHandle;
+	TWeakObjectPtr<UAquariaConstructionComponent> BoundConstruction;
+	FDelegateHandle ConstructionChangedHandle;
+	FDelegateHandle ConstructionMessageHandle;
 	FAquariaConfirmGate LoadKeyGate;
 	FAquariaConfirmGate SaveGate;
 };

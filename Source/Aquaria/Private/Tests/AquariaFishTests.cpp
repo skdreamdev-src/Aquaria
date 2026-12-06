@@ -110,7 +110,7 @@ namespace AquariaFishTests
 	}
 
 	/**
-	 * The slice tank's water with its stones and filter pipes, as the game builds them for the
+	 * The slice tank's water with its aquascape and filter pipes, as the game builds them for the
 	 * startup tank (Aquaria.Content.StartupMapHasConfiguredTank checks that), so the fish are
 	 * tested where the game puts them.
 	 */
@@ -315,7 +315,9 @@ bool FAquariaFishContainmentTest::RunTest(const FString& Parameters)
 	using namespace AquariaFishTests;
 
 	const FSliceTank Tank;
-	TestEqual(TEXT("The slice tank has three stones and three filter pipe runs (intake, return pipe, nozzle)"), Tank.Obstacles.Num(), 6);
+	// 17 aquascape items: 3 stones, a branch, 7 Vallisneria and 3 ferns are one capsule each; the
+	// slab and the 2 carpets are rows of 4. Then the filter's intake, return pipe and nozzle.
+	TestEqual(TEXT("The slice tank has 26 aquascape capsules and three filter pipe runs"), Tank.Obstacles.Num(), 29);
 	FAquariaFishSchoolSim School;
 	StockSliceSchool(School, 2024);
 	TestEqual(TEXT("All 20 fish were added"), School.GetFish().Num(), 20);

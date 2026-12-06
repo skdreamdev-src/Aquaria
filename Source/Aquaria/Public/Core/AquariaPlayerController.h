@@ -7,12 +7,14 @@
 
 class AAquariaCameraPawn;
 class AAquariaTankActor;
+class UAquariaConstructionComponent;
 class UAquariaSimulationSubsystem;
 struct FInputActionValue;
 
 /**
  * Turns player input into camera moves and game commands: feeding the focused tank, pausing,
- * the simulation speed, inspecting fish and the UI panels. The mouse cursor stays visible; drags
+ * the simulation speed, inspecting fish, the UI panels and construction mode (B, which turns left
+ * clicks from picking fish to placing and selecting aquascape items). The mouse cursor stays visible; drags
  * capture it while a button is held. Key bindings are listed on FAquariaInputSet.
  */
 UCLASS(Config = Game)
@@ -79,6 +81,19 @@ public:
 	/** Hides or shows the whole UI. */
 	void ToggleUI();
 
+	/** Construction mode for the tank in view. */
+	UAquariaConstructionComponent* GetConstruction() const { return Construction; }
+
+	/**
+	 * Enters construction mode in the focused tank (showing the UI if it was hidden and closing an
+	 * open detail panel, so the construction panels show), or leaves it. Returns true if
+	 * construction mode is on afterwards.
+	 */
+	bool ToggleConstruction();
+
+	/** Clicks into the scene at the mouse cursor: construction mode's click, or picking a fish. */
+	bool ClickAtCursor();
+
 	/** Saves the aquarium (F5). Returns false if nothing was saved. */
 	bool QuickSave();
 
@@ -109,10 +124,15 @@ private:
 	void HandleQuickSave();
 	void HandleQuickLoad();
 	void HandleTimeScalePreset(int32 Index);
+	void HandleToggleBuild();
+	void HandleBuildCommand(int32 Index);
 
 	/** Real seconds since the last frame, for key-held camera moves (independent of simulation speed). */
 	double GetRealDeltaSeconds() const;
 
 	UPROPERTY(Transient)
 	FAquariaInputSet InputSet;
+
+	UPROPERTY(VisibleAnywhere, Category = "Construction")
+	TObjectPtr<UAquariaConstructionComponent> Construction;
 };

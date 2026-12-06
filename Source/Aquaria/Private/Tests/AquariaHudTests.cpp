@@ -13,6 +13,7 @@
 #include "AquariaTankState.h"
 #include "AquariaWaterGuidance.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Scape/AquariaScapePlacement.h"
 #include "UI/SAquariaHud.h"
 #include "Widgets/Input/SButton.h"
 
@@ -84,7 +85,15 @@ namespace AquariaHudTests
 			Callbacks.ChangeWater = [this](double Fraction) { Calls.Add(FString::Printf(TEXT("water %.2f"), Fraction)); };
 			Callbacks.Save = [this]() { Calls.Add(TEXT("save")); };
 			Callbacks.Load = [this]() { Calls.Add(TEXT("load")); };
+			Callbacks.ToggleBuild = [this]() { Calls.Add(TEXT("build")); };
+			Callbacks.PlaceItem = [this](FName DefinitionId) { Calls.Add(TEXT("place ") + DefinitionId.ToString()); };
+			Callbacks.BuildCommand = [this](EAquariaBuildCommand Command) { Calls.Add(Call(Command)); };
 			return Callbacks;
+		}
+
+		static FString Call(EAquariaBuildCommand Command)
+		{
+			return FString::Printf(TEXT("command %d"), static_cast<int32>(Command));
 		}
 	};
 }
@@ -298,6 +307,137 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	Texts = Hud->CollectTexts();
 	TestTrue(TEXT("Without a tank the strip says so"), AnyContains(Texts, TEXT("No aquarium in view")));
 	TestTrue(TEXT("...and the water panel too"), AnyContains(Texts, TEXT("No running aquarium in view.")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHudConstructionTest, "Aquaria.UI.Hud.ConstructionPanels", AquariaTest::Flags)
+
+bool FAquariaHudConstructionTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaHudTests;
+	if (!TestTrue(TEXT("Slate is running (the editor runs it even without a display)"), FSlateApplication::IsInitialized()))
+	{
+		return false;
+	}
+
+	const AquariaTest::FTestScape Scape;
+	const FAquariaTankGeometry Geometry;
+	const FAquariaScapeItemState Stone = Scape.MakeItem(*Scape.Stone, 0.0, 0.0);
+	FAquariaConstructionViewInput Input;
+	Input.bActive = true;
+	Input.Catalog = Scape.Catalog.Get();
+	Input.Geometry = &Geometry;
+	Input.Items = { Stone };
+
+	FRecorder Recorder;
+	const TSharedRef<SAquariaHud> Hud = SNew(SAquariaHud, Recorder.MakeCallbacks()).ConfirmDelaySeconds(0.0);
+	FAquariaHudState State;
+	State.bHasTank = true;
+	State.ControlsHint = FText::FromString(TEXT("Keys help"));
+	Hud->SetState(State);
+	auto Click = [&](const TCHAR* Label)
+	{
+		const TSharedPtr<SButton> Button = FindButton(Hud, Label);
+		if (!Button.IsValid())
+		{
+			AddError(FString::Printf(TEXT("No button \"%s\" is shown."), Label));
+			return FString();
+		}
+		Recorder.Calls.Reset();
+		Button->SimulateClick();
+		return Recorder.Calls.IsEmpty() ? FString() : Recorder.Calls.Last();
+	};
+	auto IsEnabled = [&](const TCHAR* Label)
+	{
+		const TSharedPtr<SButton> Button = FindButton(Hud, Label);
+		return Button.IsValid() && Button->IsEnabled();
+	};
+
+	// Outside construction mode: a Build button and no construction panels.
+	TArray<FString> Texts = Hud->CollectTexts();
+	TestFalse(TEXT("No construction panels outside construction mode"), AnyContains(Texts, TEXT("Aquascape")) || AnyContains(Texts, TEXT("Rocks")));
+	TestEqual(TEXT("The toolbar's Build button asks for construction mode"), Click(TEXT("Build")), FString(TEXT("build")));
+
+	// Construction mode, nothing in hand: the items on the left, what to do on the right, and the construction toolbar.
+	State.Construction = AquariaConstructionView::Build(Input);
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The item panel lists the categories"), AnyContains(Texts, TEXT("Rocks")) && AnyContains(Texts, TEXT("Driftwood")) && AnyContains(Texts, TEXT("Plants")));
+	TestTrue(TEXT("...and their items with their sizes"), AnyContains(Texts, TEXT("test fern")) && AnyContains(Texts, TEXT("Midground · 12 x 12 x 15 cm")));
+	TestTrue(TEXT("...and counts the items placed"), AnyContains(Texts, TEXT("1 of 48 items")));
+	TestTrue(TEXT("The construction panel says what to do"), AnyContains(Texts, TEXT("Construction")) && AnyContains(Texts, TEXT("Pick an item to place")));
+	TestTrue(TEXT("...and how snapping steps"), AnyContains(Texts, TEXT("On: 1 cm grid, 15° turns, 0.1x sizes")));
+	TestFalse(TEXT("The construction toolbar takes the usual one's place"), FindButton(Hud, TEXT("Feed")).IsValid() || FindButton(Hud, TEXT("Build")).IsValid());
+	TestFalse(TEXT("Undo waits for something to undo"), IsEnabled(TEXT("Undo")));
+	TestFalse(TEXT("Turning, sizing, moving and removing wait for an item"), IsEnabled(TEXT("Turn left")) || IsEnabled(TEXT("Larger")) || IsEnabled(TEXT("Move")) || IsEnabled(TEXT("Remove")));
+	TestTrue(TEXT("Snapping is on, and highlighted"), FindButton(Hud, TEXT("Snap: on")).IsValid());
+	TestEqual(TEXT("An item card takes one in hand"), Click(TEXT("test fern")), FString(TEXT("place scape.test_fern")));
+	TestEqual(TEXT("The snap button toggles snapping"), Click(TEXT("Snap: on")), FRecorder::Call(EAquariaBuildCommand::ToggleSnap));
+	TestEqual(TEXT("Cancel is Esc"), Click(TEXT("Cancel")), FRecorder::Call(EAquariaBuildCommand::Cancel));
+	TestEqual(TEXT("Done leaves construction mode"), Click(TEXT("Done")), FString(TEXT("build")));
+
+	// A new fern in hand that can't stand where it is.
+	FAquariaScapeContext Context;
+	Context.Geometry = Geometry;
+	Context.Catalog = Scape.Catalog.Get();
+	Context.Items = Input.Items;
+	Input.Tool = EAquariaBuildTool::Place;
+	Input.Ghost = Scape.MakeItem(*Scape.Fern, 0.0, 0.0);
+	const FAquariaScapeCheck Check = AquariaScapePlacement::Check(Context, Input.Ghost);
+	Input.bGhostShown = true;
+	Input.Check = &Check;
+	Input.bCanUndo = true;
+	State.Construction = AquariaConstructionView::Build(Input);
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The fern on the stone can't stand"), !Check.IsValid() && AnyContains(Texts, TEXT("!! Can't stand here")));
+	TestTrue(TEXT("...for the reason the rules give, marked"), Check.Reasons.Num() > 0 && AnyContains(Texts, *(TEXT("!!  ") + Check.Reasons[0].ToString())));
+	TestTrue(TEXT("Undo is offered now"), IsEnabled(TEXT("Undo")));
+	TestTrue(TEXT("The item in hand can be turned and sized, not moved or removed"), IsEnabled(TEXT("Turn right")) && IsEnabled(TEXT("Smaller")) && !IsEnabled(TEXT("Move")) && !IsEnabled(TEXT("Remove")));
+	TestFalse(TEXT("The item in hand has no nudge buttons"), FindButton(Hud, TEXT("Left")).IsValid());
+	TestTrue(TEXT("...the panel says the arrow keys nudge it"), AnyContains(Texts, TEXT("Arrow keys nudge it while the cursor stays still")));
+	TestEqual(TEXT("Turn right turns it"), Click(TEXT("Turn right")), FRecorder::Call(EAquariaBuildCommand::TurnRight));
+	TestEqual(TEXT("The card of the item in hand puts it away"), Click(TEXT("test fern")), FRecorder::Call(EAquariaBuildCommand::Cancel));
+	TestEqual(TEXT("Undo undoes"), Click(TEXT("Undo")), FRecorder::Call(EAquariaBuildCommand::Undo));
+
+	// The selected stone: its facts, nudges, moving and removing.
+	Input.Tool = EAquariaBuildTool::Select;
+	Input.SelectedItemId = Stone.ItemId;
+	Input.bGhostShown = false;
+	Input.Check = nullptr;
+	State.Construction = AquariaConstructionView::Build(Input);
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The selected stone is shown"), AnyContains(Texts, TEXT("test stone")) && AnyContains(Texts, TEXT("OK Placed")));
+	TestTrue(TEXT("...with where it stands"), AnyContains(Texts, TEXT("60 cm from the left glass, 22.5 cm from the front")));
+	TestTrue(TEXT("...and its description"), AnyContains(Texts, TEXT("A test item.")));
+	TestEqual(TEXT("Nudge left"), Click(TEXT("Left")), FRecorder::Call(EAquariaBuildCommand::NudgeLeft));
+	TestEqual(TEXT("Nudge back"), Click(TEXT("Back")), FRecorder::Call(EAquariaBuildCommand::NudgeBack));
+	TestEqual(TEXT("Move picks it up"), Click(TEXT("Move")), FRecorder::Call(EAquariaBuildCommand::Move));
+	TestEqual(TEXT("Remove takes it out"), Click(TEXT("Remove")), FRecorder::Call(EAquariaBuildCommand::Delete));
+
+	// A detail panel opened in construction mode takes the right side; the items stay.
+	State.Panel = EAquariaHudPanel::Water;
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("A detail panel takes the construction panel's place"), AnyContains(Texts, TEXT("Water quality")) && !AnyContains(Texts, TEXT("OK Placed")));
+	TestTrue(TEXT("...the items stay"), AnyContains(Texts, TEXT("Rocks")));
+	TestEqual(TEXT("...and its Close button closes it"), Click(TEXT("Close")), FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::None)));
+
+	// Hidden: nothing of it shows.
+	State.Panel = EAquariaHudPanel::None;
+	State.bHidden = true;
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestFalse(TEXT("Hiding the UI hides construction's panels too"), AnyContains(Texts, TEXT("Rocks")) || AnyContains(Texts, TEXT("test stone")) || AnyContains(Texts, TEXT("Done")));
+
+	// Leaving construction mode brings back the usual toolbar and closes its panels.
+	State.bHidden = false;
+	State.Construction = FAquariaConstructionView();
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("Out of construction mode the usual toolbar is back"), FindButton(Hud, TEXT("Build")).IsValid() && FindButton(Hud, TEXT("Feed")).IsValid());
+	TestFalse(TEXT("...and its panels are gone"), AnyContains(Texts, TEXT("Rocks")) || AnyContains(Texts, TEXT("Construction")));
 	return true;
 }
 

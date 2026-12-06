@@ -38,6 +38,7 @@ namespace AquariaHudStyle
 	const FLinearColor ButtonArmed(0.45f, 0.2f, 0.08f, 0.96f);
 
 	constexpr float PanelWidth = 400.0f;
+	constexpr float ItemPanelWidth = 260.0f;
 	constexpr float Margin = 16.0f;
 
 	FLinearColor BandColor(EAquariaWaterBand Band)
@@ -333,8 +334,8 @@ namespace AquariaHudImpl
 
 FString FAquariaHudAction::GetKey() const
 {
-	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
-		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction);
+	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
+		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction, *DefinitionId.ToString(), static_cast<int32>(Command));
 }
 
 FAquariaHudAction FAquariaHudAction::MakeOpenPanel(EAquariaHudPanel InPanel)
@@ -364,6 +365,29 @@ FAquariaHudAction FAquariaHudAction::MakeChangeWater(double InFraction)
 	return Action;
 }
 
+FAquariaHudAction FAquariaHudAction::MakeToggleBuild()
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ToggleBuild;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakePlaceItem(FName InDefinitionId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::PlaceItem;
+	Action.DefinitionId = InDefinitionId;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeBuildCommand(EAquariaBuildCommand InCommand)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::BuildCommand;
+	Action.Command = InCommand;
+	return Action;
+}
+
 void SAquariaHud::Construct(const FArguments& InArgs, FAquariaHudCallbacks InCallbacks)
 {
 	using namespace AquariaHudStyle;
@@ -380,9 +404,15 @@ void SAquariaHud::Construct(const FArguments& InArgs, FAquariaHudCallbacks InCal
 		[
 			SAssignNew(StatusSlot, SBox).Visibility(EVisibility::SelfHitTestInvisible)
 		]
-		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Fill).Padding(FMargin(Margin, Margin, Margin, 72.0f))
+		// Panels are as tall as their content, up to the space between the top and the toolbar (then they scroll).
+		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(FMargin(Margin, Margin, Margin, 72.0f))
 		[
 			SAssignNew(PanelSlot, SBox).WidthOverride(PanelWidth).Visibility(EVisibility::Collapsed)
+		]
+		// Construction mode's items, below the status strip and above the feedback line.
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(FMargin(Margin, 64.0f, Margin, 150.0f))
+		[
+			SAssignNew(ItemsSlot, SBox).WidthOverride(ItemPanelWidth).Visibility(EVisibility::Collapsed)
 		]
 		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(Margin)
 		[
@@ -475,7 +505,7 @@ EActiveTimerReturnType SAquariaHud::HandleDeferredRebuild(double InCurrentTime, 
 
 void SAquariaHud::Rebuild()
 {
-	if (!StatusSlot || !ToolbarSlot || !PanelSlot || !FeedbackSlot)
+	if (!StatusSlot || !ToolbarSlot || !PanelSlot || !ItemsSlot || !FeedbackSlot)
 	{
 		return;
 	}
@@ -486,18 +516,21 @@ void SAquariaHud::Rebuild()
 	const TSharedRef<SWidget> Status = BuildStatusStrip();
 	UpdatePart(StatusSlot, Status, StatusSignature);
 	BuildKeys.Reset();
-	const TSharedRef<SWidget> Toolbar = BuildToolbar();
+	const TSharedRef<SWidget> Toolbar = State.Construction.bActive ? BuildConstructionToolbar() : BuildToolbar();
 	UpdatePart(ToolbarSlot, Toolbar, ToolbarSignature);
 
-	const bool bPanel = !State.bHidden && State.Panel != EAquariaHudPanel::None;
+	// In construction mode the right side shows the item in hand or selected, unless a detail panel is open.
+	const bool bProperties = State.Construction.bActive && State.Panel == EAquariaHudPanel::None;
+	const bool bPanel = !State.bHidden && (State.Panel != EAquariaHudPanel::None || bProperties);
 	PanelSlot->SetVisibility(bPanel ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed);
 	if (bPanel)
 	{
-		const bool bSamePanel = ShownPanel == State.Panel;
+		const int32 PanelId = bProperties ? PropertiesPanelId : static_cast<int32>(State.Panel);
+		const bool bSamePanel = ShownPanelId == PanelId;
 		const float Offset = PanelScroll && bSamePanel ? PanelScroll->GetScrollOffset() : 0.0f;
 		const TSharedPtr<SScrollBox> PreviousScroll = PanelScroll;
 		BuildKeys.Reset();
-		NoteKey(FString::Printf(TEXT("panel %d"), static_cast<int32>(State.Panel)));
+		NoteKey(FString::Printf(TEXT("panel %d"), PanelId));
 		const TSharedRef<SWidget> Content = BuildPanel();
 		const EPartUpdate Update = UpdatePart(PanelSlot, Content, PanelSignature);
 		if (Update == EPartUpdate::Replaced)
@@ -507,7 +540,7 @@ void SAquariaHud::Rebuild()
 			{
 				PanelScroll->SetScrollOffset(Offset);
 			}
-			ShownPanel = State.Panel;
+			ShownPanelId = PanelId;
 		}
 		else
 		{
@@ -520,7 +553,34 @@ void SAquariaHud::Rebuild()
 		PanelSlot->SetContent(SNullWidget::NullWidget);
 		PanelSignature = FPartSignature();
 		PanelScroll.Reset();
-		ShownPanel = EAquariaHudPanel::None;
+		ShownPanelId = INDEX_NONE;
+	}
+
+	const bool bItems = !State.bHidden && State.Construction.bActive;
+	ItemsSlot->SetVisibility(bItems ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed);
+	if (bItems)
+	{
+		const float Offset = ItemsScroll ? ItemsScroll->GetScrollOffset() : 0.0f;
+		const TSharedPtr<SScrollBox> PreviousScroll = ItemsScroll;
+		BuildKeys.Reset();
+		const TSharedRef<SWidget> Content = BuildItemPanel();
+		if (UpdatePart(ItemsSlot, Content, ItemsSignature) == EPartUpdate::Replaced)
+		{
+			if (ItemsScroll && PreviousScroll)
+			{
+				ItemsScroll->SetScrollOffset(Offset);
+			}
+		}
+		else
+		{
+			ItemsScroll = PreviousScroll;
+		}
+	}
+	else
+	{
+		ItemsSlot->SetContent(SNullWidget::NullWidget);
+		ItemsSignature = FPartSignature();
+		ItemsScroll.Reset();
 	}
 
 	const bool bFeedback = (!State.bHidden || State.bFeedbackWhenHidden) && !State.Feedback.IsEmpty();
@@ -536,16 +596,17 @@ void SAquariaHud::Rebuild()
 		: SNullWidget::NullWidget);
 }
 
-TSharedRef<SWidget> SAquariaHud::BuildActionButton(const FText& Label, const FText& Tooltip, const FAquariaHudAction& Action, bool bHighlighted)
+TSharedRef<SWidget> SAquariaHud::BuildActionButton(const FText& Label, const FText& Tooltip, const FAquariaHudAction& Action, bool bHighlighted, bool bEnabled)
 {
 	using namespace AquariaHudStyle;
 	const bool bArmed = Action.bNeedsConfirmation && IsArmed(Action);
 	const FText Shown = bArmed ? FText::Format(LOCTEXT("ConfirmLabel", "Confirm: {0}?"), Label) : Label;
 	const FText Tip = bArmed ? FText::Format(LOCTEXT("ConfirmTooltip", "{0}\nClick again to confirm."), Tooltip) : Tooltip;
-	// The action, highlight and tooltip are not texts the panel can update in place.
-	NoteKey(FString::Printf(TEXT("button %s h%d a%d %s"), *Action.GetKey(), bHighlighted ? 1 : 0, bArmed ? 1 : 0, *Tip.ToString()));
+	// The action, highlight, enabled state and tooltip are not texts the panel can update in place.
+	NoteKey(FString::Printf(TEXT("button %s h%d a%d e%d %s"), *Action.GetKey(), bHighlighted ? 1 : 0, bArmed ? 1 : 0, bEnabled ? 1 : 0, *Tip.ToString()));
 	return SNew(SButton)
 		.IsFocusable(false)
+		.IsEnabled(bEnabled)
 		.ButtonStyle(&Button(bHighlighted, bArmed))
 		.ToolTipText(Tip)
 		.OnClicked_Lambda([this, Action]()
@@ -554,7 +615,7 @@ TSharedRef<SWidget> SAquariaHud::BuildActionButton(const FText& Label, const FTe
 			return FReply::Handled();
 		})
 		[
-			MakeText(Shown, 10, Text, bHighlighted || bArmed, false)
+			MakeText(Shown, 10, bEnabled ? Text : DimText, bHighlighted || bArmed, false)
 		];
 }
 
@@ -618,6 +679,15 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 		break;
 	case EKind::Load:
 		if (Callbacks.Load) { Callbacks.Load(); }
+		break;
+	case EKind::ToggleBuild:
+		if (Callbacks.ToggleBuild) { Callbacks.ToggleBuild(); }
+		break;
+	case EKind::PlaceItem:
+		if (Callbacks.PlaceItem) { Callbacks.PlaceItem(Action.DefinitionId); }
+		break;
+	case EKind::BuildCommand:
+		if (Callbacks.BuildCommand) { Callbacks.BuildCommand(Action.Command); }
 		break;
 	}
 	if (Action.bNeedsConfirmation)
@@ -741,6 +811,8 @@ TSharedRef<SWidget> SAquariaHud::BuildToolbar()
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Filtration ? EAquariaHudPanel::None : EAquariaHudPanel::Filtration), State.Panel == EAquariaHudPanel::Filtration));
 	Add(BuildActionButton(LOCTEXT("FishButton", "Fish"), LOCTEXT("FishButtonTip", "The fish in this tank and their needs."),
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Fish ? EAquariaHudPanel::None : EAquariaHudPanel::Fish), State.Panel == EAquariaHudPanel::Fish));
+	Add(BuildActionButton(LOCTEXT("BuildButton", "Build"), LOCTEXT("BuildButtonTip", "Construction mode (B): place, move, turn and size rocks, driftwood and plants."),
+		FAquariaHudAction::MakeToggleBuild()), 16.0f);
 
 	FAquariaHudAction Feed;
 	Feed.Kind = FAquariaHudAction::EKind::Feed;
@@ -791,7 +863,18 @@ TSharedRef<SWidget> SAquariaHud::BuildPanel()
 	using namespace AquariaHudStyle;
 	FText Title;
 	TSharedRef<SWidget> Body = SNullWidget::NullWidget;
-	switch (State.Panel)
+	FText CloseLabel = LOCTEXT("CloseButton", "Close");
+	FText CloseTip = LOCTEXT("CloseButtonTip", "Close this panel (Tab cycles panels).");
+	FAquariaHudAction CloseAction = FAquariaHudAction::MakeOpenPanel(EAquariaHudPanel::None);
+	if (State.Construction.bActive && State.Panel == EAquariaHudPanel::None)
+	{
+		Title = LOCTEXT("ConstructionTitle", "Construction");
+		Body = BuildPropertiesPanel();
+		CloseLabel = LOCTEXT("PanelDoneButton", "Done");
+		CloseTip = LOCTEXT("PanelDoneTip", "Leave construction mode (B). Everything placed stays.");
+		CloseAction = FAquariaHudAction::MakeToggleBuild();
+	}
+	else switch (State.Panel)
 	{
 	case EAquariaHudPanel::Water:
 		Title = LOCTEXT("WaterTitle", "Water quality");
@@ -824,7 +907,7 @@ TSharedRef<SWidget> SAquariaHud::BuildPanel()
 				]
 				+ SHorizontalBox::Slot().AutoWidth()
 				[
-					BuildActionButton(LOCTEXT("CloseButton", "Close"), LOCTEXT("CloseButtonTip", "Close this panel (Tab cycles panels)."), FAquariaHudAction::MakeOpenPanel(EAquariaHudPanel::None))
+					BuildActionButton(CloseLabel, CloseTip, CloseAction)
 				]
 			]
 			+ SVerticalBox::Slot().FillHeight(1.0f).Padding(FMargin(0.0f, 8.0f, 0.0f, 0.0f))
@@ -1070,6 +1153,195 @@ TSharedRef<SWidget> SAquariaHud::BuildFishPanel()
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MakeBadge(Entry.Band, Entry.Status)]
 			], 3.0f);
 	}
+	return Box;
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildConstructionToolbar()
+{
+	using namespace AquariaHudStyle;
+	const FAquariaConstructionView& View = State.Construction;
+	TSharedRef<SHorizontalBox> Bar = SNew(SHorizontalBox);
+	auto Add = [&Bar](const TSharedRef<SWidget>& Widget, float LeftGap = 4.0f)
+	{
+		Bar->AddSlot().AutoWidth().Padding(FMargin(LeftGap, 0.0f, 0.0f, 0.0f))[Widget];
+	};
+	auto Command = [](EAquariaBuildCommand Which) { return FAquariaHudAction::MakeBuildCommand(Which); };
+
+	Add(BuildActionButton(LOCTEXT("DoneButton", "Done"), LOCTEXT("DoneButtonTip", "Leave construction mode (B). Everything placed stays."), FAquariaHudAction::MakeToggleBuild(), true), 0.0f);
+	Add(BuildActionButton(LOCTEXT("UndoButton", "Undo"), LOCTEXT("UndoButtonTip", "Take back the last aquascape change (Ctrl+Z)."),
+		Command(EAquariaBuildCommand::Undo), false, View.bCanUndo), 16.0f);
+	Add(BuildActionButton(LOCTEXT("RedoButton", "Redo"), LOCTEXT("RedoButtonTip", "Make the change taken back again (Ctrl+Y)."),
+		Command(EAquariaBuildCommand::Redo), false, View.bCanRedo));
+	Add(BuildActionButton(LOCTEXT("TurnLeftButton", "Turn left"), LOCTEXT("TurnLeftTip", "Turn the item anticlockwise, seen from above ([ or ,)."),
+		Command(EAquariaBuildCommand::TurnLeft), false, View.bCanAdjust), 16.0f);
+	Add(BuildActionButton(LOCTEXT("TurnRightButton", "Turn right"), LOCTEXT("TurnRightTip", "Turn the item clockwise, seen from above (] or .)."),
+		Command(EAquariaBuildCommand::TurnRight), false, View.bCanAdjust));
+	Add(BuildActionButton(LOCTEXT("SmallerButton", "Smaller"), LOCTEXT("SmallerTip", "Make the item smaller (-)."),
+		Command(EAquariaBuildCommand::Smaller), false, View.bCanAdjust));
+	Add(BuildActionButton(LOCTEXT("LargerButton", "Larger"), LOCTEXT("LargerTip", "Make the item larger (=)."),
+		Command(EAquariaBuildCommand::Larger), false, View.bCanAdjust));
+	Add(BuildActionButton(LOCTEXT("MoveButton", "Move"), LOCTEXT("MoveTip", "Pick up the selected item and put it somewhere else (M)."),
+		Command(EAquariaBuildCommand::Move), false, View.bCanMove), 16.0f);
+	Add(BuildActionButton(LOCTEXT("DeleteButton", "Remove"), LOCTEXT("DeleteTip", "Take the selected item out of the tank (Delete). Undo brings it back."),
+		Command(EAquariaBuildCommand::Delete), false, View.bCanDelete));
+	Add(BuildActionButton(View.bSnap ? LOCTEXT("SnapOnButton", "Snap: on") : LOCTEXT("SnapOffButton", "Snap: off"),
+		FText::Format(LOCTEXT("SnapTip", "Snapping (G). Now: {0}."), View.SnapDetail), Command(EAquariaBuildCommand::ToggleSnap), View.bSnap), 16.0f);
+	Add(BuildActionButton(LOCTEXT("CancelButton", "Cancel"), LOCTEXT("CancelTip", "Esc: puts away the item in hand; with nothing in hand, clears the selection; then leaves construction mode."),
+		Command(EAquariaBuildCommand::Cancel)));
+	NoteKey(TEXT("keys ") + View.KeysHint.ToString());
+	Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(8.0f, 5.0f)).ToolTipText(View.KeysHint)
+		[
+			MakeText(LOCTEXT("KeysChip", "Keys"), 10, DimText, false, false)
+		], 16.0f);
+
+	return SNew(SBorder)
+		.BorderImage(PanelBrush())
+		.OnMouseButtonDown_Static(&BlockClick)
+		.Padding(FMargin(8.0f))
+		[
+			Bar
+		];
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildItemPanel()
+{
+	using namespace AquariaHudStyle;
+	const FAquariaConstructionView& View = State.Construction;
+	TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
+	for (const FAquariaScapeCategoryView& Group : View.Categories)
+	{
+		List->AddSlot().AutoHeight()[MakeSectionTitle(Group.Title)];
+		for (const FAquariaScapeCardView& Item : Group.Items)
+		{
+			// The card of the item in hand puts it away; the others take a new one in hand.
+			const FAquariaHudAction Action = Item.bInHand
+				? FAquariaHudAction::MakeBuildCommand(EAquariaBuildCommand::Cancel)
+				: FAquariaHudAction::MakePlaceItem(Item.DefinitionId);
+			const FText Tip = Item.bInHand
+				? FText::Format(LOCTEXT("CardInHandTip", "{0}\nIn hand: click the tank's floor to place it, or click here to put it away."), Item.Description)
+				: FText::Format(LOCTEXT("CardTip", "{0}\nClick to take one in hand, then click the tank's floor to place it."), Item.Description);
+			NoteKey(FString::Printf(TEXT("card %s h%d %s"), *Action.GetKey(), Item.bInHand ? 1 : 0, *Tip.ToString()));
+			List->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))
+			[
+				SNew(SButton)
+				.IsFocusable(false)
+				.ButtonStyle(&Button(Item.bInHand))
+				.ToolTipText(Tip)
+				.OnClicked_Lambda([this, Action]()
+				{
+					HandleAction(Action);
+					return FReply::Handled();
+				})
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.0f, 0.0f, 8.0f, 0.0f))
+					[
+						// The placeholder's colour, beside its name (never the only way to tell items apart).
+						SNew(SBorder).BorderImage(BadgeBrush()).BorderBackgroundColor(Item.Color).Padding(0.0f)
+						[
+							SNew(SBox).WidthOverride(12.0f).HeightOverride(12.0f)
+						]
+					]
+					+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+					[
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight()[MakeText(Item.Name, 10, Text, true, false)]
+						+ SVerticalBox::Slot().AutoHeight()[MakeText(Item.Detail, 9, DimText, false, false)]
+					]
+				]
+			];
+		}
+	}
+
+	TSharedPtr<SScrollBox> Scroll;
+	TSharedRef<SWidget> Panel = SNew(SBorder)
+		.BorderImage(PanelBrush())
+		.OnMouseButtonDown_Static(&BlockClick)
+		.Padding(FMargin(12.0f, 10.0f))
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				MakeText(LOCTEXT("ItemsTitle", "Aquascape"), 13, Text, true, false)
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))
+			[
+				MakeText(View.ItemCount, 9, View.bFull ? Advice : DimText, false, false)
+			]
+			+ SVerticalBox::Slot().FillHeight(1.0f).Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))
+			[
+				SAssignNew(Scroll, SScrollBox)
+				+ SScrollBox::Slot()
+				[
+					List
+				]
+			]
+		];
+	ItemsScroll = Scroll;
+	return Panel;
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildPropertiesPanel()
+{
+	using namespace AquariaHudStyle;
+	using namespace AquariaUIFormat;
+	const FAquariaConstructionView& View = State.Construction;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+
+	Add(MakeText(View.Instruction, 10, Text), 0.0f);
+	if (View.bHasSubject)
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		auto AddToCard = [&CardBox](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+		};
+		AddToCard(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(View.SubjectName, 13, Text, true)]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[MakeBadge(View.SubjectBand, View.SubjectStatus)], 0.0f);
+		AddToCard(MakeText(View.SubjectKind, 9, DimText));
+		// Why it can't stand here: the rules' own sentences, each marked, never colour alone.
+		for (const FText& Problem : View.Problems)
+		{
+			AddToCard(MakeText(FText::Format(LOCTEXT("ProblemLine", "{0}  {1}"), BandSymbol(EAquariaWaterBand::Danger), Problem), 9, BandColor(EAquariaWaterBand::Danger)), 4.0f);
+		}
+		for (int32 Index = 0; Index < View.Facts.Num(); ++Index)
+		{
+			AddToCard(MakeFact(View.Facts[Index].Label, View.Facts[Index].Value), Index == 0 ? 6.0f : 0.0f);
+		}
+		if (View.bCanAdjust && !View.bCanNudge)
+		{
+			AddToCard(MakeText(LOCTEXT("NudgeInHand", "Arrow keys nudge it while the cursor stays still; a click then places it there."), 9, DimText), 6.0f);
+		}
+		if (View.bCanNudge)
+		{
+			AddToCard(MakeSectionTitle(LOCTEXT("NudgeTitle", "Nudge")));
+			TSharedRef<SWrapBox> Nudges = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+			auto AddNudge = [this, &Nudges, &View](const FText& Label, const FText& Tip, EAquariaBuildCommand Which)
+			{
+				Nudges->AddSlot()[BuildActionButton(Label, Tip, FAquariaHudAction::MakeBuildCommand(Which), false, View.bCanNudge)];
+			};
+			AddNudge(LOCTEXT("NudgeLeft", "Left"), LOCTEXT("NudgeLeftTip", "Move it a step towards the left glass (Left arrow)."), EAquariaBuildCommand::NudgeLeft);
+			AddNudge(LOCTEXT("NudgeRight", "Right"), LOCTEXT("NudgeRightTip", "Move it a step towards the right glass (Right arrow)."), EAquariaBuildCommand::NudgeRight);
+			AddNudge(LOCTEXT("NudgeBack", "Back"), LOCTEXT("NudgeBackTip", "Move it a step towards the back glass (Up arrow)."), EAquariaBuildCommand::NudgeBack);
+			AddNudge(LOCTEXT("NudgeFront", "Front"), LOCTEXT("NudgeFrontTip", "Move it a step towards the front glass (Down arrow)."), EAquariaBuildCommand::NudgeFront);
+			AddToCard(Nudges);
+		}
+		if (!View.Description.IsEmpty())
+		{
+			AddToCard(MakeText(View.Description, 9, DimText), 8.0f);
+		}
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CardBox], 8.0f);
+	}
+
+	Add(MakeSectionTitle(LOCTEXT("ScapeTitle", "Aquascape")), 6.0f);
+	Add(MakeFact(LOCTEXT("ItemsLabel", "Items"), View.ItemCount));
+	Add(MakeFact(LOCTEXT("SnapLabel", "Snapping"), FText::Format(View.bSnap ? LOCTEXT("SnapOnFact", "On: {0}") : LOCTEXT("SnapOffFact", "Off: {0}"), View.SnapDetail)));
+	Add(MakeText(View.KeysHint, 9, DimText), 8.0f);
 	return Box;
 }
 

@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
 #include "UI/AquariaConfirmGate.h"
+#include "UI/AquariaConstructionView.h"
 #include "UI/AquariaFilterView.h"
 #include "UI/AquariaFishView.h"
 #include "UI/AquariaWaterView.h"
@@ -38,6 +39,8 @@ struct AQUARIA_API FAquariaHudState
 	TArray<FAquariaFishListEntry> FishList;
 	/** The selected fish (bFound false when none is selected). */
 	FAquariaFishDetailView FishDetail;
+	/** Construction mode's panels (bActive false outside it). */
+	FAquariaConstructionView Construction;
 
 	EAquariaHudPanel Panel = EAquariaHudPanel::None;
 	/** Showcase mode: every element hidden. */
@@ -66,7 +69,13 @@ struct AQUARIA_API FAquariaHudAction
 		CleanMedia,
 		ChangeWater,
 		Save,
-		Load
+		Load,
+		/** Enter or leave construction mode. */
+		ToggleBuild,
+		/** Take a new aquascape item of DefinitionId in hand. */
+		PlaceItem,
+		/** A construction command (turn, size, nudge, move, delete, undo, redo, cancel, snap). */
+		BuildCommand
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -77,6 +86,8 @@ struct AQUARIA_API FAquariaHudAction
 	FGuid SlotId;
 	EAquariaMediaCleaning Method = EAquariaMediaCleaning::GentleRinseInTankWater;
 	double Fraction = 0.0;
+	FName DefinitionId;
+	EAquariaBuildCommand Command = EAquariaBuildCommand::Count;
 	/** Destructive: the first request only asks for confirmation. */
 	bool bNeedsConfirmation = false;
 
@@ -86,6 +97,9 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeOpenPanel(EAquariaHudPanel Panel);
 	static FAquariaHudAction MakeCleanMedia(const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method, bool bNeedsConfirmation);
 	static FAquariaHudAction MakeChangeWater(double Fraction);
+	static FAquariaHudAction MakeToggleBuild();
+	static FAquariaHudAction MakePlaceItem(FName DefinitionId);
+	static FAquariaHudAction MakeBuildCommand(EAquariaBuildCommand Command);
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -101,14 +115,19 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(double /*Fraction*/)> ChangeWater;
 	TFunction<void()> Save;
 	TFunction<void()> Load;
+	TFunction<void()> ToggleBuild;
+	TFunction<void(FName /*DefinitionId*/)> PlaceItem;
+	TFunction<void(EAquariaBuildCommand)> BuildCommand;
 };
 
 /**
  * The game's UI over the aquarium, in Slate (no assets needed, so it builds and tests headless):
  *  - a compact status strip (top left): water, filter, fish and clock chips, each opening its panel;
- *  - a toolbar (bottom): panels, feeding, pause, speed, save, load and hide-UI;
+ *  - a toolbar (bottom): panels, construction, feeding, pause, speed, save, load and hide-UI;
  *  - one detail panel at a time on the right (water quality, filtration or fish), closed by default
  *    so the aquarium stays dominant;
+ *  - in construction mode: the aquascape items on the left, the item in hand or selected on the
+ *    right (unless a detail panel is open) and the construction toolbar in place of the toolbar;
  *  - a feedback line for the result of the last action.
  * Bands are shown with a word and a symbol as well as a colour. The widget does not poll: its
  * owner pushes a new state with SetState when the simulation reports a change.
@@ -149,6 +168,9 @@ public:
 	bool IsRebuildDeferred() const { return DeferredRebuildTimer.IsValid(); }
 
 private:
+	/** ShownPanelId of the construction properties panel. */
+	static constexpr int32 PropertiesPanelId = 100;
+
 	/** What one part of the widget shows: its structure (layout, colours, buttons and their actions, tooltips) and its texts. */
 	struct FPartSignature
 	{
@@ -182,7 +204,10 @@ private:
 	TSharedRef<SWidget> BuildWaterPanel();
 	TSharedRef<SWidget> BuildFiltrationPanel();
 	TSharedRef<SWidget> BuildFishPanel();
-	TSharedRef<SWidget> BuildActionButton(const FText& Label, const FText& Tooltip, const FAquariaHudAction& Action, bool bHighlighted = false);
+	TSharedRef<SWidget> BuildConstructionToolbar();
+	TSharedRef<SWidget> BuildItemPanel();
+	TSharedRef<SWidget> BuildPropertiesPanel();
+	TSharedRef<SWidget> BuildActionButton(const FText& Label, const FText& Tooltip, const FAquariaHudAction& Action, bool bHighlighted = false, bool bEnabled = true);
 	EActiveTimerReturnType HandleArmExpiry(double InCurrentTime, float InDeltaTime);
 
 	FAquariaHudCallbacks Callbacks;
@@ -191,12 +216,16 @@ private:
 	TSharedPtr<SBox> StatusSlot;
 	TSharedPtr<SBox> ToolbarSlot;
 	TSharedPtr<SBox> PanelSlot;
+	TSharedPtr<SBox> ItemsSlot;
 	TSharedPtr<SBox> FeedbackSlot;
 	TSharedPtr<class SScrollBox> PanelScroll;
-	EAquariaHudPanel ShownPanel = EAquariaHudPanel::None;
+	TSharedPtr<class SScrollBox> ItemsScroll;
+	/** What the right panel shows: a detail panel (its EAquariaHudPanel value), the properties panel (PropertiesPanelId) or nothing (INDEX_NONE). */
+	int32 ShownPanelId = INDEX_NONE;
 	FPartSignature StatusSignature;
 	FPartSignature ToolbarSignature;
 	FPartSignature PanelSignature;
+	FPartSignature ItemsSignature;
 	/** Keys noted while the current part is built. */
 	FString BuildKeys;
 	int32 ReplacementCount = 0;

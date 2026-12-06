@@ -32,6 +32,7 @@
 #include "Save/AquariaSaveCodec.h"
 #include "Save/AquariaSaveStorage.h"
 #include "Save/AquariaSaveSubsystem.h"
+#include "Scape/AquariaConstructionComponent.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -3117,6 +3118,282 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...and saying so"), ContainsText(Tank->GetConfigurationWarnings(), TEXT("1 aquascape items are not in this tank's catalog")));
 	TestTrue(TEXT("Editing after it doesn't log the warning again"), Tank->PlaceScapeItem(Scape.MakeItem(*Scape.Fern, 8.0, 10.0), Check));
 	TestTrue(TEXT("...while the tank still says so"), ContainsText(Tank->GetConfigurationWarnings(), TEXT("1 aquascape items are not in this tank's catalog")));
+
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaConstructionModeWorldTest, "Aquaria.World.ConstructionMode", AquariaTest::Flags)
+
+bool FAquariaConstructionModeWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	const FContent Content;
+	const AquariaTest::FTestScape& Scape = Content.Scape;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!Simulation || !Tank || !TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	UAquariaConstructionComponent* Build = Controller->GetConstruction();
+	if (!TestNotNull(TEXT("The controller has construction mode"), Build) || !TestTrue(TEXT("The controller sees the tank"), Controller->GetFocusedTank() == Tank))
+	{
+		World.End(*this);
+		return false;
+	}
+	// The HUD shows construction mode, and what it says.
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Hud->OpenPanel(EAquariaHudPanel::Water);
+
+	const FGuid TankId = Tank->GetActiveTankId();
+	auto Items = [&]()
+	{
+		const FAquariaTankState* State = Simulation->FindTank(TankId);
+		return State ? State->ScapeItems : TArray<FAquariaScapeItemState>();
+	};
+	auto Find = [&](const FGuid& ItemId)
+	{
+		const FAquariaTankState* State = Simulation->FindTank(TankId);
+		const FAquariaScapeItemState* Found = State ? State->FindScapeItem(ItemId) : nullptr;
+		return Found ? *Found : FAquariaScapeItemState();
+	};
+	auto Shown = [&]()
+	{
+		int32 Instances = 0;
+		for (const TPair<FName, TObjectPtr<UInstancedStaticMeshComponent>>& Pair : Tank->GetScapeItemMeshes())
+		{
+			Instances += Pair.Value ? Pair.Value->GetInstanceCount() : 0;
+		}
+		return Instances;
+	};
+	auto Visible = [](const UStaticMeshComponent* Mesh) { return Mesh && Mesh->IsVisible(); };
+	const FTransform ToWorld = Tank->GetTankLocalToWorld();
+	const double Floor = Tank->Setup.Geometry.SubstrateDepthCm;
+	// The cursor's ray at a point of the floor: from the front and above, in world space.
+	auto AimAt = [&](double X, double Y)
+	{
+		const FVector Point(X, Y, Floor);
+		const FVector Origin = Point + FVector(-100.0, 0.0, 60.0);
+		return Build->AimAlongRay(ToWorld.TransformPosition(Origin), ToWorld.TransformVector(Point - Origin));
+	};
+	auto ClickAt = [&](double X, double Y)
+	{
+		const FVector Point(X, Y, Floor);
+		const FVector Origin = Point + FVector(-100.0, 0.0, 60.0);
+		return Build->ClickAlongRay(ToWorld.TransformPosition(Origin), ToWorld.TransformVector(Point - Origin));
+	};
+	// A level click from the front at a height: picks what stands in its way.
+	auto ClickLevel = [&](double Y, double Z)
+	{
+		return Build->ClickAlongRay(ToWorld.TransformPosition(FVector(-100.0, Y, Z)), ToWorld.TransformVector(FVector(1.0, 0.0, 0.0)));
+	};
+
+	TestFalse(TEXT("Construction mode needs a running tank"), Build->Begin(nullptr));
+	TestTrue(TEXT("...and says so"), Build->GetLastMessage().ToString().Contains(TEXT("no running aquarium")));
+
+	// B starts construction mode in the tank in view.
+	TestFalse(TEXT("Construction mode is off at first"), Build->IsActive());
+	TestTrue(TEXT("Construction mode starts in the tank in view"), Controller->ToggleConstruction() && Build->IsActive() && Build->GetTank() == Tank);
+	TestTrue(TEXT("...with nothing in hand or selected"), Build->GetTool() == EAquariaBuildTool::Select && !Build->GetSelectedItem().IsValid());
+	TestTrue(TEXT("...closing the open detail panel, so the construction panel shows"), Hud->GetPanel() == EAquariaHudPanel::None);
+	Hud->RefreshNow();
+	TestTrue(TEXT("The HUD shows construction mode's items"), Hud->GetHudState().Construction.bActive && Hud->GetHudState().Construction.Categories.Num() == 3);
+	TestEqual(TEXT("...counting the setup's stone"), Hud->GetHudState().Construction.ItemCount.ToString(), FString(TEXT("1 of 48 items")));
+	TestTrue(TEXT("...and what construction mode said"), Hud->GetHudState().Feedback.ToString().StartsWith(TEXT("Construction mode")));
+	const TSharedPtr<SAquariaHud> Widget = Hud->GetHudWidget();
+	if (TestTrue(TEXT("The HUD's widget exists"), Widget.IsValid()))
+	{
+		Widget->HandleAction(FAquariaHudAction::MakePlaceItem(Scape.Fern->ItemId));
+		TestTrue(TEXT("An item card takes the item in hand"), Build->GetTool() == EAquariaBuildTool::Place && Build->GetGhost().DefinitionId == Scape.Fern->ItemId);
+		TestTrue(TEXT("...and the HUD shows it at once"), Hud->GetHudState().Construction.Tool == EAquariaBuildTool::Place && Widget->GetState().Construction.bHasSubject);
+		Widget->HandleAction(FAquariaHudAction::MakeBuildCommand(EAquariaBuildCommand::Cancel));
+		TestTrue(TEXT("The construction toolbar's commands reach construction mode"), Build->GetTool() == EAquariaBuildTool::Select && !Widget->GetState().Construction.bHasSubject);
+	}
+
+	// Ferns: the ghost follows the floor point the cursor points at; a click places it.
+	TestFalse(TEXT("An item the tank doesn't offer can't be taken"), Build->BeginPlacing(TEXT("scape.unknown")));
+	TestTrue(TEXT("A fern is taken in hand"), Build->BeginPlacing(Scape.Fern->ItemId) && Build->GetTool() == EAquariaBuildTool::Place);
+	TestFalse(TEXT("...shown only once the cursor points at the floor"), Build->IsGhostShown());
+	TestTrue(TEXT("The cursor points at the floor"), AimAt(-8.0, 30.0));
+	TestTrue(TEXT("...and the fern's ghost is there, where it may stand"), Build->IsGhostShown() && Build->GetGhost().PositionCm.X == -8.0 && Build->GetGhost().PositionCm.Y == 30.0
+		&& Build->GetGhostCheck().IsValid() && Visible(Tank->GetScapeGhostMesh()));
+	TestEqual(TEXT("...resting on the substrate"), Build->GetGhost().PositionCm.Z, Floor, 1e-9);
+	const int32 Before = Items().Num();
+	TestTrue(TEXT("A click places it"), ClickAt(-8.0, 30.0) && Items().Num() == Before + 1);
+	const FAquariaScapeItemState FirstFern = Items().Last();
+	TestTrue(TEXT("...where the ghost was"), FirstFern.DefinitionId == Scape.Fern->ItemId && FirstFern.PositionCm.X == -8.0 && FirstFern.PositionCm.Y == 30.0 && Shown() == Before + 1);
+	TestTrue(TEXT("...and the next fern is in hand at once, with a new id"), Build->GetTool() == EAquariaBuildTool::Place && Build->GetGhost().ItemId != FirstFern.ItemId);
+	TestTrue(TEXT("Plants may grow among plants"), Build->GetGhostCheck().IsValid());
+	TestTrue(TEXT("The item in hand turns"), Build->Execute(EAquariaBuildCommand::TurnRight) && Build->GetGhost().YawDeg == 15.0);
+
+	// A stone: refused on the setup's stone, with the reason; placed beside it, larger, turned like the fern.
+	TestTrue(TEXT("A stone is taken in hand"), Build->BeginPlacing(Scape.Stone->ItemId));
+	TestEqual(TEXT("...turned like the last item"), Build->GetGhost().YawDeg, 15.0);
+	AimAt(5.0, -30.0);
+	TestTrue(TEXT("On the setup's stone its ghost says it can't stand"), Build->IsGhostShown() && Build->GetGhostCheck().Has(EAquariaScapeProblem::OverlapsHardscape));
+	TestFalse(TEXT("...and a click doesn't place it"), ClickAt(5.0, -30.0));
+	TestTrue(TEXT("...saying why"), Build->GetLastMessage().ToString().Contains(TEXT("would overlap")) && Items().Num() == Before + 1);
+	Hud->RefreshNow();
+	TestTrue(TEXT("...which the HUD shows, and lists in the construction panel"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("would overlap"))
+		&& Hud->GetHudState().Construction.Problems.ContainsByPredicate([](const FText& Reason) { return Reason.ToString().Contains(TEXT("would overlap")); }));
+	TestTrue(TEXT("The item in hand grows a step"), Build->Execute(EAquariaBuildCommand::Larger) && FMath::IsNearlyEqual(Build->GetGhost().Scale, 1.1, 1e-9));
+	TestTrue(TEXT("A stone beside it is placed"), ClickAt(-10.0, 0.0) && Items().Num() == Before + 2);
+	const FAquariaScapeItemState Stone = Items().Last();
+	TestTrue(TEXT("...as large and turned as its ghost"), FMath::IsNearlyEqual(Stone.Scale, 1.1, 1e-9) && Stone.YawDeg == 15.0);
+	TestTrue(TEXT("Esc puts the next one away"), Build->Execute(EAquariaBuildCommand::Cancel) && Build->GetTool() == EAquariaBuildTool::Select && !Visible(Tank->GetScapeGhostMesh()));
+
+	// Selecting with a click, then turning, nudging and sizing the selected stone: each an edit.
+	const double StoneMiddle = Stone.PositionCm.Z + 0.5 * AquariaScapePlacement::GetSizeCm(*Scape.Stone, Stone.Scale).Z;
+	TestTrue(TEXT("A click on the stone selects it"), ClickLevel(0.0, StoneMiddle) && Build->GetSelectedItem() == Stone.ItemId);
+	TestTrue(TEXT("...and marks it"), Tank->GetSelectedScapeItem() == Stone.ItemId && Visible(Tank->GetScapeSelectionMesh()));
+	TestTrue(TEXT("The selected stone turns"), Build->Execute(EAquariaBuildCommand::TurnLeft) && Find(Stone.ItemId).YawDeg == 0.0 && Tank->CanUndoScape());
+	TestTrue(TEXT("...moves a step back"), Build->Execute(EAquariaBuildCommand::NudgeBack) && Find(Stone.ItemId).PositionCm.X == -9.0);
+	TestTrue(TEXT("...and shrinks a step"), Build->Execute(EAquariaBuildCommand::Smaller) && FMath::IsNearlyEqual(Find(Stone.ItemId).Scale, 1.0, 1e-9));
+	TestFalse(TEXT("A click on open water clears the selection"), ClickLevel(0.0, 40.0));
+	TestFalse(TEXT("...so nothing is selected"), Build->GetSelectedItem().IsValid() || Visible(Tank->GetScapeSelectionMesh()));
+	Build->SelectItem(Stone.ItemId);
+
+	// Moving: the stone follows the cursor as a ghost, hidden where it stood, and a click puts it down.
+	TestTrue(TEXT("M takes the selected stone in hand"), Build->Execute(EAquariaBuildCommand::Move) && Build->GetTool() == EAquariaBuildTool::Move && Tank->GetHiddenScapeItem() == Stone.ItemId);
+	TestTrue(TEXT("...hiding it where it stands"), Shown() == Items().Num() - 1 && !Visible(Tank->GetScapeSelectionMesh()));
+	TestTrue(TEXT("A click puts it down elsewhere"), ClickAt(-10.0, 12.0) && Find(Stone.ItemId).PositionCm.X == -10.0 && Find(Stone.ItemId).PositionCm.Y == 12.0);
+	TestTrue(TEXT("...shown again and still selected"), Build->GetTool() == EAquariaBuildTool::Select && !Tank->GetHiddenScapeItem().IsValid() && Shown() == Items().Num() && Build->GetSelectedItem() == Stone.ItemId);
+
+	// Undo and redo (Ctrl+Z and Ctrl+Y).
+	TestTrue(TEXT("Undo puts the stone back"), Build->Execute(EAquariaBuildCommand::Undo) && Find(Stone.ItemId).PositionCm.Y == 0.0);
+	TestTrue(TEXT("Redo moves it again"), Build->Execute(EAquariaBuildCommand::Redo) && Find(Stone.ItemId).PositionCm.Y == 12.0);
+	TestFalse(TEXT("Nothing more to redo"), Build->Execute(EAquariaBuildCommand::Redo));
+	TestTrue(TEXT("...it says"), Build->GetLastMessage().ToString().Contains(TEXT("Nothing to redo")));
+
+	// A load while the stone is being moved puts it back as it was saved (its ghost held the state before the load).
+	const FAquariaSaveData SavedState = Simulation->CaptureSaveData();
+	TestTrue(TEXT("The stone is taken in hand again, and grows"), Build->Execute(EAquariaBuildCommand::Move) && Build->Execute(EAquariaBuildCommand::Larger));
+	FAquariaLoadReport LoadReport;
+	TestTrue(TEXT("A load replaces the tank's state"), Simulation->ApplySaveData(SavedState, LoadReport));
+	TestTrue(TEXT("...putting back the stone being moved, and saying so"), Build->GetTool() == EAquariaBuildTool::Select && !Tank->GetHiddenScapeItem().IsValid()
+		&& Build->GetLastMessage().ToString().Contains(TEXT("was loaded")));
+	TestTrue(TEXT("...as it was saved, still selected"), FMath::IsNearlyEqual(Find(Stone.ItemId).Scale, 1.0, 1e-9) && Find(Stone.ItemId).PositionCm.Y == 12.0 && Build->GetSelectedItem() == Stone.ItemId);
+	TestFalse(TEXT("The load cleared the undo history"), Tank->CanUndoScape());
+	TestTrue(TEXT("The stone is taken in hand once more"), Build->Execute(EAquariaBuildCommand::Move));
+	TestFalse(TEXT("Undo with nothing to undo does nothing"), Build->Execute(EAquariaBuildCommand::Undo));
+	TestTrue(TEXT("...and leaves the stone in hand"), Build->GetTool() == EAquariaBuildTool::Move && Tank->GetHiddenScapeItem() == Stone.ItemId);
+	TestTrue(TEXT("Esc puts it back"), Build->Execute(EAquariaBuildCommand::Cancel) && Build->GetTool() == EAquariaBuildTool::Select && Build->GetSelectedItem() == Stone.ItemId);
+
+	// Removing, and undoing it.
+	TestTrue(TEXT("Delete removes the selected stone"), Build->Execute(EAquariaBuildCommand::Delete) && !Find(Stone.ItemId).ItemId.IsValid() && !Build->GetSelectedItem().IsValid());
+	TestTrue(TEXT("...saying how to get it back"), Build->GetLastMessage().ToString().Contains(TEXT("Ctrl+Z")));
+	TestTrue(TEXT("Undo brings it back"), Build->Execute(EAquariaBuildCommand::Undo) && Find(Stone.ItemId).ItemId == Stone.ItemId);
+	TestFalse(TEXT("Delete with nothing selected does nothing"), Build->Execute(EAquariaBuildCommand::Delete));
+
+	// An item removed by other means stops being selected.
+	TestTrue(TEXT("The stone is selected again"), Build->SelectItem(Stone.ItemId));
+	TestTrue(TEXT("Removed through the tank, it is no longer selected"), Tank->RemoveScapeItem(Stone.ItemId) && !Build->GetSelectedItem().IsValid() && !Visible(Tank->GetScapeSelectionMesh()));
+
+	// Snapping: on by default; off for fine placement.
+	TestTrue(TEXT("Snapping is on by default"), Build->IsSnapping());
+	TestTrue(TEXT("A fern is taken in hand again"), Build->BeginPlacing(Scape.Fern->ItemId));
+	AimAt(-3.37, 10.41);
+	TestTrue(TEXT("...and snaps to the 1 cm grid"), Build->GetGhost().PositionCm.X == -3.0 && Build->GetGhost().PositionCm.Y == 10.0);
+	TestTrue(TEXT("G turns snapping off"), Build->Execute(EAquariaBuildCommand::ToggleSnap) && !Build->IsSnapping());
+	AimAt(-3.37, 10.41);
+	TestTrue(TEXT("...and the fern follows the cursor exactly"), FMath::IsNearlyEqual(Build->GetGhost().PositionCm.X, -3.37, 1e-6) && FMath::IsNearlyEqual(Build->GetGhost().PositionCm.Y, 10.41, 1e-6));
+	TestTrue(TEXT("...and turns in fine steps"), Build->Execute(EAquariaBuildCommand::TurnRight) && FMath::IsNearlyEqual(Build->GetGhost().YawDeg, 16.0, 1e-9));
+	Build->Execute(EAquariaBuildCommand::ToggleSnap);
+	for (int32 Step = 0; Step < 40 && Build->Execute(EAquariaBuildCommand::Larger); ++Step)
+	{
+	}
+	TestEqual(TEXT("Sizes stop at the item's largest"), Build->GetGhost().Scale, Scape.Fern->MaxScale);
+	TestTrue(TEXT("...saying so"), Build->GetLastMessage().ToString().Contains(TEXT("largest size")));
+
+	// Pointing at the back glass stands the item in front of it; a nudge with the cursor still is kept by the click.
+	const FVector BackOrigin = ToWorld.TransformPosition(FVector(-100.0, 0.0, 30.0));
+	const FVector BackDirection = ToWorld.TransformVector(FVector(1.0, 0.0, 0.0));
+	const double FernRadius = 0.5 * AquariaScapePlacement::GetSizeCm(*Scape.Fern, Build->GetGhost().Scale).X;
+	TestTrue(TEXT("A level ray at the back glass points at its foot"), Build->AimAlongRay(BackOrigin, BackDirection));
+	TestTrue(TEXT("...and the fern stands in front of the glass, where it may"), FMath::IsNearlyEqual(Build->GetGhost().PositionCm.X, 22.0 - FernRadius, 1e-9)
+		&& Build->GetGhost().PositionCm.Y == 0.0 && Build->GetGhostCheck().IsValid());
+	TestTrue(TEXT("The arrow keys nudge the fern in hand"), Build->Execute(EAquariaBuildCommand::NudgeRight) && Build->GetGhost().PositionCm.Y == 1.0);
+	const int32 BeforeNudged = Items().Num();
+	TestTrue(TEXT("...and a click with the cursor unmoved places it there"), Build->ClickAlongRay(BackOrigin, BackDirection) && Items().Num() == BeforeNudged + 1 && Items().Last().PositionCm.Y == 1.0);
+	TestTrue(TEXT("Undo takes it out again"), Build->Execute(EAquariaBuildCommand::Undo) && Items().Num() == BeforeNudged);
+
+	// Pointing over the tank hides the ghost; a click there places nothing.
+	const FVector OverOrigin = ToWorld.TransformPosition(FVector(-100.0, 0.0, 30.0));
+	const FVector OverDirection = ToWorld.TransformVector(FVector(1.0, 0.0, 0.5));
+	TestFalse(TEXT("A ray over the tank points at no floor"), Build->AimAlongRay(OverOrigin, OverDirection));
+	TestFalse(TEXT("...and hides the ghost"), Build->IsGhostShown() || Visible(Tank->GetScapeGhostMesh()));
+	const int32 BeforeMiss = Items().Num();
+	TestFalse(TEXT("A click there places nothing"), Build->ClickAlongRay(OverOrigin, OverDirection) || Items().Num() != BeforeMiss);
+	TestTrue(TEXT("...and says where to point"), Build->GetLastMessage().ToString().Contains(TEXT("Point at the tank's floor")));
+
+	// Esc steps back: puts the item away, then clears the selection, then leaves.
+	TestTrue(TEXT("Esc puts the fern away"), Build->Execute(EAquariaBuildCommand::Cancel) && Build->GetTool() == EAquariaBuildTool::Select);
+	Build->SelectItem(FirstFern.ItemId);
+	TestTrue(TEXT("Esc then clears the selection"), Build->Execute(EAquariaBuildCommand::Cancel) && !Build->GetSelectedItem().IsValid() && Build->IsActive());
+	TestTrue(TEXT("...and then leaves construction mode"), Build->Execute(EAquariaBuildCommand::Cancel) && !Build->IsActive());
+	TestTrue(TEXT("...hiding its markers"), !Visible(Tank->GetScapeGhostMesh()) && !Visible(Tank->GetScapeSelectionMesh()) && !Tank->GetHiddenScapeItem().IsValid());
+	Hud->RefreshNow();
+	TestFalse(TEXT("...and the HUD's construction panels"), Hud->GetHudState().Construction.bActive);
+
+	// The keys: B toggles construction mode; its commands act only while it is on.
+	Controller->InitInputSystem();
+	const UEnhancedInputComponent* Input = Cast<UEnhancedInputComponent>(Controller->InputComponent);
+	const FAquariaInputSet& Keys = Controller->GetInputSet();
+	if (TestNotNull(TEXT("The controller binds its actions"), Input) && TestTrue(TEXT("...all of them"), Keys.IsComplete()))
+	{
+		struct FTriggeredInstance : FInputActionInstance
+		{
+			FTriggeredInstance(const UInputAction* InAction)
+				: FInputActionInstance(InAction)
+			{
+				Value = FInputActionValue(InAction->ValueType, FVector::ZeroVector);
+				TriggerEvent = ETriggerEvent::Triggered;
+			}
+		};
+		auto Fire = [Input](const UInputAction* Action)
+		{
+			int32 Fired = 0;
+			if (Action)
+			{
+				const FTriggeredInstance Instance(Action);
+				for (const TUniquePtr<FEnhancedInputActionEventBinding>& Binding : Input->GetActionEventBindings())
+				{
+					if (Binding->GetAction() == Action && Binding->GetTriggerEvent() == ETriggerEvent::Triggered)
+					{
+						Binding->Execute(Instance);
+						++Fired;
+					}
+				}
+			}
+			return Fired;
+		};
+		const bool bSnapBefore = Build->IsSnapping();
+		TestTrue(TEXT("Outside construction mode its keys do nothing"), Fire(Keys.GetBuildCommand(EAquariaBuildCommand::ToggleSnap)) == 1 && Build->IsSnapping() == bSnapBefore);
+		TestTrue(TEXT("B enters construction mode"), Fire(Keys.ToggleBuild) == 1 && Build->IsActive());
+		TestTrue(TEXT("G toggles snapping"), Fire(Keys.GetBuildCommand(EAquariaBuildCommand::ToggleSnap)) == 1 && Build->IsSnapping() != bSnapBefore);
+		TestTrue(TEXT("The Undo action (Ctrl+Z) undoes"), Fire(Keys.GetBuildCommand(EAquariaBuildCommand::Undo)) == 1 && Find(Stone.ItemId).ItemId == Stone.ItemId);
+		TestTrue(TEXT("The stone is taken in hand"), Build->SelectItem(Stone.ItemId) && Build->Execute(EAquariaBuildCommand::Move) && Tank->GetHiddenScapeItem() == Stone.ItemId);
+		TestTrue(TEXT("B leaves construction mode"), Fire(Keys.ToggleBuild) == 1 && !Build->IsActive());
+		TestTrue(TEXT("...putting the stone back where it stands, and saying so"), !Tank->GetHiddenScapeItem().IsValid() && Shown() == Items().Num()
+			&& Build->GetLastMessage().ToString() == TEXT("Left construction mode."));
+	}
 
 	World.End(*this);
 	return true;

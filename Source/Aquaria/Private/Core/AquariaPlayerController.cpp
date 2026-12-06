@@ -7,6 +7,7 @@
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "InputActionValue.h"
+#include "Scape/AquariaConstructionComponent.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
 #include "Tank/AquariaTankActor.h"
 #include "Fish/AquariaFishSchoolComponent.h"
@@ -21,6 +22,8 @@ AAquariaPlayerController::AAquariaPlayerController()
 	// engine click events, so those stay off.
 	bEnableClickEvents = false;
 	bEnableMouseOverEvents = false;
+
+	Construction = CreateDefaultSubobject<UAquariaConstructionComponent>(TEXT("Construction"));
 }
 
 void AAquariaPlayerController::SetupInputComponent()
@@ -50,6 +53,11 @@ void AAquariaPlayerController::SetupInputComponent()
 	for (int32 Index = 0; Index < InputSet.TimeScalePresets.Num(); ++Index)
 	{
 		Input->BindAction(InputSet.TimeScalePresets[Index], ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleTimeScalePreset, Index);
+	}
+	Input->BindAction(InputSet.ToggleBuild, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleToggleBuild);
+	for (int32 Index = 0; Index < InputSet.BuildCommands.Num(); ++Index)
+	{
+		Input->BindAction(InputSet.BuildCommands[Index], ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleBuildCommand, Index);
 	}
 }
 
@@ -167,6 +175,45 @@ void AAquariaPlayerController::ToggleUI()
 	}
 }
 
+bool AAquariaPlayerController::ToggleConstruction()
+{
+	if (!Construction)
+	{
+		return false;
+	}
+	if (Construction->IsActive())
+	{
+		Construction->End();
+		return false;
+	}
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD());
+	if (Hud && Hud->IsUIHidden())
+	{
+		Hud->SetUIHidden(false);
+	}
+	if (!Construction->Begin(GetFocusedTank()))
+	{
+		return false;
+	}
+	// The right side now shows the item in hand or selected, in place of a detail panel.
+	if (Hud && Hud->GetPanel() != EAquariaHudPanel::None)
+	{
+		Hud->OpenPanel(EAquariaHudPanel::None);
+	}
+	return true;
+}
+
+bool AAquariaPlayerController::ClickAtCursor()
+{
+	if (Construction && Construction->IsActive())
+	{
+		FVector Origin;
+		FVector Direction;
+		return DeprojectMousePositionToWorld(Origin, Direction) && Construction->ClickAlongRay(Origin, Direction);
+	}
+	return SelectFishUnderCursor();
+}
+
 bool AAquariaPlayerController::QuickSave()
 {
 	AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD());
@@ -257,7 +304,7 @@ void AAquariaPlayerController::HandleToggleOverlay()
 
 void AAquariaPlayerController::HandleSelect()
 {
-	SelectFishUnderCursor();
+	ClickAtCursor();
 }
 
 void AAquariaPlayerController::HandleCyclePanel()
@@ -283,4 +330,17 @@ void AAquariaPlayerController::HandleQuickLoad()
 void AAquariaPlayerController::HandleTimeScalePreset(int32 Index)
 {
 	SetTimeScalePreset(Index);
+}
+
+void AAquariaPlayerController::HandleToggleBuild()
+{
+	ToggleConstruction();
+}
+
+void AAquariaPlayerController::HandleBuildCommand(int32 Index)
+{
+	if (Construction && Construction->IsActive() && Index >= 0 && Index < FAquariaInputSet::NumBuildCommands)
+	{
+		Construction->Execute(static_cast<EAquariaBuildCommand>(Index));
+	}
 }

@@ -144,6 +144,33 @@ public:
 	/** The runtime meshes of the aquascape, one per item definition shown (tests, diagnostics). */
 	const TMap<FName, TObjectPtr<UInstancedStaticMeshComponent>>& GetScapeItemMeshes() const { return ScapeItemMeshes; }
 
+	/**
+	 * A world-space ray in tank-local cm (the aquascape's and the fish's space). OutRay spans
+	 * MaxDistanceCm of the world ray, so a parameter of 1 along it is MaxDistanceCm away. Returns
+	 * false for a ray without a direction.
+	 */
+	bool WorldRayToLocal(const FVector& WorldOrigin, const FVector& WorldDirection, double MaxDistanceCm, FVector& OutOrigin, FVector& OutRay) const;
+
+	/** Tank-local cm to world space. */
+	FTransform GetTankLocalToWorld() const;
+
+	/**
+	 * Construction mode's markers, drawn only in game worlds with placeholder translucent shapes:
+	 * the ghost of the item in hand (green where it may stand, red where it may not), a marker
+	 * around the selected item, and an item hidden while its ghost is moved.
+	 */
+	void ShowScapeGhost(const FAquariaScapeItemState& Ghost, bool bValid);
+	void HideScapeGhost();
+	/** Marks an item as selected (an invalid id clears it). The marker follows the item's edits. */
+	void SetSelectedScapeItem(const FGuid& ItemId);
+	/** Hides an item while it is moved (an invalid id shows every item). It still blocks fish and placement. */
+	void SetHiddenScapeItem(const FGuid& ItemId);
+	const FGuid& GetSelectedScapeItem() const { return SelectedScapeItem; }
+	const FGuid& GetHiddenScapeItem() const { return HiddenScapeItem; }
+	/** The markers, or null before they were first needed (tests). */
+	const UStaticMeshComponent* GetScapeGhostMesh() const { return ScapeGhostMesh; }
+	const UStaticMeshComponent* GetScapeSelectionMesh() const { return ScapeSelectionMesh; }
+
 	/** Where a feeding drops its food, tank-local cm. */
 	FVector GetFeedingPointLocal() const;
 
@@ -197,6 +224,10 @@ private:
 	/** Draws the aquascape and gives the fish its obstacles. */
 	void RefreshScape();
 	UInstancedStaticMeshComponent* FindOrAddScapeItemMesh(const UAquariaScapeItemDefinition& Definition);
+	/** Makes a construction marker mesh on first use (null outside game worlds). */
+	UStaticMeshComponent* FindOrAddScapeMarker(TObjectPtr<UStaticMeshComponent>& Marker, const TCHAR* Name);
+	/** Draws the selection marker around the selected item, or hides it. */
+	void UpdateSelectionMarker();
 	UStaticMesh* GetShapeMesh(EAquariaScapeShape Shape) const;
 	/** UndoScape (bUndo) or RedoScape. */
 	bool StepScapeHistory(bool bUndo);
@@ -274,6 +305,13 @@ private:
 	UPROPERTY(Transient)
 	TMap<FName, TObjectPtr<UInstancedStaticMeshComponent>> ScapeItemMeshes;
 
+	/** Construction mode's ghost and selection marker, made at play time when first needed. */
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> ScapeGhostMesh;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> ScapeSelectionMesh;
+
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UAquariaFilterComponent> Filter;
 
@@ -311,6 +349,10 @@ private:
 	FAquariaScapeHistory ScapeHistory;
 	/** How many unknown aquascape items the last warning was logged for, so it is logged once per change. */
 	int32 LoggedUnknownScapeItems = 0;
+	FGuid SelectedScapeItem;
+	FGuid HiddenScapeItem;
+	/** The ghost's colour as last set (0 none, 1 valid, 2 invalid), so it is not set again every frame. */
+	uint8 GhostLook = 0;
 	TArray<FString> ConfigurationErrors;
 	TArray<FString> ConfigurationWarnings;
 };

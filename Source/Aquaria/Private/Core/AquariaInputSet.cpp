@@ -22,6 +22,16 @@ namespace AquariaInputSetImpl
 		Mapping.Triggers.Add(NewObject<UInputTriggerPressed>(Context));
 	}
 
+	/** Maps Key to Action so the action fires once per press made while ChordAction (a held key) triggers. */
+	void MapPressedChorded(UInputMappingContext* Context, const UInputAction* Action, const FKey& Key, const UInputAction* ChordAction)
+	{
+		FEnhancedActionKeyMapping& Mapping = Context->MapKey(Action, Key);
+		Mapping.Triggers.Add(NewObject<UInputTriggerPressed>(Context));
+		UInputTriggerChordAction* Chord = NewObject<UInputTriggerChordAction>(Context);
+		Chord->ChordAction = ChordAction;
+		Mapping.Triggers.Add(Chord);
+	}
+
 	/** Maps a mouse axis to Action, active only while ChordAction (a held button) triggers. */
 	void MapChorded(UInputMappingContext* Context, const UInputAction* Action, const FKey& Key, const UInputAction* ChordAction)
 	{
@@ -48,8 +58,13 @@ namespace AquariaInputSetImpl
 bool FAquariaInputSet::IsComplete() const
 {
 	bool bComplete = Context && OrbitHold && PanHold && OrbitDrag && PanDrag && Zoom && PanKeys && OrbitKeys
-		&& Feed && TogglePause && ResetView && ToggleOverlay && Select && CyclePanel && ToggleUI && QuickSave && QuickLoad && TimeScalePresets.Num() == NumTimeScalePresets;
+		&& Feed && TogglePause && ResetView && ToggleOverlay && Select && CyclePanel && ToggleUI && QuickSave && QuickLoad && TimeScalePresets.Num() == NumTimeScalePresets
+		&& ToggleBuild && CtrlHold && BuildCommands.Num() == NumBuildCommands;
 	for (const TObjectPtr<UInputAction>& Action : TimeScalePresets)
+	{
+		bComplete = bComplete && Action;
+	}
+	for (const TObjectPtr<UInputAction>& Action : BuildCommands)
 	{
 		bComplete = bComplete && Action;
 	}
@@ -88,6 +103,12 @@ FAquariaInputSet FAquariaInputSet::Create(UObject* Outer)
 	for (int32 Index = 0; Index < NumTimeScalePresets; ++Index)
 	{
 		Set.TimeScalePresets.Add(MakeAction(Outer, *FString::Printf(TEXT("IA_TimeScale%d"), Index + 1), EInputActionValueType::Boolean));
+	}
+	Set.ToggleBuild = MakeAction(Outer, TEXT("IA_ToggleBuild"), EInputActionValueType::Boolean);
+	Set.CtrlHold = MakeAction(Outer, TEXT("IA_CtrlHold"), EInputActionValueType::Boolean);
+	for (int32 Index = 0; Index < NumBuildCommands; ++Index)
+	{
+		Set.BuildCommands.Add(MakeAction(Outer, *FString::Printf(TEXT("IA_Build%d"), Index), EInputActionValueType::Boolean));
 	}
 
 	// Mouse. The hold actions trigger while their button is down; the drags need them. When both
@@ -128,5 +149,30 @@ FAquariaInputSet FAquariaInputSet::Create(UObject* Outer)
 	{
 		MapPressed(Context, Set.TimeScalePresets[Index], SpeedKeys[Index]);
 	}
+
+	// Construction mode. Its commands do nothing outside it.
+	MapPressed(Context, Set.ToggleBuild, EKeys::B);
+	Context->MapKey(Set.CtrlHold, EKeys::LeftControl);
+	Context->MapKey(Set.CtrlHold, EKeys::RightControl);
+	auto Build = [&Set](EAquariaBuildCommand Command) { return Set.BuildCommands[static_cast<int32>(Command)].Get(); };
+	MapPressed(Context, Build(EAquariaBuildCommand::TurnLeft), EKeys::LeftBracket);
+	MapPressed(Context, Build(EAquariaBuildCommand::TurnLeft), EKeys::Comma);
+	MapPressed(Context, Build(EAquariaBuildCommand::TurnRight), EKeys::RightBracket);
+	MapPressed(Context, Build(EAquariaBuildCommand::TurnRight), EKeys::Period);
+	MapPressed(Context, Build(EAquariaBuildCommand::Smaller), EKeys::Hyphen);
+	MapPressed(Context, Build(EAquariaBuildCommand::Smaller), EKeys::Subtract);
+	MapPressed(Context, Build(EAquariaBuildCommand::Larger), EKeys::Equals);
+	MapPressed(Context, Build(EAquariaBuildCommand::Larger), EKeys::Add);
+	MapPressed(Context, Build(EAquariaBuildCommand::NudgeLeft), EKeys::Left);
+	MapPressed(Context, Build(EAquariaBuildCommand::NudgeRight), EKeys::Right);
+	MapPressed(Context, Build(EAquariaBuildCommand::NudgeBack), EKeys::Up);
+	MapPressed(Context, Build(EAquariaBuildCommand::NudgeFront), EKeys::Down);
+	MapPressed(Context, Build(EAquariaBuildCommand::Move), EKeys::M);
+	MapPressed(Context, Build(EAquariaBuildCommand::Delete), EKeys::Delete);
+	MapPressed(Context, Build(EAquariaBuildCommand::Delete), EKeys::BackSpace);
+	MapPressedChorded(Context, Build(EAquariaBuildCommand::Undo), EKeys::Z, Set.CtrlHold);
+	MapPressedChorded(Context, Build(EAquariaBuildCommand::Redo), EKeys::Y, Set.CtrlHold);
+	MapPressed(Context, Build(EAquariaBuildCommand::Cancel), EKeys::Escape);
+	MapPressed(Context, Build(EAquariaBuildCommand::ToggleSnap), EKeys::G);
 	return Set;
 }

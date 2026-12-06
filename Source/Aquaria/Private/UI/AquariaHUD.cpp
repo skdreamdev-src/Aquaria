@@ -11,6 +11,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/PlatformTime.h"
 #include "Save/AquariaSaveSubsystem.h"
+#include "Scape/AquariaConstructionComponent.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankActor.h"
@@ -32,6 +33,17 @@ UAquariaSimulationSubsystem* AAquariaHUD::GetSimulation() const
 	return World ? World->GetSubsystem<UAquariaSimulationSubsystem>() : nullptr;
 }
 
+UAquariaConstructionComponent* AAquariaHUD::GetConstruction() const
+{
+	const AAquariaPlayerController* Controller = Cast<AAquariaPlayerController>(GetOwningPlayerController());
+	return Controller ? Controller->GetConstruction() : nullptr;
+}
+
+void AAquariaHUD::HandleConstructionMessage(const FText& Message)
+{
+	ShowFeedback(Message);
+}
+
 void AAquariaHUD::BeginPlay()
 {
 	Super::BeginPlay();
@@ -43,6 +55,12 @@ void AAquariaHUD::BeginPlay()
 		UIFedHandle = Simulation->OnTankFed.AddUObject(this, &AAquariaHUD::HandleUIFed);
 		UIClockHandle = Simulation->OnClockChanged.AddUObject(this, &AAquariaHUD::MarkUIDirty);
 		UIReplacedHandle = Simulation->OnTankReplaced.AddUObject(this, &AAquariaHUD::HandleUIReplaced);
+	}
+	if (UAquariaConstructionComponent* Construction = GetConstruction())
+	{
+		BoundConstruction = Construction;
+		ConstructionChangedHandle = Construction->OnChanged.AddUObject(this, &AAquariaHUD::MarkUIDirty);
+		ConstructionMessageHandle = Construction->OnMessage.AddUObject(this, &AAquariaHUD::HandleConstructionMessage);
 	}
 	CreateHudWidget();
 	GetWorldTimerManager().SetTimer(RefreshTimer, this, &AAquariaHUD::HandleRefreshTimer, FMath::Max(RefreshIntervalSeconds, 0.05f), true);
@@ -61,6 +79,14 @@ void AAquariaHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		Simulation->OnClockChanged.Remove(UIClockHandle);
 		Simulation->OnTankReplaced.Remove(UIReplacedHandle);
 	}
+	if (UAquariaConstructionComponent* Construction = BoundConstruction.Get())
+	{
+		Construction->OnChanged.Remove(ConstructionChangedHandle);
+		Construction->OnMessage.Remove(ConstructionMessageHandle);
+	}
+	BoundConstruction.Reset();
+	ConstructionChangedHandle.Reset();
+	ConstructionMessageHandle.Reset();
 	UIReplacedHandle.Reset();
 	UISteppedHandle.Reset();
 	UIChangedHandle.Reset();
@@ -126,6 +152,34 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.Load = [WeakThis]()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->LoadGame(); }
+	};
+	// Construction requests show their result at once, not at the next timed refresh.
+	Callbacks.ToggleBuild = [WeakThis]()
+	{
+		AAquariaHUD* Hud = WeakThis.Get();
+		if (AAquariaPlayerController* Controller = Hud ? Cast<AAquariaPlayerController>(Hud->GetOwningPlayerController()) : nullptr)
+		{
+			Controller->ToggleConstruction();
+			Hud->RefreshNow();
+		}
+	};
+	Callbacks.PlaceItem = [WeakThis](FName DefinitionId)
+	{
+		AAquariaHUD* Hud = WeakThis.Get();
+		if (UAquariaConstructionComponent* Construction = Hud ? Hud->GetConstruction() : nullptr)
+		{
+			Construction->BeginPlacing(DefinitionId);
+			Hud->RefreshNow();
+		}
+	};
+	Callbacks.BuildCommand = [WeakThis](EAquariaBuildCommand Command)
+	{
+		AAquariaHUD* Hud = WeakThis.Get();
+		if (UAquariaConstructionComponent* Construction = Hud ? Hud->GetConstruction() : nullptr)
+		{
+			Construction->Execute(Command);
+			Hud->RefreshNow();
+		}
 	};
 
 	HudWidget = SNew(SAquariaHud, MoveTemp(Callbacks));
@@ -571,6 +625,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	State.Filtration = AquariaFilterView::Build(FilterInput);
 	State.FishList = AquariaFishView::BuildList(FishInput);
 	State.FishDetail = AquariaFishView::BuildDetail(FishInput, SelectedFish);
+	State.Construction = AquariaConstructionView::Build(AquariaConstructionView::MakeInput(GetConstruction()));
 	return State;
 }
 

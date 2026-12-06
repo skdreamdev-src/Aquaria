@@ -1,6 +1,7 @@
 // M3 panel content tests: the water-quality, filtration and fish panels are built from
 // simulation state by pure functions (no widgets), so their numbers, bands, explanations and
 // actions are checked here headless. The widgets that show them are tested in AquariaHudTests.
+// Construction mode's panels (M6) are built the same way (Aquaria.UI.Panels.ConstructionView).
 
 #include "AquariaTestHelpers.h"
 
@@ -12,7 +13,9 @@
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
 #include "AquariaWaterGuidance.h"
+#include "Scape/AquariaScapePlacement.h"
 #include "UI/AquariaConfirmGate.h"
+#include "UI/AquariaConstructionView.h"
 #include "UI/AquariaFilterView.h"
 #include "UI/AquariaFishView.h"
 #include "UI/AquariaUIFormat.h"
@@ -465,6 +468,149 @@ bool FAquariaConfirmGateTest::RunTest(const FString& Parameters)
 	Gate.Request(TEXT("tap:rings"), 300.0);
 	Gate.Reset();
 	TestFalse(TEXT("Reset disarms"), Gate.Request(TEXT("tap:rings"), 300.5));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaConstructionViewTest, "Aquaria.UI.Panels.ConstructionView", AquariaTest::Flags)
+
+bool FAquariaConstructionViewTest::RunTest(const FString& Parameters)
+{
+	const AquariaTest::FTestScape Scape;
+	const FAquariaTankGeometry Geometry;
+	auto Texts = [](const TArray<FAquariaScapeFact>& Facts)
+	{
+		TArray<FString> Out;
+		for (const FAquariaScapeFact& Fact : Facts)
+		{
+			Out.Add(Fact.Label.ToString() + TEXT(": ") + Fact.Value.ToString());
+		}
+		return Out;
+	};
+
+	// Outside construction mode nothing is shown.
+	FAquariaConstructionViewInput Input;
+	Input.Catalog = Scape.Catalog.Get();
+	const FAquariaConstructionView Off = AquariaConstructionView::Build(Input);
+	TestTrue(TEXT("Outside construction mode the view is empty"), !Off.bActive && Off.Categories.IsEmpty() && !Off.bHasSubject && Off.Instruction.IsEmpty());
+
+	// Construction mode with nothing in hand: the catalog by category, and what to do.
+	const FAquariaScapeItemState Stone = Scape.MakeItem(*Scape.Stone, 0.0, 0.0, 1.2, 30.0);
+	const FAquariaScapeItemState Fern = Scape.MakeItem(*Scape.Fern, -8.0, 30.0);
+	Input.bActive = true;
+	Input.Geometry = &Geometry;
+	Input.Items = { Stone, Fern };
+	FAquariaConstructionView View = AquariaConstructionView::Build(Input);
+	TestTrue(TEXT("In construction mode the view is shown"), View.bActive && View.Tool == EAquariaBuildTool::Select);
+	if (TestEqual(TEXT("Categories with items are listed, in a fixed order"), View.Categories.Num(), 3))
+	{
+		TestTrue(TEXT("...rocks first, in the catalog's order"), View.Categories[0].Category == EAquariaScapeCategory::Rock && View.Categories[0].Title.ToString() == TEXT("Rocks")
+			&& View.Categories[0].Items.Num() == 2 && View.Categories[0].Items[0].DefinitionId == Scape.Stone->ItemId && View.Categories[0].Items[1].DefinitionId == Scape.Slab->ItemId);
+		TestTrue(TEXT("...then driftwood"), View.Categories[1].Category == EAquariaScapeCategory::Driftwood && View.Categories[1].Items.Num() == 1);
+		TestTrue(TEXT("...then plants (no decorations: the catalog has none)"), View.Categories[2].Title.ToString() == TEXT("Plants") && View.Categories[2].Items.Num() == 3);
+		const FAquariaScapeCardView& StoneCard = View.Categories[0].Items[0];
+		TestEqual(TEXT("A card shows the item's name"), StoneCard.Name.ToString(), FString(TEXT("test stone")));
+		TestEqual(TEXT("...its size at scale 1, width x depth x height"), StoneCard.Detail.ToString(), FString(TEXT("10 x 10 x 8.5 cm")));
+		TestEqual(TEXT("A branch's length is its width"), View.Categories[1].Items[0].Detail.ToString(), FString(TEXT("30 x 6 x 6 cm")));
+		TestEqual(TEXT("A plant's card says where it usually goes"), View.Categories[2].Items[0].Detail.ToString(), FString(TEXT("Midground · 12 x 12 x 15 cm")));
+		TestTrue(TEXT("...and carries the description and colour"), StoneCard.Description.ToString() == TEXT("A test item.") && StoneCard.Color == Scape.Stone->Color);
+		TestFalse(TEXT("Nothing is in hand"), StoneCard.bInHand);
+	}
+	TestTrue(TEXT("It says what to do"), View.Instruction.ToString().StartsWith(TEXT("Pick an item to place")));
+	TestTrue(TEXT("Without a selection there is no subject, and nothing to turn, move or remove"), !View.bHasSubject && !View.bCanAdjust && !View.bCanMove && !View.bCanDelete);
+	TestEqual(TEXT("The items are counted against the limit"), View.ItemCount.ToString(), FString(TEXT("2 of 48 items")));
+	TestFalse(TEXT("...far from it"), View.bFull);
+	TestEqual(TEXT("Snapping's steps are named"), View.SnapDetail.ToString(), FString(TEXT("1 cm grid, 15° turns, 0.1x sizes")));
+	TestTrue(TEXT("The keys are listed"), View.KeysHint.ToString().Contains(TEXT("Ctrl+Z undo")));
+
+	Input.bSnap = false;
+	Input.bCanUndo = true;
+	View = AquariaConstructionView::Build(Input);
+	TestEqual(TEXT("Without snapping, the fine steps are named"), View.SnapDetail.ToString(), FString(TEXT("Fine steps: 0.2 cm, 1°, 0.02x")));
+	TestTrue(TEXT("Undo and redo follow the history"), View.bCanUndo && !View.bCanRedo);
+
+	// The selected stone: its facts, and every command but placing.
+	Input.SelectedItemId = Stone.ItemId;
+	View = AquariaConstructionView::Build(Input);
+	TestTrue(TEXT("The selected item is the subject"), View.bHasSubject && !View.bSubjectInHand && View.SubjectName.ToString() == TEXT("test stone") && View.SubjectKind.ToString() == TEXT("Rock"));
+	TestTrue(TEXT("...placed"), View.SubjectBand == EAquariaWaterBand::Safe && View.SubjectStatus.ToString() == TEXT("Placed") && View.Problems.IsEmpty());
+	const TArray<FString> StoneFacts = Texts(View.Facts);
+	const TArray<FString> ExpectedFacts = {
+		TEXT("Size: 12 x 12 x 10.2 cm (width x depth x height)"),
+		TEXT("Scale: 1.2x (from 0.5x to 2.5x)"),
+		TEXT("Turned: 30°"),
+		TEXT("Position: 60 cm from the left glass, 22.5 cm from the front") };
+	if (!TestTrue(TEXT("...with its size, scale, turn and position"), StoneFacts == ExpectedFacts))
+	{
+		AddInfo(TEXT("Facts shown: ") + FString::Join(StoneFacts, TEXT(" | ")));
+	}
+	TestTrue(TEXT("...and its description"), View.Description.ToString() == TEXT("A test item."));
+	TestTrue(TEXT("It can be turned, sized, nudged, moved and removed"), View.bCanAdjust && View.bCanNudge && View.bCanMove && View.bCanDelete);
+	TestTrue(TEXT("The hint names those commands"), View.Instruction.ToString().Contains(TEXT("move it (M)")));
+	Input.SelectedItemId = Fern.ItemId;
+	View = AquariaConstructionView::Build(Input);
+	TestEqual(TEXT("A plant's kind says where it usually goes"), View.SubjectKind.ToString(), FString(TEXT("Plant · Midground")));
+	Input.SelectedItemId = FGuid::NewGuid();
+	View = AquariaConstructionView::Build(Input);
+	TestFalse(TEXT("A selection that is not in the tank is no subject"), View.bHasSubject || View.bCanMove || View.bCanDelete);
+
+	// A new fern in hand: no place until the cursor points at the floor.
+	Input.SelectedItemId.Invalidate();
+	Input.Tool = EAquariaBuildTool::Place;
+	Input.Ghost = Scape.MakeItem(*Scape.Fern, 10.0, -20.0);
+	Input.bGhostShown = false;
+	View = AquariaConstructionView::Build(Input);
+	TestTrue(TEXT("The fern's card is marked as in hand"), View.Categories.Num() == 3 && View.Categories[2].Items[0].bInHand && !View.Categories[0].Items[0].bInHand);
+	TestTrue(TEXT("The item in hand is the subject"), View.bHasSubject && View.bSubjectInHand && View.SubjectName.ToString() == TEXT("test fern"));
+	TestTrue(TEXT("...with no place yet"), View.SubjectBand == EAquariaWaterBand::Unknown && View.SubjectStatus.ToString() == TEXT("No place yet"));
+	TestTrue(TEXT("...and no position"), View.Facts.Num() == 3 && !Texts(View.Facts).ContainsByPredicate([](const FString& Fact) { return Fact.StartsWith(TEXT("Position")); }));
+	TestEqual(TEXT("...saying where to point"), View.Instruction.ToString(), FString(TEXT("Point at the tank's floor to place test fern.")));
+	TestTrue(TEXT("It can be turned and sized, not moved or removed"), View.bCanAdjust && !View.bCanMove && !View.bCanDelete);
+	TestFalse(TEXT("...nor nudged from the panel (the cursor would leave the tank)"), View.bCanNudge);
+
+	// Where it fits, and where it doesn't (with the rules' reasons).
+	FAquariaScapeContext Context;
+	Context.Geometry = Geometry;
+	Context.Catalog = Scape.Catalog.Get();
+	Context.Items = Input.Items;
+	FAquariaScapeCheck Check = AquariaScapePlacement::Check(Context, Input.Ghost);
+	Input.bGhostShown = true;
+	Input.Check = &Check;
+	View = AquariaConstructionView::Build(Input);
+	TestTrue(TEXT("Where it may stand, it fits"), Check.IsValid() && View.SubjectBand == EAquariaWaterBand::Safe && View.SubjectStatus.ToString() == TEXT("Fits here") && View.Problems.IsEmpty());
+	TestTrue(TEXT("...shown where it would stand"), Texts(View.Facts).Contains(TEXT("Position: 40 cm from the left glass, 32.5 cm from the front")));
+	TestTrue(TEXT("...and a click places it"), View.Instruction.ToString().StartsWith(TEXT("Click to place test fern")));
+	Input.Ghost = Scape.MakeItem(*Scape.Slab, 0.0, 0.0);
+	Check = AquariaScapePlacement::Check(Context, Input.Ghost);
+	View = AquariaConstructionView::Build(Input);
+	TestTrue(TEXT("On the stone, a slab can't stand"), !Check.IsValid() && View.SubjectBand == EAquariaWaterBand::Danger && View.SubjectStatus.ToString() == TEXT("Can't stand here"));
+	TestTrue(TEXT("...for the rules' reasons"), View.Problems.Num() == Check.Reasons.Num() && View.Problems.Num() > 0 && View.Problems[0].ToString() == Check.Reasons[0].ToString());
+	TestTrue(TEXT("...which the hint says"), View.Instruction.ToString().Contains(TEXT("can't stand here")));
+
+	// Moving the selected stone: it can be removed, not picked up again.
+	Input.Tool = EAquariaBuildTool::Move;
+	Input.SelectedItemId = Stone.ItemId;
+	Input.Ghost = Stone;
+	Input.Ghost.PositionCm.Y = 20.0;
+	Context.Items = { Fern };
+	Check = AquariaScapePlacement::Check(Context, Input.Ghost);
+	View = AquariaConstructionView::Build(Input);
+	TestTrue(TEXT("The stone being moved is the subject"), View.bSubjectInHand && View.SubjectName.ToString() == TEXT("test stone") && View.SubjectStatus.ToString() == TEXT("Fits here"));
+	TestTrue(TEXT("...and the hint says how to put it back"), View.Instruction.ToString().Contains(TEXT("Esc puts it back")));
+	TestTrue(TEXT("...it can be removed, not picked up again"), View.bCanDelete && !View.bCanMove && View.bCanAdjust);
+	TestFalse(TEXT("No card is in hand while moving"), View.Categories[0].Items[0].bInHand);
+
+	// An item of a definition the catalog lacks, and a full tank.
+	Input.Tool = EAquariaBuildTool::Select;
+	FAquariaScapeItemState Unknown = Scape.MakeItem(*Scape.Stone, 10.0, 40.0);
+	Unknown.DefinitionId = TEXT("scape.gone");
+	Input.Items = { Unknown };
+	Input.SelectedItemId = Unknown.ItemId;
+	View = AquariaConstructionView::Build(Input);
+	TestTrue(TEXT("An unknown item is named from its id and can't be adjusted"), View.bHasSubject && View.SubjectName.ToString() == TEXT("Gone") && !View.bCanAdjust && View.Facts.IsEmpty() && View.bCanDelete);
+	Input.Items.Init(Stone, AquariaScapePlacement::MaxItemsPerTank);
+	Input.SelectedItemId.Invalidate();
+	View = AquariaConstructionView::Build(Input);
+	TestTrue(TEXT("A full tank says so"), View.bFull && View.ItemCount.ToString() == TEXT("48 of 48 items"));
 	return true;
 }
 

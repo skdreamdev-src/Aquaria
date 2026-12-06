@@ -100,9 +100,10 @@ namespace AquariaTest
 	}
 
 	/**
-	 * Test aquascape items and a catalog of all of them. The stone has the shape, size and sink of
-	 * the slice's river stone (Data/scape_items.json), so FSliceSwimSpace can rebuild the startup
-	 * tank's obstacles; the rest are independent of the content.
+	 * Test aquascape items and a catalog of all of them. Each has the shape, size and sink of one of
+	 * the slice's items (Data/scape_items.json: river stone, slate slab, branch driftwood, Java fern,
+	 * Vallisneria, dwarf carpet), so FSliceSwimSpace can rebuild the startup tank's obstacles; their
+	 * names, scale ranges and colours are the tests' own.
 	 */
 	struct FTestScape
 	{
@@ -140,12 +141,13 @@ namespace AquariaTest
 	};
 
 	/**
-	 * The slice tank's water (tank-local cm) with its stones and filter pipes, what its fish swim
+	 * The slice tank's water (tank-local cm) with its aquascape and filter pipes, what its fish swim
 	 * in. The water and the pipes come from the game's own code (the default geometry is the
-	 * slice's, and the test canister has the slice's pipe sizes); the stones are the slice's
-	 * (positions and scales from Data/tank_setup.json) and their obstacles come from the placement
-	 * rules. Aquaria.Content.StartupMapHasConfiguredTank checks all of it against the startup
-	 * tank, which the import builds from Data/tank_setup.json, scape_items.json and filter_models.json.
+	 * slice's, and the test canister has the slice's pipe sizes); the aquascape is the slice's
+	 * (items, positions, turns and scales from Data/tank_setup.json, in its order) and its obstacles
+	 * come from the placement rules. Aquaria.Content.StartupMapHasConfiguredTank checks all of it
+	 * against the startup tank, which the import builds from Data/tank_setup.json, scape_items.json
+	 * and filter_models.json.
 	 */
 	struct FSliceSwimSpace
 	{
@@ -155,9 +157,36 @@ namespace AquariaTest
 		FSliceSwimSpace()
 		{
 			const FTestScape Scape;
-			for (const FVector& Stone : { FVector(8.0, -32.0, 2.0), FVector(10.0, 30.0, 1.6), FVector(-6.0, 8.0, 1.0) })
+			struct FEntry
 			{
-				AquariaScapePlacement::AppendObstacles(*Scape.Stone, Scape.MakeItem(*Scape.Stone, Stone.X, Stone.Y, Stone.Z), Obstacles);
+				const UAquariaScapeItemDefinition* Item;
+				double X;
+				double Y;
+				double YawDeg;
+				double Scale;
+			};
+			const FEntry Entries[] = {
+				{ Scape.Stone.Get(), 6.0, -22.0, 0.0, 2.2 },
+				{ Scape.Stone.Get(), -5.0, -5.0, 0.0, 1.4 },
+				{ Scape.Stone.Get(), -13.0, -31.0, 0.0, 0.9 },
+				{ Scape.Branch.Get(), 3.0, 28.0, 20.0, 1.5 },
+				{ Scape.Slab.Get(), -15.0, 9.0, 10.0, 0.6 },
+				{ Scape.Grass.Get(), 19.0, -45.0, 0.0, 1.3 },
+				{ Scape.Grass.Get(), 17.0, -39.0, 0.0, 1.1 },
+				{ Scape.Grass.Get(), 19.0, -33.0, 0.0, 1.3 },
+				{ Scape.Grass.Get(), 19.0, 0.0, 0.0, 1.2 },
+				{ Scape.Grass.Get(), 18.0, 30.0, 0.0, 1.3 },
+				{ Scape.Grass.Get(), 19.0, 37.0, 0.0, 1.1 },
+				{ Scape.Grass.Get(), 17.0, 44.0, 0.0, 1.3 },
+				{ Scape.Fern.Get(), -8.0, 24.0, 0.0, 1.0 },
+				{ Scape.Fern.Get(), 12.0, -4.0, 30.0, 1.1 },
+				{ Scape.Fern.Get(), -8.0, -45.0, 15.0, 0.9 },
+				{ Scape.Carpet.Get(), -15.0, -51.0, 0.0, 0.7 },
+				{ Scape.Carpet.Get(), -16.0, 46.0, 0.0, 0.6 },
+			};
+			for (const FEntry& Entry : Entries)
+			{
+				AquariaScapePlacement::AppendObstacles(*Entry.Item, Scape.MakeItem(*Entry.Item, Entry.X, Entry.Y, Entry.Scale, Entry.YawDeg), Obstacles);
 			}
 			Obstacles.Append(UAquariaFilterComponent::ComputeLayout(FAquariaTankGeometry(), MakeFilterModel().Get()).Obstacles);
 		}

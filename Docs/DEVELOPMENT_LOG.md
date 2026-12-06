@@ -4,6 +4,74 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-05 — M6: Construction mode (Phase 2)
+
+### Decisions
+- **Construction mode is a component on the player controller** (`UAquariaConstructionComponent`), not part of the HUD or the tank: keys and HUD buttons reach the same commands, and every change still goes through the tank actor, so the M5 placement rules and undo history apply to everything the player does.
+- **B enters and leaves it.** A new item is taken from the item panel; its ghost follows the cursor's ray to the tank's floor (the substrate, or the foot of the glass it points at), green where it may stand and red where it may not. A click places it, and the next one of the same kind is in hand at once, turned the same way, so a row of plants takes one click each.
+- **Items stop at the glass.** The item in hand is kept 0.5 cm inside the glass as it follows the cursor, so pointing at the foot of the back glass, as much of the front view does, stands it in front of the glass instead of showing a red ghost.
+- **Nudging the item in hand** works while the cursor stays still: a click with the cursor unmoved places it where it was nudged. The panel's nudge buttons are for placed items only, since reaching them moves the cursor.
+- **Selecting and editing.** A click on a placed item selects it, a click on open water clears the selection. The selected item turns, sizes and nudges in place (each an undoable edit, refused with the rules' reason if it can't stand so), moves (M) and is removed (Delete; undo brings it back, so no confirmation is asked).
+- **Esc steps back** one level: it puts away what is in hand, then clears the selection, then leaves construction mode.
+- **Snapping is on by default:** a 1 cm grid, 15 degree turns and 0.1x sizes. G turns it off for fine steps of 0.2 cm, 1 degree and 0.02x. A step from between grid lines goes to the next line in its direction.
+- **Keys:** `[` `,` and `]` `.` turn; `-` and `=` size; the arrows nudge (tank-relative: left, right, back, front); Ctrl+Z and Ctrl+Y undo and redo (chords on a held Ctrl, so Z and Y alone do nothing). None of them clash with the existing keys; they act only in construction mode.
+- **The HUD:** the item panel on the left, the construction panel on the right (what to do now, the item in hand or selected, whether it fits and why not, its size, scale, turn and position, nudge buttons), and a construction toolbar in place of the usual one. Buttons that can't act now are disabled. A detail panel opened in construction mode takes the right side until it is closed. Panels are now as tall as their content, then scroll.
+- **A richer starting aquascape** (17 items): three river stones as the focal group left of centre, a diagonal branch on the right, a low slate slab, Vallisneria along the back, three Java ferns and two carpet patches in the front corners, leaving open water in the front middle. It passes the placement rules (setup validation checks it), and the fish tests' slice fixture mirrors it.
+- Substrate editing and equipment placement stay out of construction mode for now (equipment is Phase 4).
+- **Phase 2 acceptance** ("player can create and save a simple aquascape") is met in automation: construction mode places, edits and removes items in a world (`Aquaria.World.ConstructionMode`), and aquascape edits save and load (`Aquaria.World.Aquascape`, M5). It has not been checked on screen. Of Phase 2's scope, substrate and equipment placement remain open.
+
+### Completed
+- **`Aquaria`:**
+  - `Scape/`: `AquariaConstruction` (ray to floor, picking along a ray, snapping) and `UAquariaConstructionComponent`.
+  - The tank actor: the ghost and selection markers, an item hidden while it is moved, `WorldRayToLocal`.
+  - Input: the B toggle, fourteen construction commands and a held-Ctrl action for the chords (47 key mappings); the click routes to construction mode while it is on.
+  - UI: `FAquariaConstructionView` (pure view builder), the item panel, construction panel and construction toolbar in `SAquariaHud`, the toolbar's Build button, and the HUD's binding to the component (refresh on change, messages as feedback). The controls hint lists B.
+  - `Data/tank_setup.json`: the new starting aquascape, imported into the startup map.
+- **5 new automation tests, 114 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Ray to floor, picking, snapped and fine steps (`Aquaria.Scape.Construction.*`) | 2 |
+  | The construction panels' content (`Aquaria.UI.Panels.ConstructionView`) | 1 |
+  | The construction panels and their buttons in the widget (`Aquaria.UI.Hud.ConstructionPanels`) | 1 |
+  | Construction mode in a world: placing, refusals, selecting, editing, moving, undo, redo, removing, snapping, Esc, the keys and the HUD (`Aquaria.World.ConstructionMode`) | 1 |
+
+  Existing tests now also cover the construction keys (`Aquaria.UI.InputBindings`) and the richer starting aquascape (the slice fixture and the startup tank's obstacles).
+- **Docs:** `TECHNICAL_ARCHITECTURE.md` §9 and §11.
+
+### Review
+An independent review read the M6 changes. It found the ray, picking and snapping maths, the component's states and delegate lifetimes, the key mappings (no clashes; Z and Y fire nothing alone), the widget's rebuild tracking, the view builder's texts, the HUD wiring and the slice fixture's data correct. Its findings, all confirmed in the code and fixed:
+- **A nudge of the item in hand was lost on the click**, which re-aimed it at the cursor. A click along the ray last aimed along now places it where it is; the panel's nudge buttons are for placed items only.
+- **A load while moving** kept the ghost of the state before the load, and the next click would have written it over the loaded item. A load now puts back the item being moved, with a message.
+- **Pointing at the foot of a glass wall always gave a red ghost** (the point lay on the glass). Items are now kept inside the glass.
+- **Leaving construction mode** by B, Done or a stopped tank said nothing (the last message stayed on screen). Leaving now always says so.
+- Undo or redo with nothing to undo put back an item being moved; a failed removal gave no message; `MaxReachCm`'s doc claimed it limits the floor; the selection marker made a new material instance on each selection; a comment and two doc lines were wrong.
+- **Tests added:** a nudge kept by the click, the foot of the back glass, a load while moving, undo with nothing to undo, and leaving with B while moving.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, after the review fixes.
+- Full automation suite: **114 of 114 passed**, with no warnings (`succeededWithWarnings` 0) and no error lines in the run's log.
+- `ImportContent.py` ran OK with the new starting aquascape; a second run changed nothing (every file under `Content` hashed the same).
+- Not verified: anything on screen (see Known issues).
+
+### Known issues
+- **Nothing rendered has been seen.** The ghost's colours and translucency, the selection marker, the panels' layout and the new aquascape's look are untested on screen; this machine's GPU (Intel UHD 630, deny-listed driver, over RDP) can't run the game's view. The cursor's deprojection is the engine's and isn't exercised headless; the tests aim along world rays instead.
+- **Esc also stops PIE** in the editor (its own binding). In a packaged game it is construction mode's alone.
+- **Nudges are tank-relative**, not camera-relative: from a turned camera, "left" is still towards the tank's left glass.
+- The HUD's buttons don't take keyboard focus, so the panels are reached by mouse and hotkeys, not by Tab.
+- Items can't stack, and picking treats each item as its placeholder's box (a cone or a sphere is picked a little outside its shape).
+- **Open from earlier milestones:**
+  - Move the repository to a short path such as `D:\Dev\Aquaria`; the longest path is 217 of Windows' 260 characters.
+  - The 75% framing goal meets the 2.4:1 slice tank at 61% of a 16:9 view (76% at 21:9, 55% at 16:10, 46% at 4:3).
+  - The M2 bound on pellets shown per fish holds only while every fish is equally hungry.
+  - Save identity beyond `TankId` (Level Instances, child-actor tanks).
+  - The filter check measures against the intake strainer's capsule (2 cm below the drawn strainer).
+
+### Next
+- Phase 3, expanded ecosystem, in four milestones: M7 plants in the simulation (growth, light, nutrient uptake, oxygen, trimming), M8 algae pressure and clarity, M9 fish health, stress and compatibility (including schooling), M10 more water chemistry (pH drift with alkalinity).
+
+---
+
 ## 2026-12-05 — M5: Aquascape model (Phase 2 begins)
 
 ### Decisions

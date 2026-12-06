@@ -43,6 +43,12 @@ namespace AquariaTankActorImpl
 	const FLinearColor StandColor(0.09f, 0.055f, 0.03f);
 	const FLinearColor GlassColor(0.80f, 0.95f, 1.0f);
 	const FLinearColor WaterSurfaceColor(0.45f, 0.75f, 0.85f);
+	// Construction mode's translucent markers.
+	const FLinearColor GhostValidColor(0.35f, 1.0f, 0.55f);
+	const FLinearColor GhostInvalidColor(1.0f, 0.25f, 0.2f);
+	const FLinearColor SelectionColor(0.55f, 0.85f, 1.0f);
+	/** The selection marker is this much larger than the item, so it shows around it. */
+	constexpr double SelectionMarkerScale = 1.08;
 
 	FTransform BoxTransform(const FBox& Box)
 	{
@@ -901,6 +907,13 @@ void AAquariaTankActor::StopSimulation(bool bRemoveState)
 	ScapeHistory.Clear();
 	ActiveTankId.Invalidate();
 	bUsingSessionId = false;
+	SelectedScapeItem.Invalidate();
+	HiddenScapeItem.Invalidate();
+	HideScapeGhost();
+	if (ScapeSelectionMesh)
+	{
+		ScapeSelectionMesh->SetVisibility(false);
+	}
 	if (FishSchool)
 	{
 		FishSchool->StopSchool();
@@ -1154,6 +1167,118 @@ UInstancedStaticMeshComponent* AAquariaTankActor::FindOrAddScapeItemMesh(const U
 	return Component;
 }
 
+UStaticMeshComponent* AAquariaTankActor::FindOrAddScapeMarker(TObjectPtr<UStaticMeshComponent>& Marker, const TCHAR* Name)
+{
+	using namespace AquariaTankActorImpl;
+
+	const UWorld* World = GetWorld();
+	if (Marker || !World || !World->IsGameWorld())
+	{
+		return Marker;
+	}
+	Marker = NewObject<UStaticMeshComponent>(this, MakeUniqueObjectName(this, UStaticMeshComponent::StaticClass(), FName(Name)), RF_Transient);
+	Marker->SetupAttachment(TankRoot);
+	Marker->SetMaterial(0, GlassMaterial);
+	ConfigurePrimitive(Marker);
+	Marker->SetCastShadow(false);
+	Marker->SetVisibility(false);
+	Marker->RegisterComponent();
+	return Marker;
+}
+
+FTransform AAquariaTankActor::GetTankLocalToWorld() const
+{
+	return TankRoot ? TankRoot->GetComponentTransform() : GetActorTransform();
+}
+
+bool AAquariaTankActor::WorldRayToLocal(const FVector& WorldOrigin, const FVector& WorldDirection, double MaxDistanceCm, FVector& OutOrigin, FVector& OutRay) const
+{
+	const FVector Direction = WorldDirection.GetSafeNormal();
+	if (Direction.IsZero() || !FMath::IsFinite(MaxDistanceCm) || MaxDistanceCm <= 0.0 || WorldOrigin.ContainsNaN() || !TankRoot)
+	{
+		return false;
+	}
+	// The far end moves too, which keeps the ray's length right under scale.
+	const FTransform& ToWorld = TankRoot->GetComponentTransform();
+	OutOrigin = ToWorld.InverseTransformPosition(WorldOrigin);
+	OutRay = ToWorld.InverseTransformPosition(WorldOrigin + Direction * MaxDistanceCm) - OutOrigin;
+	return !OutRay.IsNearlyZero();
+}
+
+void AAquariaTankActor::ShowScapeGhost(const FAquariaScapeItemState& Ghost, bool bValid)
+{
+	using namespace AquariaTankActorImpl;
+
+	const UAquariaScapeItemDefinition* Definition = Setup.ScapeCatalog ? Setup.ScapeCatalog->FindItem(Ghost.DefinitionId) : nullptr;
+	UStaticMeshComponent* Marker = Definition ? FindOrAddScapeMarker(ScapeGhostMesh, TEXT("ScapeGhost")) : nullptr;
+	if (!Marker || Ghost.PositionCm.ContainsNaN() || !FMath::IsFinite(Ghost.Scale) || Ghost.Scale <= 0.0)
+	{
+		HideScapeGhost();
+		return;
+	}
+	Marker->SetStaticMesh(GetShapeMesh(Definition->Shape));
+	Marker->SetRelativeTransform(AquariaScapePlacement::GetShapeTransform(*Definition, Ghost));
+	const uint8 Look = bValid ? 1 : 2;
+	if (GhostLook != Look)
+	{
+		SetColor(Marker, GlassMaterial, bValid ? GhostValidColor : GhostInvalidColor);
+		GhostLook = Look;
+	}
+	Marker->SetVisibility(true);
+}
+
+void AAquariaTankActor::HideScapeGhost()
+{
+	if (ScapeGhostMesh)
+	{
+		ScapeGhostMesh->SetVisibility(false);
+	}
+}
+
+void AAquariaTankActor::SetSelectedScapeItem(const FGuid& ItemId)
+{
+	SelectedScapeItem = ItemId;
+	UpdateSelectionMarker();
+}
+
+void AAquariaTankActor::SetHiddenScapeItem(const FGuid& ItemId)
+{
+	if (HiddenScapeItem != ItemId)
+	{
+		HiddenScapeItem = ItemId;
+		RefreshScape();
+	}
+}
+
+void AAquariaTankActor::UpdateSelectionMarker()
+{
+	using namespace AquariaTankActorImpl;
+
+	const FAquariaTankState* State = GetSimulationState();
+	const FAquariaScapeItemState* Item = State && SelectedScapeItem.IsValid() ? State->FindScapeItem(SelectedScapeItem) : nullptr;
+	const UAquariaScapeItemDefinition* Definition = Item && Setup.ScapeCatalog ? Setup.ScapeCatalog->FindItem(Item->DefinitionId) : nullptr;
+	UStaticMeshComponent* Marker = Definition ? FindOrAddScapeMarker(ScapeSelectionMesh, TEXT("ScapeSelection")) : ScapeSelectionMesh.Get();
+	if (!Marker)
+	{
+		return;
+	}
+	if (!Definition || Item->ItemId == HiddenScapeItem)
+	{
+		Marker->SetVisibility(false);
+		return;
+	}
+	FTransform Transform = AquariaScapePlacement::GetShapeTransform(*Definition, *Item);
+	Transform.SetScale3D(Transform.GetScale3D() * SelectionMarkerScale);
+	Marker->SetStaticMesh(GetShapeMesh(Definition->Shape));
+	Marker->SetRelativeTransform(Transform);
+	// Coloured once: a new material instance on every selection would only make garbage.
+	if (!Cast<UMaterialInstanceDynamic>(Marker->GetMaterial(0)))
+	{
+		SetColor(Marker, GlassMaterial, SelectionColor);
+	}
+	Marker->SetVisibility(true);
+}
+
 void AAquariaTankActor::RefreshScape()
 {
 	using namespace AquariaTankActorImpl;
@@ -1171,6 +1296,11 @@ void AAquariaTankActor::RefreshScape()
 		// starting aquascape, which may hold the bad values setup validation reported.
 		if (Item.PositionCm.ContainsNaN() || !FMath::IsFinite(Item.YawDeg) || !FMath::IsFinite(Item.Scale) || Item.Scale <= 0.0)
 		{
+			continue;
+		}
+		if (Item.ItemId.IsValid() && Item.ItemId == HiddenScapeItem)
+		{
+			// Being moved: its ghost is drawn instead. It is still an obstacle for the fish.
 			continue;
 		}
 		const UAquariaScapeItemDefinition* Definition = Setup.ScapeCatalog ? Setup.ScapeCatalog->FindItem(Item.DefinitionId) : nullptr;
@@ -1212,6 +1342,7 @@ void AAquariaTankActor::RefreshScape()
 	}
 	LoggedUnknownScapeItems = Unknown;
 
+	UpdateSelectionMarker();
 	if (FishSchool && FishSchool->IsRunning())
 	{
 		FishSchool->SetObstacles(BuildSwimObstacles());

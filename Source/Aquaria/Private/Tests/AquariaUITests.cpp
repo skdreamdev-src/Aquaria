@@ -268,13 +268,43 @@ bool FAquariaInputBindingsTest::RunTest(const FString& Parameters)
 		{ Set.TimeScalePresets[1], EKeys::Two, TEXT("2 sets speed 2") },
 		{ Set.TimeScalePresets[2], EKeys::Three, TEXT("3 sets speed 3") },
 		{ Set.TimeScalePresets[3], EKeys::Four, TEXT("4 sets speed 4") },
+		{ Set.ToggleBuild, EKeys::B, TEXT("B toggles construction mode") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::TurnLeft), EKeys::LeftBracket, TEXT("[ turns left") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::TurnLeft), EKeys::Comma, TEXT(", turns left") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::TurnRight), EKeys::RightBracket, TEXT("] turns right") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::TurnRight), EKeys::Period, TEXT(". turns right") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::Smaller), EKeys::Hyphen, TEXT("- makes smaller") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::Smaller), EKeys::Subtract, TEXT("Keypad - makes smaller") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::Larger), EKeys::Equals, TEXT("= makes larger") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::Larger), EKeys::Add, TEXT("Keypad + makes larger") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::NudgeLeft), EKeys::Left, TEXT("Left arrow nudges left") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::NudgeRight), EKeys::Right, TEXT("Right arrow nudges right") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::NudgeBack), EKeys::Up, TEXT("Up arrow nudges back") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::NudgeFront), EKeys::Down, TEXT("Down arrow nudges forward") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::Move), EKeys::M, TEXT("M moves the selected item") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::Delete), EKeys::Delete, TEXT("Delete removes it") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::Delete), EKeys::BackSpace, TEXT("Backspace removes it") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::Cancel), EKeys::Escape, TEXT("Esc cancels") },
+		{ Set.GetBuildCommand(EAquariaBuildCommand::ToggleSnap), EKeys::G, TEXT("G toggles snapping") },
 	};
 	for (const FCommand& Command : Commands)
 	{
 		const int32 Index = IndexOf(Command.Action, Command.Key);
 		TestTrue(FString::Printf(TEXT("%s, once per press"), Command.What), Index != INDEX_NONE && IsPressedOnly(Index));
 	}
-	TestEqual(TEXT("No other mappings exist"), Mappings.Num(), 25);
+
+	// Undo and redo: Ctrl+Z and Ctrl+Y, once per press of Z or Y while a Ctrl key is held.
+	const int32 LeftCtrl = IndexOf(Set.CtrlHold, EKeys::LeftControl);
+	const int32 RightCtrl = IndexOf(Set.CtrlHold, EKeys::RightControl);
+	TestTrue(TEXT("Either Ctrl key holds the chord"), LeftCtrl != INDEX_NONE && IsPlain(LeftCtrl) && RightCtrl != INDEX_NONE && IsPlain(RightCtrl));
+	auto IsPressedWithCtrl = [&](int32 Index)
+	{
+		return Index != INDEX_NONE && Triggers(Index).Num() == 2 && Triggers(Index).ContainsByPredicate([](const TObjectPtr<UInputTrigger>& T) { return T && T->IsA<UInputTriggerPressed>(); })
+			&& ChordOf(Index) == Set.CtrlHold && Modifiers(Index).Num() == 0;
+	};
+	TestTrue(TEXT("Ctrl+Z undoes"), IsPressedWithCtrl(IndexOf(Set.GetBuildCommand(EAquariaBuildCommand::Undo), EKeys::Z)));
+	TestTrue(TEXT("Ctrl+Y redoes"), IsPressedWithCtrl(IndexOf(Set.GetBuildCommand(EAquariaBuildCommand::Redo), EKeys::Y)));
+	TestEqual(TEXT("No other mappings exist"), Mappings.Num(), 47);
 
 	// Apart from the two chorded mouse drags, no key does two things.
 	TSet<FKey> Keys;
