@@ -13,7 +13,7 @@ class UGameViewportClient;
 
 /**
  * The game's HUD: hosts the Slate UI (SAquariaHud: status strip, toolbar, water-quality,
- * filtration and fish panels) over the aquarium, and keeps the M2 debug overlay behind F3
+ * filtration, fish and plants panels) over the aquarium, and keeps the M2 debug overlay behind F3
  * (hidden by default).
  *
  * The UI is event-driven: simulation events (steps, feeding, maintenance, clock) mark it out of
@@ -21,7 +21,7 @@ class UGameViewportClient;
  * of date, so a fast simulation does not rebuild widgets every frame. The HUD also records each
  * tank's recent water readings for the trends (presentation only, never saved).
  *
- * Player actions from the panels (water changes, media cleaning) go to the simulation subsystem;
+ * Player actions from the panels (water changes, media cleaning, trimming) go to the simulation subsystem;
  * feeding, pause, speed and construction go through the player controller, as their keys do.
  * Construction mode (the controller's UAquariaConstructionComponent) marks the UI out of date when
  * it changes, and its messages (what a command did, why an item can't stand somewhere) are shown
@@ -46,7 +46,7 @@ public:
 	/** Opens a detail panel (None closes it). */
 	void OpenPanel(EAquariaHudPanel Panel);
 
-	/** Opens the next panel: none, water, filtration, fish, none. */
+	/** Opens the next panel: none, water, filtration, fish, plants, none. */
 	void CyclePanel();
 
 	EAquariaHudPanel GetPanel() const { return Panel; }
@@ -65,6 +65,12 @@ public:
 
 	/** Replaces Fraction (0..1] of the viewed tank's water. Returns false if nothing was done. */
 	bool ChangeWater(double Fraction);
+
+	/** Trims the plant of an aquascape item of the viewed tank. Returns false if nothing was cut. */
+	bool TrimPlant(const FGuid& ItemId);
+
+	/** Trims every plant of the viewed tank that can be trimmed. Returns how many were. */
+	int32 TrimAllPlants();
 
 	/**
 	 * Saves the world into the quick slot and shows the result. Returns false if nothing was

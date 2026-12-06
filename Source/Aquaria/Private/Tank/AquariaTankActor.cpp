@@ -797,7 +797,10 @@ void AAquariaTankActor::StartSimulation()
 	TankFedHandle = Simulation->OnTankFed.AddUObject(this, &AAquariaTankActor::HandleTankFed);
 	TankReplacedHandle = Simulation->OnTankReplaced.AddUObject(this, &AAquariaTankActor::HandleTankReplaced);
 	ScapeChangedHandle = Simulation->OnScapeChanged.AddUObject(this, &AAquariaTankActor::HandleScapeChanged);
+	TankSteppedHandle = Simulation->OnTankStepped.AddUObject(this, &AAquariaTankActor::HandleTankStepped);
+	TankChangedHandle = Simulation->OnTankChanged.AddUObject(this, &AAquariaTankActor::HandleTankChanged);
 	TakeScapeFromSetupIfNeeded();
+	SyncPlantsWithCatalog();
 	if (const FAquariaTankState* Current = Simulation->FindTank(ActiveTankId))
 	{
 		StartFishSchool(*Current);
@@ -813,13 +816,39 @@ void AAquariaTankActor::TakeScapeFromSetupIfNeeded()
 		return;
 	}
 	ScapeHistory.Clear();
-	if (Simulation->SetScape(ActiveTankId, AquariaTankSetup::BuildScapeItems(ActiveTankId, Setup)))
+	const TMap<FName, FAquariaPlantSpec> PlantSpecs = Setup.ScapeCatalog ? Setup.ScapeCatalog->GetPlantSpecs() : TMap<FName, FAquariaPlantSpec>();
+	if (Simulation->SetScape(ActiveTankId, AquariaTankSetup::BuildScapeItems(ActiveTankId, Setup), PlantSpecs, Setup.InitialPlantFullness))
 	{
 		UE_LOG(LogAquaria, Log, TEXT("%s: the loaded tank had no saved aquascape (an older save), so it starts with the setup's."), *GetName());
 	}
 	else
 	{
 		UE_LOG(LogAquaria, Error, TEXT("%s: the setup's aquascape could not be given to the loaded tank."), *GetName());
+	}
+}
+
+void AAquariaTankActor::SyncPlantsWithCatalog()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	if (!Simulation || !ActiveTankId.IsValid() || !Setup.ScapeCatalog)
+	{
+		return;
+	}
+	int32 Added = 0;
+	const int32 Changed = Simulation->SyncPlants(ActiveTankId, Setup.ScapeCatalog->GetPlantSpecs(), Setup.InitialPlantFullness, Setup.ScapeCatalog->GetNonPlantIds(), &Added);
+	if (Changed == INDEX_NONE)
+	{
+		UE_LOG(LogAquaria, Error, TEXT("%s: the simulation refused the catalog's plant specs (the log says why)."), *GetName());
+		return;
+	}
+	if (Added > 0)
+	{
+		UE_LOG(LogAquaria, Log, TEXT("%s: %d plant(s) of the aquascape had no growth state (a save made before plants grew); they start %.0f%% grown."),
+			*GetName(), Added, 100.0 * Setup.InitialPlantFullness);
+	}
+	if (Changed > Added)
+	{
+		UE_LOG(LogAquaria, Log, TEXT("%s: %d plant(s) took new values from the content, or stopped being plants."), *GetName(), Changed - Added);
 	}
 }
 
@@ -872,6 +901,7 @@ void AAquariaTankActor::HandleTankReplaced(const FGuid& ReplacedTankId)
 	// The edits recorded before the load are not in the loaded aquascape.
 	ScapeHistory.Clear();
 	TakeScapeFromSetupIfNeeded();
+	SyncPlantsWithCatalog();
 	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
 	if (const FAquariaTankState* State = Simulation ? Simulation->FindTank(ActiveTankId) : nullptr)
 	{
@@ -888,6 +918,41 @@ void AAquariaTankActor::HandleScapeChanged(const FGuid& ChangedTankId)
 	}
 }
 
+void AAquariaTankActor::HandleTankStepped(const FGuid& SteppedTankId, const FAquariaStepReport& Report)
+{
+	HandleTankChanged(SteppedTankId);
+}
+
+void AAquariaTankActor::HandleTankChanged(const FGuid& ChangedTankId)
+{
+	if (ChangedTankId != ActiveTankId || !Setup.ScapeCatalog)
+	{
+		return;
+	}
+	// Redraw only when a plant's drawn height moved by a step: growth is slow.
+	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State)
+	{
+		return;
+	}
+	for (const FAquariaPlantState& Plant : State->Plants)
+	{
+		if (Plant.ItemId == HiddenScapeItem)
+		{
+			continue; // Being moved: not drawn.
+		}
+		const FAquariaScapeItemState* Item = State->FindScapeItem(Plant.ItemId);
+		const UAquariaScapeItemDefinition* Definition = Item ? Setup.ScapeCatalog->FindItem(Item->DefinitionId) : nullptr;
+		const double* Drawn = DrawnHeightFactors.Find(Plant.ItemId);
+		if (Definition && (!Drawn || *Drawn != ComputeHeightFactor(State, *Definition, *Item)))
+		{
+			DrawScapeItems();
+			return;
+		}
+	}
+}
+
 void AAquariaTankActor::StopSimulation(bool bRemoveState)
 {
 	if (UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem())
@@ -895,6 +960,8 @@ void AAquariaTankActor::StopSimulation(bool bRemoveState)
 		Simulation->OnTankFed.Remove(TankFedHandle);
 		Simulation->OnTankReplaced.Remove(TankReplacedHandle);
 		Simulation->OnScapeChanged.Remove(ScapeChangedHandle);
+		Simulation->OnTankStepped.Remove(TankSteppedHandle);
+		Simulation->OnTankChanged.Remove(TankChangedHandle);
 		if (ActiveTankId.IsValid())
 		{
 			// A temporary id is never reused, so its state goes with the tank.
@@ -904,6 +971,9 @@ void AAquariaTankActor::StopSimulation(bool bRemoveState)
 	TankFedHandle.Reset();
 	TankReplacedHandle.Reset();
 	ScapeChangedHandle.Reset();
+	TankSteppedHandle.Reset();
+	TankChangedHandle.Reset();
+	DrawnHeightFactors.Reset();
 	ScapeHistory.Clear();
 	ActiveTankId.Invalidate();
 	bUsingSessionId = false;
@@ -1036,7 +1106,7 @@ bool AAquariaTankActor::PlaceScapeItem(const FAquariaScapeItemState& Candidate, 
 	// simulation refuses.
 	const FAquariaScapeHistory Previous = ScapeHistory;
 	ScapeHistory.Record(Edit);
-	if (!Simulation->PutScapeItem(ActiveTankId, OutCheck.Placed))
+	if (!Simulation->PutScapeItem(ActiveTankId, OutCheck.Placed, Definition ? Definition->FindPlantSpec() : nullptr))
 	{
 		ScapeHistory = Previous;
 		return Refuse(FText::Format(LOCTEXT("ScapeRefused", "{0} could not be placed: the aquarium refused the change (the log says why)."), Name));
@@ -1128,7 +1198,10 @@ bool AAquariaTankActor::StepScapeHistory(bool bUndo)
 	{
 		ScapeHistory.CommitRedo();
 	}
-	const bool bApplied = Target.IsSet() ? Simulation->PutScapeItem(ActiveTankId, *Target) : Simulation->RemoveScapeItem(ActiveTankId, Edit.GetItemId());
+	const UAquariaScapeItemDefinition* TargetDefinition = Target.IsSet() && Setup.ScapeCatalog ? Setup.ScapeCatalog->FindItem(Target->DefinitionId) : nullptr;
+	const bool bApplied = Target.IsSet()
+		? Simulation->PutScapeItem(ActiveTankId, *Target, TargetDefinition ? TargetDefinition->FindPlantSpec() : nullptr)
+		: Simulation->RemoveScapeItem(ActiveTankId, Edit.GetItemId());
 	return bApplied || GiveUp(TEXT("the simulation refused it."));
 }
 
@@ -1281,6 +1354,33 @@ void AAquariaTankActor::UpdateSelectionMarker()
 
 void AAquariaTankActor::RefreshScape()
 {
+	const UWorld* World = GetWorld();
+	if (!World || !World->IsGameWorld())
+	{
+		return;
+	}
+	DrawScapeItems();
+	UpdateSelectionMarker();
+	if (FishSchool && FishSchool->IsRunning())
+	{
+		FishSchool->SetObstacles(BuildSwimObstacles());
+	}
+}
+
+double AAquariaTankActor::ComputeHeightFactor(const FAquariaTankState* State, const UAquariaScapeItemDefinition& Definition, const FAquariaScapeItemState& Item) const
+{
+	const FAquariaPlantState* Plant = State && Definition.IsPlant() ? State->FindPlant(Item.ItemId) : nullptr;
+	return Plant ? AquariaScapePlacement::GetGrowthHeightFactor(Setup.Geometry, Definition, Item, Plant->GetFullness()) : 1.0;
+}
+
+double AAquariaTankActor::GetDrawnHeightFactor(const FGuid& ItemId) const
+{
+	const double* Drawn = DrawnHeightFactors.Find(ItemId);
+	return Drawn ? *Drawn : 1.0;
+}
+
+void AAquariaTankActor::DrawScapeItems()
+{
 	using namespace AquariaTankActorImpl;
 
 	const UWorld* World = GetWorld();
@@ -1288,6 +1388,9 @@ void AAquariaTankActor::RefreshScape()
 	{
 		return;
 	}
+	const FAquariaTankState* State = GetSimulationState();
+	const bool bLive = State && !State->bScapeFromSetup;
+	DrawnHeightFactors.Reset();
 	TMap<const UAquariaScapeItemDefinition*, TArray<FTransform>> Parts;
 	int32 Unknown = 0;
 	for (const FAquariaScapeItemState& Item : GetScapeItems())
@@ -1306,7 +1409,12 @@ void AAquariaTankActor::RefreshScape()
 		const UAquariaScapeItemDefinition* Definition = Setup.ScapeCatalog ? Setup.ScapeCatalog->FindItem(Item.DefinitionId) : nullptr;
 		if (Definition)
 		{
-			Parts.FindOrAdd(Definition).Add(AquariaScapePlacement::GetShapeTransform(*Definition, Item));
+			const double HeightFactor = ComputeHeightFactor(bLive ? State : nullptr, *Definition, Item);
+			if (bLive && State->FindPlant(Item.ItemId))
+			{
+				DrawnHeightFactors.Add(Item.ItemId, HeightFactor);
+			}
+			Parts.FindOrAdd(Definition).Add(AquariaScapePlacement::GetShapeTransform(*Definition, Item, HeightFactor));
 		}
 		else
 		{
@@ -1341,12 +1449,6 @@ void AAquariaTankActor::RefreshScape()
 		ConfigurationWarnings.Add(Message);
 	}
 	LoggedUnknownScapeItems = Unknown;
-
-	UpdateSelectionMarker();
-	if (FishSchool && FishSchool->IsRunning())
-	{
-		FishSchool->SetObstacles(BuildSwimObstacles());
-	}
 }
 
 FVector AAquariaTankActor::GetFeedingPointLocal() const

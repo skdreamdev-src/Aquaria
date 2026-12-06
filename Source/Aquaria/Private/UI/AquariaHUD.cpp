@@ -17,6 +17,7 @@
 #include "Tank/AquariaTankActor.h"
 #include "TimerManager.h"
 #include "UI/AquariaDebugText.h"
+#include "UI/AquariaPlantView.h"
 #include "UI/AquariaUIFormat.h"
 
 #define LOCTEXT_NAMESPACE "AquariaHUD"
@@ -180,6 +181,15 @@ void AAquariaHUD::CreateHudWidget()
 			Construction->Execute(Command);
 			Hud->RefreshNow();
 		}
+	};
+
+	Callbacks.TrimPlant = [WeakThis](const FGuid& ItemId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->TrimPlant(ItemId); }
+	};
+	Callbacks.TrimAllPlants = [WeakThis]()
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->TrimAllPlants(); }
 	};
 
 	HudWidget = SNew(SAquariaHud, MoveTemp(Callbacks));
@@ -461,6 +471,7 @@ void AAquariaHUD::CyclePanel()
 	case EAquariaHudPanel::None:       OpenPanel(EAquariaHudPanel::Water); break;
 	case EAquariaHudPanel::Water:      OpenPanel(EAquariaHudPanel::Filtration); break;
 	case EAquariaHudPanel::Filtration: OpenPanel(EAquariaHudPanel::Fish); break;
+	case EAquariaHudPanel::Fish:       OpenPanel(EAquariaHudPanel::Plants); break;
 	default:                           OpenPanel(EAquariaHudPanel::None); break;
 	}
 }
@@ -535,6 +546,54 @@ bool AAquariaHUD::ChangeWater(double Fraction)
 	return true;
 }
 
+bool AAquariaHUD::TrimPlant(const FGuid& ItemId)
+{
+	using namespace AquariaUIFormat;
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Tank && Simulation && Tank->IsRunningInSimulation() ? Tank->GetSimulationState() : nullptr;
+	if (!State || !State->FindPlant(ItemId))
+	{
+		ShowFeedback(LOCTEXT("TrimNotFound", "That plant is not in the aquarium in view."));
+		return false;
+	}
+	FAquariaPlantViewInput Input;
+	Input.Tank = State;
+	Input.Tuning = &Simulation->GetTuning();
+	Input.Catalog = Tank->GetScapeCatalog();
+	const FAquariaPlantsView View = AquariaPlantView::Build(Input);
+	const FAquariaPlantEntryView* Entry = View.Plants.FindByPredicate([&ItemId](const FAquariaPlantEntryView& E) { return E.ItemId == ItemId; });
+	const FText Name = Entry ? Entry->Name : LOCTEXT("ThePlant", "The plant");
+	const double CutMg = Simulation->TrimPlant(Tank->GetActiveTankId(), ItemId);
+	if (CutMg <= 0.0)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("TrimNothing", "{0} is not large enough to trim."), Name));
+		return false;
+	}
+	ShowFeedback(FText::Format(LOCTEXT("Trimmed", "Trimmed {0} back to {1} of full size ({2} g cut). The cuttings took their nitrogen out of the tank."),
+		Name, Percent(Simulation->GetTuning().TrimTargetFullness), Compact(CutMg / 1000.0, 2)));
+	RefreshNow();
+	return true;
+}
+
+int32 AAquariaHUD::TrimAllPlants()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	if (!Simulation || !Tank || !Tank->IsRunningInSimulation())
+	{
+		ShowFeedback(LOCTEXT("TrimAllNoTank", "Nothing trimmed: no running aquarium in view."));
+		return 0;
+	}
+	const int32 Trimmed = FMath::Max(Simulation->TrimAllPlants(Tank->GetActiveTankId()), 0);
+	ShowFeedback(Trimmed > 0
+		? FText::Format(LOCTEXT("TrimmedAll", "Trimmed {0} {0}|plural(one=plant,other=plants) back to {1} of full size. The cuttings took their nitrogen out of the tank."),
+			FText::AsNumber(Trimmed), AquariaUIFormat::Percent(Simulation->GetTuning().TrimTargetFullness))
+		: LOCTEXT("TrimmedNone", "No plant is large enough to trim."));
+	RefreshNow();
+	return Trimmed;
+}
+
 FAquariaHudState AAquariaHUD::BuildHudState() const
 {
 	FAquariaHudState State;
@@ -588,6 +647,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	FAquariaWaterViewInput WaterInput;
 	FAquariaFiltrationViewInput FilterInput;
 	FAquariaFishViewInput FishInput;
+	FAquariaPlantViewInput PlantInput;
 	if (TankState)
 	{
 		State.bHasTank = true;
@@ -620,11 +680,16 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		FishInput.Tank = TankState;
 		FishInput.Guidance = &Simulation->GetWaterGuidance();
 		FishInput.Species = Species;
+
+		PlantInput.Tank = TankState;
+		PlantInput.Tuning = &Simulation->GetTuning();
+		PlantInput.Catalog = Tank->GetScapeCatalog();
 	}
 	State.Water = AquariaWaterView::Build(WaterInput);
 	State.Filtration = AquariaFilterView::Build(FilterInput);
 	State.FishList = AquariaFishView::BuildList(FishInput);
 	State.FishDetail = AquariaFishView::BuildDetail(FishInput, SelectedFish);
+	State.Plants = AquariaPlantView::Build(PlantInput);
 	State.Construction = AquariaConstructionView::Build(AquariaConstructionView::MakeInput(GetConstruction()));
 	return State;
 }

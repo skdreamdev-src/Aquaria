@@ -11,7 +11,7 @@
  * Not saved: presentation (fish positions, food in the water, the camera, the UI and its water
  * history) and diagnostics (the last step report). The tank's geometry, filter model and
  * aquascape catalog come from the map and its data assets, not from the save; the aquascape
- * itself is saved (version 2 on).
+ * itself is saved (version 2 on), and so are its plants' growth (version 3 on).
  */
 struct AQUARIA_API FAquariaSaveData
 {

@@ -67,6 +67,34 @@ namespace AquariaSimTest
 		return Tank;
 	}
 
+	/** A fast-growing plant for tests, independent of the content data (Data/scape_items.json). Placeholder values. */
+	inline FAquariaPlantSpec MakePlantSpec(double FullDryMassMg = 2000.0, double MaxGrowthPerDay = 0.3)
+	{
+		FAquariaPlantSpec Spec;
+		Spec.FullDryMassMg = FullDryMassMg;
+		Spec.MaxGrowthPerDay = MaxGrowthPerDay;
+		Spec.LightHalfSaturation = 0.25;
+		Spec.NitrogenFraction = 0.03;
+		Spec.MinTemperatureC = 20.0;
+		Spec.MaxTemperatureC = 28.0;
+		return Spec;
+	}
+
+	/** Adds an aquascape item (as construction would) and its plant, Fullness grown. Returns the item id. */
+	inline FGuid AddPlantItem(FAquariaTankState& Tank, const FAquariaPlantSpec& Spec, double Fullness, double Scale = 1.0)
+	{
+		FAquariaScapeItemState& Item = Tank.ScapeItems.AddDefaulted_GetRef();
+		Item.ItemId = FGuid::NewGuid();
+		Item.DefinitionId = TEXT("scape.example.plant");
+		Item.Scale = Scale;
+		FAquariaTankSimulator::AddPlant(Tank, Item.ItemId, Spec, Scale, Fullness);
+		return Item.ItemId;
+	}
+
+	/** Game time at which the (default, placeholder) light is on or off: the game starts at 09:00, the light is on 10:00-20:00. */
+	inline double LightsOnTime(int32 DayIndex = 0) { return DayIndex * Day + 2.0 * Hour; }  // 11:00
+	inline double LightsOffTime(int32 DayIndex = 0) { return DayIndex * Day + 14.0 * Hour; } // 23:00
+
 	inline void AddFishSchool(FAquariaTankState& Tank, int32 Count, double BodyMassG, double Hunger)
 	{
 		for (int32 Index = 0; Index < Count; ++Index)
@@ -115,11 +143,18 @@ namespace AquariaSimTest
 			&& Check(TEXT("DissolvedOxygenMg"), W.DissolvedOxygenMg, 0.0, Inf)
 			&& Check(TEXT("SuspendedDegradableMg"), W.SuspendedDegradableMg, 0.0, Inf)
 			&& Check(TEXT("SuspendedInertMg"), W.SuspendedInertMg, 0.0, Inf)
-			&& Check(TEXT("SuspendedOrganicNMgN"), W.SuspendedOrganicNMgN, 0.0, Inf);
+			&& Check(TEXT("SuspendedOrganicNMgN"), W.SuspendedOrganicNMgN, 0.0, Inf)
+			&& Check(TEXT("PlantLitterMg"), Tank.PlantLitterMg, 0.0, Inf)
+			&& Check(TEXT("PlantLitterNMgN"), Tank.PlantLitterNMgN, 0.0, Inf);
 		for (const FAquariaFishState& Fish : Tank.Fish)
 		{
 			bValid = bValid && Check(TEXT("Fish.PendingExcretionMgN"), Fish.PendingExcretionMgN, 0.0, Inf)
 				&& Check(TEXT("Fish.Hunger"), Fish.Hunger, 0.0, 1.0);
+		}
+		for (const FAquariaPlantState& Plant : Tank.Plants)
+		{
+			bValid = bValid && Check(TEXT("Plant.DryMassMg"), Plant.DryMassMg, 0.0, Inf)
+				&& Check(TEXT("Plant.NitrogenMgN"), Plant.NitrogenMgN, 0.0, Inf);
 		}
 		for (const FAquariaFilterState& Filter : Tank.Filters)
 		{
@@ -156,7 +191,31 @@ namespace AquariaSimTest
 			&& Same(TEXT("SuspendedDegradableMg"), A.Water.SuspendedDegradableMg, B.Water.SuspendedDegradableMg)
 			&& Same(TEXT("SuspendedInertMg"), A.Water.SuspendedInertMg, B.Water.SuspendedInertMg)
 			&& Same(TEXT("SuspendedOrganicNMgN"), A.Water.SuspendedOrganicNMgN, B.Water.SuspendedOrganicNMgN)
-			&& A.Fish.Num() == B.Fish.Num() && A.Filters.Num() == B.Filters.Num();
+			&& Same(TEXT("PlantLitterMg"), A.PlantLitterMg, B.PlantLitterMg)
+			&& Same(TEXT("PlantLitterNMgN"), A.PlantLitterNMgN, B.PlantLitterNMgN)
+			&& Same(TEXT("Ledger.AddedAsFoodMgN"), A.Ledger.AddedAsFoodMgN, B.Ledger.AddedAsFoodMgN)
+			&& Same(TEXT("Ledger.BasalExcretionMgN"), A.Ledger.BasalExcretionMgN, B.Ledger.BasalExcretionMgN)
+			&& Same(TEXT("Ledger.AddedBySourceWaterMgN"), A.Ledger.AddedBySourceWaterMgN, B.Ledger.AddedBySourceWaterMgN)
+			&& Same(TEXT("Ledger.RetainedByFishMgN"), A.Ledger.RetainedByFishMgN, B.Ledger.RetainedByFishMgN)
+			&& Same(TEXT("Ledger.RemovedByWaterChangeMgN"), A.Ledger.RemovedByWaterChangeMgN, B.Ledger.RemovedByWaterChangeMgN)
+			&& Same(TEXT("Ledger.RemovedByMaintenanceMgN"), A.Ledger.RemovedByMaintenanceMgN, B.Ledger.RemovedByMaintenanceMgN)
+			&& Same(TEXT("Ledger.AddedWithPlantsMgN"), A.Ledger.AddedWithPlantsMgN, B.Ledger.AddedWithPlantsMgN)
+			&& Same(TEXT("Ledger.RemovedWithPlantsMgN"), A.Ledger.RemovedWithPlantsMgN, B.Ledger.RemovedWithPlantsMgN)
+			&& Same(TEXT("Ledger.RemovedByTrimmingMgN"), A.Ledger.RemovedByTrimmingMgN, B.Ledger.RemovedByTrimmingMgN)
+			&& Same(TEXT("Ledger.SanitizeCorrectionMgN"), A.Ledger.SanitizeCorrectionMgN, B.Ledger.SanitizeCorrectionMgN)
+			&& A.Fish.Num() == B.Fish.Num() && A.Filters.Num() == B.Filters.Num() && A.Plants.Num() == B.Plants.Num();
+		for (int32 Index = 0; bSame && Index < A.Plants.Num(); ++Index)
+		{
+			bSame = Same(TEXT("Plant.DryMassMg"), A.Plants[Index].DryMassMg, B.Plants[Index].DryMassMg)
+				&& Same(TEXT("Plant.NitrogenMgN"), A.Plants[Index].NitrogenMgN, B.Plants[Index].NitrogenMgN)
+				&& Same(TEXT("Plant.FullDryMassMg"), A.Plants[Index].FullDryMassMg, B.Plants[Index].FullDryMassMg)
+				&& Same(TEXT("Plant.PlantedAtSimSeconds"), A.Plants[Index].PlantedAtSimSeconds, B.Plants[Index].PlantedAtSimSeconds);
+			if (bSame && (A.Plants[Index].ItemId != B.Plants[Index].ItemId || A.Plants[Index].Spec != B.Plants[Index].Spec))
+			{
+				OutDifference = FString::Printf(TEXT("Plant %d: item id or spec differs"), Index);
+				bSame = false;
+			}
+		}
 		for (int32 Index = 0; bSame && Index < A.Fish.Num(); ++Index)
 		{
 			bSame = Same(TEXT("Fish.Hunger"), A.Fish[Index].Hunger, B.Fish[Index].Hunger)
@@ -180,7 +239,7 @@ namespace AquariaSimTest
 		}
 		if (!bSame && OutDifference.IsEmpty())
 		{
-			OutDifference = TEXT("Different number of fish, filters or media slots");
+			OutDifference = TEXT("Different number of fish, plants, filters or media slots");
 		}
 		return bSame;
 	}

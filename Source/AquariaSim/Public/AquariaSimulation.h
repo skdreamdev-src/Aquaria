@@ -90,24 +90,55 @@ struct AQUARIASIM_API FAquariaSimulation
 	bool CleanTankMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
 
 	/**
-	 * Adds an aquascape item, or replaces the item with its id. Returns false, changing nothing, if
-	 * the tank is not registered, its aquascape still comes from its setup (bScapeFromSetup), the
-	 * item is not a usable state (AquariaStateValidation::ValidateScapeItem), or a new item's id is
+	 * Adds an aquascape item, or replaces the item with its id. Plant is the item's plant spec when
+	 * its definition is a plant, otherwise null: a new plant item is planted at
+	 * Tuning.NewPlantFullness, a replaced one keeps its fullness (its size follows the item's
+	 * scale, see FAquariaTankSimulator::UpdatePlant), and an item put without a spec loses any
+	 * plant it had. Returns false, changing nothing, if the tank is not registered, its aquascape
+	 * still comes from its setup (bScapeFromSetup), the item is not a usable state
+	 * (AquariaStateValidation::ValidateScapeItem), Plant is not a usable spec, or a new item's id is
 	 * already used by any tank (as a tank, fish, filter, media slot or aquascape item id): a save
 	 * needs every id to be unique. Where items may stand is the caller's check (AquariaScapePlacement).
 	 */
-	bool PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item);
+	bool PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item, const FAquariaPlantSpec* Plant);
 
-	/** Removes an aquascape item. Returns false if the tank or the item is not there. */
+	/** Removes an aquascape item, and its plant if it has one. Returns false if the tank or the item is not there. */
 	bool RemoveScapeItem(const FGuid& TankId, const FGuid& ItemId);
 
 	/**
-	 * Replaces a tank's whole aquascape and clears bScapeFromSetup. Returns false, changing
-	 * nothing, if the tank is not registered, an item is not a usable state, two items share an
-	 * id, or an item's id is used by anything else in the simulation (its tank's current aquascape
-	 * excepted, since it is replaced).
+	 * Replaces a tank's whole aquascape and clears bScapeFromSetup. PlantSpecs holds the plant
+	 * spec of every plant definition, by definition id: items of those definitions keep the plant
+	 * they had (with the spec and their scale applied) or are planted at NewPlantFullness; every
+	 * other plant is removed. Returns false, changing nothing, if the tank is not registered, an
+	 * item is not a usable state, two items share an id, an item's id is used by anything else in
+	 * the simulation (its tank's current aquascape excepted, since it is replaced), a spec used is
+	 * not usable, or NewPlantFullness is not a positive number.
 	 */
-	bool SetScape(const FGuid& TankId, const TArray<FAquariaScapeItemState>& Items);
+	bool SetScape(const FGuid& TankId, const TArray<FAquariaScapeItemState>& Items, const TMap<FName, FAquariaPlantSpec>& PlantSpecs, double NewPlantFullness);
+
+	/**
+	 * Brings a tank's plants in line with the content (when a tank starts or loads a save): every
+	 * aquascape item whose definition is in PlantSpecs gets that spec (keeping its fullness, so a
+	 * new full-grown mass rescales the plant, recorded in the ledger), and one without a plant is
+	 * planted at NewPlantFullness (a save made before plants grew). The plant of an item whose
+	 * definition is in NotPlants (content that is known and is no longer a plant) is removed.
+	 * Plants of items whose definitions are in neither are kept as they are (their content may be
+	 * missing). Returns the number of plants changed (planted, given a new spec or size, or
+	 * removed), and the number planted in OutAdded; or INDEX_NONE, changing nothing, if the tank is
+	 * not registered, a spec used is not usable, or NewPlantFullness is not a positive number.
+	 */
+	int32 SyncPlants(const FGuid& TankId, const TMap<FName, FAquariaPlantSpec>& PlantSpecs, double NewPlantFullness,
+		const TSet<FName>& NotPlants = TSet<FName>(), int32* OutAdded = nullptr);
+
+	/**
+	 * Trims one plant back to Tuning.TrimTargetFullness (see FAquariaTankSimulator::TrimPlant).
+	 * Returns the dry mass cut, mg: 0 if the plant is not larger than that, and INDEX_NONE if the
+	 * tank or the plant is not there.
+	 */
+	double TrimPlant(const FGuid& TankId, const FGuid& ItemId);
+
+	/** Trims every plant of a tank larger than Tuning.TrimTargetFullness. Returns how many were trimmed (INDEX_NONE for an unknown tank). */
+	int32 TrimAllPlants(const FGuid& TankId);
 
 	/** What happened to a tank during the most recent AdvanceRealTime or RunSteps call that ran steps. */
 	const FAquariaStepReport* FindLastReport(const FGuid& TankId) const;
@@ -118,6 +149,9 @@ private:
 	 * aquascape item id. The aquascape items of IgnoreScapeOfTank are not counted.
 	 */
 	bool IsIdInUse(const FGuid& Id, const FGuid& IgnoreScapeOfTank = FGuid()) const;
+
+	/** Every spec PlantSpecs gives an item of Items is usable, and NewPlantFullness is positive. Logs the problems under Caller. */
+	static bool CheckPlantSpecs(const TArray<FAquariaScapeItemState>& Items, const TMap<FName, FAquariaPlantSpec>& PlantSpecs, double NewPlantFullness, const TCHAR* Caller);
 
 	UPROPERTY()
 	TMap<FGuid, FAquariaTankState> Tanks;

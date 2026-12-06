@@ -6,6 +6,7 @@
 #include "UI/AquariaConstructionView.h"
 #include "UI/AquariaFilterView.h"
 #include "UI/AquariaFishView.h"
+#include "UI/AquariaPlantView.h"
 #include "UI/AquariaWaterView.h"
 
 class SBox;
@@ -16,7 +17,8 @@ enum class EAquariaHudPanel : uint8
 	None,
 	Water,
 	Filtration,
-	Fish
+	Fish,
+	Plants
 };
 
 /** Everything the HUD widget shows. Built by AAquariaHUD from simulation state on events. */
@@ -39,6 +41,7 @@ struct AQUARIA_API FAquariaHudState
 	TArray<FAquariaFishListEntry> FishList;
 	/** The selected fish (bFound false when none is selected). */
 	FAquariaFishDetailView FishDetail;
+	FAquariaPlantsView Plants;
 	/** Construction mode's panels (bActive false outside it). */
 	FAquariaConstructionView Construction;
 
@@ -75,7 +78,11 @@ struct AQUARIA_API FAquariaHudAction
 		/** Take a new aquascape item of DefinitionId in hand. */
 		PlaceItem,
 		/** A construction command (turn, size, nudge, move, delete, undo, redo, cancel, snap). */
-		BuildCommand
+		BuildCommand,
+		/** Trim the plant of aquascape item ItemId. */
+		TrimPlant,
+		/** Trim every plant large enough. */
+		TrimAllPlants
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -88,6 +95,8 @@ struct AQUARIA_API FAquariaHudAction
 	double Fraction = 0.0;
 	FName DefinitionId;
 	EAquariaBuildCommand Command = EAquariaBuildCommand::Count;
+	/** The aquascape item (TrimPlant). */
+	FGuid ItemId;
 	/** Destructive: the first request only asks for confirmation. */
 	bool bNeedsConfirmation = false;
 
@@ -100,6 +109,8 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeToggleBuild();
 	static FAquariaHudAction MakePlaceItem(FName DefinitionId);
 	static FAquariaHudAction MakeBuildCommand(EAquariaBuildCommand Command);
+	static FAquariaHudAction MakeTrimPlant(const FGuid& ItemId);
+	static FAquariaHudAction MakeTrimAllPlants();
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -118,14 +129,17 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void()> ToggleBuild;
 	TFunction<void(FName /*DefinitionId*/)> PlaceItem;
 	TFunction<void(EAquariaBuildCommand)> BuildCommand;
+	TFunction<void(const FGuid& /*ItemId*/)> TrimPlant;
+	TFunction<void()> TrimAllPlants;
 };
 
 /**
  * The game's UI over the aquarium, in Slate (no assets needed, so it builds and tests headless):
- *  - a compact status strip (top left): water, filter, fish and clock chips, each opening its panel;
+ *  - a compact status strip (top left): water, filter, fish and plant chips, each opening its
+ *    panel, then the clock and the tank light;
  *  - a toolbar (bottom): panels, construction, feeding, pause, speed, save, load and hide-UI;
- *  - one detail panel at a time on the right (water quality, filtration or fish), closed by default
- *    so the aquarium stays dominant;
+ *  - one detail panel at a time on the right (water quality, filtration, fish or plants), closed
+ *    by default so the aquarium stays dominant;
  *  - in construction mode: the aquascape items on the left, the item in hand or selected on the
  *    right (unless a detail panel is open) and the construction toolbar in place of the toolbar;
  *  - a feedback line for the result of the last action.
@@ -204,6 +218,7 @@ private:
 	TSharedRef<SWidget> BuildWaterPanel();
 	TSharedRef<SWidget> BuildFiltrationPanel();
 	TSharedRef<SWidget> BuildFishPanel();
+	TSharedRef<SWidget> BuildPlantsPanel();
 	TSharedRef<SWidget> BuildConstructionToolbar();
 	TSharedRef<SWidget> BuildItemPanel();
 	TSharedRef<SWidget> BuildPropertiesPanel();

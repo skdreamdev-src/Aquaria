@@ -217,8 +217,10 @@ GEOMETRY_FIELDS = ("interior_width_cm", "interior_depth_cm", "interior_height_cm
                    "glass_thickness_cm", "stand_height_cm")
 SCAPE_FIELDS = ("id", "asset_name", "display_name", "data_status", "description", "category", "plant_zone", "shape",
                 "base_size_cm", "min_scale", "max_scale", "sink_fraction", "color")
+# Plants (category "plant") also have "plant", with these fields; other items have none.
+PLANT_FIELDS = ("full_dry_mass_mg", "max_growth_per_day", "light_half_saturation", "nitrogen_fraction", "temperature_c")
 TANK_FIELDS = ("schema_version", "notes", "map", "actor_label", "tank_id", "location_cm", "yaw_deg", "filter_model",
-               "geometry", "water", "filter_start", "initial_hunger", "stocking", "scape")
+               "geometry", "water", "filter_start", "initial_hunger", "initial_plant_fullness", "stocking", "scape")
 PLACEMENT_FIELDS = ("item", "position_cm", "yaw_deg", "scale")
 
 
@@ -301,9 +303,16 @@ def check_scape_file(data, problems):
         checker.asset_name(data, "catalog_asset_name", "")
     for index, entry in enumerate(entries):
         where = entry_where(index, entry)
-        entry = checker.fields(entry, where, "", SCAPE_FIELDS)
+        is_plant = isinstance(entry, dict) and entry.get("category") == "plant"
+        entry = checker.fields(entry, where, "", SCAPE_FIELDS + (("plant",) if is_plant else ()))
         if entry is None:
             continue
+        plant = checker.fields(entry["plant"], where, "plant", PLANT_FIELDS) if is_plant and "plant" in entry else None
+        for key in PLANT_FIELDS[:-1]:
+            checker.number(plant, key, where, "plant.")
+        temperature = checker.fields(plant["temperature_c"], where, "plant.temperature_c", ("min", "max")) if plant is not None and "temperature_c" in plant else None
+        for key in ("min", "max"):
+            checker.number(temperature, key, where, "plant.temperature_c.")
         checker.identifier(entry, "id", where)
         checker.asset_name(entry, "asset_name", where)
         for key in ("display_name", "description"):
@@ -356,6 +365,7 @@ def check_tank_file(data, problems, species_ids, filter_ids, scape_ids):
     for key in ("initial_aob_maturity", "initial_nob_maturity"):
         checker.number(start, key, "", "filter_start.")
     checker.number(setup, "initial_hunger", "")
+    checker.number(setup, "initial_plant_fullness", "")
     for index, entry in enumerate(checker.items(setup, "stocking", "")):
         prefix = f"stocking[{index}]"
         entry = checker.fields(entry, "", prefix, ("species", "count"))
@@ -590,8 +600,22 @@ def apply_scape_item(entry):
         "max_scale": float(entry["max_scale"]),
         "sink_fraction": float(entry["sink_fraction"]),
         "color": linear_color(entry["color"]),
+        "plant_spec": plant_spec(entry.get("plant")),
     })
     return Staged(asset, created, changed)
+
+
+def plant_spec(plant):
+    """The plant spec of a plant entry; the default spec (unused) for other items."""
+    if plant is None:
+        return unreal.AquariaPlantSpec()
+    return unreal.AquariaPlantSpec(
+        full_dry_mass_mg=float(plant["full_dry_mass_mg"]),
+        max_growth_per_day=float(plant["max_growth_per_day"]),
+        light_half_saturation=float(plant["light_half_saturation"]),
+        nitrogen_fraction=float(plant["nitrogen_fraction"]),
+        min_temperature_c=float(plant["temperature_c"]["min"]),
+        max_temperature_c=float(plant["temperature_c"]["max"]))
 
 
 def apply_scape_catalog(asset_name, items):
@@ -647,6 +671,7 @@ def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by
         initial_aob_maturity=float(setup_data["filter_start"]["initial_aob_maturity"]),
         initial_nob_maturity=float(setup_data["filter_start"]["initial_nob_maturity"]),
         initial_hunger=float(setup_data["initial_hunger"]),
+        initial_plant_fullness=float(setup_data["initial_plant_fullness"]),
         stocking=stocking,
         scape_catalog=catalog,
         scape=scape)

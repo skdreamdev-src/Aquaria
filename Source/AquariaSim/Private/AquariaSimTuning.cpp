@@ -1,5 +1,7 @@
 #include "AquariaSimTuning.h"
 
+#include "AquariaStateValidation.h"
+
 namespace AquariaSimTuningValidation
 {
 	void CheckFraction(TArray<FString>& OutErrors, const TCHAR* Name, double Value)
@@ -80,6 +82,38 @@ bool FAquariaSimTuning::Validate(TArray<FString>& OutErrors) const
 	CheckNonNegative(OutErrors, TEXT("BaseReaerationPerHour"), BaseReaerationPerHour);
 	CheckNonNegative(OutErrors, TEXT("FlowReaerationPerTurnover"), FlowReaerationPerTurnover);
 	CheckPositive(OutErrors, TEXT("ClaritySolidsScaleMgPerL"), ClaritySolidsScaleMgPerL);
+
+	auto CheckHour = [&OutErrors](const TCHAR* Name, double Hour)
+	{
+		if (!FMath::IsFinite(Hour) || Hour < 0.0 || Hour > 24.0)
+		{
+			OutErrors.Add(FString::Printf(TEXT("%s must be within 0..24 (is %g)"), Name, Hour));
+		}
+	};
+	CheckHour(TEXT("LightsOnHour"), LightsOnHour);
+	CheckHour(TEXT("LightsOffHour"), LightsOffHour);
+	CheckFraction(OutErrors, TEXT("LightIntensity"), LightIntensity);
+
+	CheckPositive(OutErrors, TEXT("PlantNitrogenHalfSaturationMgNPerL"), PlantNitrogenHalfSaturationMgNPerL);
+	if (!FMath::IsFinite(PlantMaxFullness) || PlantMaxFullness <= 1.0 || PlantMaxFullness > AquariaStateValidation::MaxPlantFullness)
+	{
+		// A plant may never grow larger than a valid saved state allows.
+		OutErrors.Add(FString::Printf(TEXT("PlantMaxFullness must be > 1 and at most %g (is %g)"), AquariaStateValidation::MaxPlantFullness, PlantMaxFullness));
+	}
+	CheckNonNegative(OutErrors, TEXT("PlantLeafTurnoverPerDay"), PlantLeafTurnoverPerDay);
+	CheckNonNegative(OutErrors, TEXT("PlantOvergrowthSheddingPerDay"), PlantOvergrowthSheddingPerDay);
+	CheckNonNegative(OutErrors, TEXT("PlantLitterDecayPerDay"), PlantLitterDecayPerDay);
+	CheckNonNegative(OutErrors, TEXT("PlantOxygenPerDryMassMg"), PlantOxygenPerDryMassMg);
+	CheckNonNegative(OutErrors, TEXT("PlantRespirationMgO2PerGramPerHour"), PlantRespirationMgO2PerGramPerHour);
+	CheckPositive(OutErrors, TEXT("PlantTemperatureFalloffC"), PlantTemperatureFalloffC);
+	if (!FMath::IsFinite(NewPlantFullness) || NewPlantFullness <= 0.0 || NewPlantFullness > PlantMaxFullness)
+	{
+		OutErrors.Add(FString::Printf(TEXT("NewPlantFullness must be > 0 and at most PlantMaxFullness (is %g)"), NewPlantFullness));
+	}
+	if (!FMath::IsFinite(TrimTargetFullness) || TrimTargetFullness <= 0.0 || TrimTargetFullness > PlantMaxFullness)
+	{
+		OutErrors.Add(FString::Printf(TEXT("TrimTargetFullness must be > 0 and at most PlantMaxFullness (is %g)"), TrimTargetFullness));
+	}
 
 	return OutErrors.Num() == ErrorsBefore;
 }

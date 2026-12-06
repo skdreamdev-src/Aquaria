@@ -18,6 +18,25 @@ namespace AquariaTankSimulatorImpl
 		Water.SuspendedOrganicNMgN += OrganicNMgN;
 	}
 
+	/** Growth factor from the water's inorganic nitrogen (ammonia + nitrate), 0..1. */
+	double PlantNitrogenFactor(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning)
+	{
+		return FAquariaFiltration::Saturation(Water.ConcentrationPerL(Water.AmmoniaMgN + Water.NitrateMgN), Tuning.PlantNitrogenHalfSaturationMgNPerL);
+	}
+
+	/** Growth factors of one plant, with the light level and nitrogen factor shared by every plant of the tank. */
+	FAquariaPlantGrowthFactors PlantGrowthFactors(const FAquariaPlantState& Plant, const FAquariaWaterState& Water, double Light, double NitrogenFactor, const FAquariaSimTuning& Tuning)
+	{
+		FAquariaPlantGrowthFactors Factors;
+		Factors.Light = FAquariaTankSimulator::GetPlantLightFactor(Light, Plant.Spec);
+		const double Outside = FMath::Max3(Plant.Spec.MinTemperatureC - Water.TemperatureC, Water.TemperatureC - Plant.Spec.MaxTemperatureC, 0.0);
+		Factors.Temperature = FMath::Clamp(1.0 - Outside / FMath::Max(Tuning.PlantTemperatureFalloffC, UE_SMALL_NUMBER), 0.0, 1.0);
+		Factors.Nitrogen = NitrogenFactor;
+		const double Limit = Tuning.PlantMaxFullness * Plant.FullDryMassMg;
+		Factors.Space = Limit > 0.0 ? FMath::Clamp(1.0 - Plant.DryMassMg / Limit, 0.0, 1.0) : 0.0;
+		return Factors;
+	}
+
 	/** Mass a fish can still eat right now, mg. */
 	double AppetiteMg(const FAquariaFishState& Fish, const FAquariaSimTuning& Tuning)
 	{
@@ -179,6 +198,13 @@ namespace AquariaTankSimulatorImpl
 			NitrogenAdded += SanitizeNonNegative(Fish.PendingExcretionMgN, Corrections);
 			SanitizeUnit(Fish.Hunger, Corrections);
 		}
+		for (FAquariaPlantState& Plant : Tank.Plants)
+		{
+			NitrogenAdded += SanitizeNonNegative(Plant.NitrogenMgN, Corrections);
+			SanitizeNonNegative(Plant.DryMassMg, Corrections);
+		}
+		NitrogenAdded += SanitizeNonNegative(Tank.PlantLitterNMgN, Corrections);
+		SanitizeNonNegative(Tank.PlantLitterMg, Corrections);
 		for (FAquariaFilterState& Filter : Tank.Filters)
 		{
 			SanitizeNonNegative(Filter.CurrentFlowLph, Corrections);
@@ -314,8 +340,74 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 			Decompose(Slot.DebrisDegradableMg, Slot.DebrisOrganicNMgN);
 		}
 	}
+	// Shed plant leaves rot on the substrate at their own rate (all of the litter decomposes).
+	{
+		const double LitterFraction = 1.0 - FMath::Exp(-Tuning.PlantLitterDecayPerDay * DtDays);
+		const double DecayedMass = Tank.PlantLitterMg * LitterFraction;
+		const double DecayedN = Tank.PlantLitterNMgN * LitterFraction;
+		Tank.PlantLitterMg -= DecayedMass;
+		Tank.PlantLitterNMgN -= DecayedN;
+		Water.AmmoniaMgN += DecayedN;
+		Report.AmmoniaFromDecayMgN += DecayedN;
+		Report.DegradableDecayedMg += DecayedMass;
+		OxygenDemandMg += DecayedMass * Tuning.DecayOxygenUseMgPerMg;
+	}
 
-	// 3. Filtration: flow, mechanical capture, biological conversion. Chemical media: Phase 4.
+	// 3. Plants: growth limited by light, temperature, nitrogen and room, taking nitrogen from the
+	//    water (ammonia first, then nitrate) and releasing oxygen; respiration day and night; old
+	//    and overgrown leaves shed onto the substrate as litter, which rots into ammonia (step 2).
+	if (Tank.Plants.Num() > 0)
+	{
+		const double Light = GetLightLevel(Tank, Tuning);
+		const double NitrogenFactor = PlantNitrogenFactor(Water, Tuning);
+		TArray<double, TInlineAllocator<64>> Growth;
+		Growth.SetNumZeroed(Tank.Plants.Num());
+		double NitrogenNeed = 0.0;
+		for (int32 Index = 0; Index < Tank.Plants.Num(); ++Index)
+		{
+			const FAquariaPlantState& Plant = Tank.Plants[Index];
+			const double Rate = FMath::Max(Plant.Spec.MaxGrowthPerDay, 0.0) * PlantGrowthFactors(Plant, Water, Light, NitrogenFactor, Tuning).GetProduct();
+			Growth[Index] = FMath::Max(Rate * Plant.DryMassMg * DtDays, 0.0);
+			NitrogenNeed += Growth[Index] * Plant.Spec.NitrogenFraction;
+		}
+		// Growth takes no more nitrogen than the water holds; when short, every plant grows less
+		// in proportion. The tiny margin keeps rounding from taking more than is there.
+		const double Available = Water.AmmoniaMgN + Water.NitrateMgN;
+		const double Share = NitrogenNeed > Available && NitrogenNeed > 0.0 ? Available / NitrogenNeed * (1.0 - 1.0e-12) : 1.0;
+
+		double Uptake = 0.0;
+		for (int32 Index = 0; Index < Tank.Plants.Num(); ++Index)
+		{
+			FAquariaPlantState& Plant = Tank.Plants[Index];
+			// Leaves lost this step, from the plant's size at the start of the step.
+			const double Excess = FMath::Max(Plant.DryMassMg - Plant.FullDryMassMg, 0.0);
+			const double Shed = FMath::Clamp((Tuning.PlantLeafTurnoverPerDay * Plant.DryMassMg + Tuning.PlantOvergrowthSheddingPerDay * Excess) * DtDays, 0.0, Plant.DryMassMg);
+			const double ShedN = Plant.DryMassMg > 0.0 ? FMath::Min(Plant.NitrogenMgN * (Shed / Plant.DryMassMg), Plant.NitrogenMgN) : 0.0;
+			OxygenDemandMg += Tuning.PlantRespirationMgO2PerGramPerHour * (Plant.DryMassMg / MilligramsPerGram) * DtHours;
+
+			const double Grown = Growth[Index] * Share;
+			const double GrownN = Grown * Plant.Spec.NitrogenFraction;
+			Plant.DryMassMg += Grown - Shed;
+			Plant.NitrogenMgN += GrownN - ShedN;
+			Uptake += GrownN;
+			Tank.PlantLitterMg += Shed;
+			Tank.PlantLitterNMgN += ShedN;
+
+			const double OxygenMg = Grown * Tuning.PlantOxygenPerDryMassMg;
+			Water.DissolvedOxygenMg += OxygenMg;
+			Report.PlantGrowthMg += Grown;
+			Report.PlantOxygenProducedMg += OxygenMg;
+			Report.PlantLitterShedMg += Shed;
+		}
+		const double FromAmmonia = FMath::Min(Uptake, Water.AmmoniaMgN);
+		const double FromNitrate = Uptake - FromAmmonia;
+		Water.AmmoniaMgN -= FromAmmonia;
+		Water.NitrateMgN -= FromNitrate;
+		Report.PlantAmmoniaUptakeMgN += FromAmmonia;
+		Report.PlantNitrateUptakeMgN += FromNitrate;
+	}
+
+	// 4. Filtration: flow, mechanical capture, biological conversion. Chemical media: Phase 4.
 	double TotalFlowLph = 0.0;
 	for (FAquariaFilterState& Filter : Tank.Filters)
 	{
@@ -332,7 +424,7 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		ApplyBiologicalFiltration(Water, Filter, Tuning, PassFraction, DtDays, Report);
 	}
 
-	// 4. Oxygen: respiration and decomposition, then surface gas exchange (more with filter flow).
+	// 5. Oxygen: respiration and decomposition, then surface gas exchange (more with filter flow).
 	//    Decomposition continues without oxygen (anaerobic); consumption cannot exceed what is present.
 	const double Consumed = FMath::Min(Water.DissolvedOxygenMg, OxygenDemandMg);
 	Water.DissolvedOxygenMg -= Consumed;
@@ -345,7 +437,7 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 	Water.DissolvedOxygenMg = SaturationMg - (SaturationMg - OxygenBefore) * FMath::Exp(-ExchangePerHour * DtHours);
 	Report.OxygenExchangedMg += Water.DissolvedOxygenMg - OxygenBefore;
 
-	// 5. Advance time and validate.
+	// 6. Advance time and validate.
 	Tank.SimTimeSeconds += DtSeconds;
 	SanitizeTank(Tank);
 	return Report;
@@ -524,4 +616,98 @@ double FAquariaTankSimulator::GetClarityPercent(const FAquariaWaterState& Water,
 {
 	const double Scale = FMath::Max(Tuning.ClaritySolidsScaleMgPerL, UE_SMALL_NUMBER);
 	return 100.0 * FMath::Exp(-Water.GetSuspendedSolidsMgPerL() / Scale);
+}
+
+bool FAquariaTankSimulator::IsLightOn(double HourOfDay, const FAquariaSimTuning& Tuning)
+{
+	const double On = Tuning.LightsOnHour;
+	const double Off = Tuning.LightsOffHour;
+	return On <= Off ? HourOfDay >= On && HourOfDay < Off : HourOfDay >= On || HourOfDay < Off;
+}
+
+double FAquariaTankSimulator::GetLightLevel(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+{
+	return IsLightOn(AquariaUnits::HourOfDay(Tank.SimTimeSeconds), Tuning) ? FMath::Clamp(Tuning.LightIntensity, 0.0, 1.0) : 0.0;
+}
+
+double FAquariaTankSimulator::GetPlantLightFactor(double LightLevel, const FAquariaPlantSpec& Spec)
+{
+	return LightLevel > 0.0 ? LightLevel / (LightLevel + FMath::Max(Spec.LightHalfSaturation, UE_SMALL_NUMBER)) : 0.0;
+}
+
+bool FAquariaTankSimulator::CanTrimPlant(const FAquariaPlantState& Plant, const FAquariaSimTuning& Tuning)
+{
+	return Plant.GetFullness() > Tuning.TrimTargetFullness;
+}
+
+FAquariaPlantGrowthFactors FAquariaTankSimulator::GetPlantGrowthFactors(const FAquariaTankState& Tank, const FAquariaPlantState& Plant, const FAquariaSimTuning& Tuning)
+{
+	using namespace AquariaTankSimulatorImpl;
+	return PlantGrowthFactors(Plant, Tank.Water, GetLightLevel(Tank, Tuning), PlantNitrogenFactor(Tank.Water, Tuning), Tuning);
+}
+
+FAquariaPlantState& FAquariaTankSimulator::AddPlant(FAquariaTankState& Tank, const FGuid& ItemId, const FAquariaPlantSpec& Spec, double Scale, double Fullness)
+{
+	FAquariaPlantState& Plant = Tank.Plants.AddDefaulted_GetRef();
+	Plant.ItemId = ItemId;
+	Plant.Spec = Spec;
+	const double SafeScale = FMath::IsFinite(Scale) ? FMath::Max(Scale, 0.0) : 0.0;
+	Plant.FullDryMassMg = FMath::Max(Spec.FullDryMassMg, 0.0) * SafeScale * SafeScale;
+	Plant.DryMassMg = Plant.FullDryMassMg * (FMath::IsFinite(Fullness) ? FMath::Max(Fullness, 0.0) : 0.0);
+	Plant.NitrogenMgN = Plant.DryMassMg * FMath::Max(Spec.NitrogenFraction, 0.0);
+	Plant.PlantedAtSimSeconds = Tank.SimTimeSeconds;
+	Tank.Ledger.AddedWithPlantsMgN += Plant.NitrogenMgN;
+	return Plant;
+}
+
+void FAquariaTankSimulator::UpdatePlant(FAquariaTankState& Tank, FAquariaPlantState& Plant, const FAquariaPlantSpec& Spec, double Scale)
+{
+	const double SafeScale = FMath::IsFinite(Scale) ? FMath::Max(Scale, 0.0) : 0.0;
+	const double NewFullMg = FMath::Max(Spec.FullDryMassMg, 0.0) * SafeScale * SafeScale;
+	const double Ratio = Plant.FullDryMassMg > 0.0 ? NewFullMg / Plant.FullDryMassMg : 0.0;
+	const double NewNitrogenMgN = Plant.NitrogenMgN * Ratio;
+	if (NewNitrogenMgN >= Plant.NitrogenMgN)
+	{
+		Tank.Ledger.AddedWithPlantsMgN += NewNitrogenMgN - Plant.NitrogenMgN;
+	}
+	else
+	{
+		Tank.Ledger.RemovedWithPlantsMgN += Plant.NitrogenMgN - NewNitrogenMgN;
+	}
+	Plant.Spec = Spec;
+	Plant.FullDryMassMg = NewFullMg;
+	Plant.DryMassMg *= Ratio;
+	Plant.NitrogenMgN = NewNitrogenMgN;
+}
+
+bool FAquariaTankSimulator::RemovePlant(FAquariaTankState& Tank, const FGuid& ItemId)
+{
+	const int32 Index = Tank.Plants.IndexOfByPredicate([&ItemId](const FAquariaPlantState& Plant) { return Plant.ItemId == ItemId; });
+	if (Index == INDEX_NONE)
+	{
+		return false;
+	}
+	Tank.Ledger.RemovedWithPlantsMgN += Tank.Plants[Index].NitrogenMgN;
+	Tank.Plants.RemoveAt(Index);
+	return true;
+}
+
+double FAquariaTankSimulator::TrimPlant(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& ItemId)
+{
+	FAquariaPlantState* Plant = Tank.FindPlant(ItemId);
+	if (!Plant)
+	{
+		return 0.0;
+	}
+	const double TargetMg = Plant->FullDryMassMg * FMath::Max(Tuning.TrimTargetFullness, 0.0);
+	const double CutMg = Plant->DryMassMg - TargetMg;
+	if (!(CutMg > 0.0) || Plant->DryMassMg <= 0.0)
+	{
+		return 0.0;
+	}
+	const double CutN = FMath::Min(Plant->NitrogenMgN * (CutMg / Plant->DryMassMg), Plant->NitrogenMgN);
+	Plant->DryMassMg = TargetMg;
+	Plant->NitrogenMgN -= CutN;
+	Tank.Ledger.RemovedByTrimmingMgN += CutN;
+	return CutMg;
 }

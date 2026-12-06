@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
+#include "AquariaPlantState.h"
 #include "Data/AquariaDataTypes.h"
 #include "AquariaScapeItemDefinition.generated.h"
 
@@ -44,9 +45,9 @@ enum class EAquariaPlantZone : uint8
 
 /**
  * One aquascape item the player can place: identity, category, placeholder shape and size,
- * the sizes it may be scaled to, and how deep it sits in the substrate. Created from
- * Data/scape_items.json by Scripts/Editor/ImportContent.py. Placement rules:
- * AquariaScapePlacement.
+ * the sizes it may be scaled to, how deep it sits in the substrate and, for plants, how they
+ * grow (PlantSpec). Created from Data/scape_items.json by Scripts/Editor/ImportContent.py.
+ * Placement rules: AquariaScapePlacement.
  */
 UCLASS(BlueprintType)
 class AQUARIA_API UAquariaScapeItemDefinition : public UPrimaryDataAsset
@@ -97,7 +98,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shape")
 	FLinearColor Color = FLinearColor(0.35f, 0.33f, 0.3f);
 
+	/** For plants: how the plant grows, copied into each planted item's simulation state. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Plant", meta = (EditCondition = "Category == EAquariaScapeCategory::Plant", EditConditionHides))
+	FAquariaPlantSpec PlantSpec;
+
 	bool IsPlant() const { return Category == EAquariaScapeCategory::Plant; }
+
+	/** PlantSpec for a plant, null for anything else. */
+	const FAquariaPlantSpec* FindPlantSpec() const { return IsPlant() ? &PlantSpec : nullptr; }
 
 	/** Rocks, driftwood and decorations: they stand on the substrate and may not overlap each other. */
 	bool IsHardscape() const { return !IsPlant(); }
@@ -122,6 +130,12 @@ public:
 
 	/** The item with this id, or null. */
 	const UAquariaScapeItemDefinition* FindItem(FName ItemId) const;
+
+	/** The plant spec of every plant in the catalog, by item id (what FAquariaSimulation's aquascape functions take). */
+	TMap<FName, FAquariaPlantSpec> GetPlantSpecs() const;
+
+	/** The ids of the items that are not plants (their plants, if a save has some, are removed when a tank syncs). */
+	TSet<FName> GetNonPlantIds() const;
 
 	/** Every item valid, none missing, no id twice. Appends one message per problem. */
 	bool Validate(TArray<FString>& OutErrors) const;

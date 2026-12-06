@@ -128,8 +128,24 @@ namespace AquariaScapePlacement
 	 */
 	AQUARIA_API void AppendObstacles(const UAquariaScapeItemDefinition& Definition, const FAquariaScapeItemState& Item, TArray<FAquariaSwimObstacle>& OutObstacles);
 
-	/** The tank-local transform of the engine's 100 cm basic shape that draws the item. */
-	AQUARIA_API FTransform GetShapeTransform(const UAquariaScapeItemDefinition& Definition, const FAquariaScapeItemState& Item);
+	/**
+	 * The tank-local transform of the engine's 100 cm basic shape that draws the item, with its
+	 * height scaled by HeightFactor (a plant's growth, see GetGrowthHeightFactor); its base stays
+	 * where it is.
+	 */
+	AQUARIA_API FTransform GetShapeTransform(const UAquariaScapeItemDefinition& Definition, const FAquariaScapeItemState& Item, double HeightFactor = 1.0);
+
+	/** Steps a plant's drawn height changes by, so growth redraws the aquascape rarely. */
+	inline constexpr double GrowthHeightStep = 0.02;
+
+	/**
+	 * How tall a plant is drawn for its growth, as a share of the height it was placed at:
+	 * sqrt(Fullness) in steps of GrowthHeightStep, from 0.3 (a cutting) to 1.25 (overgrown), and
+	 * never so tall that it reaches within SurfaceClearanceCm of the water surface (when it is
+	 * placed lower than that). Presentation only: placement, picking and the fish's obstacles use
+	 * the placed size.
+	 */
+	AQUARIA_API double GetGrowthHeightFactor(const FAquariaTankGeometry& Geometry, const UAquariaScapeItemDefinition& Definition, const FAquariaScapeItemState& Item, double Fullness);
 
 	/** The obstacles of every item whose definition the catalog has. */
 	AQUARIA_API TArray<FAquariaSwimObstacle> GetObstacles(const UAquariaScapeCatalog* Catalog, const TArray<FAquariaScapeItemState>& Items);

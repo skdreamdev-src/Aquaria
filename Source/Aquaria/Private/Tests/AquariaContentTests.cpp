@@ -432,6 +432,13 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	Crowded.Stocking.Add({ Large.Get(), 60 });
 	Check(Crowded, Model.Get(), false, TEXT("at most 64"), false);
 
+	for (const double Fullness : { 0.0, 2.5, std::numeric_limits<double>::quiet_NaN() })
+	{
+		FAquariaTankSetup Unplantable = Setup;
+		Unplantable.InitialPlantFullness = Fullness;
+		Check(Unplantable, Model.Get(), false, TEXT("InitialPlantFullness must be within 0.05..2"), false);
+	}
+
 	// A setup that fails exactly one check gets exactly that error.
 	auto CheckOnly = [&](const TCHAR* What, const FAquariaTankSetup& Candidate, const UAquariaFilterModelDefinition& CandidateModel, const TCHAR* Fragment)
 	{

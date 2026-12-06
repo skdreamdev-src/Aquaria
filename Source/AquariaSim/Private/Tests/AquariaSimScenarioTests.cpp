@@ -16,6 +16,8 @@ bool FAquariaMassBalanceTest::RunTest(const FString& Parameters)
 	const FGuid FilterId = Tank.Filters[0].FilterId;
 	const FGuid SpongeId = Tank.Filters[0].MediaSlots[SpongeSlot].SlotId;
 	const FGuid RingsId = Tank.Filters[0].MediaSlots[RingsSlot].SlotId;
+	const FGuid PlantA = AddPlantItem(Tank, MakePlantSpec(), 1.0);
+	const FGuid PlantB = AddPlantItem(Tank, MakePlantSpec(800.0, 0.15), 0.5, 1.3);
 
 	const double SystemStart = Tank.GetSystemNitrogenMgN();
 	const double NetStart = Tank.Ledger.GetNetAddedMgN();
@@ -36,13 +38,30 @@ bool FAquariaMassBalanceTest::RunTest(const FString& Parameters)
 		{
 			FAquariaTankSimulator::CleanMedia(Tank, Tuning, FilterId, RingsId, EAquariaMediaCleaning::RinseInTapWater);
 		}
+		if (DayIndex % 10 == 9)
+		{
+			FAquariaTankSimulator::TrimPlant(Tank, Tuning, PlantA);
+		}
+		if (DayIndex == 12)
+		{
+			FAquariaTankSimulator::UpdatePlant(Tank, *Tank.FindPlant(PlantB), MakePlantSpec(800.0, 0.15), 0.9); // made smaller
+		}
+		if (DayIndex == 18)
+		{
+			FAquariaTankSimulator::UpdatePlant(Tank, *Tank.FindPlant(PlantB), MakePlantSpec(800.0, 0.15), 1.6); // and larger
+		}
+		if (DayIndex == 25)
+		{
+			FAquariaTankSimulator::RemovePlant(Tank, PlantB);
+		}
 		RunFor(Tank, Tuning, Day);
 
 		const double Imbalance = FMath::Abs((Tank.GetSystemNitrogenMgN() - SystemStart) - (Tank.Ledger.GetNetAddedMgN() - NetStart));
 		WorstImbalance = FMath::Max(WorstImbalance, Imbalance);
 	}
 
-	const double Throughput = Tank.Ledger.AddedAsFoodMgN + Tank.Ledger.BasalExcretionMgN + Tank.Ledger.AddedBySourceWaterMgN;
+	const double Throughput = Tank.Ledger.AddedAsFoodMgN + Tank.Ledger.BasalExcretionMgN + Tank.Ledger.AddedBySourceWaterMgN + Tank.Ledger.AddedWithPlantsMgN;
+	TestTrue(TEXT("Every plant ledger entry was exercised"), Tank.Ledger.AddedWithPlantsMgN > 0.0 && Tank.Ledger.RemovedWithPlantsMgN > 0.0 && Tank.Ledger.RemovedByTrimmingMgN > 0.0);
 	AddInfo(FString::Printf(TEXT("30 days: %.1f mg N in, worst daily imbalance %.3g mg N"), Throughput, WorstImbalance));
 	TestTrue(TEXT("Nitrogen balances: change in the system = sources - sinks (every day)"), WorstImbalance <= 1e-6 * FMath::Max(Throughput, 1.0));
 	TestEqual(TEXT("No nitrogen created by clamping invalid values"), Tank.Ledger.SanitizeCorrectionMgN, 0.0, 0.0);
@@ -67,6 +86,10 @@ bool FAquariaStressValidityTest::RunTest(const FString& Parameters)
 		AddFishSchool(Tank, 200, 5.0, 1.0);                                // badly overstocked
 		Tank.Water.DissolvedOxygenMg = 0.0;                                 // no oxygen at all
 		Tank.Water.AmmoniaMgN = 1.0e-9;
+		for (int32 Index = 0; Index < 40; ++Index)                           // crowded, absurdly fast plants
+		{
+			AddPlantItem(Tank, MakePlantSpec(5000.0, 5.0), Index % 2 == 0 ? 1.9 : 0.01);
+		}
 
 		FString Problem;
 		bool bValid = true;

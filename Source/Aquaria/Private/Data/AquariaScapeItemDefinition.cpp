@@ -52,6 +52,10 @@ bool UAquariaScapeItemDefinition::Validate(TArray<FString>& OutErrors) const
 	{
 		OutErrors.Add(IsPlant() ? TEXT("A plant needs a PlantZone (foreground, midground or background).") : TEXT("Only plants have a PlantZone."));
 	}
+	if (IsPlant())
+	{
+		PlantSpec.Validate(TEXT("PlantSpec"), OutErrors);
+	}
 	return OutErrors.Num() == ErrorsBefore;
 }
 
@@ -65,6 +69,32 @@ const UAquariaScapeItemDefinition* UAquariaScapeCatalog::FindItem(FName ItemId) 
 		}
 	}
 	return nullptr;
+}
+
+TMap<FName, FAquariaPlantSpec> UAquariaScapeCatalog::GetPlantSpecs() const
+{
+	TMap<FName, FAquariaPlantSpec> Specs;
+	for (const UAquariaScapeItemDefinition* Item : Items)
+	{
+		if (const FAquariaPlantSpec* Spec = Item ? Item->FindPlantSpec() : nullptr)
+		{
+			Specs.Add(Item->ItemId, *Spec);
+		}
+	}
+	return Specs;
+}
+
+TSet<FName> UAquariaScapeCatalog::GetNonPlantIds() const
+{
+	TSet<FName> Ids;
+	for (const UAquariaScapeItemDefinition* Item : Items)
+	{
+		if (Item && !Item->IsPlant())
+		{
+			Ids.Add(Item->ItemId);
+		}
+	}
+	return Ids;
 }
 
 bool UAquariaScapeCatalog::Validate(TArray<FString>& OutErrors) const

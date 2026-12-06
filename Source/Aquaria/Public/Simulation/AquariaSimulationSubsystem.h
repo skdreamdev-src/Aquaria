@@ -125,16 +125,35 @@ public:
 
 	/**
 	 * Adds an aquascape item, or replaces the one with its id, and broadcasts OnScapeChanged and
-	 * OnTankChanged. Returns false, changing nothing, when FAquariaSimulation::PutScapeItem
+	 * OnTankChanged. Plant is the item's plant spec when it is a plant, otherwise null (see
+	 * FAquariaSimulation::PutScapeItem). Returns false, changing nothing, when the simulation
 	 * refuses. Where items may stand is the caller's check (AquariaScapePlacement).
 	 */
-	bool PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item);
+	bool PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item, const FAquariaPlantSpec* Plant);
 
-	/** Removes an aquascape item and broadcasts OnScapeChanged and OnTankChanged. Returns false if there is no such tank or item. */
+	/** Removes an aquascape item (and its plant) and broadcasts OnScapeChanged and OnTankChanged. Returns false if there is no such tank or item. */
 	bool RemoveScapeItem(const FGuid& TankId, const FGuid& ItemId);
 
 	/** Replaces a tank's whole aquascape (see FAquariaSimulation::SetScape) and broadcasts OnScapeChanged and OnTankChanged. */
-	bool SetScape(const FGuid& TankId, const TArray<FAquariaScapeItemState>& Items);
+	bool SetScape(const FGuid& TankId, const TArray<FAquariaScapeItemState>& Items, const TMap<FName, FAquariaPlantSpec>& PlantSpecs, double NewPlantFullness);
+
+	/**
+	 * Brings a tank's plants in line with the content (see FAquariaSimulation::SyncPlants) and, if
+	 * any plant changed, broadcasts OnTankChanged. Returns the number of plants changed (planted in
+	 * OutAdded), or INDEX_NONE if refused.
+	 */
+	int32 SyncPlants(const FGuid& TankId, const TMap<FName, FAquariaPlantSpec>& PlantSpecs, double NewPlantFullness,
+		const TSet<FName>& NotPlants = TSet<FName>(), int32* OutAdded = nullptr);
+
+	/**
+	 * Trims one plant (see FAquariaSimulation::TrimPlant) and, if anything was cut, broadcasts
+	 * OnTankChanged. Returns the dry mass cut, mg: 0 when the plant is not overgrown, INDEX_NONE
+	 * when the tank or plant is not there.
+	 */
+	double TrimPlant(const FGuid& TankId, const FGuid& ItemId);
+
+	/** Trims every plant of a tank that can be trimmed and, if any was, broadcasts OnTankChanged. Returns how many were (INDEX_NONE for an unknown tank). */
+	int32 TrimAllPlants(const FGuid& TankId);
 
 	/** Advances the simulation by a real-time delta (what Tick does). Returns the steps run. */
 	int32 AdvanceRealTime(double RealDeltaSeconds);

@@ -187,11 +187,30 @@ void AquariaScapePlacement::AppendObstacles(const UAquariaScapeItemDefinition& D
 	}
 }
 
-FTransform AquariaScapePlacement::GetShapeTransform(const UAquariaScapeItemDefinition& Definition, const FAquariaScapeItemState& Item)
+double AquariaScapePlacement::GetGrowthHeightFactor(const FAquariaTankGeometry& Geometry, const UAquariaScapeItemDefinition& Definition, const FAquariaScapeItemState& Item, double Fullness)
+{
+	constexpr double Smallest = 0.3;
+	constexpr double Largest = 1.25;
+	const double Grown = FMath::IsFinite(Fullness) ? FMath::Sqrt(FMath::Max(Fullness, 0.0)) : 1.0;
+	double Factor = FMath::Clamp(FMath::RoundToDouble(Grown / GrowthHeightStep) * GrowthHeightStep, Smallest, Largest);
+	// Never through the surface: at most the room above the item's base, in whole steps (an item
+	// placed taller than that already, which placement refuses, keeps its placed height).
+	const double HeightCm = GetSizeCm(Definition, Item.Scale).Z;
+	const double RoomCm = Geometry.GetWaterBox().Max.Z - SurfaceClearanceCm - Item.PositionCm.Z;
+	if (Factor > 1.0 && HeightCm > 0.0)
+	{
+		const double RoomFactor = FMath::FloorToDouble(RoomCm / HeightCm / GrowthHeightStep) * GrowthHeightStep;
+		Factor = FMath::Max(FMath::Min(Factor, RoomFactor), 1.0);
+	}
+	return Factor;
+}
+
+FTransform AquariaScapePlacement::GetShapeTransform(const UAquariaScapeItemDefinition& Definition, const FAquariaScapeItemState& Item, double HeightFactor)
 {
 	using namespace AquariaScapePlacementImpl;
 
-	const FVector Size = GetSizeCm(Definition, Item.Scale);
+	FVector Size = GetSizeCm(Definition, Item.Scale);
+	Size.Z *= FMath::IsFinite(HeightFactor) && HeightFactor > 0.0 ? HeightFactor : 1.0;
 	const FVector Location = Item.PositionCm + FVector(0.0, 0.0, Size.Z * 0.5);
 	const FQuat Yaw = YawRotation(Item.YawDeg);
 	if (Definition.Shape == EAquariaScapeShape::Lying)

@@ -4,6 +4,57 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-05 — M7: Plants in the simulation (Phase 3)
+
+### Decisions
+- **Plants live in the simulation, keyed by their aquascape item's id** (`FAquariaPlantState` in `FAquariaTankState::Plants`), apart from the item's placement: growth never moves or resizes what construction placed. Each plant copies its spec (full-grown dry mass, growth rate, light half-saturation, nitrogen fraction, temperature range) from the item's content, so `Step()` needs no content lookups; the tank refreshes the specs from the content when it starts or loads.
+- **The model** (`SIMULATION_MODEL.md` §5, step 3) is a gameplay simplification: growth = rate × light × temperature × nitrogen × room × mass. Plants take nitrogen from the water, ammonia first and then nitrate, and give off oxygen by day; they breathe day and night; old and overgrown leaves are shed. A fast plant grows from half to full size in about 15 days and, untrimmed, overgrows to about 1.44 × full size, which is what trimming is for.
+- **Nitrogen stays exactly balanced.** Plant nitrogen and plant litter count in the system's nitrogen; planting and enlarging a plant item add nitrogen to the ledger, removing or shrinking it and trimming take it out. The mass-balance scenario plants, grows, trims, resizes and removes plants and still balances to 1e-10 mg N a day.
+- **Shed leaves settle as litter on the substrate** and rot into ammonia (10% a day). First they became suspended particulates like uneaten food, but the slice's 12 plants then clogged the sponge 95% by day 10 and left the water 0% clear on day 30. As litter, the sponge's rhythm and the clarity are close to the plant-less tank's again (`SIMULATION_MODEL.md` §7.1, balancing note M7). Litter can't be cleaned yet (substrate vacuuming comes with maintenance).
+- **Time of day and the light.** A game starts on day 1 at 09:00, and the clock shows it. The tank light runs on a placeholder timer, 10:00 to 20:00 at full intensity, until lights are equipment (Phase 4).
+- **Planting.** A plant placed in construction starts at half its full size; the slice's starting plants start full-grown (`initial_plant_fullness` in `Data/tank_setup.json`). Resizing keeps a plant's fullness. Undoing a removal replants it young (the history stores placements, not plants).
+- **Plants are drawn at their grown size** (√fullness, in 2% steps, 30–125% of the placed height and below the water surface), redrawn only when a step changes it. Fish obstacles, picking and construction checks keep the placed size.
+- **The plants panel** (Tab or the toolbar's Plants button) lists each plant with its size, its most pressing state (overgrown, too cold or warm, short of nitrogen, wanting light, newly planted, resting at night, growing, full grown) and what holds its growth back, using the simulation's own growth factors. Trim cuts a plant back to 80% of full size, its cuttings taking their nitrogen out of the tank; Trim all does every plant. The status strip shows a plants chip and the light's schedule. The water panel's ammonia, nitrate and oxygen explanations mention plants when the tank has some (nitrate: the filter still never removes it).
+- **Save version 3**: plants, plant litter and the three plant ledger entries. A version 2 save loads with no plants, and the tank plants its plant items at the setup's starting fullness.
+
+### Completed
+- **`AquariaSim`:** `AquariaPlantState` (spec and state, validation), the plant phase and litter decay in `FAquariaTankSimulator::Step`, `AddPlant`, `UpdatePlant`, `RemovePlant`, `TrimPlant`, light and growth-factor queries; plant-aware aquascape functions in `FAquariaSimulation` (`PutScapeItem`, `RemoveScapeItem`, `SetScape`, `SyncPlants`, `TrimPlant`, `TrimAllPlants`); time of day in `AquariaSimUnits`; the light and plant tuning with validation; plant validation in `AquariaStateValidation`.
+- **`Aquaria`:** plant specs on aquascape definitions (`FindPlantSpec`, the catalog's `GetPlantSpecs`); the subsystem's plant functions; the setup's `InitialPlantFullness`; the tank actor's plant sync and grown-size drawing; save v3 with its migration; the `AquariaPlantView` builder, the plants panel, the light chip, the trim actions and plant-aware water explanations; the clock from 09:00.
+- **Content:** plant blocks for Java fern, Vallisneria and dwarf carpet in `Data/scape_items.json` (placeholder values), imported.
+- **9 new automation tests, 123 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Plants in the simulation (`Aquaria.Sim.Plants.*`): light schedule, growth limits, ammonia-first uptake, oxygen by day and night, overgrowth, litter and trimming, aquascape edits, validation | 7 |
+  | The plants panel's content and the water panel's plant explanations (`Aquaria.UI.Panels.PlantView`) | 1 |
+  | Plants in a world: planting, grown-size drawing, trimming through the HUD, undo, a version 2 save (`Aquaria.World.Plants`) | 1 |
+
+  Existing tests now also cover plants in the mass-balance and stress scenarios, the save round trip, bad files and both migrations, the HUD widget (plants chip, panel, trim actions) and Tab's cycle.
+- **Docs:** `SIMULATION_MODEL.md` (state, time, step order, actions, slice figures, simplifications, tests), `TECHNICAL_ARCHITECTURE.md` §11.
+
+### Review
+An independent review read the M7 changes. It found the nitrogen ledger exact on every path (uptake, shedding, litter, planting, resizing, removing, trimming), the shortage scaling safe, oxygen counted once, the light schedule's edge cases right in the simulation, the save's keys, migration and validation consistent, and the tank actor's delegates safely bound and removed. Its findings, all confirmed in the code and fixed:
+- **The setup's `InitialPlantFullness` was not validated**: 0 or NaN gave plants of no mass that could never grow, and above 10 gave a state that could not be saved and loaded again. Setup validation now requires 0.05–2, and the tuning's `PlantMaxFullness` may not exceed what a saved state allows (10).
+- **A plant whose content stopped being a plant** (a definition changed to hardscape) was kept on load, growing undrawn under a rock's name, until the first move deleted it silently. `SyncPlants` now removes the plants of items whose known content is not a plant (recorded in the ledger) and reports how many plants it changed; the subsystem broadcasts only when something changed.
+- **The panel's Trim button and the simulation's trim rule differed** (0.85 vs 0.80): Trim all cut plants whose own button was disabled. The panel now asks the simulation (`CanTrimPlant`). Between full size and 110%, where the simulation already sheds extra leaves, the panel now says so.
+- **Every lit, well-fed plant read "held back most by the light"**, which the player can't change: the light factor can't reach 1. The rate is now judged against the tank's light at full intensity, so the panel names nitrogen, temperature or a dimmed light, or says the plant grows as fast as it can; a plant that needs a brighter light than the tank has says that instead. The view and the simulation share the light formula (`GetPlantLightFactor`).
+- **The light chip** read "on until 00:00" for an always-on schedule, "off until 00:00" for a never-on one, and "on" with no light intensity. It now says "Light on all day" or "Light off all day".
+- Docs: when `SyncPlants` broadcasts, the plant checks of `ValidateTank`, an outdated comment on aquascape items, and the fact that refreshed specs keep a plant's fullness (so content changing a plant's full-grown mass rescales saved plants).
+- **Tests:** the save round trip now compares every plant field and every plant ledger entry (the fixture shrinks a plant so nitrogen is also removed with plants), the determinism helper compares the ledger and every plant field, and the plant view covers the light's edge cases, the trim rule, plenty of nitrogen, a dimmed light, a plant needing a brighter light and a plant just past full size.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, after the review fixes.
+- Full automation suite: **123 of 123 passed**, with no warnings (`succeededWithWarnings` 0) and no error lines in the run's log.
+- `ImportContent.py` ran OK; a second run changed nothing (every file under `Content` hashed the same).
+- The slice tank kept 30 days with its 12 plants: ammonia peaks at 0.061 mg/L, nitrite at 0.15, oxygen stays above 5.45 mg/L, nitrate reaches 26 mg/L (34 without plants), the sponge is 49% clogged on day 10 and clarity is 65% on day 30. The slice scenarios now feed at 08:00, 12:00, 16:00 and 20:00 on the game's clock (before, hours counted from the start of the game).
+- Not verified: anything on screen (see Known issues).
+
+### Known issues
+- **Nothing rendered has been seen**, including plants drawn at their grown size and the plants panel's layout. This machine's GPU (Intel UHD 630, deny-listed driver, over RDP) can't run the game's view.
+- **Lowest oxygen is closer to the caution line** with plants (5.45 vs 6.1 mg/L): plants breathe at night and the litter rots, on top of the clogged sponge's weaker surface movement. Still above 5 mg/L.
+- **Untrimmed plants overgrow**, and the panel then says to trim them. That is the intended loop, but its pacing is a placeholder.
+- **Placeholder values:** every plant number in `Data/scape_items.json`, the light schedule and the plant tuning are balancing values, not botany.
+
 ## 2026-12-05 — M6: Construction mode (Phase 2)
 
 ### Decisions

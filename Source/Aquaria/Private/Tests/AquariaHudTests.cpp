@@ -88,6 +88,8 @@ namespace AquariaHudTests
 			Callbacks.ToggleBuild = [this]() { Calls.Add(TEXT("build")); };
 			Callbacks.PlaceItem = [this](FName DefinitionId) { Calls.Add(TEXT("place ") + DefinitionId.ToString()); };
 			Callbacks.BuildCommand = [this](EAquariaBuildCommand Command) { Calls.Add(Call(Command)); };
+			Callbacks.TrimPlant = [this](const FGuid& ItemId) { Calls.Add(TEXT("trim ") + ItemId.ToString()); };
+			Callbacks.TrimAllPlants = [this]() { Calls.Add(TEXT("trim all")); };
 			return Callbacks;
 		}
 
@@ -287,6 +289,48 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Selecting a fish in the list asks for it"), Hud->HandleAction(Select) && Recorder.Calls.Last() == TEXT("fish ") + FGuid(1, 0, 0, 1).ToString());
 
 	TestTrue(TEXT("Opening a panel is requested"), Hud->HandleAction(FAquariaHudAction::MakeOpenPanel(EAquariaHudPanel::Water)) && Recorder.Calls.Last() == TEXT("panel 1"));
+
+	// Plants panel: a chip, the light, each plant with its trim button, and trim all.
+	{
+		FAquariaPlantsView& Plants = State.Plants;
+		Plants.bHasTank = true;
+		Plants.Light = FText::FromString(TEXT("Light on until 20:00"));
+		Plants.bLightOn = true;
+		Plants.Band = EAquariaWaterBand::Caution;
+		Plants.Summary = FText::FromString(TEXT("2 plants · 1 overgrown: trim them"));
+		Plants.bCanTrimAny = true;
+		FAquariaPlantEntryView Young;
+		Young.ItemId = FGuid(9, 0, 0, 1);
+		Young.Name = FText::FromString(TEXT("Java fern 1"));
+		Young.Size = FText::FromString(TEXT("50% grown"));
+		Young.Status = FText::FromString(TEXT("Growing"));
+		Young.Band = EAquariaWaterBand::Safe;
+		Young.Detail = FText::FromString(TEXT("Growing as fast as it can at this size."));
+		FAquariaPlantEntryView Over = Young;
+		Over.ItemId = FGuid(9, 0, 0, 2);
+		Over.Name = FText::FromString(TEXT("Vallisneria 1"));
+		Over.Size = FText::FromString(TEXT("130% of full size"));
+		Over.Status = FText::FromString(TEXT("Overgrown: shedding leaves"));
+		Over.Band = EAquariaWaterBand::Caution;
+		Over.bCanTrim = true;
+		Plants.Plants = { Young, Over };
+		Plants.Effects = { FText::FromString(TEXT("At night they only breathe, using a little oxygen.")) };
+	}
+	State.Panel = EAquariaHudPanel::Plants;
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The strip has a plants chip and the light"), AnyContains(Texts, TEXT("Plants 2")) && AnyContains(Texts, TEXT("Light on until 20:00")));
+	TestTrue(TEXT("The plants panel lists each plant with its size and status"), AnyContains(Texts, TEXT("Java fern 1")) && AnyContains(Texts, TEXT("130% of full size"))
+		&& AnyContains(Texts, TEXT("Overgrown: shedding leaves")) && AnyContains(Texts, TEXT("At night they only breathe")));
+	TestTrue(TEXT("The toolbar has a plants button"), FindButton(Hud, TEXT("Plants")).IsValid());
+	const TSharedPtr<SButton> TrimAll = FindButton(Hud, TEXT("Trim all"));
+	TestTrue(TEXT("Trim all is offered while a plant can be trimmed"), TrimAll.IsValid() && TrimAll->IsEnabled());
+	TestTrue(TEXT("Trimming a plant asks for that plant"), Hud->HandleAction(FAquariaHudAction::MakeTrimPlant(FGuid(9, 0, 0, 2))) && Recorder.Calls.Last() == TEXT("trim ") + FGuid(9, 0, 0, 2).ToString());
+	TestTrue(TEXT("Trim all asks for every plant"), Hud->HandleAction(FAquariaHudAction::MakeTrimAllPlants()) && Recorder.Calls.Last() == TEXT("trim all"));
+	State.Plants.bCanTrimAny = false;
+	Hud->SetState(State);
+	TestFalse(TEXT("With nothing to trim, Trim all is greyed out"), FindButton(Hud, TEXT("Trim all"))->IsEnabled());
+	State.Panel = EAquariaHudPanel::Water;
 
 	// Feedback, problems and showcase mode.
 	State.Feedback = FText::FromString(TEXT("Changed 25% of the water."));

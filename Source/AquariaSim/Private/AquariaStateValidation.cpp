@@ -121,6 +121,9 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 	LedgerCheck.NonNegative(TEXT("RemovedByWaterChangeMgN"), Ledger.RemovedByWaterChangeMgN);
 	LedgerCheck.NonNegative(TEXT("RemovedByMaintenanceMgN"), Ledger.RemovedByMaintenanceMgN);
 	LedgerCheck.NonNegative(TEXT("SanitizeCorrectionMgN"), Ledger.SanitizeCorrectionMgN);
+	LedgerCheck.NonNegative(TEXT("AddedWithPlantsMgN"), Ledger.AddedWithPlantsMgN);
+	LedgerCheck.NonNegative(TEXT("RemovedWithPlantsMgN"), Ledger.RemovedWithPlantsMgN);
+	LedgerCheck.NonNegative(TEXT("RemovedByTrimmingMgN"), Ledger.RemovedByTrimmingMgN);
 
 	TSet<FGuid> FishIds;
 	for (int32 Index = 0; Index < Tank.Fish.Num(); ++Index)
@@ -191,6 +194,32 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 		const FString ItemWhere = FString::Printf(TEXT("%s, aquascape item %d (%s)"), *TankWhere, Index + 1, *ShortId(Item.ItemId));
 		ValidateScapeItem(Item, ItemWhere, OutErrors);
 		FChecker{ OutErrors, ItemWhere }.Unique(TEXT("Aquascape item"), Item.ItemId, ItemIds);
+	}
+
+	TankCheck.NonNegative(TEXT("PlantLitterMg"), Tank.PlantLitterMg);
+	TankCheck.NonNegative(TEXT("PlantLitterNMgN"), Tank.PlantLitterNMgN);
+
+	TSet<FGuid> PlantItemIds;
+	for (int32 Index = 0; Index < Tank.Plants.Num(); ++Index)
+	{
+		const FAquariaPlantState& Plant = Tank.Plants[Index];
+		const FString PlantWhere = FString::Printf(TEXT("%s, plant %d (%s)"), *TankWhere, Index + 1, *ShortId(Plant.ItemId));
+		const FChecker PlantCheck{ OutErrors, PlantWhere };
+		PlantCheck.Id(TEXT("ItemId"), Plant.ItemId);
+		PlantCheck.Unique(TEXT("Plant item"), Plant.ItemId, PlantItemIds);
+		if (Plant.ItemId.IsValid() && !Tank.FindScapeItem(Plant.ItemId))
+		{
+			PlantCheck.Fail(TEXT("belongs to no aquascape item of this tank."));
+		}
+		Plant.Spec.Validate(PlantWhere + TEXT(", spec"), OutErrors);
+		PlantCheck.Positive(TEXT("FullDryMassMg"), Plant.FullDryMassMg);
+		PlantCheck.NonNegative(TEXT("DryMassMg"), Plant.DryMassMg);
+		PlantCheck.NonNegative(TEXT("NitrogenMgN"), Plant.NitrogenMgN);
+		PlantCheck.NonNegative(TEXT("PlantedAtSimSeconds"), Plant.PlantedAtSimSeconds);
+		if (FMath::IsFinite(Plant.FullDryMassMg) && Plant.FullDryMassMg > 0.0 && FMath::IsFinite(Plant.DryMassMg) && Plant.GetFullness() > MaxPlantFullness)
+		{
+			PlantCheck.Fail(FString::Printf(TEXT("is %g times its full-grown size; at most %g is accepted."), Plant.GetFullness(), MaxPlantFullness));
+		}
 	}
 
 	return OutErrors.Num() == ErrorsBefore;

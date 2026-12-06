@@ -6,6 +6,20 @@
 
 struct FAquariaSimTuning;
 
+/** What limits a plant's growth now, each 0 (stops it) .. 1 (no limit). Growth rate = MaxGrowthPerDay x the product. */
+struct AQUARIASIM_API FAquariaPlantGrowthFactors
+{
+	/** 0 while the light is off. */
+	double Light = 0.0;
+	double Temperature = 0.0;
+	/** From the ammonia and nitrate in the water. */
+	double Nitrogen = 0.0;
+	/** Room to grow: falls to 0 as the plant nears FAquariaSimTuning::PlantMaxFullness. */
+	double Space = 0.0;
+
+	double GetProduct() const { return Light * Temperature * Nitrogen * Space; }
+};
+
 /**
  * Deterministic tank simulation: pure functions over FAquariaTankState.
  *
@@ -56,4 +70,44 @@ struct AQUARIASIM_API FAquariaTankSimulator
 
 	/** Water clarity for display, 0..100 %, from suspended solids only (not dissolved chemistry). */
 	static double GetClarityPercent(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning);
+
+	/** True when the (placeholder) tank light is on at this hour of the day (see FAquariaSimTuning::LightsOnHour). */
+	static bool IsLightOn(double HourOfDay, const FAquariaSimTuning& Tuning);
+
+	/** The tank's light level now, 0..1: LightIntensity while the light is on, otherwise 0. */
+	static double GetLightLevel(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
+
+	/** A plant's light factor at a light level (0..1): Level / (Level + its LightHalfSaturation), 0 in the dark. */
+	static double GetPlantLightFactor(double LightLevel, const FAquariaPlantSpec& Spec);
+
+	/** Whether TrimPlant would cut this plant: it is larger than FAquariaSimTuning::TrimTargetFullness. */
+	static bool CanTrimPlant(const FAquariaPlantState& Plant, const FAquariaSimTuning& Tuning);
+
+	/** What limits a plant's growth in this tank now (for explanations; Step uses the same factors). */
+	static FAquariaPlantGrowthFactors GetPlantGrowthFactors(const FAquariaTankState& Tank, const FAquariaPlantState& Plant, const FAquariaSimTuning& Tuning);
+
+	/**
+	 * Plants an aquascape item: adds its plant at Fullness (share of full-grown) of
+	 * Spec.FullDryMassMg x Scale^2, holding Spec.NitrogenFraction of that as nitrogen, which the
+	 * ledger records as added with plants. The caller makes sure the item has no plant yet. The
+	 * returned reference is valid until Plants changes.
+	 */
+	static FAquariaPlantState& AddPlant(FAquariaTankState& Tank, const FGuid& ItemId, const FAquariaPlantSpec& Spec, double Scale, double Fullness);
+
+	/**
+	 * Gives a plant a new spec and item scale, keeping its fullness: its dry mass and nitrogen
+	 * change with its full-grown size, and the ledger records the nitrogen as added or removed
+	 * with plants.
+	 */
+	static void UpdatePlant(FAquariaTankState& Tank, FAquariaPlantState& Plant, const FAquariaPlantSpec& Spec, double Scale);
+
+	/** Removes an item's plant; the ledger records its nitrogen as removed with plants. Returns false if the item has none. */
+	static bool RemovePlant(FAquariaTankState& Tank, const FGuid& ItemId);
+
+	/**
+	 * Cuts a plant back to TrimTargetFullness of full-grown. The trimmings are thrown away, so
+	 * their nitrogen leaves the tank (recorded as removed by trimming). Returns the dry mass cut,
+	 * mg: 0 if the plant is no larger than that or the item has no plant.
+	 */
+	static double TrimPlant(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& ItemId);
 };

@@ -51,7 +51,7 @@ namespace AquariaUITests
 		{
 			FAquariaTankSimulator::AddFish(Tank, FGuid(9, 9, 9, Index), TEXT("species.test"), 1.0, Hungers[Index]);
 		}
-		Tank.SimTimeSeconds = AquariaUnits::SecondsPerDay + 5.0 * AquariaUnits::SecondsPerHour + 30.0 * 60.0; // day 2, 05:30
+		Tank.SimTimeSeconds = 20.0 * AquariaUnits::SecondsPerHour + 30.0 * 60.0; // from 09:00 on day 1: day 2, 05:30
 		return Tank;
 	}
 }
@@ -61,11 +61,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaDebugTextFormatTest, "Aquaria.UI.DebugO
 bool FAquariaDebugTextFormatTest::RunTest(const FString& Parameters)
 {
 	const double NaN = std::numeric_limits<double>::quiet_NaN();
-	TestEqual(TEXT("Game time starts at day 1, 00:00"), AquariaDebugText::FormatGameTime(0.0), TEXT("Day 1, 00:00"));
-	TestEqual(TEXT("Game time: day 2, 13:05"), AquariaDebugText::FormatGameTime(86400.0 + 13.0 * 3600.0 + 5.0 * 60.0 + 59.0), TEXT("Day 2, 13:05"));
-	TestEqual(TEXT("Negative game time shows the start"), AquariaDebugText::FormatGameTime(-5.0), TEXT("Day 1, 00:00"));
-	TestEqual(TEXT("Invalid game time shows the start"), AquariaDebugText::FormatGameTime(NaN), TEXT("Day 1, 00:00"));
-	TestEqual(TEXT("Day 100"), AquariaDebugText::FormatGameTime(99.0 * 86400.0), TEXT("Day 100, 00:00"));
+	TestEqual(TEXT("A game starts on day 1, 09:00"), AquariaDebugText::FormatGameTime(0.0), TEXT("Day 1, 09:00"));
+	TestEqual(TEXT("Game time: day 2, 13:05"), AquariaDebugText::FormatGameTime(86400.0 + 4.0 * 3600.0 + 5.0 * 60.0 + 59.0), TEXT("Day 2, 13:05"));
+	TestEqual(TEXT("The day turns at midnight, 15 hours in"), AquariaDebugText::FormatGameTime(15.0 * 3600.0), TEXT("Day 2, 00:00"));
+	TestEqual(TEXT("Negative game time shows the start"), AquariaDebugText::FormatGameTime(-5.0), TEXT("Day 1, 09:00"));
+	TestEqual(TEXT("Invalid game time shows the start"), AquariaDebugText::FormatGameTime(NaN), TEXT("Day 1, 09:00"));
+	TestEqual(TEXT("Day 100"), AquariaDebugText::FormatGameTime(99.0 * 86400.0), TEXT("Day 100, 09:00"));
 
 	TestEqual(TEXT("Speed key 1"), AquariaDebugText::FormatTimeScale(60.0), TEXT("1 game min/s"));
 	TestEqual(TEXT("Speed key 2"), AquariaDebugText::FormatTimeScale(600.0), TEXT("10 game min/s"));

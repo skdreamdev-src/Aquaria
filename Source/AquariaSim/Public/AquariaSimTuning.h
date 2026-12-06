@@ -169,6 +169,60 @@ struct AQUARIASIM_API FAquariaSimTuning
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Clarity")
 	double ClaritySolidsScaleMgPerL = 5.0;
 
+	// ---------------------------------------------------------------- Light (placeholder until lights are equipment, Phase 4)
+	/** Hour of the day the tank light switches on (0..24). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Light")
+	double LightsOnHour = 10.0;
+
+	/** Hour of the day the tank light switches off (0..24); before LightsOnHour, the light is on over midnight. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Light")
+	double LightsOffHour = 20.0;
+
+	/** Light level while the light is on, 0..1 (1 = a light suited to a planted tank of this size). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Light")
+	double LightIntensity = 1.0;
+
+	// ---------------------------------------------------------------- Plants (species values are in FAquariaPlantSpec)
+	/** Inorganic nitrogen (ammonia + nitrate) giving half the maximum plant growth, mg N/L. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
+	double PlantNitrogenHalfSaturationMgNPerL = 0.2;
+
+	/** Size, as a share of full-grown, at which a crowded, self-shading plant stops growing (logistic limit). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
+	double PlantMaxFullness = 2.0;
+
+	/** Share of a plant's dry mass lost per day as old leaves die back, in any light. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
+	double PlantLeafTurnoverPerDay = 0.01;
+
+	/** Share per day of a plant's growth beyond full-grown that it sheds (shaded, crowded leaves). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
+	double PlantOvergrowthSheddingPerDay = 0.05;
+
+	/** Decomposition rate of shed leaves rotting on the substrate (plant litter), per day. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
+	double PlantLitterDecayPerDay = 0.1;
+
+	/** Oxygen released per mg of dry mass a plant grows, mg O2 (approximate photosynthesis stoichiometry). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
+	double PlantOxygenPerDryMassMg = 1.2;
+
+	/** Plant respiration, day and night, mg O2 per gram of plant dry mass per hour. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
+	double PlantRespirationMgO2PerGramPerHour = 0.3;
+
+	/** Outside a plant's temperature range, growth falls linearly to 0 over this many degC. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
+	double PlantTemperatureFalloffC = 5.0;
+
+	/** Size of a newly bought plant as a share of full-grown, when the player places one. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
+	double NewPlantFullness = 0.5;
+
+	/** Trimming cuts a plant back to this share of full-grown. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
+	double TrimTargetFullness = 0.8;
+
 	/** Returns true when every value is usable; otherwise appends one message per problem. */
 	bool Validate(TArray<FString>& OutErrors) const;
 };

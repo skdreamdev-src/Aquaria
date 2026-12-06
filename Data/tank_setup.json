@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "notes": "The vertical-slice aquarium in the startup map. Lengths in cm, tank-local frame: origin at the centre of the inside floor, X = depth (front glass at -X, the viewer looks along +X), Y = width, Z = up. Placement is in world cm; the tank stands on the floor when location_cm.z = stand_height_cm + glass_thickness_cm. tank_id is the tank's stable identity (32 hex digits): simulation state and saves refer to it, so do not change it once players have saves. scape is the starting aquascape (items from scape_items.json, all in its catalog): position_cm is where an item's base stands on the floor plan (x depth, y width); it rests on the substrate. A new game and saves made before aquascapes were saved start with it. Applied by Scripts/Editor/ImportContent.py.",
+  "notes": "The vertical-slice aquarium in the startup map. Lengths in cm, tank-local frame: origin at the centre of the inside floor, X = depth (front glass at -X, the viewer looks along +X), Y = width, Z = up. Placement is in world cm; the tank stands on the floor when location_cm.z = stand_height_cm + glass_thickness_cm. tank_id is the tank's stable identity (32 hex digits): simulation state and saves refer to it, so do not change it once players have saves. scape is the starting aquascape (items from scape_items.json, all in its catalog): position_cm is where an item's base stands on the floor plan (x depth, y width); it rests on the substrate. A new game and saves made before aquascapes were saved start with it. initial_plant_fullness is how grown its plants start (1 = full-grown), also used for plants in saves made before plants grew. Applied by Scripts/Editor/ImportContent.py.",
   "map": "/Game/Aquaria/Maps/L_Aquarium",
   "actor_label": "Aquarium_Main",
   "tank_id": "0100F3504B9ECB3F79CAB1BD3ED21805",
@@ -19,6 +19,7 @@
   "water": { "temperature_c": 25.0, "ph": 6.8 },
   "filter_start": { "initial_aob_maturity": 1.0, "initial_nob_maturity": 1.0 },
   "initial_hunger": 0.5,
+  "initial_plant_fullness": 1.0,
   "stocking": [
     { "species": "species.neon_tetra", "count": 12 },
     { "species": "species.bronze_corydoras", "count": 6 },

@@ -21,7 +21,10 @@
 
 namespace AquariaSaveTests
 {
-	/** A tank that has lived for two days: fed, partly changed, a medium rinsed. Values with long fractions on purpose. */
+	/**
+	 * A tank that has lived for two days: fed, partly changed, a medium rinsed, two of its three
+	 * aquascape items growing plants, one trimmed. Values with long fractions on purpose.
+	 */
 	FAquariaTankState MakeLivedInTank(const FGuid& TankId)
 	{
 		const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
@@ -33,6 +36,27 @@ namespace AquariaSaveTests
 		{
 			FAquariaTankSimulator::AddFish(Tank, AquariaIds::Derive(TankId, TEXT("fish/species.test"), Index), TEXT("species.test"), 0.4 + 0.013 * Index, 0.3 + 0.07 * Index);
 		}
+		FAquariaPlantSpec PlantSpec;
+		PlantSpec.FullDryMassMg = 1234.5;
+		PlantSpec.MaxGrowthPerDay = 0.37;
+		PlantSpec.LightHalfSaturation = 0.21;
+		PlantSpec.NitrogenFraction = 0.031;
+		PlantSpec.MinTemperatureC = 19.5;
+		PlantSpec.MaxTemperatureC = 29.25;
+		for (int32 Index = 0; Index < 3; ++Index)
+		{
+			FAquariaScapeItemState& Item = Tank.ScapeItems.AddDefaulted_GetRef();
+			Item.ItemId = AquariaIds::Derive(TankId, TEXT("scape/scape.test"), Index);
+			Item.DefinitionId = Index < 2 ? TEXT("scape.test_plant") : TEXT("scape.test");
+			Item.PositionCm = FVector(3.1 * Index - 7.3, 11.7 - 13.9 * Index, 4.25 - 0.1 / 3.0);
+			Item.YawDeg = 37.0 / 3.0 * Index;
+			Item.Scale = 0.7 + 0.1 / 7.0 * Index;
+		}
+		FAquariaTankSimulator::AddPlant(Tank, Tank.ScapeItems[0].ItemId, PlantSpec, Tank.ScapeItems[0].Scale, 1.3);
+		FAquariaTankSimulator::AddPlant(Tank, Tank.ScapeItems[1].ItemId, PlantSpec, Tank.ScapeItems[1].Scale, 0.5);
+		// The second plant's item made smaller, so nitrogen is also recorded as removed with plants.
+		Tank.ScapeItems[1].Scale *= 0.9;
+		FAquariaTankSimulator::UpdatePlant(Tank, *Tank.FindPlant(Tank.ScapeItems[1].ItemId), PlantSpec, Tank.ScapeItems[1].Scale);
 		for (int32 Step = 0; Step < 2 * 1440; ++Step)
 		{
 			if (Step % 480 == 0)
@@ -44,15 +68,7 @@ namespace AquariaSaveTests
 		FAquariaTankSimulator::ApplyWaterChange(Tank, Tuning, 0.3);
 		const FAquariaFilterState& Installed = Tank.Filters[0];
 		FAquariaTankSimulator::CleanMedia(Tank, Tuning, Installed.FilterId, Installed.MediaSlots[0].SlotId, EAquariaMediaCleaning::GentleRinseInTankWater);
-		for (int32 Index = 0; Index < 3; ++Index)
-		{
-			FAquariaScapeItemState& Item = Tank.ScapeItems.AddDefaulted_GetRef();
-			Item.ItemId = AquariaIds::Derive(TankId, TEXT("scape/scape.test"), Index);
-			Item.DefinitionId = TEXT("scape.test");
-			Item.PositionCm = FVector(3.1 * Index - 7.3, 11.7 - 13.9 * Index, 4.25 - 0.1 / 3.0);
-			Item.YawDeg = 37.0 / 3.0 * Index;
-			Item.Scale = 0.7 + 0.1 / 7.0 * Index;
-		}
+		FAquariaTankSimulator::TrimPlant(Tank, Tuning, Tank.ScapeItems[0].ItemId);
 		return Tank;
 	}
 
@@ -126,6 +142,24 @@ bool FAquariaSaveRoundTripTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Each filter belongs to the tank it is saved in"), Read.Tanks[1].Filters[0].TankId == Read.Tanks[1].TankId);
 	TestTrue(TEXT("Fish keep their ids and order"), Read.Tanks[0].Fish.Num() == 7 && Read.Tanks[0].Fish[3].FishId == Data.Tanks[0].Fish[3].FishId);
 	TestTrue(TEXT("The aquascape survives exactly"), Read.Tanks[1].ScapeItems == Data.Tanks[1].ScapeItems && !Read.Tanks[1].bScapeFromSetup);
+	if (TestEqual(TEXT("Every plant survives"), Read.Tanks[0].Plants.Num(), 2))
+	{
+		for (int32 Index = 0; Index < 2; ++Index)
+		{
+			const FAquariaPlantState& Original = Data.Tanks[0].Plants[Index];
+			const FAquariaPlantState& Copy = Read.Tanks[0].Plants[Index];
+			TestTrue(FString::Printf(TEXT("Plant %d survives exactly, spec included"), Index), Copy.ItemId == Original.ItemId && Copy.Spec == Original.Spec
+				&& Copy.FullDryMassMg == Original.FullDryMassMg && Copy.DryMassMg == Original.DryMassMg && Copy.NitrogenMgN == Original.NitrogenMgN
+				&& Copy.PlantedAtSimSeconds == Original.PlantedAtSimSeconds);
+		}
+	}
+	TestTrue(TEXT("The plant litter survives"), Data.Tanks[0].PlantLitterNMgN > 0.0
+		&& Read.Tanks[0].PlantLitterMg == Data.Tanks[0].PlantLitterMg && Read.Tanks[0].PlantLitterNMgN == Data.Tanks[0].PlantLitterNMgN);
+	const FAquariaNitrogenLedger& SavedLedger = Data.Tanks[0].Ledger;
+	const FAquariaNitrogenLedger& ReadLedger = Read.Tanks[0].Ledger;
+	TestTrue(TEXT("The fixture exercises every plant ledger entry"), SavedLedger.AddedWithPlantsMgN > 0.0 && SavedLedger.RemovedWithPlantsMgN > 0.0 && SavedLedger.RemovedByTrimmingMgN > 0.0);
+	TestTrue(TEXT("The plant nitrogen in the ledger survives"), ReadLedger.AddedWithPlantsMgN == SavedLedger.AddedWithPlantsMgN
+		&& ReadLedger.RemovedWithPlantsMgN == SavedLedger.RemovedWithPlantsMgN && ReadLedger.RemovedByTrimmingMgN == SavedLedger.RemovedByTrimmingMgN);
 
 	// The loaded state simulates on exactly as the original would.
 	FAquariaTankState Original = Data.Tanks[0];
@@ -201,6 +235,25 @@ bool FAquariaSaveRejectsBadFilesTest::RunTest(const FString& Parameters)
 			}, TEXT("tanks[0].scape[0].position_cm: must be a list of three numbers.") },
 		{ TEXT("aquascape item of size 0"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("scape"))[1]->AsObject()->SetNumberField(TEXT("scale"), 0.0); }, TEXT("Scale must be greater than 0") },
 		{ TEXT("items while marked to come from the setup"), [](FJsonObject& Root) { FirstTank(Root).SetBoolField(TEXT("scape_from_setup"), true); }, TEXT("is marked to take its aquascape from its setup") },
+		{ TEXT("plant of no aquascape item"), [](FJsonObject& Root)
+			{
+				FirstTank(Root).GetArrayField(TEXT("plants"))[0]->AsObject()->SetStringField(TEXT("item_id"), TEXT("01234567-89ab-cdef-0123-456789abcdef"));
+			}, TEXT("belongs to no aquascape item of this tank") },
+		{ TEXT("two plants for one item"), [](FJsonObject& Root)
+			{
+				const TArray<TSharedPtr<FJsonValue>>& Plants = FirstTank(Root).GetArrayField(TEXT("plants"));
+				Plants[1]->AsObject()->SetStringField(TEXT("item_id"), Plants[0]->AsObject()->GetStringField(TEXT("item_id")));
+			}, TEXT("Plant item id") },
+		{ TEXT("plant with a bad spec"), [](FJsonObject& Root)
+			{
+				FirstTank(Root).GetArrayField(TEXT("plants"))[0]->AsObject()->GetObjectField(TEXT("spec"))->SetNumberField(TEXT("min_temperature_c"), 35.0);
+			}, TEXT("must not be above MaxTemperatureC") },
+		{ TEXT("plant far larger than it grows"), [](FJsonObject& Root)
+			{
+				FirstTank(Root).GetArrayField(TEXT("plants"))[0]->AsObject()->SetNumberField(TEXT("dry_mass_mg"), 1.0e9);
+			}, TEXT("times its full-grown size") },
+		{ TEXT("negative plant litter"), [](FJsonObject& Root) { FirstTank(Root).SetNumberField(TEXT("plant_litter_n_mg_n"), -1.0); }, TEXT("PlantLitterNMgN") },
+		{ TEXT("missing plant field"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("plants"))[1]->AsObject()->RemoveField(TEXT("nitrogen_mg_n")); }, TEXT("tanks[0].plants[1].nitrogen_mg_n") },
 		{ TEXT("id shared by two tanks"), [](FJsonObject& Root)
 			{
 				const TArray<TSharedPtr<FJsonValue>>& Tanks = Root.GetArrayField(TEXT("tanks"));
@@ -322,6 +375,13 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		{
 			Tank->AsObject()->RemoveField(TEXT("scape"));
 			Tank->AsObject()->RemoveField(TEXT("scape_from_setup"));
+			Tank->AsObject()->RemoveField(TEXT("plants"));
+			Tank->AsObject()->RemoveField(TEXT("plant_litter_mg"));
+			Tank->AsObject()->RemoveField(TEXT("plant_litter_n_mg_n"));
+			for (const TCHAR* Field : { TEXT("added_with_plants_mg_n"), TEXT("removed_with_plants_mg_n"), TEXT("removed_by_trimming_mg_n") })
+			{
+				Tank->AsObject()->GetObjectField(TEXT("ledger"))->RemoveField(Field);
+			}
 		}
 		FString V1Text;
 		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&V1Text);
@@ -331,8 +391,9 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 1 save loads"), AquariaSaveCodec::FromJsonString(V1Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded, and the upgrade is reported"), Loaded.SchemaVersion == AquariaSave::CurrentSchemaVersion && AnyContains(Notes, TEXT("from version 1 to 2")));
+			TestTrue(TEXT("...upgraded, and the upgrades are reported"), Loaded.SchemaVersion == AquariaSave::CurrentSchemaVersion && AnyContains(Notes, TEXT("from version 1 to 2")) && AnyContains(Notes, TEXT("from version 2 to 3")));
 			TestTrue(TEXT("...each tank taking its aquascape from its setup"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].bScapeFromSetup && Loaded.Tanks[0].ScapeItems.IsEmpty() && Loaded.Tanks[1].bScapeFromSetup);
+			TestTrue(TEXT("...with no plants yet"), Loaded.Tanks[0].Plants.IsEmpty() && Loaded.Tanks[0].Ledger.AddedWithPlantsMgN == 0.0);
 			TestEqual(TEXT("...with everything else as saved"), Loaded.Tanks[0].Water.NitrateMgN, MakeSave().Tanks[0].Water.NitrateMgN);
 		}
 		else
@@ -344,6 +405,41 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		TArray<FString> Upgrades;
 		Errors.Reset();
 		TestFalse(TEXT("A version 1 save without a tank list cannot be upgraded"), FAquariaSaveMigrator::MakeDefault().Migrate(NoTanks, Upgrades, Errors));
+	}
+
+	// A version 2 save (aquascape, no plant growth) loads with no plants and keeps its aquascape;
+	// the tank plants its plant items again when it takes the state (Aquaria.World tests).
+	{
+		const FAquariaSaveData Saved = MakeSave();
+		const TSharedRef<FJsonObject> V2 = AquariaSaveCodec::ToJson(Saved);
+		V2->SetNumberField(TEXT("schema_version"), 2);
+		for (const TSharedPtr<FJsonValue>& Tank : V2->GetArrayField(TEXT("tanks")))
+		{
+			Tank->AsObject()->RemoveField(TEXT("plants"));
+			Tank->AsObject()->RemoveField(TEXT("plant_litter_mg"));
+			Tank->AsObject()->RemoveField(TEXT("plant_litter_n_mg_n"));
+			for (const TCHAR* Field : { TEXT("added_with_plants_mg_n"), TEXT("removed_with_plants_mg_n"), TEXT("removed_by_trimming_mg_n") })
+			{
+				Tank->AsObject()->GetObjectField(TEXT("ledger"))->RemoveField(Field);
+			}
+		}
+		FString V2Text;
+		FJsonSerializer::Serialize(V2, TJsonWriterFactory<>::Create(&V2Text));
+		FAquariaSaveData Loaded;
+		TArray<FString> Notes;
+		Errors.Reset();
+		if (TestTrue(TEXT("A version 2 save loads"), AquariaSaveCodec::FromJsonString(V2Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
+		{
+			TestTrue(TEXT("...upgraded once, and the upgrade is reported"), Notes.Num() == 1 && AnyContains(Notes, TEXT("from version 2 to 3")));
+			TestTrue(TEXT("...keeping its aquascape"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].ScapeItems == Saved.Tanks[0].ScapeItems && !Loaded.Tanks[0].bScapeFromSetup);
+			TestTrue(TEXT("...with no plants and no plant nitrogen in its ledger yet"), Loaded.Tanks[0].Plants.IsEmpty()
+				&& Loaded.Tanks[0].Ledger.AddedWithPlantsMgN == 0.0 && Loaded.Tanks[0].Ledger.RemovedWithPlantsMgN == 0.0 && Loaded.Tanks[0].Ledger.RemovedByTrimmingMgN == 0.0
+				&& Loaded.Tanks[0].PlantLitterMg == 0.0 && Loaded.Tanks[0].PlantLitterNMgN == 0.0);
+		}
+		else
+		{
+			AddInfo(FString::Join(Errors, TEXT(" | ")));
+		}
 	}
 	return true;
 }

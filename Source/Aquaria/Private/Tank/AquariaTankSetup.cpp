@@ -62,6 +62,10 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 	{
 		OutErrors.Add(FString::Printf(TEXT("InitialHunger must be within 0..1 (is %g)."), Setup.InitialHunger));
 	}
+	if (!FMath::IsFinite(Setup.InitialPlantFullness) || Setup.InitialPlantFullness < 0.05 || Setup.InitialPlantFullness > 2.0)
+	{
+		OutErrors.Add(FString::Printf(TEXT("InitialPlantFullness must be within 0.05..2 (is %g)."), Setup.InitialPlantFullness));
+	}
 
 	// Filtration is mandatory.
 	if (!FilterModel)
@@ -266,5 +270,13 @@ FAquariaTankState AquariaTankSetup::BuildInitialState(const FGuid& TankId, const
 		}
 	}
 	Tank.ScapeItems = BuildScapeItems(TankId, Setup);
+	const TMap<FName, FAquariaPlantSpec> PlantSpecs = Setup.ScapeCatalog ? Setup.ScapeCatalog->GetPlantSpecs() : TMap<FName, FAquariaPlantSpec>();
+	for (const FAquariaScapeItemState& Item : Tank.ScapeItems)
+	{
+		if (const FAquariaPlantSpec* Spec = PlantSpecs.Find(Item.DefinitionId))
+		{
+			FAquariaTankSimulator::AddPlant(Tank, Item.ItemId, *Spec, Item.Scale, Setup.InitialPlantFullness);
+		}
+	}
 	return Tank;
 }

@@ -24,7 +24,8 @@ namespace AquariaDebugTextImpl
 
 FString AquariaDebugText::FormatGameTime(double SimSeconds)
 {
-	const double Seconds = FMath::IsFinite(SimSeconds) ? FMath::Max(SimSeconds, 0.0) : 0.0;
+	// A game starts on day 1 at AquariaUnits::StartHourOfDay; days turn at midnight.
+	const double Seconds = (FMath::IsFinite(SimSeconds) ? FMath::Max(SimSeconds, 0.0) : 0.0) + AquariaUnits::StartHourOfDay * AquariaUnits::SecondsPerHour;
 	const int64 TotalMinutes = static_cast<int64>(FMath::FloorToDouble(Seconds / 60.0));
 	const int64 Day = TotalMinutes / (24 * 60) + 1;
 	const int32 Hour = static_cast<int32>((TotalMinutes / 60) % 24);

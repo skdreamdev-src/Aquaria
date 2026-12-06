@@ -179,9 +179,10 @@ namespace AquariaSliceScenario
 		TArray<FReading> Daily;
 	};
 
+	/** True on a feeding hour of the game's clock (which starts at 09:00, so the light's timer and the feedings keep their places in the day). */
 	bool IsFeedingHour(const FAquariaTankState& Tank)
 	{
-		const int64 HourOfDay = FMath::RoundToInt64(Tank.SimTimeSeconds / AquariaUnits::SecondsPerHour) % 24;
+		const int64 HourOfDay = FMath::RoundToInt64(AquariaUnits::HourOfDay(Tank.SimTimeSeconds)) % 24;
 		for (const int32 FeedingHour : FeedingHours)
 		{
 			if (HourOfDay == FeedingHour)

@@ -14,7 +14,11 @@ double FAquariaTankState::GetSystemNitrogenMgN() const
 			Total += Slot.DebrisOrganicNMgN;
 		}
 	}
-	return Total;
+	for (const FAquariaPlantState& Plant : Plants)
+	{
+		Total += Plant.NitrogenMgN;
+	}
+	return Total + PlantLitterNMgN;
 }
 
 FAquariaFilterState* FAquariaTankState::FindFilter(const FGuid& FilterId)
@@ -37,5 +41,10 @@ void FAquariaStepReport::Accumulate(const FAquariaStepReport& Other)
 	DegradableDecayedMg += Other.DegradableDecayedMg;
 	OxygenConsumedMg += Other.OxygenConsumedMg;
 	OxygenExchangedMg += Other.OxygenExchangedMg;
+	PlantAmmoniaUptakeMgN += Other.PlantAmmoniaUptakeMgN;
+	PlantNitrateUptakeMgN += Other.PlantNitrateUptakeMgN;
+	PlantGrowthMg += Other.PlantGrowthMg;
+	PlantOxygenProducedMg += Other.PlantOxygenProducedMg;
+	PlantLitterShedMg += Other.PlantLitterShedMg;
 	Steps += Other.Steps;
 }

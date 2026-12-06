@@ -141,7 +141,7 @@ bool FAquariaSimulation::ChangeTankWater(const FGuid& TankId, double Fraction)
 	return true;
 }
 
-bool FAquariaSimulation::PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item)
+bool FAquariaSimulation::PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item, const FAquariaPlantSpec* Plant)
 {
 	FAquariaTankState* Tank = Tanks.Find(TankId);
 	if (!Tank)
@@ -155,23 +155,153 @@ bool FAquariaSimulation::PutScapeItem(const FGuid& TankId, const FAquariaScapeIt
 		return false;
 	}
 	TArray<FString> Errors;
-	if (!AquariaStateValidation::ValidateScapeItem(Item, TEXT("PutScapeItem"), Errors))
+	AquariaStateValidation::ValidateScapeItem(Item, TEXT("PutScapeItem"), Errors);
+	if (Plant)
+	{
+		Plant->Validate(TEXT("PutScapeItem plant"), Errors);
+	}
+	if (Errors.Num() > 0)
 	{
 		UE_LOG(LogAquariaSim, Warning, TEXT("%s"), *FString::Join(Errors, TEXT(" ")));
 		return false;
 	}
-	if (FAquariaScapeItemState* Existing = Tank->ScapeItems.FindByPredicate([&Item](const FAquariaScapeItemState& Candidate) { return Candidate.ItemId == Item.ItemId; }))
-	{
-		*Existing = Item;
-		return true;
-	}
-	if (IsIdInUse(Item.ItemId))
+	FAquariaScapeItemState* Existing = Tank->ScapeItems.FindByPredicate([&Item](const FAquariaScapeItemState& Candidate) { return Candidate.ItemId == Item.ItemId; });
+	if (!Existing && IsIdInUse(Item.ItemId))
 	{
 		UE_LOG(LogAquariaSim, Warning, TEXT("PutScapeItem: id %s is already used in this simulation; a new aquascape item needs a new id."), *Item.ItemId.ToString());
 		return false;
 	}
-	Tank->ScapeItems.Add(Item);
+	if (Existing)
+	{
+		*Existing = Item;
+	}
+	else
+	{
+		Tank->ScapeItems.Add(Item);
+	}
+
+	FAquariaPlantState* Living = Tank->FindPlant(Item.ItemId);
+	if (!Plant)
+	{
+		FAquariaTankSimulator::RemovePlant(*Tank, Item.ItemId);
+	}
+	else if (Living)
+	{
+		FAquariaTankSimulator::UpdatePlant(*Tank, *Living, *Plant, Item.Scale);
+	}
+	else
+	{
+		FAquariaTankSimulator::AddPlant(*Tank, Item.ItemId, *Plant, Item.Scale, Tuning.NewPlantFullness);
+	}
 	return true;
+}
+
+bool FAquariaSimulation::CheckPlantSpecs(const TArray<FAquariaScapeItemState>& Items, const TMap<FName, FAquariaPlantSpec>& PlantSpecs, double NewPlantFullness, const TCHAR* Caller)
+{
+	TArray<FString> Errors;
+	if (!FMath::IsFinite(NewPlantFullness) || NewPlantFullness <= 0.0)
+	{
+		Errors.Add(FString::Printf(TEXT("%s: the fullness of new plants must be greater than 0 (is %g)."), Caller, NewPlantFullness));
+	}
+	TSet<FName> Checked;
+	for (const FAquariaScapeItemState& Item : Items)
+	{
+		const FAquariaPlantSpec* Spec = PlantSpecs.Find(Item.DefinitionId);
+		if (Spec && !Checked.Contains(Item.DefinitionId))
+		{
+			Checked.Add(Item.DefinitionId);
+			Spec->Validate(FString::Printf(TEXT("%s: plant %s"), Caller, *Item.DefinitionId.ToString()), Errors);
+		}
+	}
+	if (Errors.Num() > 0)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("%s"), *FString::Join(Errors, TEXT(" ")));
+		return false;
+	}
+	return true;
+}
+
+int32 FAquariaSimulation::SyncPlants(const FGuid& TankId, const TMap<FName, FAquariaPlantSpec>& PlantSpecs, double NewPlantFullness,
+	const TSet<FName>& NotPlants, int32* OutAdded)
+{
+	if (OutAdded)
+	{
+		*OutAdded = 0;
+	}
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("SyncPlants: tank %s is not registered."), *TankId.ToString());
+		return INDEX_NONE;
+	}
+	if (!CheckPlantSpecs(Tank->ScapeItems, PlantSpecs, NewPlantFullness, TEXT("SyncPlants")))
+	{
+		return INDEX_NONE;
+	}
+	int32 Added = 0;
+	int32 Changed = 0;
+	for (const FAquariaScapeItemState& Item : Tank->ScapeItems)
+	{
+		const FAquariaPlantSpec* Spec = PlantSpecs.Find(Item.DefinitionId);
+		FAquariaPlantState* Living = Tank->FindPlant(Item.ItemId);
+		if (!Spec)
+		{
+			if (Living && NotPlants.Contains(Item.DefinitionId))
+			{
+				FAquariaTankSimulator::RemovePlant(*Tank, Item.ItemId);
+				++Changed;
+			}
+			continue;
+		}
+		if (Living)
+		{
+			const double FullMg = FMath::Max(Spec->FullDryMassMg, 0.0) * Item.Scale * Item.Scale;
+			if (Living->Spec != *Spec || Living->FullDryMassMg != FullMg)
+			{
+				FAquariaTankSimulator::UpdatePlant(*Tank, *Living, *Spec, Item.Scale);
+				++Changed;
+			}
+		}
+		else
+		{
+			FAquariaTankSimulator::AddPlant(*Tank, Item.ItemId, *Spec, Item.Scale, NewPlantFullness);
+			++Added;
+			++Changed;
+		}
+	}
+	if (OutAdded)
+	{
+		*OutAdded = Added;
+	}
+	return Changed;
+}
+
+double FAquariaSimulation::TrimPlant(const FGuid& TankId, const FGuid& ItemId)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank || !Tank->FindPlant(ItemId))
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("TrimPlant: tank %s has no plant %s."), *TankId.ToString(), *ItemId.ToString());
+		return INDEX_NONE;
+	}
+	return FAquariaTankSimulator::TrimPlant(*Tank, Tuning, ItemId);
+}
+
+int32 FAquariaSimulation::TrimAllPlants(const FGuid& TankId)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("TrimAllPlants: tank %s is not registered."), *TankId.ToString());
+		return INDEX_NONE;
+	}
+	int32 Trimmed = 0;
+	for (const FAquariaPlantState& Plant : Tank->Plants)
+	{
+		// Trimming changes the plant's mass only, never the list.
+		Trimmed += FAquariaTankSimulator::TrimPlant(*Tank, Tuning, Plant.ItemId) > 0.0 ? 1 : 0;
+	}
+	return Trimmed;
 }
 
 bool FAquariaSimulation::IsIdInUse(const FGuid& Id, const FGuid& IgnoreScapeOfTank) const
@@ -212,10 +342,11 @@ bool FAquariaSimulation::RemoveScapeItem(const FGuid& TankId, const FGuid& ItemI
 		UE_LOG(LogAquariaSim, Warning, TEXT("RemoveScapeItem: item %s not found in tank %s."), *ItemId.ToString(), *TankId.ToString());
 		return false;
 	}
+	FAquariaTankSimulator::RemovePlant(*Tank, ItemId);
 	return true;
 }
 
-bool FAquariaSimulation::SetScape(const FGuid& TankId, const TArray<FAquariaScapeItemState>& Items)
+bool FAquariaSimulation::SetScape(const FGuid& TankId, const TArray<FAquariaScapeItemState>& Items, const TMap<FName, FAquariaPlantSpec>& PlantSpecs, double NewPlantFullness)
 {
 	FAquariaTankState* Tank = Tanks.Find(TankId);
 	if (!Tank)
@@ -244,8 +375,22 @@ bool FAquariaSimulation::SetScape(const FGuid& TankId, const TArray<FAquariaScap
 		UE_LOG(LogAquariaSim, Warning, TEXT("%s"), *FString::Join(Errors, TEXT(" ")));
 		return false;
 	}
+	if (!CheckPlantSpecs(Items, PlantSpecs, NewPlantFullness, TEXT("SetScape")))
+	{
+		return false;
+	}
+	// Plants of items that leave the aquascape, or are no longer plants, go first.
+	for (const FAquariaPlantState& Plant : TArray<FAquariaPlantState>(Tank->Plants))
+	{
+		const FAquariaScapeItemState* Item = Items.FindByPredicate([&Plant](const FAquariaScapeItemState& Candidate) { return Candidate.ItemId == Plant.ItemId; });
+		if (!Item || !PlantSpecs.Contains(Item->DefinitionId))
+		{
+			FAquariaTankSimulator::RemovePlant(*Tank, Plant.ItemId);
+		}
+	}
 	Tank->ScapeItems = Items;
 	Tank->bScapeFromSetup = false;
+	SyncPlants(TankId, PlantSpecs, NewPlantFullness);
 	return true;
 }
 

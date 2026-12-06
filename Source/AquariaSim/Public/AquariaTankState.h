@@ -3,14 +3,15 @@
 #include "CoreMinimal.h"
 #include "AquariaFilterState.h"
 #include "AquariaFishState.h"
+#include "AquariaPlantState.h"
 #include "AquariaScapeState.h"
 #include "AquariaWaterState.h"
 #include "AquariaTankState.generated.h"
 
 /**
- * Running record of nitrogen entering and leaving a tank's system (water, filter debris and
- * fish pending excretion). Makes mass balance checkable: the change in system nitrogen always
- * equals GetNetAddedMgN() over the same period.
+ * Running record of nitrogen entering and leaving a tank's system (water, filter debris, fish
+ * pending excretion and plants). Makes mass balance checkable: the change in system nitrogen
+ * always equals GetNetAddedMgN() over the same period.
  */
 USTRUCT(BlueprintType)
 struct AQUARIASIM_API FAquariaNitrogenLedger
@@ -41,14 +42,26 @@ struct AQUARIASIM_API FAquariaNitrogenLedger
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nitrogen")
 	double RemovedByMaintenanceMgN = 0.0;
 
+	/** Source: nitrogen in plants put into the tank (new plants, and plants made larger in construction). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nitrogen")
+	double AddedWithPlantsMgN = 0.0;
+
+	/** Sink: nitrogen in plants taken out of the tank (removed, or made smaller in construction). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nitrogen")
+	double RemovedWithPlantsMgN = 0.0;
+
+	/** Sink: nitrogen in plant trimmings thrown away. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nitrogen")
+	double RemovedByTrimmingMgN = 0.0;
+
 	/** Diagnostics: nitrogen created by clamping invalid (negative) values. Should stay 0. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nitrogen")
 	double SanitizeCorrectionMgN = 0.0;
 
 	double GetNetAddedMgN() const
 	{
-		return AddedAsFoodMgN + BasalExcretionMgN + AddedBySourceWaterMgN + SanitizeCorrectionMgN
-			- RetainedByFishMgN - RemovedByWaterChangeMgN - RemovedByMaintenanceMgN;
+		return AddedAsFoodMgN + BasalExcretionMgN + AddedBySourceWaterMgN + AddedWithPlantsMgN + SanitizeCorrectionMgN
+			- RetainedByFishMgN - RemovedByWaterChangeMgN - RemovedByMaintenanceMgN - RemovedWithPlantsMgN - RemovedByTrimmingMgN;
 	}
 };
 
@@ -70,9 +83,29 @@ struct AQUARIASIM_API FAquariaTankState
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
 	TArray<FAquariaFilterState> Filters;
 
-	/** The aquascape: placed rocks, driftwood, plants and decorations. Not simulated yet (plants: Phase 3). */
+	/** The aquascape: placed rocks, driftwood, plants and decorations (where they stand; plants' growth is in Plants). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
 	TArray<FAquariaScapeItemState> ScapeItems;
+
+	/**
+	 * The living plants: one for each plant item of the aquascape, keyed by its ItemId. The
+	 * simulation does not know which content is a plant; the tank's actor supplies the plant specs
+	 * when items are put (FAquariaSimulation::PutScapeItem, SetScape, SyncPlants).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
+	TArray<FAquariaPlantState> Plants;
+
+	/**
+	 * Leaves plants shed, rotting on the substrate (dry mass), mg. Not suspended: litter does not
+	 * cloud the water, is not caught by filters and is not removed by water changes. It decomposes
+	 * into ammonia (FAquariaSimTuning::PlantLitterDecayPerDay).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
+	double PlantLitterMg = 0.0;
+
+	/** Organic nitrogen in the plant litter, mg N. Becomes ammonia as the litter decomposes. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
+	double PlantLitterNMgN = 0.0;
 
 	/**
 	 * True while the aquascape has not been set for this state: a save made before aquascapes were
@@ -93,7 +126,7 @@ struct AQUARIASIM_API FAquariaTankState
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank")
 	int32 InvalidValueCorrections = 0;
 
-	/** Nitrogen in the tank system: water + trapped filter debris + fish pending excretion, mg N. */
+	/** Nitrogen in the tank system: water + trapped filter debris + fish pending excretion + plants + plant litter, mg N. */
 	double GetSystemNitrogenMgN() const;
 
 	FAquariaFilterState* FindFilter(const FGuid& FilterId);
@@ -102,6 +135,16 @@ struct AQUARIASIM_API FAquariaTankState
 	const FAquariaScapeItemState* FindScapeItem(const FGuid& ItemId) const
 	{
 		return ScapeItems.FindByPredicate([&ItemId](const FAquariaScapeItemState& Item) { return Item.ItemId == ItemId; });
+	}
+
+	/** The plant of an aquascape item, or null. */
+	FAquariaPlantState* FindPlant(const FGuid& ItemId)
+	{
+		return Plants.FindByPredicate([&ItemId](const FAquariaPlantState& Plant) { return Plant.ItemId == ItemId; });
+	}
+	const FAquariaPlantState* FindPlant(const FGuid& ItemId) const
+	{
+		return Plants.FindByPredicate([&ItemId](const FAquariaPlantState& Plant) { return Plant.ItemId == ItemId; });
 	}
 };
 
@@ -138,6 +181,26 @@ struct AQUARIASIM_API FAquariaStepReport
 	/** Net oxygen gained from surface gas exchange (negative if the water was supersaturated). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	double OxygenExchangedMg = 0.0;
+
+	/** Ammonia nitrogen taken up by growing plants. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double PlantAmmoniaUptakeMgN = 0.0;
+
+	/** Nitrate nitrogen taken up by growing plants. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double PlantNitrateUptakeMgN = 0.0;
+
+	/** Dry mass plants grew. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double PlantGrowthMg = 0.0;
+
+	/** Oxygen released by plants growing in the light. (Their respiration counts in OxygenConsumedMg.) */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double PlantOxygenProducedMg = 0.0;
+
+	/** Dry mass of old and overgrown leaves plants shed (they settle on the substrate as litter). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double PlantLitterShedMg = 0.0;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	int32 Steps = 0;

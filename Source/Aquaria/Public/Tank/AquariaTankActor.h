@@ -17,6 +17,7 @@ class UMaterialInterface;
 class UStaticMesh;
 class UStaticMeshComponent;
 struct FAquariaFeedResult;
+struct FAquariaStepReport;
 struct FAquariaTankState;
 
 /**
@@ -29,9 +30,11 @@ struct FAquariaTankState;
  * The tank-local frame is described on FAquariaTankGeometry.
  *
  * The aquascape lives in the state. The tank draws it (one placeholder shape per item, coloured
- * by its definition), makes the fish swim around it, and edits it for construction through
- * PlaceScapeItem and RemoveScapeItem, which check AquariaScapePlacement's rules and can be
- * undone. In the editor it previews Setup's starting aquascape.
+ * by its definition, plants as tall as they have grown), makes the fish swim around it, and
+ * edits it for construction through PlaceScapeItem and RemoveScapeItem, which check
+ * AquariaScapePlacement's rules and can be undone. It gives the simulation each plant's spec
+ * from its definition when it is placed, and brings the state's plants in line with the catalog
+ * when it starts and when a save is loaded. In the editor it previews Setup's starting aquascape.
  */
 UCLASS()
 class AQUARIA_API AAquariaTankActor : public AActor
@@ -141,6 +144,12 @@ public:
 
 	const FAquariaScapeHistory& GetScapeHistory() const { return ScapeHistory; }
 
+	/**
+	 * The height a plant is drawn at, as a share of its placed height (see
+	 * AquariaScapePlacement::GetGrowthHeightFactor); 1 for anything that isn't a growing plant.
+	 */
+	double GetDrawnHeightFactor(const FGuid& ItemId) const;
+
 	/** The runtime meshes of the aquascape, one per item definition shown (tests, diagnostics). */
 	const TMap<FName, TObjectPtr<UInstancedStaticMeshComponent>>& GetScapeItemMeshes() const { return ScapeItemMeshes; }
 
@@ -219,10 +228,19 @@ private:
 	/** A save replaced the tank's state: the fish and aquascape shown are rebuilt from it. */
 	void HandleTankReplaced(const FGuid& ReplacedTankId);
 	void HandleScapeChanged(const FGuid& ChangedTankId);
+	/** Steps ran or the tank changed (a trim): plants whose drawn height changed are redrawn. */
+	void HandleTankStepped(const FGuid& SteppedTankId, const FAquariaStepReport& Report);
+	void HandleTankChanged(const FGuid& ChangedTankId);
 	/** A state that still takes its aquascape from the setup (an old save) gets Setup's starting aquascape. */
 	void TakeScapeFromSetupIfNeeded();
-	/** Draws the aquascape and gives the fish its obstacles. */
+	/** Gives every plant item of the state its definition's plant spec, planting those without a plant (older saves). */
+	void SyncPlantsWithCatalog();
+	/** Draws the aquascape, gives the fish its obstacles and updates the selection marker. */
 	void RefreshScape();
+	/** Draws the aquascape's items only (plants at their grown height). */
+	void DrawScapeItems();
+	/** The drawn height factor of an item of the live state (1 without a growing plant). */
+	double ComputeHeightFactor(const FAquariaTankState* State, const UAquariaScapeItemDefinition& Definition, const FAquariaScapeItemState& Item) const;
 	UInstancedStaticMeshComponent* FindOrAddScapeItemMesh(const UAquariaScapeItemDefinition& Definition);
 	/** Makes a construction marker mesh on first use (null outside game worlds). */
 	UStaticMeshComponent* FindOrAddScapeMarker(TObjectPtr<UStaticMeshComponent>& Marker, const TCHAR* Name);
@@ -346,6 +364,10 @@ private:
 	FDelegateHandle TankFedHandle;
 	FDelegateHandle TankReplacedHandle;
 	FDelegateHandle ScapeChangedHandle;
+	FDelegateHandle TankSteppedHandle;
+	FDelegateHandle TankChangedHandle;
+	/** The height factor each growing plant was last drawn with, by item id. */
+	TMap<FGuid, double> DrawnHeightFactors;
 	FAquariaScapeHistory ScapeHistory;
 	/** How many unknown aquascape items the last warning was logged for, so it is logged once per change. */
 	int32 LoggedUnknownScapeItems = 0;

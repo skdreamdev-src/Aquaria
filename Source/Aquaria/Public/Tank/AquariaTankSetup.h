@@ -87,6 +87,13 @@ struct AQUARIA_API FAquariaTankSetup
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Fish")
 	TArray<FAquariaStockingEntry> Stocking;
 
+	/**
+	 * Starting size of the plants of the starting aquascape, as a share of full-grown (1 =
+	 * full-grown). Also used for plants a save made before plants grew (version 2 or older) holds.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Aquascape", meta = (ClampMin = "0.05", ClampMax = "2"))
+	double InitialPlantFullness = 1.0;
+
 	/** The aquascape items this tank offers in construction mode. Saves refer to them by id. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Aquascape")
 	TObjectPtr<UAquariaScapeCatalog> ScapeCatalog;
@@ -126,8 +133,9 @@ namespace AquariaTankSetup
 	AQUARIA_API TArray<FAquariaScapeItemState> BuildScapeItems(const FGuid& TankId, const FAquariaTankSetup& Setup);
 
 	/**
-	 * Builds the tank's starting simulation state. Every id derives from TankId, so building
-	 * twice gives identical states. Call only with a setup that passed Validate().
+	 * Builds the tank's starting simulation state, with the starting aquascape's plants at
+	 * InitialPlantFullness. Every id derives from TankId, so building twice gives identical
+	 * states. Call only with a setup that passed Validate().
 	 */
 	AQUARIA_API FAquariaTankState BuildInitialState(const FGuid& TankId, const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition& FilterModel);
 }

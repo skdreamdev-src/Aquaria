@@ -10,7 +10,7 @@
  * Tank-local cm (see FAquariaTankGeometry): the position is the item's pivot, the centre of the
  * bottom of its shape, which may sit a little into the substrate. The shape, sizes and placement
  * rules come from the item's definition (UAquariaScapeItemDefinition, found by DefinitionId).
- * The simulation does not use the aquascape yet (plants: Phase 3).
+ * Plant items have a living part in the simulation, FAquariaPlantState, keyed by the item's id (M7).
  */
 USTRUCT(BlueprintType)
 struct AQUARIASIM_API FAquariaScapeItemState

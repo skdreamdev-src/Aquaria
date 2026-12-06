@@ -334,8 +334,24 @@ namespace AquariaHudImpl
 
 FString FAquariaHudAction::GetKey() const
 {
-	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
-		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction, *DefinitionId.ToString(), static_cast<int32>(Command));
+	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
+		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction, *DefinitionId.ToString(), static_cast<int32>(Command),
+		*ItemId.ToString());
+}
+
+FAquariaHudAction FAquariaHudAction::MakeTrimPlant(const FGuid& InItemId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::TrimPlant;
+	Action.ItemId = InItemId;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeTrimAllPlants()
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::TrimAllPlants;
+	return Action;
 }
 
 FAquariaHudAction FAquariaHudAction::MakeOpenPanel(EAquariaHudPanel InPanel)
@@ -689,6 +705,12 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 	case EKind::BuildCommand:
 		if (Callbacks.BuildCommand) { Callbacks.BuildCommand(Action.Command); }
 		break;
+	case EKind::TrimPlant:
+		if (Callbacks.TrimPlant) { Callbacks.TrimPlant(Action.ItemId); }
+		break;
+	case EKind::TrimAllPlants:
+		if (Callbacks.TrimAllPlants) { Callbacks.TrimAllPlants(); }
+		break;
 	}
 	if (Action.bNeedsConfirmation)
 	{
@@ -771,6 +793,10 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 			? FText::Format(LOCTEXT("FishChipCare", "Fish {0} · {1} need care"), FText::AsNumber(State.FishList.Num()), FText::AsNumber(NeedCare))
 			: FText::Format(LOCTEXT("FishChip", "Fish {0}"), FText::AsNumber(State.FishList.Num()));
 		AddChip(FishLabel, FishBand, EAquariaHudPanel::Fish, LOCTEXT("FishChipTooltip", "Open the fish list. Click a fish in the tank to inspect it."));
+		if (!State.Plants.Plants.IsEmpty())
+		{
+			AddChip(FText::Format(LOCTEXT("PlantsChip", "Plants {0}"), FText::AsNumber(State.Plants.Plants.Num())), State.Plants.Band, EAquariaHudPanel::Plants, State.Plants.Summary);
+		}
 	}
 
 	Strip->AddSlot()
@@ -782,6 +808,18 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 				: FText::Format(LOCTEXT("ClockRunning", "{0} · {1}"), State.Clock, State.Speed), 10, State.bPaused ? Advice : Text, false, false)
 		]
 	];
+	if (State.bHasTank && !State.Plants.Light.IsEmpty())
+	{
+		NoteKey(FString::Printf(TEXT("light %d"), State.Plants.bLightOn ? 1 : 0));
+		Strip->AddSlot()
+		[
+			SNew(SBorder).BorderImage(CardBrush()).OnMouseButtonDown_Static(&BlockClick).Padding(FMargin(10.0f, 5.0f))
+			.ToolTipText(LOCTEXT("LightChipTip", "The tank light runs on a daily timer. Plants grow only while it is on."))
+			[
+				MakeText(State.Plants.Light, 10, State.Plants.bLightOn ? Text : DimText, false, false)
+			]
+		];
+	}
 
 	for (const FText& Problem : State.Problems)
 	{
@@ -811,6 +849,8 @@ TSharedRef<SWidget> SAquariaHud::BuildToolbar()
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Filtration ? EAquariaHudPanel::None : EAquariaHudPanel::Filtration), State.Panel == EAquariaHudPanel::Filtration));
 	Add(BuildActionButton(LOCTEXT("FishButton", "Fish"), LOCTEXT("FishButtonTip", "The fish in this tank and their needs."),
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Fish ? EAquariaHudPanel::None : EAquariaHudPanel::Fish), State.Panel == EAquariaHudPanel::Fish));
+	Add(BuildActionButton(LOCTEXT("PlantsButton", "Plants"), LOCTEXT("PlantsButtonTip", "The plants in this tank: growth, what holds them back, and trimming."),
+		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Plants ? EAquariaHudPanel::None : EAquariaHudPanel::Plants), State.Panel == EAquariaHudPanel::Plants));
 	Add(BuildActionButton(LOCTEXT("BuildButton", "Build"), LOCTEXT("BuildButtonTip", "Construction mode (B): place, move, turn and size rocks, driftwood and plants."),
 		FAquariaHudAction::MakeToggleBuild()), 16.0f);
 
@@ -883,6 +923,10 @@ TSharedRef<SWidget> SAquariaHud::BuildPanel()
 	case EAquariaHudPanel::Filtration:
 		Title = LOCTEXT("FiltrationTitle", "Filtration");
 		Body = BuildFiltrationPanel();
+		break;
+	case EAquariaHudPanel::Plants:
+		Title = LOCTEXT("PlantsTitle", "Plants");
+		Body = BuildPlantsPanel();
 		break;
 	case EAquariaHudPanel::Fish:
 	default:
@@ -1152,6 +1196,71 @@ TSharedRef<SWidget> SAquariaHud::BuildFishPanel()
 				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Entry.Name, 10, Text, bSelected, false)]
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MakeBadge(Entry.Band, Entry.Status)]
 			], 3.0f);
+	}
+	return Box;
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildPlantsPanel()
+{
+	using namespace AquariaHudStyle;
+	using namespace AquariaUIFormat;
+	const FAquariaPlantsView& View = State.Plants;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+
+	if (!View.bHasTank || View.Plants.IsEmpty())
+	{
+		Add(MakeText(View.Summary, 10, DimText), 0.0f);
+		return Box;
+	}
+
+	Add(SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MakeBadge(View.Band, BandLabel(View.Band))]
+		+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(View.Summary, 10)], 0.0f);
+	Add(MakeText(View.Light, 9, DimText), 4.0f);
+	Add(SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth()
+		[
+			BuildActionButton(LOCTEXT("TrimAllButton", "Trim all"),
+				LOCTEXT("TrimAllTip", "Cut every plant that has grown past most of its full size back to tidy size. The cuttings take their nitrogen out of the tank."),
+				FAquariaHudAction::MakeTrimAllPlants(), false, View.bCanTrimAny)
+		], 8.0f);
+
+	Add(MakeSectionTitle(LOCTEXT("PlantListTitle", "In this tank")), 4.0f);
+	for (const FAquariaPlantEntryView& Entry : View.Plants)
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		CardBox->AddSlot().AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Entry.Name, 10, Text, true, false)]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[MakeText(Entry.Size, 9, DimText, false, false)]
+		];
+		CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeBadge(Entry.Band, Entry.Status)]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+			[
+				BuildActionButton(LOCTEXT("TrimButton", "Trim"),
+					LOCTEXT("TrimTip", "Cut this plant back to tidy size. The cuttings take their nitrogen out of the tank."),
+					FAquariaHudAction::MakeTrimPlant(Entry.ItemId), false, Entry.bCanTrim)
+			]
+		];
+		CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))
+		[
+			MakeText(Entry.Detail, 9, AquariaHudImpl::IsConcern(Entry.Band) ? Advice : DimText)
+		];
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f, 8.0f))[CardBox], 4.0f);
+	}
+
+	Add(MakeSectionTitle(LOCTEXT("PlantEffectsTitle", "Effect on the water")), 6.0f);
+	for (const FText& Effect : View.Effects)
+	{
+		Add(MakeText(Effect, 9, Text), 3.0f);
 	}
 	return Box;
 }

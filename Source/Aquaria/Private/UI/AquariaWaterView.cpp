@@ -152,6 +152,7 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 
 	const FAquariaWaterAssessment Assessment = FAquariaWaterAssessment::Assess(Water, Tuning, Guidance, Specs);
 	const FFilterContext Filter = GetFilterContext(Tank);
+	const bool bPlants = !Tank.Plants.IsEmpty();
 	View.bHasTank = true;
 
 	auto MakeParameter = [&Input](EAquariaWaterReading Reading, EAquariaWaterBand Band)
@@ -208,7 +209,9 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 			[&](double Value) { return FAquariaWaterGuidance::RateAbove(Value, Guidance.AmmoniaCautionMgPerL, Guidance.AmmoniaDangerMgPerL); }));
 		P.Target = FText::Format(LOCTEXT("AmmoniaTarget", "Ideally 0; caution from {0}{2}, danger from {1}{2}"),
 			Compact(Guidance.AmmoniaCautionMgPerL, 2), Compact(Guidance.AmmoniaDangerMgPerL, 2), MgPerL);
-		FText Cause = LOCTEXT("AmmoniaCause", "Fish waste and decaying food release ammonia; bacteria in the filter turn it into nitrite.");
+		FText Cause = bPlants
+			? LOCTEXT("AmmoniaCausePlants", "Fish waste, decaying food and fallen plant leaves release ammonia; growing plants take some up, and bacteria in the filter turn the rest into nitrite.")
+			: LOCTEXT("AmmoniaCause", "Fish waste and decaying food release ammonia; bacteria in the filter turn it into nitrite.");
 		if (!Filter.bHasFilter)
 		{
 			Cause = FText::Format(LOCTEXT("AmmoniaNoFilter", "{0} No filter is installed, so nothing converts it."), Cause);
@@ -262,7 +265,9 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 			[&](double Value) { return FAquariaWaterGuidance::RateAbove(Value, Guidance.NitrateCautionMgPerL, Guidance.NitrateDangerMgPerL); }));
 		P.Target = FText::Format(LOCTEXT("NitrateTarget", "Keep below {0}{2}; danger from {1}{2}"),
 			Compact(Guidance.NitrateCautionMgPerL, 1), Compact(Guidance.NitrateDangerMgPerL, 1), MgPerL);
-		P.Explanation = LOCTEXT("NitrateExplanation", "Nitrate is the end product of biological filtration. The filter does not remove it; water changes do.");
+		P.Explanation = bPlants
+			? LOCTEXT("NitrateExplanationPlants", "Nitrate is the end product of biological filtration. The filter does not remove it. Growing plants take some up while the light is on, and trimming takes out what they hold; water changes remove the rest.")
+			: LOCTEXT("NitrateExplanation", "Nitrate is the end product of biological filtration. The filter does not remove it; water changes do.");
 		P.Action = LowerAction(P.Band,
 			LOCTEXT("NitrateCaution", "Change about 25% of the water."),
 			LOCTEXT("NitrateDanger", "Change half of the water now, then make smaller changes regularly."));
@@ -284,6 +289,10 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		P.Target = FText::Format(LOCTEXT("OxygenTarget", "Keep above {0}{2}; danger below {1}{2}"),
 			Compact(Guidance.OxygenCautionMgPerL, 1), Compact(Guidance.OxygenDangerMgPerL, 1), MgPerL);
 		FText Cause = LOCTEXT("OxygenCause", "Fish, bacteria and decaying waste use oxygen; surface movement from the filter outflow brings it back.");
+		if (bPlants)
+		{
+			Cause = FText::Format(LOCTEXT("OxygenPlants", "{0} Plants add oxygen while the light is on and use a little at night, so it is lowest just before the light comes on."), Cause);
+		}
 		if (!Filter.bRunning)
 		{
 			Cause = FText::Format(LOCTEXT("OxygenNoFlow", "{0} With no filter flow the surface barely moves."), Cause);

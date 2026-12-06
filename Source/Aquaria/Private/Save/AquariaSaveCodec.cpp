@@ -72,6 +72,28 @@ namespace AquariaSaveCodecImpl
 		Json->SetNumberField(TEXT("removed_by_water_change_mg_n"), Ledger.RemovedByWaterChangeMgN);
 		Json->SetNumberField(TEXT("removed_by_maintenance_mg_n"), Ledger.RemovedByMaintenanceMgN);
 		Json->SetNumberField(TEXT("sanitize_correction_mg_n"), Ledger.SanitizeCorrectionMgN);
+		Json->SetNumberField(TEXT("added_with_plants_mg_n"), Ledger.AddedWithPlantsMgN);
+		Json->SetNumberField(TEXT("removed_with_plants_mg_n"), Ledger.RemovedWithPlantsMgN);
+		Json->SetNumberField(TEXT("removed_by_trimming_mg_n"), Ledger.RemovedByTrimmingMgN);
+		return Json;
+	}
+
+	TSharedRef<FJsonObject> WritePlant(const FAquariaPlantState& Plant)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("item_id"), IdText(Plant.ItemId));
+		Json->SetNumberField(TEXT("full_dry_mass_mg"), Plant.FullDryMassMg);
+		Json->SetNumberField(TEXT("dry_mass_mg"), Plant.DryMassMg);
+		Json->SetNumberField(TEXT("nitrogen_mg_n"), Plant.NitrogenMgN);
+		Json->SetNumberField(TEXT("planted_at_sim_seconds"), Plant.PlantedAtSimSeconds);
+		TSharedRef<FJsonObject> Spec = MakeShared<FJsonObject>();
+		Spec->SetNumberField(TEXT("full_dry_mass_mg"), Plant.Spec.FullDryMassMg);
+		Spec->SetNumberField(TEXT("max_growth_per_day"), Plant.Spec.MaxGrowthPerDay);
+		Spec->SetNumberField(TEXT("light_half_saturation"), Plant.Spec.LightHalfSaturation);
+		Spec->SetNumberField(TEXT("nitrogen_fraction"), Plant.Spec.NitrogenFraction);
+		Spec->SetNumberField(TEXT("min_temperature_c"), Plant.Spec.MinTemperatureC);
+		Spec->SetNumberField(TEXT("max_temperature_c"), Plant.Spec.MaxTemperatureC);
+		Json->SetObjectField(TEXT("spec"), Spec);
 		return Json;
 	}
 
@@ -160,6 +182,14 @@ namespace AquariaSaveCodecImpl
 			Scape.Add(ObjectValue(ItemJson));
 		}
 		Json->SetArrayField(TEXT("scape"), MoveTemp(Scape));
+		TArray<TSharedPtr<FJsonValue>> Plants;
+		for (const FAquariaPlantState& Plant : Tank.Plants)
+		{
+			Plants.Add(ObjectValue(WritePlant(Plant)));
+		}
+		Json->SetArrayField(TEXT("plants"), MoveTemp(Plants));
+		Json->SetNumberField(TEXT("plant_litter_mg"), Tank.PlantLitterMg);
+		Json->SetNumberField(TEXT("plant_litter_n_mg_n"), Tank.PlantLitterNMgN);
 		return Json;
 	}
 
@@ -336,6 +366,27 @@ namespace AquariaSaveCodecImpl
 		Ledger.RemovedByWaterChangeMgN = In.Number(TEXT("removed_by_water_change_mg_n"));
 		Ledger.RemovedByMaintenanceMgN = In.Number(TEXT("removed_by_maintenance_mg_n"));
 		Ledger.SanitizeCorrectionMgN = In.Number(TEXT("sanitize_correction_mg_n"));
+		Ledger.AddedWithPlantsMgN = In.Number(TEXT("added_with_plants_mg_n"));
+		Ledger.RemovedWithPlantsMgN = In.Number(TEXT("removed_with_plants_mg_n"));
+		Ledger.RemovedByTrimmingMgN = In.Number(TEXT("removed_by_trimming_mg_n"));
+	}
+
+	void ReadPlant(const FReader& In, FAquariaPlantState& Plant)
+	{
+		Plant.ItemId = In.Id(TEXT("item_id"));
+		Plant.FullDryMassMg = In.Number(TEXT("full_dry_mass_mg"));
+		Plant.DryMassMg = In.Number(TEXT("dry_mass_mg"));
+		Plant.NitrogenMgN = In.Number(TEXT("nitrogen_mg_n"));
+		Plant.PlantedAtSimSeconds = In.Number(TEXT("planted_at_sim_seconds"));
+		In.Child(TEXT("spec"), [&Plant](const FReader& Spec)
+		{
+			Plant.Spec.FullDryMassMg = Spec.Number(TEXT("full_dry_mass_mg"));
+			Plant.Spec.MaxGrowthPerDay = Spec.Number(TEXT("max_growth_per_day"));
+			Plant.Spec.LightHalfSaturation = Spec.Number(TEXT("light_half_saturation"));
+			Plant.Spec.NitrogenFraction = Spec.Number(TEXT("nitrogen_fraction"));
+			Plant.Spec.MinTemperatureC = Spec.Number(TEXT("min_temperature_c"));
+			Plant.Spec.MaxTemperatureC = Spec.Number(TEXT("max_temperature_c"));
+		});
 	}
 
 	void ReadMedium(const FReader& In, FAquariaMediaSlotState& Slot)
@@ -402,6 +453,9 @@ namespace AquariaSaveCodecImpl
 			Scape.YawDeg = Item.Number(TEXT("yaw_deg"));
 			Scape.Scale = Item.Number(TEXT("scale"));
 		});
+		In.Each(TEXT("plants"), [&Tank](const FReader& Item) { ReadPlant(Item, Tank.Plants.AddDefaulted_GetRef()); });
+		Tank.PlantLitterMg = In.Number(TEXT("plant_litter_mg"));
+		Tank.PlantLitterNMgN = In.Number(TEXT("plant_litter_n_mg_n"));
 	}
 
 	/** Every id in the save must be unique across all tanks, not only within one. */
@@ -471,6 +525,34 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 			{
 				Tank->AsObject()->SetBoolField(TEXT("scape_from_setup"), true);
 				Tank->AsObject()->SetArrayField(TEXT("scape"), TArray<TSharedPtr<FJsonValue>>());
+			}
+		}
+		return true;
+	} });
+	Steps.Add({ 2, TEXT("plants grow (version 2 saves held no plant growth): each tank's plants are planted again by its tank, as grown as its setup's plants start."), [](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			if (!Tank.IsValid() || Tank->Type != EJson::Object)
+			{
+				continue;
+			}
+			const TSharedPtr<FJsonObject> TankObject = Tank->AsObject();
+			TankObject->SetArrayField(TEXT("plants"), TArray<TSharedPtr<FJsonValue>>());
+			TankObject->SetNumberField(TEXT("plant_litter_mg"), 0.0);
+			TankObject->SetNumberField(TEXT("plant_litter_n_mg_n"), 0.0);
+			const TSharedPtr<FJsonObject>* Ledger = nullptr;
+			if (TankObject->TryGetObjectField(TEXT("ledger"), Ledger) && Ledger && Ledger->IsValid())
+			{
+				(*Ledger)->SetNumberField(TEXT("added_with_plants_mg_n"), 0.0);
+				(*Ledger)->SetNumberField(TEXT("removed_with_plants_mg_n"), 0.0);
+				(*Ledger)->SetNumberField(TEXT("removed_by_trimming_mg_n"), 0.0);
 			}
 		}
 		return true;

@@ -284,9 +284,9 @@ bool UAquariaSimulationSubsystem::ChangeWater(const FGuid& TankId, double Fracti
 	return true;
 }
 
-bool UAquariaSimulationSubsystem::PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item)
+bool UAquariaSimulationSubsystem::PutScapeItem(const FGuid& TankId, const FAquariaScapeItemState& Item, const FAquariaPlantSpec* Plant)
 {
-	if (!Simulation.PutScapeItem(TankId, Item))
+	if (!Simulation.PutScapeItem(TankId, Item, Plant))
 	{
 		return false;
 	}
@@ -306,15 +306,46 @@ bool UAquariaSimulationSubsystem::RemoveScapeItem(const FGuid& TankId, const FGu
 	return true;
 }
 
-bool UAquariaSimulationSubsystem::SetScape(const FGuid& TankId, const TArray<FAquariaScapeItemState>& Items)
+bool UAquariaSimulationSubsystem::SetScape(const FGuid& TankId, const TArray<FAquariaScapeItemState>& Items, const TMap<FName, FAquariaPlantSpec>& PlantSpecs, double NewPlantFullness)
 {
-	if (!Simulation.SetScape(TankId, Items))
+	if (!Simulation.SetScape(TankId, Items, PlantSpecs, NewPlantFullness))
 	{
 		return false;
 	}
 	OnScapeChanged.Broadcast(TankId);
 	OnTankChanged.Broadcast(TankId);
 	return true;
+}
+
+int32 UAquariaSimulationSubsystem::SyncPlants(const FGuid& TankId, const TMap<FName, FAquariaPlantSpec>& PlantSpecs, double NewPlantFullness,
+	const TSet<FName>& NotPlants, int32* OutAdded)
+{
+	const int32 Changed = Simulation.SyncPlants(TankId, PlantSpecs, NewPlantFullness, NotPlants, OutAdded);
+	if (Changed > 0)
+	{
+		OnTankChanged.Broadcast(TankId);
+	}
+	return Changed;
+}
+
+double UAquariaSimulationSubsystem::TrimPlant(const FGuid& TankId, const FGuid& ItemId)
+{
+	const double CutMg = Simulation.TrimPlant(TankId, ItemId);
+	if (CutMg > 0.0)
+	{
+		OnTankChanged.Broadcast(TankId);
+	}
+	return CutMg;
+}
+
+int32 UAquariaSimulationSubsystem::TrimAllPlants(const FGuid& TankId)
+{
+	const int32 Trimmed = Simulation.TrimAllPlants(TankId);
+	if (Trimmed > 0)
+	{
+		OnTankChanged.Broadcast(TankId);
+	}
+	return Trimmed;
 }
 
 bool UAquariaSimulationSubsystem::CleanFilterMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)

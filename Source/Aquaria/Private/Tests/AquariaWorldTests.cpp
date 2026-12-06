@@ -9,6 +9,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AquariaSimUnits.h"
 #include "AquariaTankState.h"
 #include "AquariaTankSimulator.h"
 #include "Camera/AquariaCameraPawn.h"
@@ -2521,7 +2522,7 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("One speed label per speed key"), State->SpeedLabels.Num(), FAquariaInputSet::NumTimeScalePresets);
 	TestTrue(TEXT("The widget shows the same state"), Hud->GetHudWidget().IsValid() && Hud->GetHudWidget()->GetState().FishList.Num() == 8);
 
-	// Panels: Tab cycles water, filtration, fish, none; H hides everything.
+	// Panels: Tab cycles water, filtration, fish, plants, none; H hides everything.
 	TestTrue(TEXT("No panel is open at first"), Hud->GetPanel() == EAquariaHudPanel::None);
 	Controller->CyclePanel();
 	TestTrue(TEXT("Tab opens the water panel"), Hud->GetPanel() == EAquariaHudPanel::Water && Hud->GetHudState().Panel == EAquariaHudPanel::Water);
@@ -2529,6 +2530,8 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...then filtration"), Hud->GetPanel() == EAquariaHudPanel::Filtration);
 	Controller->CyclePanel();
 	TestTrue(TEXT("...then fish"), Hud->GetPanel() == EAquariaHudPanel::Fish);
+	Controller->CyclePanel();
+	TestTrue(TEXT("...then plants"), Hud->GetPanel() == EAquariaHudPanel::Plants);
 	Controller->CyclePanel();
 	TestTrue(TEXT("...then none"), Hud->GetPanel() == EAquariaHudPanel::None);
 	Controller->ToggleUI();
@@ -3029,14 +3032,14 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The stone is moved through the tank"), Tank->PlaceScapeItem(StoneAway, Check));
 	FAquariaScapeItemState StoneElsewhere = Find(SetupStone.ItemId);
 	StoneElsewhere.PositionCm.Y = 0.0;
-	TestTrue(TEXT("...and then without it"), Simulation->PutScapeItem(TankId, StoneElsewhere));
+	TestTrue(TEXT("...and then without it"), Simulation->PutScapeItem(TankId, StoneElsewhere, nullptr));
 	TestFalse(TEXT("Undo then refuses"), Tank->UndoScape());
 	TestTrue(TEXT("...leaving the stone where the other edit put it, and forgetting the history"), Find(SetupStone.ItemId) == StoneElsewhere && !Tank->CanUndoScape() && !Tank->CanRedoScape());
 	FAquariaScapeItemState StoneBack = StoneElsewhere;
 	StoneBack.PositionCm.Y = -20.0;
 	TestTrue(TEXT("The stone is moved through the tank again"), Tank->PlaceScapeItem(StoneBack, Check));
 	const FAquariaScapeItemState Intruder = Scape.MakeItem(*Scape.Stone, StoneElsewhere.PositionCm.X, 0.0);
-	TestTrue(TEXT("...and another stone is put where it was, without the tank"), Simulation->PutScapeItem(TankId, Intruder));
+	TestTrue(TEXT("...and another stone is put where it was, without the tank"), Simulation->PutScapeItem(TankId, Intruder, nullptr));
 	TestFalse(TEXT("Undo then refuses to put the first stone into the second"), Tank->UndoScape());
 	TestTrue(TEXT("...and forgets the history"), Find(SetupStone.ItemId).PositionCm.Y == -20.0 && !Tank->CanUndoScape());
 	TestTrue(TEXT("The other stone is taken out again"), Simulation->RemoveScapeItem(TankId, Intruder.ItemId));
@@ -3118,6 +3121,176 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...and saying so"), ContainsText(Tank->GetConfigurationWarnings(), TEXT("1 aquascape items are not in this tank's catalog")));
 	TestTrue(TEXT("Editing after it doesn't log the warning again"), Tank->PlaceScapeItem(Scape.MakeItem(*Scape.Fern, 8.0, 10.0), Check));
 	TestTrue(TEXT("...while the tank still says so"), ContainsText(Tank->GetConfigurationWarnings(), TEXT("1 aquascape items are not in this tank's catalog")));
+
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaPlantsWorldTest, "Aquaria.World.Plants", AquariaTest::Flags)
+
+bool FAquariaPlantsWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+	const FString Slot = UAquariaSaveSubsystem::QuickSlot;
+
+	// A tank whose setup has a stone, a fern and a grass, its plants starting overgrown.
+	const FContent Content;
+	const AquariaTest::FTestScape& Scape = Content.Scape;
+	const FTransform Transform(FVector(0.0, 0.0, 81.0));
+	AAquariaTankActor* Tank = World.Get()->SpawnActorDeferred<AAquariaTankActor>(AAquariaTankActor::StaticClass(), Transform);
+	if (!TestNotNull(TEXT("The tank spawns"), Tank))
+	{
+		World.End(*this);
+		return false;
+	}
+	Tank->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get(), Scape);
+	for (const TPair<const UAquariaScapeItemDefinition*, FVector2D>& Entry : { TPair<const UAquariaScapeItemDefinition*, FVector2D>(Scape.Fern.Get(), FVector2D(-8.0, 24.0)),
+		TPair<const UAquariaScapeItemDefinition*, FVector2D>(Scape.Grass.Get(), FVector2D(19.0, 0.0)) })
+	{
+		FAquariaScapePlacement Placement;
+		Placement.Item = const_cast<UAquariaScapeItemDefinition*>(Entry.Key);
+		Placement.PositionCm = Entry.Value;
+		Tank->Setup.Scape.Add(Placement);
+	}
+	Tank->Setup.InitialPlantFullness = 1.5;
+	Tank->GetFilter()->FilterModel = Content.Filter.Get();
+	Tank->FinishSpawning(Transform);
+	if (!TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	auto State = [&]() { return Simulation->FindTank(TankId); };
+	auto ItemOf = [&](const UAquariaScapeItemDefinition& Definition)
+	{
+		const FAquariaScapeItemState* Found = State() ? State()->ScapeItems.FindByPredicate([&Definition](const FAquariaScapeItemState& Item) { return Item.DefinitionId == Definition.ItemId; }) : nullptr;
+		return Found ? *Found : FAquariaScapeItemState();
+	};
+	auto Fullness = [&](const FGuid& ItemId)
+	{
+		const FAquariaPlantState* Plant = State() ? State()->FindPlant(ItemId) : nullptr;
+		return Plant ? Plant->GetFullness() : -1.0;
+	};
+	const FAquariaScapeItemState Fern = ItemOf(*Scape.Fern);
+	const FAquariaScapeItemState Grass = ItemOf(*Scape.Grass);
+	const FAquariaSimTuning& Tuning = Simulation->GetTuning();
+	const FAquariaTankGeometry& Geometry = Tank->Setup.Geometry;
+
+	// The setup's plant items are planted at its InitialPlantFullness; the stone is not a plant.
+	TestEqual(TEXT("Each plant item of the setup is planted, the stone not"), State() ? State()->Plants.Num() : 0, 2);
+	TestEqual(TEXT("...at the setup's starting fullness"), Fullness(Fern.ItemId), 1.5, 1e-9);
+	const double OvergrownHeight = AquariaScapePlacement::GetGrowthHeightFactor(Geometry, *Scape.Fern, Fern, 1.5);
+	TestTrue(TEXT("An overgrown plant is drawn taller than placed"), OvergrownHeight > 1.0);
+	TestEqual(TEXT("...as tall as its growth makes it"), Tank->GetDrawnHeightFactor(Fern.ItemId), OvergrownHeight);
+	TestEqual(TEXT("Anything not a plant is drawn as placed"), Tank->GetDrawnHeightFactor(ItemOf(*Scape.Stone).ItemId), 1.0);
+
+	// A plant placed in construction starts young, and is drawn smaller.
+	FAquariaScapeCheck Check;
+	const FAquariaScapeItemState Carpet = Scape.MakeItem(*Scape.Carpet, -10.0, 45.0);
+	TestTrue(TEXT("A plant is placed"), Tank->PlaceScapeItem(Carpet, Check));
+	TestEqual(TEXT("...planted at the new-plant fullness"), Fullness(Carpet.ItemId), Tuning.NewPlantFullness, 1e-9);
+	const double YoungHeight = AquariaScapePlacement::GetGrowthHeightFactor(Geometry, *Scape.Carpet, Carpet, Tuning.NewPlantFullness);
+	TestTrue(TEXT("...and drawn smaller than placed"), YoungHeight < 1.0 && Tank->GetDrawnHeightFactor(Carpet.ItemId) == YoungHeight);
+	TestTrue(TEXT("Removing it removes its plant"), Tank->RemoveScapeItem(Carpet.ItemId) && Fullness(Carpet.ItemId) < 0.0);
+	TestTrue(TEXT("Undoing the removal plants it again, young"), Tank->UndoScape() && FMath::IsNearlyEqual(Fullness(Carpet.ItemId), Tuning.NewPlantFullness));
+
+	// Trimming through the HUD.
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	Hud->OpenPanel(EAquariaHudPanel::Plants);
+	const FAquariaPlantsView* View = &Hud->GetHudState().Plants;
+	TestEqual(TEXT("The plants panel lists the tank's plants"), View->Plants.Num(), 3);
+	TestTrue(TEXT("...named from the catalog, in the aquascape's order"), View->Plants.Num() == 3 && View->Plants[0].Name.ToString() == TEXT("test fern 1")
+		&& View->Plants[1].Name.ToString() == TEXT("test grass 1") && View->Plants[2].Name.ToString() == TEXT("test carpet 1"));
+	TestTrue(TEXT("...with the overgrown ones to trim"), View->bCanTrimAny && View->Plants.Num() == 3 && View->Plants[0].bCanTrim && !View->Plants[2].bCanTrim);
+	TestTrue(TEXT("...and the light's schedule (the game starts at 09:00)"), View->Light.ToString() == TEXT("Light off until 10:00"));
+
+	const double TrimmedBefore = State() ? State()->Ledger.RemovedByTrimmingMgN : 0.0;
+	TestTrue(TEXT("Trimming the fern cuts it"), Hud->TrimPlant(Fern.ItemId));
+	TestEqual(TEXT("...back to the trim target"), Fullness(Fern.ItemId), Tuning.TrimTargetFullness, 1e-9);
+	TestTrue(TEXT("...its nitrogen leaving the tank with the cuttings"), State() && State()->Ledger.RemovedByTrimmingMgN > TrimmedBefore);
+	TestTrue(TEXT("...said in the feedback"), Hud->GetHudState().Feedback.ToString().StartsWith(TEXT("Trimmed test fern 1 back to 80% of full size")));
+	const double TrimmedHeight = AquariaScapePlacement::GetGrowthHeightFactor(Geometry, *Scape.Fern, Fern, Tuning.TrimTargetFullness);
+	TestTrue(TEXT("...and it is drawn shorter at once"), TrimmedHeight < 1.0 && Tank->GetDrawnHeightFactor(Fern.ItemId) == TrimmedHeight);
+	TestFalse(TEXT("A trimmed plant is not trimmed again"), Hud->TrimPlant(Fern.ItemId));
+	Hud->RefreshNow();
+	TestTrue(TEXT("...the feedback says why"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("not large enough to trim")));
+	TestFalse(TEXT("An item without a plant is not trimmed"), Hud->TrimPlant(ItemOf(*Scape.Stone).ItemId));
+	TestEqual(TEXT("Trim all trims the grass, the only plant left to trim"), Hud->TrimAllPlants(), 1);
+	TestEqual(TEXT("...back to the trim target"), Fullness(Grass.ItemId), Tuning.TrimTargetFullness, 1e-9);
+	TestEqual(TEXT("Trim all again trims none"), Hud->TrimAllPlants(), 0);
+	TestFalse(TEXT("...and the panel offers no trimming"), Hud->GetHudState().Plants.bCanTrimAny);
+
+	// As the simulation runs, plants grow by day and shed leaves, and are drawn at their size.
+	const double SizeBefore = Fullness(Fern.ItemId);
+	Simulation->RunSteps(FMath::CeilToInt32(5.0 * AquariaUnits::SecondsPerDay / Simulation->GetClock().StepSeconds));
+	AddInfo(FString::Printf(TEXT("The fern went from %.3f to %.3f of full size in five days."), SizeBefore, Fullness(Fern.ItemId)));
+	TestNotEqual(TEXT("Over five days the fern's size changes"), Fullness(Fern.ItemId), SizeBefore);
+	TestEqual(TEXT("...and it is drawn at its new size"), Tank->GetDrawnHeightFactor(Fern.ItemId),
+		AquariaScapePlacement::GetGrowthHeightFactor(Geometry, *Scape.Fern, Fern, Fullness(Fern.ItemId)));
+
+	// A save from before plants grew (version 2): the tank plants its plant items again on load.
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The tank is saved"), Saves->SaveGame(Slot, Saved));
+	const FString Path = FAquariaSaveStorage(Directory).GetSlotPath(Slot);
+	{
+		FString Text;
+		TSharedPtr<FJsonObject> Root;
+		if (TestTrue(TEXT("The save reads back"), FFileHelper::LoadFileToString(Text, *Path) && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) && Root.IsValid()))
+		{
+			Root->SetNumberField(TEXT("schema_version"), 2);
+			for (const TSharedPtr<FJsonValue>& TankValue : Root->GetArrayField(TEXT("tanks")))
+			{
+				TankValue->AsObject()->RemoveField(TEXT("plants"));
+				TankValue->AsObject()->RemoveField(TEXT("plant_litter_mg"));
+				TankValue->AsObject()->RemoveField(TEXT("plant_litter_n_mg_n"));
+				for (const TCHAR* Field : { TEXT("added_with_plants_mg_n"), TEXT("removed_with_plants_mg_n"), TEXT("removed_by_trimming_mg_n") })
+				{
+					TankValue->AsObject()->GetObjectField(TEXT("ledger"))->RemoveField(Field);
+				}
+			}
+			FString Out;
+			FJsonSerializer::Serialize(Root.ToSharedRef(), TJsonWriterFactory<>::Create(&Out));
+			FFileHelper::SaveStringToFile(Out, *Path);
+		}
+	}
+	FAquariaLoadResult Old;
+	TestTrue(TEXT("A version 2 save loads"), Saves->LoadGame(Slot, Old));
+	TestTrue(TEXT("...upgraded"), ContainsText(Old.Notes, TEXT("from version 2 to 3")));
+	TestEqual(TEXT("...and every plant item is planted again"), State() ? State()->Plants.Num() : 0, 3);
+	TestEqual(TEXT("...at the setup's starting fullness"), Fullness(Carpet.ItemId), 1.5, 1e-9);
+	TestEqual(TEXT("...the ledger recording the nitrogen planted"), State() ? State()->Ledger.AddedWithPlantsMgN : 0.0,
+		State() ? State()->Plants[0].NitrogenMgN + State()->Plants[1].NitrogenMgN + State()->Plants[2].NitrogenMgN : -1.0, 1e-9);
+	TestEqual(TEXT("...and drawn at that size"), Tank->GetDrawnHeightFactor(Fern.ItemId), OvergrownHeight);
 
 	World.End(*this);
 	return true;

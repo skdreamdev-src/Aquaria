@@ -1,7 +1,8 @@
 // M3 panel content tests: the water-quality, filtration and fish panels are built from
 // simulation state by pure functions (no widgets), so their numbers, bands, explanations and
 // actions are checked here headless. The widgets that show them are tested in AquariaHudTests.
-// Construction mode's panels (M6) are built the same way (Aquaria.UI.Panels.ConstructionView).
+// Construction mode's panels (M6) are built the same way (Aquaria.UI.Panels.ConstructionView),
+// and so is the plants panel (M7, Aquaria.UI.Panels.PlantView).
 
 #include "AquariaTestHelpers.h"
 
@@ -18,6 +19,7 @@
 #include "UI/AquariaConstructionView.h"
 #include "UI/AquariaFilterView.h"
 #include "UI/AquariaFishView.h"
+#include "UI/AquariaPlantView.h"
 #include "UI/AquariaUIFormat.h"
 #include "UI/AquariaWaterHistory.h"
 #include "UI/AquariaWaterView.h"
@@ -611,6 +613,187 @@ bool FAquariaConstructionViewTest::RunTest(const FString& Parameters)
 	Input.SelectedItemId.Invalidate();
 	View = AquariaConstructionView::Build(Input);
 	TestTrue(TEXT("A full tank says so"), View.bFull && View.ItemCount.ToString() == TEXT("48 of 48 items"));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaPlantViewTest, "Aquaria.UI.Panels.PlantView", AquariaTest::Flags)
+
+bool FAquariaPlantViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	const AquariaTest::FTestScape Scape;
+	const FAquariaSimTuning Tuning;
+	const double Day = AquariaUnits::SecondsPerDay;
+	const double Hour = AquariaUnits::SecondsPerHour;
+	auto Find = [](const FAquariaPlantsView& View, const FGuid& ItemId) -> const FAquariaPlantEntryView*
+	{
+		return View.Plants.FindByPredicate([&ItemId](const FAquariaPlantEntryView& Entry) { return Entry.ItemId == ItemId; });
+	};
+
+	// The clock and the light.
+	TestEqual(TEXT("Hours as a clock"), AquariaPlantView::HourText(9.5).ToString(), FString(TEXT("09:30")));
+	TestEqual(TEXT("...wrapped into the day"), AquariaPlantView::HourText(24.0).ToString(), FString(TEXT("00:00")));
+	TestEqual(TEXT("...also backwards"), AquariaPlantView::HourText(-1.0).ToString(), FString(TEXT("23:00")));
+	TestEqual(TEXT("At the start of a game (09:00) the light is off until 10:00"), AquariaPlantView::LightSchedule(0.0, Tuning).ToString(), FString(TEXT("Light off until 10:00")));
+	TestEqual(TEXT("At 11:00 it is on until 20:00"), AquariaPlantView::LightSchedule(2.0 * Hour, Tuning).ToString(), FString(TEXT("Light on until 20:00")));
+	FAquariaSimTuning NightLight = Tuning;
+	NightLight.LightsOnHour = 20.0;
+	NightLight.LightsOffHour = 6.0;
+	TestEqual(TEXT("A schedule over midnight"), AquariaPlantView::LightSchedule(14.0 * Hour, NightLight).ToString(), FString(TEXT("Light on until 06:00")));
+	NightLight.LightsOffHour = 20.0;
+	TestEqual(TEXT("On and off at the same hour: never on"), AquariaPlantView::LightSchedule(14.0 * Hour, NightLight).ToString(), FString(TEXT("Light off all day")));
+	NightLight.LightsOnHour = 0.0;
+	NightLight.LightsOffHour = 24.0;
+	TestEqual(TEXT("On from 00:00 to 24:00: always on"), AquariaPlantView::LightSchedule(14.0 * Hour, NightLight).ToString(), FString(TEXT("Light on all day")));
+	NightLight.LightsOnHour = 24.0;
+	NightLight.LightsOffHour = 0.0;
+	TestEqual(TEXT("On at 24:00 and off at 00:00: never on"), AquariaPlantView::LightSchedule(14.0 * Hour, NightLight).ToString(), FString(TEXT("Light off all day")));
+	FAquariaSimTuning NoLight = Tuning;
+	NoLight.LightIntensity = 0.0;
+	TestEqual(TEXT("A light of no intensity is off"), AquariaPlantView::LightSchedule(2.0 * Hour, NoLight).ToString(), FString(TEXT("Light off all day")));
+
+	FAquariaPlantViewInput Input;
+	FAquariaPlantsView View = AquariaPlantView::Build(Input);
+	TestTrue(TEXT("Without a tank there is nothing to show, and the panel says so"), !View.bHasTank && Contains(View.Summary, TEXT("No running aquarium")));
+
+	FAquariaTankState Tank = MakeCleanTank(*Model);
+	SetReadings(Tank, 0.0, 0.0, 10.0);
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Catalog = Scape.Catalog.Get();
+	View = AquariaPlantView::Build(Input);
+	TestTrue(TEXT("A tank without plants says how to plant"), View.bHasTank && View.Plants.IsEmpty() && Contains(View.Summary, TEXT("construction mode")) && View.Effects.IsEmpty());
+	TestTrue(TEXT("...and still shows the light"), Contains(View.Light, TEXT("Light off until 10:00")) && !View.bLightOn);
+
+	// Two ferns (one half grown, one overgrown), a full-grown grass and a stone, on day 3 at 11:00.
+	const FAquariaPlantSpec Spec; // grows best at 20-28 degC, light half-saturation 0.25
+	const FAquariaScapeItemState FernA = Scape.MakeItem(*Scape.Fern, 0.0, -20.0);
+	const FAquariaScapeItemState Stone = Scape.MakeItem(*Scape.Stone, 0.0, 0.0);
+	const FAquariaScapeItemState FernB = Scape.MakeItem(*Scape.Fern, 0.0, 20.0);
+	const FAquariaScapeItemState Grass = Scape.MakeItem(*Scape.Grass, 15.0, 40.0);
+	Tank.ScapeItems = { FernA, Stone, FernB, Grass };
+	FAquariaTankSimulator::AddPlant(Tank, FernA.ItemId, Spec, 1.0, 0.5);
+	FAquariaTankSimulator::AddPlant(Tank, FernB.ItemId, Spec, 1.0, 1.3);
+	FAquariaTankSimulator::AddPlant(Tank, Grass.ItemId, Spec, 1.0, 1.0);
+	Tank.SimTimeSeconds = 2.0 * Day + 2.0 * Hour;
+	View = AquariaPlantView::Build(Input);
+	TestTrue(TEXT("The light is on until 20:00"), View.bLightOn && View.Light.ToString() == TEXT("Light on until 20:00"));
+	if (TestEqual(TEXT("Every plant is listed, the stone not"), View.Plants.Num(), 3))
+	{
+		TestTrue(TEXT("...in the aquascape's order, numbered among plants of their kind"), View.Plants[0].Name.ToString() == TEXT("test fern 1")
+			&& View.Plants[1].Name.ToString() == TEXT("test fern 2") && View.Plants[2].Name.ToString() == TEXT("test grass 1"));
+		const FAquariaPlantEntryView& A = View.Plants[0];
+		TestEqual(TEXT("A young plant shows how far it has grown"), A.Size.ToString(), FString(TEXT("50% grown")));
+		TestTrue(TEXT("...is growing, which is good"), A.Status.ToString() == TEXT("Growing") && A.Band == EAquariaWaterBand::Safe);
+		TestFalse(TEXT("...and is too small to trim"), A.bCanTrim);
+		// The light is at full intensity, the best this tank gives; nitrogen (10 mg/L NO3 = 2.26 mg
+		// N/L) / (+ 0.2) = 0.919 holds it back: 92%.
+		TestTrue(TEXT("Its detail gives the rate and what holds it back"), Contains(A.Detail, TEXT("92% of its best rate")) && Contains(A.Detail, TEXT("held back most by too little nitrogen")));
+		if (!Contains(A.Detail, TEXT("92%")))
+		{
+			AddInfo(A.Detail.ToString());
+		}
+		const FAquariaPlantEntryView& B = View.Plants[1];
+		TestEqual(TEXT("An overgrown plant shows its size beyond 100%"), B.Size.ToString(), FString(TEXT("130% of full size")));
+		TestTrue(TEXT("...is a caution"), B.Status.ToString() == TEXT("Overgrown: shedding leaves") && B.Band == EAquariaWaterBand::Caution);
+		TestTrue(TEXT("...and says to trim it"), B.bCanTrim && Contains(B.Detail, TEXT("Trim it")));
+		const FAquariaPlantEntryView& C = View.Plants[2];
+		TestTrue(TEXT("A full-grown plant is good, and may be trimmed"), C.Size.ToString() == TEXT("100% of full size") && C.Status.ToString() == TEXT("Full grown")
+			&& C.Band == EAquariaWaterBand::Safe && C.bCanTrim);
+	}
+	TestTrue(TEXT("The summary counts the overgrown"), View.Summary.ToString() == TEXT("3 plants · 1 overgrown: trim them") && View.Band == EAquariaWaterBand::Caution && View.bCanTrimAny);
+	TestTrue(TEXT("The effects explain uptake, night and trimming"), View.Effects.Num() == 3 && Contains(View.Effects[0], TEXT("ammonia first and then nitrate"))
+		&& Contains(View.Effects[1], TEXT("At night")) && Contains(View.Effects[2], TEXT("Trimming")));
+	Tank.PlantLitterMg = 2500.0;
+	View = AquariaPlantView::Build(Input);
+	TestTrue(TEXT("Fallen leaves rotting are reported"), View.Effects.Num() == 4 && Contains(View.Effects[3], TEXT("2.5 g")));
+
+	// Plenty of nitrogen: as fast as this tank's light allows.
+	SetReadings(Tank, 0.0, 0.0, 200.0);
+	View = AquariaPlantView::Build(Input);
+	TestTrue(TEXT("With plenty of nitrogen a plant grows as fast as it can under this light"), Contains(Find(View, FernA.ItemId)->Detail, TEXT("as fast as it can")));
+	SetReadings(Tank, 0.0, 0.0, 10.0);
+	// A dimmed light holds it back: (0.3 / 0.55) / 0.8 = 0.68 of the full light, x 0.919 nitrogen = 63%.
+	FAquariaSimTuning Dimmed = Tuning;
+	Dimmed.LightIntensity = 0.3;
+	Input.Tuning = &Dimmed;
+	View = AquariaPlantView::Build(Input);
+	TestTrue(TEXT("A dimmed light is what holds it back"), Contains(Find(View, FernA.ItemId)->Detail, TEXT("63% of its best rate, held back most by the dimmed light")));
+	Input.Tuning = &Tuning;
+	// A plant that needs more light than the tank gives.
+	FAquariaPlantSpec Shade = Spec;
+	Shade.LightHalfSaturation = 2.0;
+	Tank.FindPlant(FernA.ItemId)->Spec = Shade;
+	View = AquariaPlantView::Build(Input);
+	TestTrue(TEXT("A plant needing a brighter light says so"), Find(View, FernA.ItemId)->Status.ToString() == TEXT("Wants more light")
+		&& Contains(Find(View, FernA.ItemId)->Detail, TEXT("needs a brighter light")));
+	Tank.FindPlant(FernA.ItemId)->Spec = Spec;
+	// Trim follows the simulation's rule; past full size the panel mentions the extra leaves.
+	FAquariaPlantState& FernAPlant = *Tank.FindPlant(FernA.ItemId);
+	const double FernAMass = FernAPlant.DryMassMg;
+	FernAPlant.DryMassMg = 0.83 * FernAPlant.FullDryMassMg;
+	View = AquariaPlantView::Build(Input);
+	TestTrue(TEXT("A plant just above the trim target may be trimmed, as Trim all would"), Find(View, FernA.ItemId)->bCanTrim
+		&& FAquariaTankSimulator::CanTrimPlant(FernAPlant, Tuning));
+	FernAPlant.DryMassMg = 1.05 * FernAPlant.FullDryMassMg;
+	View = AquariaPlantView::Build(Input);
+	TestTrue(TEXT("Just past full size it is full grown, dropping a few extra leaves"), Find(View, FernA.ItemId)->Status.ToString() == TEXT("Full grown")
+		&& Contains(Find(View, FernA.ItemId)->Detail, TEXT("Past full size it drops a few extra leaves")));
+	FernAPlant.DryMassMg = FernAMass;
+
+	// Short of nitrogen: no ammonia or nitrate.
+	SetReadings(Tank, 0.0, 0.0, 0.0);
+	View = AquariaPlantView::Build(Input);
+	if (const FAquariaPlantEntryView* A = Find(View, FernA.ItemId))
+	{
+		TestTrue(TEXT("Without nitrogen a plant is short of it"), A->Status.ToString() == TEXT("Short of nitrogen") && A->Band == EAquariaWaterBand::Caution);
+		TestTrue(TEXT("...which its detail names"), Contains(A->Detail, TEXT("too little nitrogen")));
+	}
+	TestEqual(TEXT("The summary counts the overgrown and those needing care apart"), View.Summary.ToString(), FString(TEXT("3 plants · 1 overgrown, 2 need care")));
+	SetReadings(Tank, 0.0, 0.0, 10.0);
+
+	// Temperature.
+	Tank.Water.TemperatureC = 17.0;
+	View = AquariaPlantView::Build(Input);
+	TestEqual(TEXT("A little too cold, it grows slowly"), Find(View, FernA.ItemId)->Status.ToString(), FString(TEXT("Too cold: growing slowly")));
+	Tank.Water.TemperatureC = 14.0;
+	View = AquariaPlantView::Build(Input);
+	TestEqual(TEXT("Far too cold, it does not grow"), Find(View, FernA.ItemId)->Status.ToString(), FString(TEXT("Too cold to grow")));
+	TestTrue(TEXT("...and the detail gives its range"), Contains(Find(View, FernA.ItemId)->Detail, TEXT("The water is 14 °C; it grows from 20 to 28 °C.")));
+	Tank.Water.TemperatureC = 30.0;
+	View = AquariaPlantView::Build(Input);
+	TestEqual(TEXT("Too warm, it grows slowly"), Find(View, FernA.ItemId)->Status.ToString(), FString(TEXT("Too warm: growing slowly")));
+	Tank.Water.TemperatureC = 25.0;
+
+	// Night, and a new plant.
+	Tank.SimTimeSeconds = 2.0 * Day + 13.0 * Hour; // 22:00
+	View = AquariaPlantView::Build(Input);
+	TestTrue(TEXT("At night a plant rests"), Find(View, FernA.ItemId)->Status.ToString() == TEXT("Resting: the light is off") && Contains(Find(View, FernA.ItemId)->Detail, TEXT("only while the light is on")));
+	Tank.SimTimeSeconds = 2.0 * Day + 2.0 * Hour;
+	Tank.FindPlant(FernA.ItemId)->PlantedAtSimSeconds = Tank.SimTimeSeconds - Hour;
+	View = AquariaPlantView::Build(Input);
+	TestEqual(TEXT("A plant set an hour ago is newly planted"), Find(View, FernA.ItemId)->Status.ToString(), FString(TEXT("Newly planted: settling in")));
+
+	// Without a catalog, names come from the definition ids.
+	Input.Catalog = nullptr;
+	View = AquariaPlantView::Build(Input);
+	TestEqual(TEXT("Without content a plant is named from its id"), View.Plants[0].Name.ToString(), FString(TEXT("Test fern 1")));
+
+	// The water panel's explanations take plants into account.
+	const FAquariaWaterGuidance Guidance;
+	FAquariaWaterViewInput WaterInput;
+	WaterInput.Tank = &Tank;
+	WaterInput.Tuning = &Tuning;
+	WaterInput.Guidance = &Guidance;
+	const FAquariaWaterView Water = AquariaWaterView::Build(WaterInput);
+	const FAquariaWaterParameterView* Nitrate = Water.Find(EAquariaWaterReading::Nitrate);
+	const FAquariaWaterParameterView* Oxygen = Water.Find(EAquariaWaterReading::Oxygen);
+	const FAquariaWaterParameterView* Ammonia = Water.Find(EAquariaWaterReading::Ammonia);
+	TestTrue(TEXT("With plants, nitrate's explanation says plants take some up and the filter still does not remove it"), Nitrate
+		&& Contains(Nitrate->Explanation, TEXT("Growing plants take some up")) && Contains(Nitrate->Explanation, TEXT("The filter does not remove it")));
+	TestTrue(TEXT("...oxygen's says plants add it by day and use it at night"), Oxygen && Contains(Oxygen->Explanation, TEXT("Plants add oxygen while the light is on")));
+	TestTrue(TEXT("...and ammonia's names fallen leaves"), Ammonia && Contains(Ammonia->Explanation, TEXT("fallen plant leaves")));
 	return true;
 }
 

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "notes": "Aquascape items the player can place, drawn with placeholder shapes until their Blender meshes exist. Sizes in cm at scale 1: depth (front to back), width (left to right), height; a lying shape's width is its length. sink_fraction is the share of the height set into the substrate. All values are placeholders for the vertical slice. Imported into /Game/Aquaria/Data/Scape by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) that lists every item in this order. Saves refer to items by id: never change an id once players have saves.",
+  "notes": "Aquascape items the player can place, drawn with placeholder shapes until their Blender meshes exist. Sizes in cm at scale 1: depth (front to back), width (left to right), height; a lying shape's width is its length. sink_fraction is the share of the height set into the substrate. Plants also have \"plant\": how they grow in the simulation (full_dry_mass_mg at scale 1, growing with the square of the scale; max_growth_per_day at saturating light; light_half_saturation as a share of full tank light; nitrogen_fraction of dry mass; the temperature range for full growth). All values are placeholders for the vertical slice. Imported into /Game/Aquaria/Data/Scape by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) that lists every item in this order. Saves refer to items by id: never change an id once players have saves.",
   "catalog_asset_name": "DA_ScapeCatalog_Slice",
   "items": [
     {
@@ -53,7 +53,7 @@
       "asset_name": "DA_Scape_JavaFern",
       "display_name": "Java fern",
       "data_status": "placeholder",
-      "description": "A hardy, slow-growing fern for the midground. Undemanding about light. Plant growth is not simulated yet.",
+      "description": "A hardy, slow-growing fern for the midground. Undemanding about light; it grows little, so it takes up little nitrogen and rarely needs trimming.",
       "category": "plant",
       "plant_zone": "midground",
       "shape": "cone",
@@ -61,14 +61,21 @@
       "min_scale": 0.6,
       "max_scale": 1.8,
       "sink_fraction": 0.0,
-      "color": [0.09, 0.28, 0.07]
+      "color": [0.09, 0.28, 0.07],
+      "plant": {
+        "full_dry_mass_mg": 2500.0,
+        "max_growth_per_day": 0.11,
+        "light_half_saturation": 0.1,
+        "nitrogen_fraction": 0.025,
+        "temperature_c": { "min": 20.0, "max": 28.0 }
+      }
     },
     {
       "id": "scape.vallisneria",
       "asset_name": "DA_Scape_Vallisneria",
       "display_name": "Vallisneria",
       "data_status": "placeholder",
-      "description": "Tall, ribbon-like leaves for the background. Plant growth is not simulated yet.",
+      "description": "Tall, ribbon-like leaves for the background. Grows fast in good light and takes up a lot of nitrogen; trim it when it overgrows.",
       "category": "plant",
       "plant_zone": "background",
       "shape": "upright",
@@ -76,14 +83,21 @@
       "min_scale": 0.6,
       "max_scale": 1.4,
       "sink_fraction": 0.1,
-      "color": [0.17, 0.44, 0.11]
+      "color": [0.17, 0.44, 0.11],
+      "plant": {
+        "full_dry_mass_mg": 1500.0,
+        "max_growth_per_day": 0.3,
+        "light_half_saturation": 0.25,
+        "nitrogen_fraction": 0.03,
+        "temperature_c": { "min": 18.0, "max": 30.0 }
+      }
     },
     {
       "id": "scape.dwarf_carpet",
       "asset_name": "DA_Scape_DwarfCarpet",
       "display_name": "Dwarf carpet plant",
       "data_status": "placeholder",
-      "description": "A low carpet for the foreground. Plant growth is not simulated yet.",
+      "description": "A low carpet for the foreground. It needs strong light to grow well and spreads quickly when it gets it.",
       "category": "plant",
       "plant_zone": "foreground",
       "shape": "block",
@@ -91,7 +105,14 @@
       "min_scale": 0.5,
       "max_scale": 2.0,
       "sink_fraction": 0.0,
-      "color": [0.20, 0.50, 0.14]
+      "color": [0.20, 0.50, 0.14],
+      "plant": {
+        "full_dry_mass_mg": 1200.0,
+        "max_growth_per_day": 0.3,
+        "light_half_saturation": 0.5,
+        "nitrogen_fraction": 0.035,
+        "temperature_c": { "min": 20.0, "max": 26.0 }
+      }
     }
   ]
 }

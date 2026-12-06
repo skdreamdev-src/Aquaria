@@ -18,6 +18,12 @@ namespace AquariaUnits
 {
 	inline constexpr double SecondsPerHour = 3600.0;
 	inline constexpr double SecondsPerDay = 86400.0;
+
+	/** Hour of the day at a tank's game time 0: a new game starts in the morning, on day 1. */
+	inline constexpr double StartHourOfDay = 9.0;
+
+	/** Hour of the day (0 <= hour < 24) at a tank's game time, seconds. Invalid or negative times give StartHourOfDay. */
+	AQUARIASIM_API double HourOfDay(double SimSeconds);
 	inline constexpr double MilligramsPerGram = 1000.0;
 	inline constexpr double CubicCentimetresPerLitre = 1000.0;
 
