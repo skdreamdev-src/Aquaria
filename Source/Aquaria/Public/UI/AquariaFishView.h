@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "AquariaFishState.h"
+#include "Data/AquariaDataTypes.h"
 #include "UI/AquariaUIFormat.h"
 
 class UAquariaSpeciesDefinition;
@@ -118,6 +119,15 @@ namespace AquariaFishView
 	AQUARIA_API FAquariaFishCompatibilityView BuildCompatibility(const FAquariaFishViewInput& Input);
 
 	AQUARIA_API FAquariaFishSummaryView BuildSummary(const FAquariaFishViewInput& Input);
+
+	/** A diet as the panels show it: "Omnivore (eats most foods)". */
+	AQUARIA_API FText DietLabel(EAquariaDiet Diet);
+
+	/** "Peaceful", "Semi-aggressive", "Aggressive" */
+	AQUARIA_API FText TemperamentLabel(EAquariaTemperament Temperament);
+
+	/** "Beginner", "Intermediate", "Advanced" */
+	AQUARIA_API FText DifficultyLabel(EAquariaCareDifficulty Difficulty);
 
 	/** A stressor in a sentence: "ammonia", "low oxygen", "a group too small". */
 	AQUARIA_API FText StressorName(EAquariaStressor Stressor);

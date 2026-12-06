@@ -697,6 +697,21 @@ FAquariaFishDetailView AquariaFishView::BuildDetail(const FAquariaFishViewInput&
 	return View;
 }
 
+FText AquariaFishView::DietLabel(EAquariaDiet Diet)
+{
+	return AquariaFishViewImpl::DietLabel(Diet);
+}
+
+FText AquariaFishView::TemperamentLabel(EAquariaTemperament Temperament)
+{
+	return AquariaFishViewImpl::TemperamentLabel(Temperament);
+}
+
+FText AquariaFishView::DifficultyLabel(EAquariaCareDifficulty Difficulty)
+{
+	return AquariaFishViewImpl::DifficultyLabel(Difficulty);
+}
+
 FAquariaFishCompatibilityView AquariaFishView::BuildCompatibility(const FAquariaFishViewInput& Input)
 {
 	using namespace AquariaFishViewImpl;

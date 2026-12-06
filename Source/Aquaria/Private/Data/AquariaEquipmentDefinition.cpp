@@ -72,6 +72,7 @@ bool UAquariaEquipmentDefinition::Validate(TArray<FString>& OutErrors) const
 	{
 		OutErrors.Add(TEXT("CareNotes must be written."));
 	}
+	AquariaUnlocks::ValidateRule(Unlock, TEXT("Unlock"), OutErrors);
 	if (!IsWithin(MinTankVolumeL, 0.0, MaxTankVolumeL) || !IsWithin(MaxTankVolumeL, 0.0, MaxTankVolumeL) || MinTankVolumeL > MaxTankVolumeL || MaxTankVolumeL <= 0.0)
 	{
 		OutErrors.Add(FString::Printf(TEXT("The tank volumes it suits must satisfy 0 <= MinTankVolumeL <= MaxTankVolumeL, MaxTankVolumeL > 0 (are %g and %g)."), MinTankVolumeL, MaxTankVolumeL));

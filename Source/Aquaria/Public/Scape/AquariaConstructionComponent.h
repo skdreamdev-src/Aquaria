@@ -105,6 +105,8 @@ protected:
 private:
 	const UAquariaScapeItemDefinition* FindDefinition(FName DefinitionId) const;
 	FText GetItemName(FName DefinitionId) const;
+	/** Whether the player has not unlocked the item yet (M20), with what unlocks it; false without a simulation. */
+	bool IsLocked(const UAquariaScapeItemDefinition& Definition, FText& OutReason) const;
 	/** The selected item's state, or null. */
 	const FAquariaScapeItemState* FindSelected() const;
 	/** Checks the item in hand and shows its ghost. */

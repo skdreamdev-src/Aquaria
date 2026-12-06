@@ -626,6 +626,10 @@ bool AquariaObjectives::ValidateProgression(const FAquariaProgressionState& Prog
 				AquariaEconomy::MaxReputation, Entry.RewardCoins, Entry.RewardReputation));
 		}
 	}
+	if (!IsWithin(Progression.PeakReputation, 0.0, AquariaEconomy::MaxReputation))
+	{
+		OutErrors.Add(FString::Printf(TEXT("Progression: PeakReputation must be within 0..%g (is %g)."), AquariaEconomy::MaxReputation, Progression.PeakReputation));
+	}
 	return OutErrors.Num() == ErrorsBefore;
 }
 

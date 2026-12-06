@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "AquariaFilterState.h"
+#include "AquariaUnlocks.h"
 #include "Data/AquariaDataTypes.h"
 #include "AquariaFilterModelDefinition.generated.h"
 
@@ -63,6 +64,13 @@ public:
 	/** What servicing its pump costs, whole coins (M18; a placeholder): a new impeller. 0 for a filter with no pump. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0"))
 	int32 ServiceCoins = 0;
+
+	/**
+	 * What the player must achieve before it is offered (M20; a placeholder): a reputation reached
+	 * and objectives completed. Empty: offered from the start.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression")
+	FAquariaUnlockRule Unlock;
 
 	FName GetModelId() const { return Spec.ModelId; }
 

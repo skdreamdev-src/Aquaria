@@ -6,6 +6,7 @@
 #include "UI/AquariaAlgaeView.h"
 #include "UI/AquariaConfirmGate.h"
 #include "UI/AquariaConstructionView.h"
+#include "UI/AquariaEncyclopediaView.h"
 #include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFilterView.h"
 #include "UI/AquariaFinanceView.h"
@@ -30,7 +31,9 @@ enum class EAquariaHudPanel : uint8
 	/** Coins, reputation and what each day earns (M17). */
 	Finance,
 	/** The objectives: what is open, how far each has come, and what is done (M19). */
-	Goals
+	Goals,
+	/** The species encyclopedia: care facts, what unlocks each, and how each would suit this aquarium (M20). */
+	Species
 };
 
 /** Everything the HUD widget shows. Built by AAquariaHUD from simulation state on events. */
@@ -64,6 +67,8 @@ struct AQUARIA_API FAquariaHudState
 	FAquariaFinanceView Finance;
 	/** The objectives (the goals chip and the Goals panel). */
 	FAquariaObjectivesView Objectives;
+	/** The species encyclopedia (the Species panel). */
+	FAquariaEncyclopediaView Encyclopedia;
 	/** Construction mode's panels (bActive false outside it). */
 	FAquariaConstructionView Construction;
 
@@ -146,7 +151,11 @@ struct AQUARIA_API FAquariaHudAction
 		/** Put a feeder of model DefinitionId in feeder EquipmentId's place. */
 		ReplaceFeeder,
 		/** Service the worn part EquipmentId (a filter's pump, a heater, an air pump or a feeder: M16). */
-		ServiceEquipment
+		ServiceEquipment,
+		/** Show species DefinitionId's facts in the encyclopedia (M20); the one shown again hides them. */
+		SelectSpecies,
+		/** List the species SpeciesFilter lets through. */
+		SetSpeciesFilter
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -177,6 +186,8 @@ struct AQUARIA_API FAquariaHudAction
 	double DeltaHours = 0.0;
 	/** The portion to set, mg (SetFeederPortion). */
 	double PortionMg = 0.0;
+	/** The encyclopedia's filter to set (SetSpeciesFilter). */
+	FAquariaEncyclopediaFilter SpeciesFilter;
 	/** Destructive: the first request only asks for confirmation. */
 	bool bNeedsConfirmation = false;
 
@@ -215,6 +226,8 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeRefillFeeder(const FGuid& FeederId);
 	static FAquariaHudAction MakeReplaceFeeder(const FGuid& FeederId, FName ModelId);
 	static FAquariaHudAction MakeServiceEquipment(const FGuid& EquipmentId);
+	static FAquariaHudAction MakeSelectSpecies(FName SpeciesId);
+	static FAquariaHudAction MakeSetSpeciesFilter(const FAquariaEncyclopediaFilter& Filter);
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -256,6 +269,8 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(const FGuid& /*FeederId*/)> RefillFeeder;
 	TFunction<void(const FGuid& /*FeederId*/, FName /*ModelId*/)> ReplaceFeeder;
 	TFunction<void(const FGuid& /*EquipmentId*/)> ServiceEquipment;
+	TFunction<void(FName /*SpeciesId*/)> SelectSpecies;
+	TFunction<void(const FAquariaEncyclopediaFilter&)> SetSpeciesFilter;
 };
 
 /**
@@ -265,7 +280,7 @@ struct AQUARIA_API FAquariaHudCallbacks
  *    the tank light, and the coins chip (funds and reputation, opening the finance panel);
  *  - a toolbar (bottom): panels, construction, feeding, pause, speed, save, load and hide-UI;
  *  - one detail panel at a time on the right (water quality, filtration, equipment, fish, plants,
- *    algae or finance), closed by default so the aquarium stays dominant;
+ *    algae, finance, goals or species), closed by default so the aquarium stays dominant;
  *  - in construction mode: the aquascape items on the left, the item in hand or selected on the
  *    right (unless a detail panel is open) and the construction toolbar in place of the toolbar;
  *  - a feedback line for the result of the last action.
@@ -349,6 +364,7 @@ private:
 	TSharedRef<SWidget> BuildAlgaePanel();
 	TSharedRef<SWidget> BuildFinancePanel();
 	TSharedRef<SWidget> BuildGoalsPanel();
+	TSharedRef<SWidget> BuildSpeciesPanel();
 	TSharedRef<SWidget> BuildConstructionToolbar();
 	TSharedRef<SWidget> BuildItemPanel();
 	TSharedRef<SWidget> BuildPropertiesPanel();

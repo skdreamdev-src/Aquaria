@@ -1,0 +1,352 @@
+#include "UI/AquariaEncyclopediaView.h"
+
+#include "AquariaFishHealth.h"
+#include "AquariaSimTuning.h"
+#include "AquariaTankState.h"
+#include "Data/AquariaSpeciesDefinition.h"
+#include "UI/AquariaUnlockView.h"
+
+#define LOCTEXT_NAMESPACE "AquariaEncyclopediaView"
+
+namespace AquariaEncyclopediaViewImpl
+{
+	using namespace AquariaUIFormat;
+	using G = FAquariaWaterGuidance;
+
+	/** Adult length bounds of the size filter, cm. */
+	constexpr double SmallBelowCm = 5.0;
+	constexpr double LargeFromCm = 10.0;
+
+	template <typename EnumType>
+	TOptional<EnumType> NextOf(const TOptional<EnumType>& Current, EnumType Last)
+	{
+		if (!Current.IsSet())
+		{
+			return EnumType(0);
+		}
+		if (Current.GetValue() == Last)
+		{
+			return TOptional<EnumType>();
+		}
+		return EnumType(static_cast<uint8>(Current.GetValue()) + 1);
+	}
+
+	FText RangeText(const FAquariaToleranceRange& Range, const FText& Unit, int32 Decimals)
+	{
+		return FText::Format(LOCTEXT("Range", "{0}-{1}{3} (best {2}{3})"), Compact(Range.Min, Decimals), Compact(Range.Max, Decimals), Compact(Range.Preferred, Decimals), Unit);
+	}
+
+	FText WaterTypeLabel(EAquariaWaterType Type)
+	{
+		switch (Type)
+		{
+		case EAquariaWaterType::Brackish: return LOCTEXT("Brackish", "Brackish");
+		case EAquariaWaterType::Marine:   return LOCTEXT("Marine", "Marine");
+		default:                          return LOCTEXT("Freshwater", "Freshwater");
+		}
+	}
+
+	FText SpeciesName(const UAquariaSpeciesDefinition* Definition, FName SpeciesId)
+	{
+		return Definition && !Definition->CommonName.IsEmpty() ? Definition->CommonName : NameFromId(SpeciesId);
+	}
+
+	/** A living species of the tank in view: its simulation values and how many live. */
+	struct FTankmate
+	{
+		FName SpeciesId;
+		FText Name;
+		const FAquariaTankSpecies* Spec = nullptr;
+		int32 Count = 0;
+	};
+
+	void AddFacts(FAquariaSpeciesEntryView& Entry, const UAquariaSpeciesDefinition& Species)
+	{
+		const FAquariaSpeciesSimSpec& Sim = Species.Sim;
+		Entry.Facts.Add({ LOCTEXT("SizeLabel", "Adult size"), FText::Format(LOCTEXT("SizeValue", "{0} cm"), Compact(Species.AdultLengthCm, 1)) });
+		Entry.Facts.Add({ LOCTEXT("DietLabel", "Diet"), AquariaFishView::DietLabel(Species.Diet) });
+		Entry.Facts.Add({ LOCTEXT("TemperamentLabel", "Temperament"), AquariaFishView::TemperamentLabel(Species.Temperament) });
+		Entry.Facts.Add({ LOCTEXT("GroupLabel", "Group"), Species.SocialGroupMinimum > 1
+			? FText::Format(LOCTEXT("GroupValue", "{0} or more together"), FText::AsNumber(Species.SocialGroupMinimum))
+			: LOCTEXT("GroupAlone", "Can be kept alone") });
+		Entry.Facts.Add({ LOCTEXT("CareLabel", "Care level"), AquariaFishView::DifficultyLabel(Species.CareDifficulty) });
+		Entry.Facts.Add({ LOCTEXT("ZoneLabel", "Swims"), Species.GetSwimmingZoneLabel() });
+		Entry.Facts.Add({ LOCTEXT("TemperatureLabel", "Temperature"), RangeText(Sim.TemperatureC, LOCTEXT("DegreesUnit", " °C"), 1) });
+		Entry.Facts.Add({ LOCTEXT("PhLabel", "pH"), RangeText(Sim.Ph, FText::GetEmpty(), 1) });
+		Entry.Facts.Add({ LOCTEXT("WaterLabel", "Water"), WaterTypeLabel(Species.WaterType) });
+	}
+
+	/** The species' fit in the tank in view: the water now, and tankmates both ways (the simulation's rules). */
+	void AddFit(FAquariaSpeciesEntryView& Entry, const UAquariaSpeciesDefinition& Species, const FAquariaTankState& Tank, TConstArrayView<FTankmate> Tankmates, const FAquariaSimTuning& Tuning)
+	{
+		const FAquariaTankSpecies Candidate = Species.MakeTankSpecies();
+		const FAquariaWaterState& Water = Tank.Water;
+
+		// Simplified: every aquarium holds fresh water.
+		if (Species.WaterType != EAquariaWaterType::Freshwater)
+		{
+			Entry.FitFacts.Add({ LOCTEXT("FitWaterType", "Water type"),
+				FText::Format(LOCTEXT("FitWaterTypeValue", "{0}: this aquarium holds fresh water"), WaterTypeLabel(Species.WaterType)), EAquariaWaterBand::Danger });
+		}
+
+		const bool bWarmEnough = Candidate.Sim.TemperatureC.Contains(Water.TemperatureC);
+		Entry.FitFacts.Add({ LOCTEXT("FitTemperature", "Temperature"),
+			FText::Format(LOCTEXT("FitTemperatureValue", "{0} °C here (needs {1}-{2} °C)"), Compact(Water.TemperatureC, 1), Compact(Candidate.Sim.TemperatureC.Min, 1), Compact(Candidate.Sim.TemperatureC.Max, 1)),
+			bWarmEnough ? EAquariaWaterBand::Safe : EAquariaWaterBand::Danger });
+
+		const bool bPhInRange = Candidate.Sim.Ph.Contains(Water.Ph);
+		Entry.FitFacts.Add({ LOCTEXT("FitPh", "pH"),
+			FText::Format(LOCTEXT("FitPhValue", "{0} here (needs {1}-{2})"), Compact(Water.Ph, 1), Compact(Candidate.Sim.Ph.Min, 1), Compact(Candidate.Sim.Ph.Max, 1)),
+			bPhInRange ? EAquariaWaterBand::Safe : EAquariaWaterBand::Danger });
+
+		// Tankmates: who would harass whom, judged as the fish panel does.
+		{
+			TArray<FString> Pairs;
+			double Worst = 0.0;
+			for (const FTankmate& Mate : Tankmates)
+			{
+				if (!Mate.Spec || Mate.SpeciesId == Species.SpeciesId)
+				{
+					continue;
+				}
+				const double Suffers = FAquariaFishHealth::GetHarassment(Candidate, *Mate.Spec);
+				const double Gives = FAquariaFishHealth::GetHarassment(*Mate.Spec, Candidate);
+				if (Suffers > 0.0)
+				{
+					Pairs.Add(FText::Format(LOCTEXT("FitHarassedBy", "{0} would harass it"), Mate.Name).ToString());
+				}
+				if (Gives > 0.0)
+				{
+					Pairs.Add(FText::Format(LOCTEXT("FitHarasses", "it would harass the {0}"), Mate.Name).ToString());
+				}
+				Worst = FMath::Max(Worst, FMath::Max(Suffers, Gives) * Tuning.FishTankmateStressMax);
+			}
+			const bool bNoMates = !Tankmates.ContainsByPredicate([&Species](const FTankmate& Mate) { return Mate.SpeciesId != Species.SpeciesId; });
+			Entry.FitFacts.Add({ LOCTEXT("FitTankmates", "Tankmates"),
+				!Pairs.IsEmpty() ? FText::FromString(FString::Join(Pairs, TEXT("; ")))
+				: bNoMates ? LOCTEXT("FitNoMates", "No other fish here")
+				: LOCTEXT("FitPeaceful", "Gets along with the fish here"),
+				Pairs.IsEmpty() ? EAquariaWaterBand::Safe : Worst >= Tuning.FishStressHarmThreshold ? EAquariaWaterBand::Danger : EAquariaWaterBand::Caution });
+		}
+
+		// Its group: how many it needs, and how many already live here.
+		if (Species.SocialGroupMinimum > 1)
+		{
+			Entry.FitFacts.Add({ LOCTEXT("FitGroup", "Group"),
+				Entry.InTank > 0
+					? FText::Format(LOCTEXT("FitGroupHere", "{0} live here; it needs {1} or more"), FText::AsNumber(Entry.InTank), FText::AsNumber(Species.SocialGroupMinimum))
+					: FText::Format(LOCTEXT("FitGroupNew", "Needs {0} or more together"), FText::AsNumber(Species.SocialGroupMinimum)),
+				Entry.InTank > 0 && Entry.InTank < Species.SocialGroupMinimum ? EAquariaWaterBand::Caution : EAquariaWaterBand::Unknown });
+		}
+
+		for (const FAquariaFishFact& Fact : Entry.FitFacts)
+		{
+			Entry.Fit = G::Worst(Entry.Fit, Fact.Band);
+		}
+		Entry.FitSummary = Entry.Fit == EAquariaWaterBand::Danger ? LOCTEXT("FitDanger", "Unsuitable for this aquarium now")
+			: Entry.Fit == EAquariaWaterBand::Caution ? LOCTEXT("FitCaution", "Possible here, with care")
+			: LOCTEXT("FitSafe", "Suits this aquarium");
+		Entry.FitLabel = Entry.Fit == EAquariaWaterBand::Danger ? LOCTEXT("FitDangerWord", "Unsuitable")
+			: Entry.Fit == EAquariaWaterBand::Caution ? LOCTEXT("FitCautionWord", "With care")
+			: LOCTEXT("FitSafeWord", "Suits");
+	}
+}
+
+bool FAquariaEncyclopediaFilter::IsEmpty() const
+{
+	return !Difficulty.IsSet() && !Temperament.IsSet() && Zone == EAquariaSwimZoneFilter::Any && Size == EAquariaSpeciesSizeFilter::Any && !bSuitsTankOnly && !bUnlockedOnly;
+}
+
+FAquariaEncyclopediaFilter FAquariaEncyclopediaFilter::NextDifficulty() const
+{
+	FAquariaEncyclopediaFilter Next = *this;
+	Next.Difficulty = AquariaEncyclopediaViewImpl::NextOf(Difficulty, EAquariaCareDifficulty::Advanced);
+	return Next;
+}
+
+FAquariaEncyclopediaFilter FAquariaEncyclopediaFilter::NextTemperament() const
+{
+	FAquariaEncyclopediaFilter Next = *this;
+	Next.Temperament = AquariaEncyclopediaViewImpl::NextOf(Temperament, EAquariaTemperament::Aggressive);
+	return Next;
+}
+
+FAquariaEncyclopediaFilter FAquariaEncyclopediaFilter::NextZone() const
+{
+	FAquariaEncyclopediaFilter Next = *this;
+	Next.Zone = Zone == EAquariaSwimZoneFilter::Top ? EAquariaSwimZoneFilter::Any : EAquariaSwimZoneFilter(static_cast<uint8>(Zone) + 1);
+	return Next;
+}
+
+FAquariaEncyclopediaFilter FAquariaEncyclopediaFilter::NextSize() const
+{
+	FAquariaEncyclopediaFilter Next = *this;
+	Next.Size = Size == EAquariaSpeciesSizeFilter::Large ? EAquariaSpeciesSizeFilter::Any : EAquariaSpeciesSizeFilter(static_cast<uint8>(Size) + 1);
+	return Next;
+}
+
+FString FAquariaEncyclopediaFilter::GetKey() const
+{
+	return FString::Printf(TEXT("d%s t%s z%d s%d f%d u%d"),
+		Difficulty.IsSet() ? *FString::FromInt(static_cast<int32>(Difficulty.GetValue())) : TEXT("-"),
+		Temperament.IsSet() ? *FString::FromInt(static_cast<int32>(Temperament.GetValue())) : TEXT("-"),
+		static_cast<int32>(Zone), static_cast<int32>(Size), bSuitsTankOnly ? 1 : 0, bUnlockedOnly ? 1 : 0);
+}
+
+bool AquariaEncyclopediaView::MatchesZone(const UAquariaSpeciesDefinition& Species, EAquariaSwimZoneFilter Zone)
+{
+	const double Low = Species.SwimHeightMinFraction;
+	const double High = Species.SwimHeightMaxFraction;
+	switch (Zone)
+	{
+	case EAquariaSwimZoneFilter::Bottom: return Low < 0.25;
+	case EAquariaSwimZoneFilter::Middle: return Low < 0.65 && High > 0.35;
+	case EAquariaSwimZoneFilter::Top:    return High > 0.75;
+	default:                             return true;
+	}
+}
+
+bool AquariaEncyclopediaView::MatchesSize(const UAquariaSpeciesDefinition& Species, EAquariaSpeciesSizeFilter Size)
+{
+	using namespace AquariaEncyclopediaViewImpl;
+	const double Length = Species.AdultLengthCm;
+	switch (Size)
+	{
+	case EAquariaSpeciesSizeFilter::Small:  return Length < SmallBelowCm;
+	case EAquariaSpeciesSizeFilter::Medium: return Length >= SmallBelowCm && Length < LargeFromCm;
+	case EAquariaSpeciesSizeFilter::Large:  return Length >= LargeFromCm;
+	default:                                return true;
+	}
+}
+
+FAquariaEncyclopediaView AquariaEncyclopediaView::Build(const FAquariaEncyclopediaViewInput& Input)
+{
+	using namespace AquariaEncyclopediaViewImpl;
+	FAquariaEncyclopediaView View;
+	const FAquariaEncyclopediaFilter& Filter = Input.Filter;
+	View.Filter = Filter;
+	const FAquariaSimTuning DefaultTuning;
+	const FAquariaSimTuning& Tuning = Input.Tuning ? *Input.Tuning : DefaultTuning;
+
+	View.DifficultyLabel = Filter.Difficulty.IsSet()
+		? FText::Format(LOCTEXT("FilterDifficulty", "Care: {0}"), AquariaFishView::DifficultyLabel(Filter.Difficulty.GetValue()))
+		: LOCTEXT("FilterDifficultyAny", "Care: any");
+	View.TemperamentLabel = Filter.Temperament.IsSet()
+		? FText::Format(LOCTEXT("FilterTemperament", "Temperament: {0}"), AquariaFishView::TemperamentLabel(Filter.Temperament.GetValue()))
+		: LOCTEXT("FilterTemperamentAny", "Temperament: any");
+	switch (Filter.Zone)
+	{
+	case EAquariaSwimZoneFilter::Bottom: View.ZoneLabel = LOCTEXT("FilterZoneBottom", "Swims: bottom"); break;
+	case EAquariaSwimZoneFilter::Middle: View.ZoneLabel = LOCTEXT("FilterZoneMiddle", "Swims: middle"); break;
+	case EAquariaSwimZoneFilter::Top:    View.ZoneLabel = LOCTEXT("FilterZoneTop", "Swims: top"); break;
+	default:                             View.ZoneLabel = LOCTEXT("FilterZoneAny", "Swims: anywhere"); break;
+	}
+	switch (Filter.Size)
+	{
+	case EAquariaSpeciesSizeFilter::Small:  View.SizeLabel = FText::Format(LOCTEXT("FilterSizeSmall", "Size: under {0} cm"), Compact(SmallBelowCm, 0)); break;
+	case EAquariaSpeciesSizeFilter::Medium: View.SizeLabel = FText::Format(LOCTEXT("FilterSizeMedium", "Size: {0}-{1} cm"), Compact(SmallBelowCm, 0), Compact(LargeFromCm, 0)); break;
+	case EAquariaSpeciesSizeFilter::Large:  View.SizeLabel = FText::Format(LOCTEXT("FilterSizeLarge", "Size: {0} cm or more"), Compact(LargeFromCm, 0)); break;
+	default:                                View.SizeLabel = LOCTEXT("FilterSizeAny", "Size: any"); break;
+	}
+
+	// The living species of the tank in view, in the tank's order.
+	TArray<FTankmate> Tankmates;
+	if (Input.Tank)
+	{
+		View.bHasTank = true;
+		for (const FAquariaFishState& Fish : Input.Tank->Fish)
+		{
+			FTankmate* Mate = Tankmates.FindByPredicate([&Fish](const FTankmate& M) { return M.SpeciesId == Fish.SpeciesId; });
+			if (!Mate)
+			{
+				Mate = &Tankmates.AddDefaulted_GetRef();
+				Mate->SpeciesId = Fish.SpeciesId;
+				Mate->Spec = Input.Tank->FindSpecies(Fish.SpeciesId);
+				const UAquariaSpeciesDefinition* const* Known = Input.Species.FindByPredicate([&Fish](const UAquariaSpeciesDefinition* S) { return S && S->SpeciesId == Fish.SpeciesId; });
+				Mate->Name = SpeciesName(Known ? *Known : nullptr, Fish.SpeciesId);
+			}
+			++Mate->Count;
+		}
+	}
+
+	TSet<FName> Seen;
+	bool bAnyPlaceholder = false;
+	for (const UAquariaSpeciesDefinition* Species : Input.Species)
+	{
+		if (!Species || Seen.Contains(Species->SpeciesId))
+		{
+			continue;
+		}
+		Seen.Add(Species->SpeciesId);
+		++View.TotalCount;
+		bAnyPlaceholder |= Species->DataStatus == EAquariaDataStatus::Placeholder;
+
+		FAquariaSpeciesEntryView Entry;
+		Entry.SpeciesId = Species->SpeciesId;
+		Entry.CommonName = SpeciesName(Species, Species->SpeciesId);
+		Entry.ScientificName = Species->ScientificName;
+		Entry.Summary = FText::Format(LOCTEXT("EntrySummary", "{0} cm · {1} · {2} · {3}"), Compact(Species->AdultLengthCm, 1),
+			AquariaFishView::TemperamentLabel(Species->Temperament), AquariaFishView::DifficultyLabel(Species->CareDifficulty), Species->GetSwimmingZoneLabel());
+		const FAquariaUnlockView Lock = AquariaUnlockView::Make(Species->Unlock, Input.Progression, Input.Objectives);
+		Entry.bUnlocked = Lock.bUnlocked;
+		Entry.LockedReason = Lock.Reason;
+		Entry.Requirement = Lock.Requirement;
+		View.UnlockedCount += Entry.bUnlocked ? 1 : 0;
+		if (const FTankmate* Mate = Tankmates.FindByPredicate([Species](const FTankmate& M) { return M.SpeciesId == Species->SpeciesId; }))
+		{
+			Entry.InTank = Mate->Count;
+		}
+		if (Input.Tank)
+		{
+			AddFit(Entry, *Species, *Input.Tank, Tankmates, Tuning);
+		}
+		else
+		{
+			Entry.FitSummary = LOCTEXT("FitNoTank", "No aquarium in view to compare with");
+		}
+
+		// The filter.
+		if ((Filter.Difficulty.IsSet() && Species->CareDifficulty != Filter.Difficulty.GetValue())
+			|| (Filter.Temperament.IsSet() && Species->Temperament != Filter.Temperament.GetValue())
+			|| !MatchesZone(*Species, Filter.Zone) || !MatchesSize(*Species, Filter.Size)
+			|| (Filter.bUnlockedOnly && !Entry.bUnlocked)
+			|| (Filter.bSuitsTankOnly && (!Input.Tank || Entry.Fit == EAquariaWaterBand::Danger)))
+		{
+			continue;
+		}
+		Entry.bSelected = Species->SpeciesId == Input.SelectedSpeciesId;
+		if (Entry.bSelected)
+		{
+			AddFacts(Entry, *Species);
+			Entry.Habitat = Species->Habitat;
+			Entry.CareNotes = Species->CareNotes;
+			Entry.bPlaceholder = Species->DataStatus == EAquariaDataStatus::Placeholder;
+		}
+		View.Entries.Add(MoveTemp(Entry));
+	}
+
+	View.bHasSpecies = View.TotalCount > 0;
+	if (!View.bHasSpecies)
+	{
+		View.Summary = LOCTEXT("NoSpecies", "No species to show.");
+		return View;
+	}
+	View.Summary = FText::Format(LOCTEXT("Summary", "{0} species · {1} unlocked"), FText::AsNumber(View.TotalCount), FText::AsNumber(View.UnlockedCount));
+	if (!Filter.IsEmpty())
+	{
+		View.Shown = FText::Format(LOCTEXT("Shown", "Showing {0} of {1}"), FText::AsNumber(View.Entries.Num()), FText::AsNumber(View.TotalCount));
+	}
+	if (View.Entries.IsEmpty())
+	{
+		View.Empty = LOCTEXT("Empty", "No species match these filters.");
+	}
+	View.Notes.Add(LOCTEXT("NoteFit", "Each species is compared with the aquarium in view: its water now and the fish living in it, by the rules the fish's health follows."));
+	View.Notes.Add(LOCTEXT("NoteUnlock", "Locked species unlock with reputation and goals. Reputation counts once reached: a later slip does not lock them again."));
+	if (bAnyPlaceholder)
+	{
+		View.Notes.Add(LOCTEXT("NotePlaceholder", "Some species' values are placeholders, still to be checked against husbandry sources."));
+	}
+	return View;
+}
+
+#undef LOCTEXT_NAMESPACE

@@ -123,6 +123,9 @@ public:
 	/** The items construction offers (Setup.ScapeCatalog), or null. */
 	const UAquariaScapeCatalog* GetScapeCatalog() const { return Setup.ScapeCatalog; }
 
+	/** Every species the game offers, for the encyclopedia (Setup.SpeciesCatalog), or null. */
+	const UAquariaSpeciesCatalog* GetSpeciesCatalog() const { return Setup.SpeciesCatalog; }
+
 	/** The filter media the player can swap in (Setup.MediaCatalog), or null. */
 	const UAquariaFilterMediaCatalog* GetMediaCatalog() const { return Setup.MediaCatalog; }
 
@@ -475,10 +478,11 @@ private:
 
 	/**
 	 * Pays for a model the player swaps in (M18): runs Swap through the subsystem's Buy, as a
-	 * purchase of PriceCoins named Name. False when the funds are short (OutReason says so) or Swap
-	 * failed (OutReason left empty, for the caller to explain).
+	 * purchase of PriceCoins named Name. False when the model is locked (M20: Unlock not met by the
+	 * player's progression) or the funds are short (OutReason says so), or Swap failed (OutReason
+	 * left empty, for the caller to explain).
 	 */
-	bool BuySwap(UAquariaSimulationSubsystem& Simulation, const FText& Name, int32 PriceCoins, TFunctionRef<bool()> Swap, FText& OutReason) const;
+	bool BuySwap(UAquariaSimulationSubsystem& Simulation, const FText& Name, int32 PriceCoins, const FAquariaUnlockRule& Unlock, TFunctionRef<bool()> Swap, FText& OutReason) const;
 	/** Draws the installed filter's placeholder parts and remembers which model it drew (M14). */
 	void DrawFilter();
 	/**

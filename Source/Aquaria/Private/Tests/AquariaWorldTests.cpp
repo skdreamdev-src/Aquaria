@@ -2527,7 +2527,7 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("One speed label per speed key"), State->SpeedLabels.Num(), FAquariaInputSet::NumTimeScalePresets);
 	TestTrue(TEXT("The widget shows the same state"), Hud->GetHudWidget().IsValid() && Hud->GetHudWidget()->GetState().FishList.Num() == 8);
 
-	// Panels: Tab cycles water, filtration, equipment, fish, plants, algae, finance, none; H hides everything.
+	// Panels: Tab cycles water, filtration, equipment, fish, plants, algae, finance, goals, species, none; H hides everything.
 	TestTrue(TEXT("No panel is open at first"), Hud->GetPanel() == EAquariaHudPanel::None);
 	Controller->CyclePanel();
 	TestTrue(TEXT("Tab opens the water panel"), Hud->GetPanel() == EAquariaHudPanel::Water && Hud->GetHudState().Panel == EAquariaHudPanel::Water);
@@ -2546,6 +2546,8 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The finance panel shows the starting coins"), Hud->GetHudState().Finance.bHasEconomy && Hud->GetHudState().Finance.FundsCoins == 500);
 	Controller->CyclePanel();
 	TestTrue(TEXT("...then goals (M19)"), Hud->GetPanel() == EAquariaHudPanel::Goals);
+	Controller->CyclePanel();
+	TestTrue(TEXT("...then species (M20)"), Hud->GetPanel() == EAquariaHudPanel::Species);
 	Controller->CyclePanel();
 	TestTrue(TEXT("...then none"), Hud->GetPanel() == EAquariaHudPanel::None);
 	Controller->ToggleUI();
@@ -5287,6 +5289,293 @@ bool FAquariaObjectivesWorldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The objectives stay set after a load"), Simulation->GetObjectives().Num(), 3);
 	Simulation->RunSteps(1);
 	TestTrue(TEXT("...and nothing completes again"), Simulation->GetProgression().Completed.Num() == 2 && Simulation->GetEconomy().Funds == SavedFunds);
+	World.End(*this);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// M20: unlocks. Content asks for reputation or goals; the tank, the HUD and construction mode
+// refuse what is locked, saying what unlocks it; the HUD says what a step unlocked, the Species
+// panel lists the catalog, and a load is not news.
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaUnlocksWorldTest, "Aquaria.World.Unlocks", AquariaTest::Flags)
+
+bool FAquariaUnlocksWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+
+	// One goal, the first day, whose 20 reputation lifts a new game's 20 past 30.
+	FAquariaObjectiveSpec FirstDay;
+	FirstDay.ObjectiveId = TEXT("objective.test.first_day");
+	FirstDay.Kind = EAquariaObjectiveKind::CareDays;
+	FirstDay.Days = 1;
+	FirstDay.RewardReputation = 20.0;
+	FirstDay.RewardLabel = TEXT("Goal: A first day");
+	const TStrongObjectPtr<UAquariaObjectiveDefinition> Goal = AquariaTest::MakeObjective(FirstDay, TEXT("A first day"));
+	const TStrongObjectPtr<UAquariaObjectiveCatalog> Catalog(NewObject<UAquariaObjectiveCatalog>(GetTransientPackage(), NAME_None, RF_Transient));
+	Catalog->Objectives.Add(Goal.Get());
+
+	// Locked content: the 300 W heater, floss and a rare fish at reputation 30; the carpet after the
+	// first day; the sponge, the medium installed, at 90 (a fresh one of it is always sold).
+	const FContent Content;
+	const AquariaTest::FTestScape& Scape = Content.Scape;
+	Scape.Equipment.Long->Unlock.MinReputation = 30.0;
+	Scape.Media.Floss->Unlock.MinReputation = 30.0;
+	Scape.Media.Sponge->Unlock.MinReputation = 90.0;
+	Scape.Carpet->Unlock.RequiredObjectives = { FirstDay.ObjectiveId };
+	// A setup that starts with locked content is allowed, with a warning for its designer.
+	AddExpectedMessagePlain(TEXT("The tank starts with media.sponge, which a new game has not unlocked yet."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Rare = AquariaTest::MakeSpecies(TEXT("species.test_rare"), 5.0, 2.0, 0.3, 0.7);
+	Rare->CommonName = FText::FromString(TEXT("Rare fish"));
+	Rare->Unlock.MinReputation = 30.0;
+	const TStrongObjectPtr<UAquariaSpeciesCatalog> Species(NewObject<UAquariaSpeciesCatalog>(GetTransientPackage(), NAME_None, RF_Transient));
+	Species->Species = { Content.Small.Get(), Content.Large.Get(), Rare.Get() };
+
+	const FTransform Transform(FVector(0.0, 0.0, 81.0));
+	AAquariaTankActor* Tank = World.Get()->SpawnActorDeferred<AAquariaTankActor>(AAquariaTankActor::StaticClass(), Transform);
+	if (!TestNotNull(TEXT("The tank spawns"), Tank))
+	{
+		World.End(*this);
+		return false;
+	}
+	Tank->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get(), Content.Scape);
+	Tank->Setup.ObjectiveCatalog = Catalog.Get();
+	Tank->Setup.SpeciesCatalog = Species.Get();
+	Tank->GetFilter()->FilterModel = Content.Filter.Get();
+	Tank->FinishSpawning(Transform);
+	if (!TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestTrue(FString::Printf(TEXT("The setup is sound: every goal an unlock needs is in the catalog (%s)"), *FString::Join(Tank->GetConfigurationErrors(), TEXT(" | "))),
+		Tank->GetConfigurationErrors().IsEmpty());
+	const FGuid TankId = Tank->GetActiveTankId();
+	const FGuid HeaterId = AquariaTankSetup::MakeHeaterId(TankId);
+	const FGuid FilterId = AquariaTankSetup::MakeFilterId(TankId);
+
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	UAquariaConstructionComponent* Build = Controller->GetConstruction();
+	if (!TestNotNull(TEXT("The controller has construction mode"), Build))
+	{
+		World.End(*this);
+		return false;
+	}
+	auto Feedback = [&]() { Hud->RefreshNow(); return Hud->GetHudState().Feedback.ToString(); };
+	auto TankState = [&]() { return Simulation->FindTank(TankId); };
+	auto HeaterModel = [&]() { const FAquariaTankState* State = TankState(); return State && State->Heaters.Num() == 1 ? State->Heaters[0].ModelId : FName(); };
+	const FGuid SpongeSlot = TankState()->Filters[0].MediaSlots[0].SlotId;
+	const double StartingFunds = Simulation->GetEconomy().Funds;
+
+	// Locked: refused by the HUD, the tank and construction mode, each saying what unlocks it.
+	TestFalse(TEXT("A locked heater is not swapped in"), Hud->ReplaceHeater(HeaterId, TEXT("heater.test_300w")));
+	TestTrue(FString::Printf(TEXT("...saying what unlocks it (%s)"), *Feedback()), Feedback().Contains(TEXT("Test heater 300 W is locked. Unlocks at reputation 30 (your best so far: 20).")));
+	TestTrue(TEXT("...and nothing changes"), HeaterModel() == Scape.Equipment.Large->Spec.ModelId && Simulation->GetEconomy().Funds == StartingFunds
+		&& Simulation->GetEconomy().Transactions.IsEmpty());
+	FText Reason;
+	TestFalse(TEXT("The tank refuses it too"), Tank->ReplaceHeater(TEXT("heater.test_300w"), Reason));
+	TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Reason.ToString()), Reason.ToString().Contains(TEXT("is locked. Unlocks at reputation 30")));
+	TestFalse(TEXT("A locked medium is not swapped in"), Hud->ReplaceMedia(FilterId, SpongeSlot, TEXT("media.floss")));
+	TestTrue(FString::Printf(TEXT("...saying what unlocks it (%s)"), *Feedback()), Feedback().Contains(TEXT("is locked. Unlocks at reputation 30 (your best so far: 20).")));
+	TestTrue(TEXT("A fresh sponge is sold though the sponge asks for more reputation"), Hud->CleanMedia(FilterId, SpongeSlot, EAquariaMediaCleaning::Replace)
+		&& TankState()->Filters[0].MediaSlots[0].MediaId == Scape.Media.Sponge->Spec.MediaId);
+	Hud->RefreshNow();
+	{
+		const FAquariaHudState& State = Hud->GetHudState();
+		const FAquariaHeaterSwapView* Long = State.Equipment.Heaters.IsEmpty() ? nullptr
+			: State.Equipment.Heaters[0].Swaps.FindByPredicate([](const FAquariaHeaterSwapView& Swap) { return Swap.ModelId == FName(TEXT("heater.test_300w")); });
+		TestTrue(TEXT("The equipment panel shows the heater locked"), Long && Long->bLocked);
+		const FAquariaMediaSwapView* Floss = State.Filtration.Filters.IsEmpty() || State.Filtration.Filters[0].Media.IsEmpty() ? nullptr
+			: State.Filtration.Filters[0].Media[0].Swaps.FindByPredicate([](const FAquariaMediaSwapView& Swap) { return Swap.MediaId == FName(TEXT("media.floss")); });
+		TestTrue(TEXT("...and the filtration panel the floss"), Floss && Floss->bLocked);
+		const FAquariaEncyclopediaView& Encyclopedia = State.Encyclopedia;
+		TestTrue(TEXT("The encyclopedia lists the species catalog, the rare fish locked"), Encyclopedia.TotalCount == 3 && Encyclopedia.UnlockedCount == 2 && Encyclopedia.Entries.Num() == 3
+			&& Encyclopedia.Entries[2].SpeciesId == Rare->SpeciesId && !Encyclopedia.Entries[2].bUnlocked);
+		TestTrue(TEXT("...each judged against this tank"), Encyclopedia.bHasTank && Encyclopedia.Entries[0].InTank == 6 && !Encyclopedia.Entries[0].FitFacts.IsEmpty());
+	}
+	TestTrue(TEXT("Construction mode starts"), Controller->ToggleConstruction() && Build->IsActive());
+	TestFalse(TEXT("A locked plant is not taken in hand"), Build->BeginPlacing(Scape.Carpet->ItemId));
+	TestTrue(FString::Printf(TEXT("...saying what unlocks it (%s)"), *Build->GetLastMessage().ToString()), Build->GetLastMessage().ToString() == TEXT("test carpet is locked. Unlocks with the goal A first day.")
+		&& Build->GetTool() == EAquariaBuildTool::Select);
+	Hud->RefreshNow();
+	{
+		const FAquariaScapeCardView* Card = nullptr;
+		for (const FAquariaScapeCategoryView& Category : Hud->GetHudState().Construction.Categories)
+		{
+			Card = Card ? Card : Category.Items.FindByPredicate([&Scape](const FAquariaScapeCardView& Item) { return Item.DefinitionId == Scape.Carpet->ItemId; });
+		}
+		TestTrue(TEXT("...and its card says so"), Card && Card->bLocked);
+	}
+	TestTrue(TEXT("Construction mode ends"), !Controller->ToggleConstruction() && !Build->IsActive());
+
+	// The Species panel: picking a species opens it; picking it again hides its facts; filters narrow the list.
+	Hud->SelectSpecies(Rare->SpeciesId);
+	TestTrue(TEXT("Picking a species opens the Species panel"), Hud->GetPanel() == EAquariaHudPanel::Species && Hud->GetSelectedSpecies() == Rare->SpeciesId);
+	TestTrue(TEXT("...showing its facts"), Hud->GetHudState().Encyclopedia.Entries.Num() == 3 && Hud->GetHudState().Encyclopedia.Entries[2].bSelected
+		&& !Hud->GetHudState().Encyclopedia.Entries[2].Facts.IsEmpty());
+	Hud->SelectSpecies(Rare->SpeciesId);
+	TestTrue(TEXT("Picking it again hides them"), Hud->GetSelectedSpecies().IsNone() && !Hud->GetHudState().Encyclopedia.Entries[2].bSelected);
+	FAquariaEncyclopediaFilter UnlockedOnly;
+	UnlockedOnly.bUnlockedOnly = true;
+	Hud->SetSpeciesFilter(UnlockedOnly);
+	TestTrue(TEXT("A filter narrows the list"), Hud->GetSpeciesFilter().bUnlockedOnly && Hud->GetHudState().Encyclopedia.Filter.bUnlockedOnly && Hud->GetHudState().Encyclopedia.Entries.Num() == 2);
+	Hud->SetSpeciesFilter(FAquariaEncyclopediaFilter());
+	Hud->OpenPanel(EAquariaHudPanel::None);
+
+	// Saved before the first day closes: nothing unlocked yet.
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The game is saved before the first day closes"), Saves->SaveGame(TEXT("unlocks_before"), Saved));
+
+	// The first day: its reward lifts the reputation past 30, so the heater, floss and rare fish
+	// unlock with the carpet, and the HUD says so after the goal.
+	const int32 StepsToMidnight = FMath::RoundToInt32(AquariaUnits::DayEndSeconds(1) / Simulation->GetClock().StepSeconds);
+	Simulation->RunSteps(StepsToMidnight - 1);
+	TestTrue(TEXT("Nothing unlocks before midnight"), Simulation->GetProgression().Completed.IsEmpty() && !Feedback().Contains(TEXT("Unlocked")));
+	Simulation->RunSteps(1);
+	TestTrue(FString::Printf(TEXT("The first day is done, the highest reputation past 30 (%.2f)"), Simulation->GetProgression().PeakReputation),
+		Simulation->GetProgression().IsCompleted(FirstDay.ObjectiveId) && Simulation->GetProgression().PeakReputation >= 30.0);
+	const FString Said = Feedback();
+	TestTrue(FString::Printf(TEXT("The HUD says the goal is done, then what it unlocked (%s)"), *Said), Said.Contains(TEXT("Goal done: A first day"))
+		&& Said.EndsWith(TEXT("\nUnlocked: Rare fish, Test heater 300 W, floss and 1 more.")));
+	TestTrue(TEXT("The heater is swapped in now"), Hud->ReplaceHeater(HeaterId, TEXT("heater.test_300w")) && HeaterModel() == FName(TEXT("heater.test_300w")));
+	TestTrue(TEXT("...and the floss"), Hud->ReplaceMedia(FilterId, SpongeSlot, TEXT("media.floss")) && TankState()->Filters[0].MediaSlots[0].MediaId == FName(TEXT("media.floss")));
+	TestTrue(TEXT("...and the carpet is taken in hand"), Controller->ToggleConstruction() && Build->BeginPlacing(Scape.Carpet->ItemId) && Build->GetTool() == EAquariaBuildTool::Place);
+	Build->Execute(EAquariaBuildCommand::Cancel);
+	Controller->ToggleConstruction();
+	Hud->RefreshNow();
+	TestEqual(TEXT("The encyclopedia counts every species unlocked"), Hud->GetHudState().Encyclopedia.UnlockedCount, 3);
+	TestTrue(TEXT("The game is saved with them unlocked"), Saves->SaveGame(TEXT("unlocks_after"), Saved));
+	Simulation->RunSteps(1);
+	TestFalse(TEXT("Nothing more unlocks"), Feedback().Contains(TEXT("Unlocked")));
+
+	// Loading the earlier game locks them again in it, and puts away the carpet in hand (after the
+	// review: placing it would otherwise go on); loading the later one again is not news.
+	TestTrue(TEXT("The carpet is in hand again"), Controller->ToggleConstruction() && Build->BeginPlacing(Scape.Carpet->ItemId) && Build->GetTool() == EAquariaBuildTool::Place);
+	FAquariaLoadResult Loaded;
+	TestTrue(TEXT("The earlier game loads"), Saves->LoadGame(TEXT("unlocks_before"), Loaded));
+	TestTrue(FString::Printf(TEXT("...putting away the carpet it has not unlocked (%s)"), *Build->GetLastMessage().ToString()), Build->GetTool() == EAquariaBuildTool::Select
+		&& Build->GetLastMessage().ToString() == TEXT("The aquarium was loaded: test carpet is locked in it and was put away. Unlocks with the goal A first day."));
+	TestFalse(TEXT("...and it cannot be taken in hand again"), Build->BeginPlacing(Scape.Carpet->ItemId));
+	Controller->ToggleConstruction();
+	TestTrue(TEXT("...its highest reputation a new game's"), Simulation->GetProgression().PeakReputation < 30.0 && Simulation->GetProgression().Completed.IsEmpty());
+	Simulation->RunSteps(1);
+	Hud->RefreshNow();
+	TestTrue(FString::Printf(TEXT("...the rare fish locked again, and nothing announced (%s)"), *Feedback()), Hud->GetHudState().Encyclopedia.UnlockedCount == 2 && !Feedback().Contains(TEXT("Unlocked")));
+	TestTrue(TEXT("The later game loads"), Saves->LoadGame(TEXT("unlocks_after"), Loaded));
+	Simulation->RunSteps(1);
+	TestFalse(FString::Printf(TEXT("...what it had unlocked is not announced as new (%s)"), *Feedback()), Feedback().Contains(TEXT("Unlocked")));
+	TestEqual(TEXT("...and it is unlocked"), Hud->GetHudState().Encyclopedia.UnlockedCount, 3);
+	World.End(*this);
+	return true;
+}
+
+// M20, after the review: with two tanks, the unlocks are said in the call of the tank in view,
+// after its own day message, even when the other tank is stepped (and reported) first.
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaUnlocksTwoTanksWorldTest, "Aquaria.World.UnlocksWithTwoTanks", AquariaTest::Flags)
+
+bool FAquariaUnlocksTwoTanksWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	if (!Simulation)
+	{
+		World.End(*this);
+		return false;
+	}
+	FAquariaObjectiveSpec FirstDay;
+	FirstDay.ObjectiveId = TEXT("objective.test.first_day");
+	FirstDay.Kind = EAquariaObjectiveKind::CareDays;
+	FirstDay.Days = 1;
+	FirstDay.RewardReputation = 20.0;
+	FirstDay.RewardLabel = TEXT("Goal: A first day");
+	const TStrongObjectPtr<UAquariaObjectiveDefinition> Goal = AquariaTest::MakeObjective(FirstDay, TEXT("A first day"));
+	const TStrongObjectPtr<UAquariaObjectiveCatalog> Catalog(NewObject<UAquariaObjectiveCatalog>(GetTransientPackage(), NAME_None, RF_Transient));
+	Catalog->Objectives.Add(Goal.Get());
+	const FContent Content;
+	Content.Scape.Equipment.Long->Unlock.MinReputation = 30.0;
+
+	// The tank in view sorts after the other one, so the other's call comes first in each step.
+	auto Spawn = [&](const FGuid& Id, double Y)
+	{
+		const FTransform Transform(FVector(0.0, Y, 81.0));
+		AAquariaTankActor* Tank = World.Get()->SpawnActorDeferred<AAquariaTankActor>(AAquariaTankActor::StaticClass(), Transform);
+		if (Tank)
+		{
+			Tank->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get(), Content.Scape);
+			Tank->Setup.ObjectiveCatalog = Catalog.Get();
+			Tank->GetFilter()->FilterModel = Content.Filter.Get();
+			SetTankIdAsImportWould(*this, *Tank, Id);
+			Tank->FinishSpawning(Transform);
+		}
+		return Tank;
+	};
+	AAquariaTankActor* Viewed = Spawn(FGuid(0xF0000000, 0, 0, 1), 0.0);
+	AAquariaTankActor* Other = Spawn(FGuid(0x10000000, 0, 0, 1), 400.0);
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestTrue(TEXT("Both tanks run"), Viewed && Other && Viewed->IsRunningInSimulation() && Other->IsRunningInSimulation() && Simulation->GetTankCount() == 2)
+		|| !TestTrue(TEXT("The other tank is stepped first"), Other->GetActiveTankId() < Viewed->GetActiveTankId())
+		|| !TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	Controller->Possess(Pawn);
+	Pawn->FocusOnTank(Viewed);
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud) || !TestTrue(TEXT("The first tank is in view"), Controller->GetFocusedTank() == Viewed))
+	{
+		World.End(*this);
+		return false;
+	}
+	auto Feedback = [&]() { Hud->RefreshNow(); return Hud->GetHudState().Feedback.ToString(); };
+
+	// The first day's goal lifts the reputation past 30 at midnight, in the step both tanks' days close.
+	const int32 StepsToMidnight = FMath::RoundToInt32(AquariaUnits::DayEndSeconds(1) / Simulation->GetClock().StepSeconds);
+	Simulation->RunSteps(StepsToMidnight - 1);
+	TestFalse(TEXT("Nothing unlocks before midnight"), Feedback().Contains(TEXT("Unlocked")));
+	Simulation->RunSteps(1);
+	TestTrue(TEXT("The highest reputation is past 30"), Simulation->GetProgression().PeakReputation >= 30.0);
+	const FString Said = Feedback();
+	TestTrue(FString::Printf(TEXT("The HUD says what unlocked, after the tank in view's day (%s)"), *Said), Said.EndsWith(TEXT("Unlocked: Test heater 300 W.")) && Said.Contains(TEXT("\n")));
+	Simulation->RunSteps(1);
+	TestFalse(TEXT("...once"), Feedback().Contains(TEXT("Unlocked")) && Feedback() != Said);
 	World.End(*this);
 	return true;
 }

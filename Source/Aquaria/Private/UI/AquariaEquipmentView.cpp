@@ -9,20 +9,31 @@
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Tank/AquariaHeaterLayout.h"
 #include "Tank/AquariaLightAirLayout.h"
+#include "UI/AquariaUnlockView.h"
 
 #define LOCTEXT_NAMESPACE "AquariaEquipmentView"
 
 namespace AquariaEquipmentViewImpl
 {
-	/** Puts each swap's price (M18) on it: the model's PriceCoins, in its label and its tip. */
-	void PriceSwaps(TArray<FAquariaEquipmentSwapView>& Swaps, TFunctionRef<const UAquariaEquipmentDefinition*(FName)> FindModel, const FAquariaEconomyState* Economy)
+	/**
+	 * Puts each swap's price (M18) on it: the model's PriceCoins, in its label and its tip; and its
+	 * lock (M20): a model the player has not unlocked says what unlocks it.
+	 */
+	void PriceSwaps(TArray<FAquariaEquipmentSwapView>& Swaps, TFunctionRef<const UAquariaEquipmentDefinition*(FName)> FindModel, const FAquariaEquipmentViewInput& Input)
 	{
 		for (FAquariaEquipmentSwapView& Swap : Swaps)
 		{
 			const UAquariaEquipmentDefinition* Model = FindModel(Swap.ModelId);
-			Swap.Price = AquariaPriceView::Make(Model ? Model->PriceCoins : 0.0, Economy);
+			Swap.Price = AquariaPriceView::Make(Model ? Model->PriceCoins : 0.0, Input.Economy);
 			Swap.Label = AquariaPriceView::WithPrice(Swap.Label, Swap.Price);
-			Swap.Consequence = AquariaPriceView::TipWithPrice(Swap.Consequence, Swap.Price, Economy);
+			Swap.Consequence = AquariaPriceView::TipWithPrice(Swap.Consequence, Swap.Price, Input.Economy);
+			const FAquariaUnlockView Lock = Model ? AquariaUnlockView::Make(Model->Unlock, Input.Progression, Input.Objectives) : FAquariaUnlockView();
+			if (!Lock.bUnlocked)
+			{
+				Swap.bLocked = true;
+				Swap.Label = AquariaUnlockView::LockedLabel(Swap.Label);
+				Swap.Consequence = FText::Format(LOCTEXT("LockedSwap", "{0}\n{1}"), Lock.Reason, Swap.Consequence);
+			}
 		}
 	}
 
@@ -1092,19 +1103,19 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 	const UAquariaEquipmentCatalog* Catalog = Input.Catalog;
 	for (FAquariaHeaterView& Card : View.Heaters)
 	{
-		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindHeater(Id) : nullptr; }, Input.Economy);
+		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindHeater(Id) : nullptr; }, Input);
 	}
 	for (FAquariaLightView& Card : View.Lights)
 	{
-		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindLight(Id) : nullptr; }, Input.Economy);
+		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindLight(Id) : nullptr; }, Input);
 	}
 	for (FAquariaAirPumpView& Card : View.AirPumps)
 	{
-		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindAirPump(Id) : nullptr; }, Input.Economy);
+		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindAirPump(Id) : nullptr; }, Input);
 	}
 	for (FAquariaFeederView& Card : View.Feeders)
 	{
-		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindFeeder(Id) : nullptr; }, Input.Economy);
+		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindFeeder(Id) : nullptr; }, Input);
 	}
 
 	View.Warnings = MoveTemp(Warnings);

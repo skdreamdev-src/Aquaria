@@ -7,6 +7,7 @@
 #include "Simulation/AquariaSimulationSubsystem.h"
 #include "Tank/AquariaTankActor.h"
 #include "UI/AquariaUIFormat.h"
+#include "UI/AquariaUnlockView.h"
 
 #define LOCTEXT_NAMESPACE "AquariaConstruction"
 
@@ -206,6 +207,13 @@ bool UAquariaConstructionComponent::BeginPlacing(FName DefinitionId)
 		Say(FText::Format(LOCTEXT("NotOffered", "\"{0}\" is not an aquascape item this tank offers."), FText::FromName(DefinitionId)));
 		return false;
 	}
+	// A locked item cannot be taken in hand (M20); items already in the tank can still be moved.
+	FText LockedReason;
+	if (IsLocked(*Definition, LockedReason))
+	{
+		Say(FText::Format(LOCTEXT("Locked", "{0} is locked. {1}"), Definition->DisplayName, LockedReason));
+		return false;
+	}
 	// A new item takes the place of the one in hand, so switching items keeps the spot.
 	const bool bKeepSpot = Tool != EAquariaBuildTool::Select && bGhostOnFloor;
 	const FVector Spot = Ghost.PositionCm;
@@ -323,6 +331,16 @@ bool UAquariaConstructionComponent::Commit()
 		return false;
 	}
 	const FText Name = GetItemName(Ghost.DefinitionId);
+	// A new item is placed only while unlocked (M20): a load can take back what the player had reached.
+	FText LockedReason;
+	const UAquariaScapeItemDefinition* Definition = Tool == EAquariaBuildTool::Place ? FindDefinition(Ghost.DefinitionId) : nullptr;
+	if (Definition && IsLocked(*Definition, LockedReason))
+	{
+		DropTool();
+		Say(FText::Format(LOCTEXT("Locked", "{0} is locked. {1}"), Name, LockedReason));
+		Changed();
+		return false;
+	}
 	if (!bGhostOnFloor)
 	{
 		Say(FText::Format(LOCTEXT("PointAtFloor", "Point at the tank's floor to place {0}."), Name));
@@ -598,7 +616,28 @@ void UAquariaConstructionComponent::HandleTankReplaced(const FGuid& ReplacedTank
 		DropTool();
 		Say(LOCTEXT("LoadedWhileMoving", "The aquarium was loaded: the item being moved was put back as it was saved."));
 	}
+	// The loaded game may not have unlocked the item in hand (M20).
+	const UAquariaScapeItemDefinition* InHand = Current && ReplacedTankId == Current->GetActiveTankId() && Tool == EAquariaBuildTool::Place ? FindDefinition(Ghost.DefinitionId) : nullptr;
+	FText LockedReason;
+	if (InHand && IsLocked(*InHand, LockedReason))
+	{
+		DropTool();
+		Say(FText::Format(LOCTEXT("LoadedLocked", "The aquarium was loaded: {0} is locked in it and was put away. {1}"), InHand->DisplayName, LockedReason));
+	}
 	HandleScapeChanged(ReplacedTankId);
+}
+
+bool UAquariaConstructionComponent::IsLocked(const UAquariaScapeItemDefinition& Definition, FText& OutReason) const
+{
+	const AAquariaTankActor* Current = Tank.Get();
+	const UAquariaSimulationSubsystem* Simulation = Current && Current->GetWorld() ? Current->GetWorld()->GetSubsystem<UAquariaSimulationSubsystem>() : nullptr;
+	if (!Simulation)
+	{
+		return false;
+	}
+	const FAquariaUnlockView Lock = AquariaUnlockView::Make(Definition.Unlock, &Simulation->GetProgression(), Simulation->GetObjectiveCatalog());
+	OutReason = Lock.Reason;
+	return !Lock.bUnlocked;
 }
 
 void UAquariaConstructionComponent::Say(const FText& Message)

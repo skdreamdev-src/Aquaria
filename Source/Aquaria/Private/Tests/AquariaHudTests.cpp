@@ -15,6 +15,7 @@
 #include "AquariaWaterGuidance.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Scape/AquariaScapePlacement.h"
+#include "UI/AquariaEncyclopediaView.h"
 #include "UI/AquariaFinanceView.h"
 #include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaWearView.h"
@@ -118,6 +119,8 @@ namespace AquariaHudTests
 			Callbacks.RefillFeeder = [this](const FGuid& FeederId) { Calls.Add(TEXT("refill ") + FeederId.ToString()); };
 			Callbacks.ReplaceFeeder = [this](const FGuid& FeederId, FName ModelId) { Calls.Add(FString::Printf(TEXT("swap feeder %s %s"), *FeederId.ToString(), *ModelId.ToString())); };
 			Callbacks.ServiceEquipment = [this](const FGuid& EquipmentId) { Calls.Add(TEXT("service ") + EquipmentId.ToString()); };
+			Callbacks.SelectSpecies = [this](FName SpeciesId) { Calls.Add(TEXT("species ") + SpeciesId.ToString()); };
+			Callbacks.SetSpeciesFilter = [this](const FAquariaEncyclopediaFilter& Filter) { Calls.Add(TEXT("filter ") + Filter.GetKey()); };
 			return Callbacks;
 		}
 
@@ -537,6 +540,20 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 		const TSharedPtr<SButton> Paid = FindButton(Hud, TEXT("Swap for: Compact heater, 300 W (50 coins)"));
 		TestTrue(TEXT("...and offered once they do"), Paid.IsValid() && Paid->IsEnabled());
 	}
+	// Unlocks (M20): a locked swap is greyed out, however affordable, with what unlocks it in its tooltip.
+	State.Equipment.Heaters[0].Swaps[0].bLocked = true;
+	State.Equipment.Heaters[0].Swaps[0].Label = FText::FromString(TEXT("Swap for: Compact heater, 300 W (50 coins) (locked)"));
+	State.Equipment.Heaters[0].Swaps[0].Consequence = FText::FromString(TEXT("Unlocks at reputation 30 (your best so far: 20).\nHeats faster."));
+	Hud->SetState(State);
+	{
+		const TSharedPtr<SButton> Locked = FindButton(Hud, TEXT("Swap for: Compact heater, 300 W (50 coins) (locked)"));
+		TestTrue(TEXT("A locked swap is greyed out"), Locked.IsValid() && !Locked->IsEnabled());
+		TestTrue(TEXT("...its tooltip saying what unlocks it"), Locked.IsValid() && Locked->GetToolTip().IsValid()
+			&& AnyContains(Hud->CollectTexts(), TEXT("(locked)")));
+	}
+	State.Equipment.Heaters[0].Swaps[0].bLocked = false;
+	State.Equipment.Heaters[0].Swaps[0].Label = FText::FromString(TEXT("Swap for: Compact heater, 300 W (50 coins)"));
+	Hud->SetState(State);
 	State.Equipment.Heaters[0].bPowered = false;
 	State.Equipment.Band = EAquariaWaterBand::Caution;
 	State.Equipment.Warnings = { FText::FromString(TEXT("Compact heater, 200 W is switched off: the water drifts toward the room.")) };
@@ -877,6 +894,31 @@ bool FAquariaHudConstructionTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Cancel is Esc"), Click(TEXT("Cancel")), FRecorder::Call(EAquariaBuildCommand::Cancel));
 	TestEqual(TEXT("Done leaves construction mode"), Click(TEXT("Done")), FString(TEXT("build")));
 
+	// Unlocks (M20): a locked item's card is greyed out and says what unlocks it.
+	{
+		FAquariaScapeCardView* FernCard = nullptr;
+		for (FAquariaScapeCategoryView& Category : State.Construction.Categories)
+		{
+			for (FAquariaScapeCardView& Card : Category.Items)
+			{
+				FernCard = Card.DefinitionId == Scape.Fern->ItemId ? &Card : FernCard;
+			}
+		}
+		TestNotNull(TEXT("The fern has a card"), FernCard);
+		if (FernCard)
+		{
+			FernCard->bLocked = true;
+			FernCard->Detail = FText::FromString(TEXT("Locked · Reputation 30"));
+			FernCard->LockedReason = FText::FromString(TEXT("Unlocks at reputation 30 (your best so far: 20)."));
+			Hud->SetState(State);
+			TestFalse(TEXT("A locked card can't be taken in hand"), IsEnabled(TEXT("test fern")));
+			TestTrue(TEXT("...and says what unlocks it"), AnyContains(Hud->CollectTexts(), TEXT("Locked · Reputation 30")));
+			State.Construction = AquariaConstructionView::Build(Input);
+			Hud->SetState(State);
+			TestTrue(TEXT("Unlocked again, it can"), IsEnabled(TEXT("test fern")));
+		}
+	}
+
 	// A new fern in hand that can't stand where it is.
 	FAquariaScapeContext Context;
 	Context.Geometry = Geometry;
@@ -1139,6 +1181,118 @@ bool FAquariaHudGoalsTest::RunTest(const FString& Parameters)
 	Texts = Hud->CollectTexts();
 	TestFalse(TEXT("No goals, no chip"), AnyContains(Texts, TEXT("Goals 0/")));
 	TestTrue(TEXT("...and the panel says so"), AnyContains(Texts, TEXT("No goals are set for this game.")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHudSpeciesTest, "Aquaria.UI.Hud.SpeciesPanel", AquariaTest::Flags)
+
+bool FAquariaHudSpeciesTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaHudTests;
+	if (!TestTrue(TEXT("Slate is running (the editor runs it even without a display)"), FSlateApplication::IsInitialized()))
+	{
+		return false;
+	}
+
+	// Two tetras in a clean tank; a loach that asks for reputation 30 (the player's best is 20).
+	const AquariaTest::FTestObjectives Objectives;
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Tetra = AquariaTest::MakeSpecies(TEXT("species.test_tetra"), 3.5, 0.4, 0.4, 0.8);
+	Tetra->CommonName = FText::FromString(TEXT("Tetra"));
+	Tetra->SocialGroupMinimum = 6;
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Loach = AquariaTest::MakeSpecies(TEXT("species.test_loach"), 8.0, 5.0, 0.0, 0.3);
+	Loach->CommonName = FText::FromString(TEXT("Loach"));
+	Loach->Unlock.MinReputation = 30.0;
+	FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0, 2.0);
+	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 1), Tetra->SpeciesId, 0.4, 0.2);
+	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 2), Tetra->SpeciesId, 0.4, 0.2);
+	FAquariaTankSimulator::SetSpecies(Tank, { Tetra->MakeTankSpecies() });
+	FAquariaProgressionState Progression;
+	const FAquariaSimTuning Tuning;
+	FAquariaEncyclopediaViewInput Input;
+	Input.Species = { Tetra.Get(), Loach.Get() };
+	Input.Progression = &Progression;
+	Input.Objectives = Objectives.Catalog.Get();
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+
+	FRecorder Recorder;
+	const TSharedRef<SAquariaHud> Hud = SNew(SAquariaHud, Recorder.MakeCallbacks()).ConfirmDelaySeconds(0.0);
+	FAquariaHudState State;
+	State.bHasTank = true;
+	State.ControlsHint = FText::FromString(TEXT("Keys help"));
+	State.Encyclopedia = AquariaEncyclopediaView::Build(Input);
+	Hud->SetState(State);
+	auto Click = [&](const FString& Label)
+	{
+		const TSharedPtr<SButton> Button = FindButton(Hud, Label);
+		if (!Button.IsValid())
+		{
+			AddError(FString::Printf(TEXT("No button \"%s\" is shown."), *Label));
+			return FString();
+		}
+		Recorder.Calls.Reset();
+		Button->SimulateClick();
+		return Recorder.Calls.IsEmpty() ? FString() : Recorder.Calls.Last();
+	};
+	const FString OpenSpecies = FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::Species));
+	TArray<FString> Texts = Hud->CollectTexts();
+	TestFalse(TEXT("The panel is closed"), AnyContains(Texts, TEXT("2 species")));
+	TestEqual(TEXT("The toolbar's Species button opens it"), Click(TEXT("Species")), OpenSpecies);
+
+	State.Panel = EAquariaHudPanel::Species;
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The panel counts the species and those unlocked"), AnyContains(Texts, TEXT("2 species · 1 unlocked")));
+	TestTrue(TEXT("...lists each with its summary"), AnyContains(Texts, TEXT("Tetra")) && AnyContains(Texts, TEXT("3.5 cm · Peaceful · Beginner · Middle")) && AnyContains(Texts, TEXT("Loach")));
+	TestTrue(TEXT("...how each would suit this tank"), AnyContains(Texts, TEXT("With care")) && AnyContains(Texts, TEXT("Suits")));
+	TestTrue(TEXT("...and the locked one, with what unlocks it"), AnyContains(Texts, TEXT("Locked")) && AnyContains(Texts, TEXT("Unlocks at reputation 30 (your best so far: 20).")));
+	TestTrue(TEXT("...the filters"), AnyContains(Texts, TEXT("Care: any")) && AnyContains(Texts, TEXT("Temperament: any")) && AnyContains(Texts, TEXT("Swims: anywhere"))
+		&& AnyContains(Texts, TEXT("Size: any")) && AnyContains(Texts, TEXT("Suits this tank")) && AnyContains(Texts, TEXT("Unlocked only")));
+	TestFalse(TEXT("...but nothing to clear"), AnyContains(Texts, TEXT("Show all")));
+	TestTrue(TEXT("...and how it judges"), AnyContains(Texts, TEXT("Good to know")) && AnyContains(Texts, TEXT("by the rules the fish's health follows")));
+	TestFalse(TEXT("No species is open"), AnyContains(Texts, TEXT("In this aquarium")));
+
+	TestEqual(TEXT("A species' row picks it"), Click(TEXT("Loach")), FString(TEXT("species species.test_loach")));
+	TestEqual(TEXT("The care button steps the filter on"), Click(TEXT("Care: any")), FString(TEXT("filter d0 t- z0 s0 f0 u0")));
+	TestEqual(TEXT("The zone button too"), Click(TEXT("Swims: anywhere")), FString(TEXT("filter d- t- z1 s0 f0 u0")));
+	TestEqual(TEXT("Unlocked only toggles"), Click(TEXT("Unlocked only")), FString(TEXT("filter d- t- z0 s0 f0 u1")));
+	TestEqual(TEXT("Suits this tank toggles"), Click(TEXT("Suits this tank")), FString(TEXT("filter d- t- z0 s0 f1 u0")));
+
+	// The tetra picked: its fit, care and notes.
+	int32 Replacements = Hud->GetReplacementCount();
+	Input.SelectedSpeciesId = Tetra->SpeciesId;
+	State.Encyclopedia = AquariaEncyclopediaView::Build(Input);
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("Picking a species rebuilds the panel"), Hud->GetReplacementCount() > Replacements);
+	TestTrue(TEXT("...showing how it would fare here"), AnyContains(Texts, TEXT("In this aquarium")) && AnyContains(Texts, TEXT("Possible here, with care"))
+		&& AnyContains(Texts, TEXT("2 live here; it needs 6 or more")) && AnyContains(Texts, TEXT("2 living in this aquarium.")));
+	TestTrue(TEXT("...its care facts"), AnyContains(Texts, TEXT("6 or more together")) && AnyContains(Texts, TEXT("22-28 °C (best 25 °C)")) && AnyContains(Texts, TEXT("Testus fishus")));
+	TestTrue(TEXT("...where it lives and its notes"), AnyContains(Texts, TEXT("In the wild")) && AnyContains(Texts, TEXT("Test streams.")) && AnyContains(Texts, TEXT("Test notes.")));
+	TestTrue(TEXT("...and that its values are placeholders"), AnyContains(Texts, TEXT("Placeholder values, still to be checked against husbandry sources.")));
+	TestEqual(TEXT("Its row, clicked again, asks to hide it"), Click(TEXT("Tetra")), FString(TEXT("species species.test_tetra")));
+
+	// The locked loach picked: what unlocks it.
+	Input.SelectedSpeciesId = Loach->SpeciesId;
+	State.Encyclopedia = AquariaEncyclopediaView::Build(Input);
+	Hud->SetState(State);
+	TestTrue(TEXT("A locked species picked says what unlocks it"), AnyContains(Hud->CollectTexts(), TEXT("Unlocks with")) && AnyContains(Hud->CollectTexts(), TEXT("Reputation 30")));
+
+	// A filter that leaves none: said, the active filter highlighted, and a way back.
+	Input.Filter = FAquariaEncyclopediaFilter().NextTemperament().NextTemperament().NextTemperament();
+	State.Encyclopedia = AquariaEncyclopediaView::Build(Input);
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("No species match"), AnyContains(Texts, TEXT("No species match these filters.")) && AnyContains(Texts, TEXT("Showing 0 of 2")) && !AnyContains(Texts, TEXT("Tetra")));
+	TestTrue(TEXT("...the temperament filter says which"), AnyContains(Texts, TEXT("Temperament: Aggressive")));
+	TestEqual(TEXT("...it steps back to any"), Click(TEXT("Temperament: Aggressive")), FString(TEXT("filter d- t- z0 s0 f0 u0")));
+	TestEqual(TEXT("...and Show all clears every filter"), Click(TEXT("Show all")), FString(TEXT("filter d- t- z0 s0 f0 u0")));
+
+	// No species at all.
+	State.Encyclopedia = AquariaEncyclopediaView::Build(FAquariaEncyclopediaViewInput());
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("Nothing to list: said, with no filters"), AnyContains(Texts, TEXT("No species to show.")) && !AnyContains(Texts, TEXT("Care: any")));
 	return true;
 }
 

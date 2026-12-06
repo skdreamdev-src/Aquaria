@@ -16,6 +16,7 @@ class UAquariaObjectiveCatalog;
 class UAquariaFilterModelDefinition;
 class UAquariaScapeCatalog;
 class UAquariaScapeItemDefinition;
+class UAquariaSpeciesCatalog;
 class UAquariaSpeciesDefinition;
 
 /** How many fish of one species the tank starts with. */
@@ -104,6 +105,13 @@ struct AQUARIA_API FAquariaTankSetup
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Objectives")
 	TObjectPtr<UAquariaObjectiveCatalog> ObjectiveCatalog;
+
+	/**
+	 * Every species the game knows (M20): the encyclopedia lists them, unlocked or not, and judges
+	 * each against this tank. Without one it lists the species the tank is stocked with.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Fish")
+	TObjectPtr<UAquariaSpeciesCatalog> SpeciesCatalog;
 
 	/**
 	 * The light the tank starts with (M13). Without one the tank is dark: plants and algae cannot

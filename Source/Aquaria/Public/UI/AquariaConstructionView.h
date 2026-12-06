@@ -7,6 +7,8 @@
 #include "Scape/AquariaConstruction.h"
 
 class UAquariaConstructionComponent;
+class UAquariaObjectiveCatalog;
+struct FAquariaProgressionState;
 struct FAquariaScapeCheck;
 struct FAquariaTankGeometry;
 
@@ -24,6 +26,9 @@ struct AQUARIA_API FAquariaScapeCardView
 	FLinearColor Color = FLinearColor::Gray;
 	/** A new one of these is in hand. */
 	bool bInHand = false;
+	/** Locked (M20): the player has not unlocked it yet, so it cannot be taken in hand; LockedReason says what unlocks it. */
+	bool bLocked = false;
+	FText LockedReason;
 };
 
 /** The items of one category, in the catalog's order. */
@@ -114,6 +119,10 @@ struct AQUARIA_API FAquariaConstructionViewInput
 	bool bCanUndo = false;
 	bool bCanRedo = false;
 	bool bSnap = true;
+	/** The player's progression (M20), for which items are unlocked; null when not known (all unlocked). */
+	const FAquariaProgressionState* Progression = nullptr;
+	/** The objectives, to name those an unlock needs (optional). */
+	const UAquariaObjectiveCatalog* Objectives = nullptr;
 };
 
 /**

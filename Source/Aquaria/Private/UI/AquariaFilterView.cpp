@@ -9,6 +9,7 @@
 #include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
+#include "UI/AquariaUnlockView.h"
 
 #define LOCTEXT_NAMESPACE "AquariaFilterView"
 
@@ -486,6 +487,14 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 				Swap.Price = AquariaPriceView::Make(Medium ? Medium->PriceCoins : 0.0, Input.Economy);
 				Swap.Label = AquariaPriceView::WithPrice(Swap.Label, Swap.Price);
 				Swap.Consequence = AquariaPriceView::TipWithPrice(Swap.Consequence, Swap.Price, Input.Economy);
+				// A medium of another kind is offered once unlocked (M20); a fresh one of the installed kind always is.
+				const FAquariaUnlockView Lock = Medium && Swap.MediaId != Slot.MediaId ? AquariaUnlockView::Make(Medium->Unlock, Input.Progression, Input.Objectives) : FAquariaUnlockView();
+				if (!Lock.bUnlocked)
+				{
+					Swap.bLocked = true;
+					Swap.Label = AquariaUnlockView::LockedLabel(Swap.Label);
+					Swap.Consequence = FText::Format(LOCTEXT("LockedSwap", "{0}\n{1}"), Lock.Reason, Swap.Consequence);
+				}
 			}
 			const double SlotMaturity = FMath::Clamp(FMath::Min(Slot.AobMaturity, Slot.NobMaturity), 0.0, 1.0);
 			switch (Slot.Process)
@@ -600,6 +609,13 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 				Swap.Price = AquariaPriceView::Make(SwapModel ? SwapModel->PriceCoins : 0.0, Input.Economy);
 				Swap.Label = AquariaPriceView::WithPrice(Swap.Label, Swap.Price);
 				Swap.Consequence = AquariaPriceView::TipWithPrice(Swap.Consequence, Swap.Price, Input.Economy);
+				const FAquariaUnlockView Lock = SwapModel ? AquariaUnlockView::Make(SwapModel->Unlock, Input.Progression, Input.Objectives) : FAquariaUnlockView();
+				if (!Lock.bUnlocked)
+				{
+					Swap.bLocked = true;
+					Swap.Label = AquariaUnlockView::LockedLabel(Swap.Label);
+					Swap.Consequence = FText::Format(LOCTEXT("LockedFilterSwap", "{0}\n{1}"), Lock.Reason, Swap.Consequence);
+				}
 			}
 		}
 

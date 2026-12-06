@@ -20,6 +20,7 @@
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankIdentity.h"
 #include "UI/AquariaPriceView.h"
+#include "UI/AquariaUnlockView.h"
 #include "UObject/ConstructorHelpers.h"
 
 #if WITH_EDITOR
@@ -1138,9 +1139,16 @@ TArray<FText> AAquariaTankActor::GetItemsCrowding(const TArray<FAquariaSwimObsta
 	return Names;
 }
 
-bool AAquariaTankActor::BuySwap(UAquariaSimulationSubsystem& Simulation, const FText& Name, int32 PriceCoins, TFunctionRef<bool()> Swap, FText& OutReason) const
+bool AAquariaTankActor::BuySwap(UAquariaSimulationSubsystem& Simulation, const FText& Name, int32 PriceCoins, const FAquariaUnlockRule& Unlock, TFunctionRef<bool()> Swap, FText& OutReason) const
 {
 	OutReason = FText::GetEmpty();
+	// Locked content is not sold (M20): the panels show what unlocks it.
+	const FAquariaUnlockView Lock = AquariaUnlockView::Make(Unlock, &Simulation.GetProgression(), Simulation.GetObjectiveCatalog());
+	if (!Lock.bUnlocked)
+	{
+		OutReason = FText::Format(LOCTEXT("SwapLocked", "{0} is locked. {1}"), Name, Lock.Reason);
+		return false;
+	}
 	const FAquariaCharge Charge = AquariaPriceView::MakeCharge(EAquariaTransactionKind::Purchase, Name, PriceCoins, ActiveTankId);
 	switch (Simulation.Buy(Charge, Swap))
 	{
@@ -1175,7 +1183,7 @@ bool AAquariaTankActor::ReplaceHeater(FName ModelId, FText& OutReason)
 	}
 	const FGuid HeaterId = State->Heaters[0].HeaterId;
 	const FGuid PartId = HeaterId;
-	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, [&]() { return Simulation->ReplaceHeater(ActiveTankId, PartId, Model->Spec); }, OutReason))
+	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, Model->Unlock, [&]() { return Simulation->ReplaceHeater(ActiveTankId, PartId, Model->Spec); }, OutReason))
 	{
 		if (OutReason.IsEmpty())
 		{
@@ -1309,7 +1317,7 @@ bool AAquariaTankActor::ReplaceLight(FName ModelId, FText& OutReason)
 		return false;
 	}
 	const FGuid PartId = State->Lights[0].LightId;
-	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, [&]() { return Simulation->ReplaceLight(ActiveTankId, PartId, Model->Spec); }, OutReason))
+	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, Model->Unlock, [&]() { return Simulation->ReplaceLight(ActiveTankId, PartId, Model->Spec); }, OutReason))
 	{
 		if (OutReason.IsEmpty())
 		{
@@ -1449,7 +1457,7 @@ bool AAquariaTankActor::ReplaceAirPump(FName ModelId, FText& OutReason)
 		return false;
 	}
 	const FGuid PartId = State->AirPumps[0].AirPumpId;
-	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, [&]() { return Simulation->ReplaceAirPump(ActiveTankId, PartId, Model->Spec); }, OutReason))
+	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, Model->Unlock, [&]() { return Simulation->ReplaceAirPump(ActiveTankId, PartId, Model->Spec); }, OutReason))
 	{
 		if (OutReason.IsEmpty())
 		{
@@ -1666,7 +1674,7 @@ bool AAquariaTankActor::ReplaceFeeder(FName ModelId, FText& OutReason)
 		return false;
 	}
 	const FGuid PartId = State->Feeders[0].FeederId;
-	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, [&]() { return Simulation->ReplaceFeeder(ActiveTankId, PartId, Model->Spec); }, OutReason))
+	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, Model->Unlock, [&]() { return Simulation->ReplaceFeeder(ActiveTankId, PartId, Model->Spec); }, OutReason))
 	{
 		if (OutReason.IsEmpty())
 		{
@@ -1909,7 +1917,7 @@ bool AAquariaTankActor::ReplaceFilter(FName ModelId, FText& OutReason)
 		return false;
 	}
 	const FGuid PartId = State->Filters[0].FilterId;
-	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, [&]() { return Simulation->ReplaceFilter(ActiveTankId, PartId, Model->Spec); }, OutReason))
+	if (!BuySwap(*Simulation, Model->DisplayName, Model->PriceCoins, Model->Unlock, [&]() { return Simulation->ReplaceFilter(ActiveTankId, PartId, Model->Spec); }, OutReason))
 	{
 		if (OutReason.IsEmpty())
 		{

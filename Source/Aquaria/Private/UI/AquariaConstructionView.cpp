@@ -4,7 +4,10 @@
 #include "Scape/AquariaScapePlacement.h"
 #include "Tank/AquariaTankActor.h"
 #include "Tank/AquariaTankGeometry.h"
+#include "Engine/World.h"
+#include "Simulation/AquariaSimulationSubsystem.h"
 #include "UI/AquariaUIFormat.h"
+#include "UI/AquariaUnlockView.h"
 
 #define LOCTEXT_NAMESPACE "AquariaConstructionView"
 
@@ -81,6 +84,11 @@ FAquariaConstructionViewInput AquariaConstructionView::MakeInput(const UAquariaC
 	Input.bCanUndo = Tank->CanUndoScape();
 	Input.bCanRedo = Tank->CanRedoScape();
 	Input.bSnap = Construction->IsSnapping();
+	if (const UAquariaSimulationSubsystem* Simulation = Tank->GetWorld() ? Tank->GetWorld()->GetSubsystem<UAquariaSimulationSubsystem>() : nullptr)
+	{
+		Input.Progression = &Simulation->GetProgression();
+		Input.Objectives = Simulation->GetObjectiveCatalog();
+	}
 	return Input;
 }
 
@@ -131,6 +139,13 @@ FAquariaConstructionView AquariaConstructionView::Build(const FAquariaConstructi
 				Card.Description = Definition->Description;
 				Card.Color = Definition->Color;
 				Card.bInHand = Input.Tool == EAquariaBuildTool::Place && Input.Ghost.DefinitionId == Definition->ItemId;
+				const FAquariaUnlockView Lock = AquariaUnlockView::Make(Definition->Unlock, Input.Progression, Input.Objectives);
+				Card.bLocked = !Lock.bUnlocked;
+				Card.LockedReason = Lock.Reason;
+				if (Card.bLocked)
+				{
+					Card.Detail = FText::Format(LOCTEXT("CardLockedDetail", "Locked · {0}"), Lock.Requirement);
+				}
 			}
 			if (!Group.Items.IsEmpty())
 			{

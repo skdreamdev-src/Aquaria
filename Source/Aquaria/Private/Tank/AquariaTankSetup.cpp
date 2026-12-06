@@ -27,6 +27,196 @@ namespace AquariaTankSetupImpl
 		return Species.SpeciesId.IsNone() ? Species.GetName() : Species.SpeciesId.ToString();
 	}
 
+	/** Whether everything Rule asks is asked by ByRule too (so what ByRule unlocks, Rule has unlocked). */
+	bool IsCoveredBy(const FAquariaUnlockRule& Rule, const FAquariaUnlockRule& ByRule)
+	{
+		if (Rule.MinReputation > ByRule.MinReputation)
+		{
+			return false;
+		}
+		for (const FName& ObjectiveId : Rule.RequiredObjectives)
+		{
+			if (!ObjectiveId.IsNone() && !ByRule.RequiredObjectives.Contains(ObjectiveId))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Unlocks (M20): every rule of the content the tank offers or starts with names objectives the
+	 * objective catalog offers (else it could never unlock: an error; without a catalog a warning,
+	 * since the objectives are the player's and another tank's catalog may offer them), and what the tank starts with
+	 * is unlocked in a new game (else a warning: the player starts with something they could not
+	 * choose). Each definition is checked once. The rules' own values are checked with their
+	 * definitions.
+	 */
+	void ValidateUnlocks(const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition* FilterModel, TArray<FString>& OutErrors, TArray<FString>& OutWarnings)
+	{
+		TSet<FName> Known;
+		if (Setup.ObjectiveCatalog)
+		{
+			for (const FAquariaObjectiveSpec& Spec : Setup.ObjectiveCatalog->GetSpecs())
+			{
+				Known.Add(Spec.ObjectiveId);
+			}
+		}
+		TSet<const UObject*> Checked;
+		const bool bHasCatalog = Setup.ObjectiveCatalog != nullptr;
+		auto CheckRule = [&Known, &Checked, bHasCatalog, &OutErrors, &OutWarnings](const UObject* Definition, const FAquariaUnlockRule& Rule, const FString& Name)
+		{
+			bool bAlreadyChecked = false;
+			Checked.Add(Definition, &bAlreadyChecked);
+			if (bAlreadyChecked)
+			{
+				return;
+			}
+			for (const FName& ObjectiveId : Rule.RequiredObjectives)
+			{
+				if (ObjectiveId.IsNone() || Known.Contains(ObjectiveId))
+				{
+					continue;
+				}
+				if (bHasCatalog)
+				{
+					OutErrors.Add(FString::Printf(TEXT("%s unlocks with %s, which the objective catalog does not offer: it could never unlock."), *Name, *ObjectiveId.ToString()));
+				}
+				else
+				{
+					OutWarnings.Add(FString::Printf(TEXT("%s unlocks with %s, and this tank has no objective catalog: it unlocks only if another tank's catalog offers it."), *Name, *ObjectiveId.ToString()));
+				}
+			}
+		};
+		const FAquariaProgressionState NewGame;
+		TSet<const UObject*> Started;
+		auto CheckStart = [&NewGame, &Started, &OutWarnings](const UObject* Definition, const FAquariaUnlockRule& Rule, const FString& Name)
+		{
+			bool bAlreadyChecked = false;
+			Started.Add(Definition, &bAlreadyChecked);
+			if (!bAlreadyChecked && !AquariaUnlocks::IsUnlocked(Rule, NewGame))
+			{
+				OutWarnings.Add(FString::Printf(TEXT("The tank starts with %s, which a new game has not unlocked yet."), *Name));
+			}
+		};
+
+		if (Setup.EquipmentCatalog)
+		{
+			for (const UAquariaEquipmentDefinition* Definition : Setup.EquipmentCatalog->Equipment)
+			{
+				if (Definition)
+				{
+					CheckRule(Definition, Definition->Unlock, Definition->GetEquipmentId().ToString());
+				}
+			}
+			for (const UAquariaFilterModelDefinition* Model : Setup.EquipmentCatalog->Filters)
+			{
+				if (!Model)
+				{
+					continue;
+				}
+				CheckRule(Model, Model->Unlock, Model->GetModelId().ToString());
+				// A filter swapped in comes with its own media, unchecked: media that unlock later than
+				// the filter would arrive early, and fresh ones of the kind installed are always sold.
+				for (const FAquariaMediaSlotSpec& Slot : Model->Spec.MediaSlots)
+				{
+					const UAquariaFilterMediaDefinition* Medium = Setup.MediaCatalog ? Setup.MediaCatalog->FindMedium(Slot.MediaId) : nullptr;
+					if (Medium && !IsCoveredBy(Medium->Unlock, Model->Unlock))
+					{
+						OutWarnings.Add(FString::Printf(TEXT("Filter %s comes with %s, which unlocks later than the filter: swapping the filter in gives it early."),
+							*Model->GetModelId().ToString(), *Medium->GetMediaId().ToString()));
+					}
+				}
+			}
+		}
+		if (Setup.MediaCatalog)
+		{
+			for (const UAquariaFilterMediaDefinition* Medium : Setup.MediaCatalog->Media)
+			{
+				if (Medium)
+				{
+					CheckRule(Medium, Medium->Unlock, Medium->GetMediaId().ToString());
+				}
+			}
+		}
+		if (Setup.ScapeCatalog)
+		{
+			for (const UAquariaScapeItemDefinition* Item : Setup.ScapeCatalog->Items)
+			{
+				if (Item)
+				{
+					CheckRule(Item, Item->Unlock, Item->ItemId.ToString());
+				}
+			}
+		}
+		if (Setup.SpeciesCatalog)
+		{
+			TArray<FString> CatalogErrors;
+			if (!Setup.SpeciesCatalog->Validate(CatalogErrors))
+			{
+				for (const FString& Error : CatalogErrors)
+				{
+					OutErrors.Add(FString::Printf(TEXT("Species catalog %s: %s"), *Setup.SpeciesCatalog->GetName(), *Error));
+				}
+			}
+			for (const UAquariaSpeciesDefinition* Species : Setup.SpeciesCatalog->Species)
+			{
+				if (Species)
+				{
+					CheckRule(Species, Species->Unlock, DescribeSpecies(*Species));
+				}
+			}
+		}
+
+		// What the tank starts with.
+		auto Start = [&CheckRule, &CheckStart](const UObject* Definition, const FAquariaUnlockRule& Rule, const FString& Name)
+		{
+			CheckRule(Definition, Rule, Name);
+			CheckStart(Definition, Rule, Name);
+		};
+		if (FilterModel)
+		{
+			Start(FilterModel, FilterModel->Unlock, FilterModel->GetModelId().ToString());
+			if (Setup.MediaCatalog)
+			{
+				for (const FAquariaMediaSlotSpec& Slot : FilterModel->Spec.MediaSlots)
+				{
+					if (const UAquariaFilterMediaDefinition* Medium = Setup.MediaCatalog->FindMedium(Slot.MediaId))
+					{
+						Start(Medium, Medium->Unlock, Medium->GetMediaId().ToString());
+					}
+				}
+			}
+		}
+		const UAquariaEquipmentDefinition* const Models[] = { Setup.HeaterModel, Setup.LightModel, Setup.AirPumpModel, Setup.FeederModel };
+		for (const UAquariaEquipmentDefinition* Model : Models)
+		{
+			if (Model)
+			{
+				Start(Model, Model->Unlock, Model->GetEquipmentId().ToString());
+			}
+		}
+		for (const FAquariaStockingEntry& Entry : Setup.Stocking)
+		{
+			if (!Entry.Species)
+			{
+				continue;
+			}
+			Start(Entry.Species, Entry.Species->Unlock, DescribeSpecies(*Entry.Species));
+			if (Setup.SpeciesCatalog && Setup.SpeciesCatalog->FindSpecies(Entry.Species->SpeciesId) != Entry.Species)
+			{
+				OutWarnings.Add(FString::Printf(TEXT("%s is stocked but not in the species catalog, so the encyclopedia does not list it."), *DescribeSpecies(*Entry.Species)));
+			}
+		}
+		for (const FAquariaScapePlacement& Placement : Setup.Scape)
+		{
+			if (Placement.Item)
+			{
+				Start(Placement.Item, Placement.Item->Unlock, Placement.Item->ItemId.ToString());
+			}
+		}
+	}
+
 	FString DescribeItem(const UAquariaScapeItemDefinition& Item)
 	{
 		return Item.ItemId.IsNone() ? Item.GetName() : Item.ItemId.ToString();
@@ -441,6 +631,7 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 			Context.Items.Add(Check.Placed);
 		}
 	}
+	ValidateUnlocks(Setup, FilterModel, OutErrors, OutWarnings);
 	return OutErrors.Num() == ErrorsBefore;
 }
 

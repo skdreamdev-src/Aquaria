@@ -9,6 +9,8 @@
 class UAquariaEquipmentCatalog;
 class UAquariaFilterMediaCatalog;
 class UAquariaFilterModelDefinition;
+class UAquariaObjectiveCatalog;
+struct FAquariaProgressionState;
 struct FAquariaSimTuning;
 struct FAquariaStepReport;
 struct FAquariaTankState;
@@ -40,6 +42,8 @@ struct AQUARIA_API FAquariaMediaSwapView
 	bool bNeedsConfirmation = false;
 	/** What the new medium costs and whether the funds cover it (M18). Label and Consequence include it. */
 	FAquariaPriceView Price;
+	/** Locked (M20): the player has not unlocked it yet. Label says so and Consequence starts with what unlocks it; the panel shows it disabled. */
+	bool bLocked = false;
 };
 
 /** Another filter model the player can put in the installed filter's place (M14, from the tank's equipment catalog). */
@@ -57,6 +61,8 @@ struct AQUARIA_API FAquariaFilterSwapView
 	bool bNeedsConfirmation = true;
 	/** What it costs and whether the funds cover it (M18). Label and Consequence include it. */
 	FAquariaPriceView Price;
+	/** Locked (M20): the player has not unlocked it yet. Label says so and Consequence starts with what unlocks it; the panel shows it disabled. */
+	bool bLocked = false;
 };
 
 /** One medium in the filter panel. */
@@ -143,6 +149,10 @@ struct AQUARIA_API FAquariaFiltrationViewInput
 	FText TankName;
 	/** The player's coins (M18), for what swaps, media and services cost them; null when not known (all affordable). */
 	const FAquariaEconomyState* Economy = nullptr;
+	/** The player's progression (M20), for what is unlocked; null when not known (all unlocked). */
+	const FAquariaProgressionState* Progression = nullptr;
+	/** The objectives, to name those an unlock needs (optional). */
+	const UAquariaObjectiveCatalog* Objectives = nullptr;
 };
 
 /**

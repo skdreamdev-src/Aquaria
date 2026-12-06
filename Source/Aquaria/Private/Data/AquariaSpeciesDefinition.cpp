@@ -58,6 +58,7 @@ bool UAquariaSpeciesDefinition::Validate(TArray<FString>& OutErrors, TArray<FStr
 		FString::Printf(TEXT("SocialGroupMinimum must be within 1..%d (is %d)."), FAquariaTankSpecies::MaxSocialGroupMinimum, SocialGroupMinimum));
 	Require(!Habitat.IsEmpty(), TEXT("Habitat must be described."));
 	Require(!CareNotes.IsEmpty(), TEXT("CareNotes must be written."));
+	AquariaUnlocks::ValidateRule(Unlock, TEXT("Unlock"), OutErrors);
 
 	Require(IsWithin(CruiseSpeedCmPerSec, 0.1, 200.0), FString::Printf(TEXT("CruiseSpeedCmPerSec must be within 0.1..200 (is %g)."), CruiseSpeedCmPerSec));
 	Require(IsWithin(MaxSpeedCmPerSec, CruiseSpeedCmPerSec, 400.0), FString::Printf(TEXT("MaxSpeedCmPerSec must be at least CruiseSpeedCmPerSec and at most 400 (is %g)."), MaxSpeedCmPerSec));
@@ -185,6 +186,74 @@ EDataValidationResult UAquariaSpeciesDefinition::IsDataValid(FDataValidationCont
 		Context.AddWarning(LOCTEXT("PlaceholderData", "Species values are development placeholders; research them before release."));
 	}
 	return Result;
+}
+#endif
+
+const UAquariaSpeciesDefinition* UAquariaSpeciesCatalog::FindSpecies(FName InSpeciesId) const
+{
+	for (const UAquariaSpeciesDefinition* Definition : Species)
+	{
+		if (Definition && Definition->SpeciesId == InSpeciesId)
+		{
+			return Definition;
+		}
+	}
+	return nullptr;
+}
+
+TArray<const UAquariaSpeciesDefinition*> UAquariaSpeciesCatalog::GetSpecies() const
+{
+	TArray<const UAquariaSpeciesDefinition*> Result;
+	for (const UAquariaSpeciesDefinition* Definition : Species)
+	{
+		if (Definition)
+		{
+			Result.Add(Definition);
+		}
+	}
+	return Result;
+}
+
+bool UAquariaSpeciesCatalog::Validate(TArray<FString>& OutErrors) const
+{
+	const int32 ErrorsBefore = OutErrors.Num();
+	TSet<FName> Ids;
+	for (int32 Index = 0; Index < Species.Num(); ++Index)
+	{
+		const UAquariaSpeciesDefinition* Definition = Species[Index];
+		if (!Definition)
+		{
+			OutErrors.Add(FString::Printf(TEXT("Catalog species %d is missing."), Index));
+			continue;
+		}
+		TArray<FString> Errors;
+		if (!Definition->Validate(Errors))
+		{
+			for (const FString& Error : Errors)
+			{
+				OutErrors.Add(FString::Printf(TEXT("Catalog species %d (%s): %s"), Index, *Definition->SpeciesId.ToString(), *Error));
+			}
+		}
+		bool bAlreadyThere = false;
+		Ids.Add(Definition->SpeciesId, &bAlreadyThere);
+		if (bAlreadyThere)
+		{
+			OutErrors.Add(FString::Printf(TEXT("Catalog species %d: %s is listed twice."), Index, *Definition->SpeciesId.ToString()));
+		}
+	}
+	return OutErrors.Num() == ErrorsBefore;
+}
+
+#if WITH_EDITOR
+EDataValidationResult UAquariaSpeciesCatalog::IsDataValid(FDataValidationContext& Context) const
+{
+	TArray<FString> Errors;
+	Validate(Errors);
+	for (const FString& Error : Errors)
+	{
+		Context.AddError(FText::FromString(Error));
+	}
+	return Errors.IsEmpty() ? CombineDataValidationResults(Super::IsDataValid(Context), EDataValidationResult::Valid) : EDataValidationResult::Invalid;
 }
 #endif
 

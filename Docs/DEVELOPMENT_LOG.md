@@ -4,6 +4,98 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M20: Unlocks and the species encyclopedia (Phase 5)
+
+### Decisions
+- **Unlocks are content rules the simulation only checks.** Every species, filter model, piece of equipment, filter medium and aquascape item has an `unlock` in its JSON: a reputation (`min_reputation`, 0–100) and objectives it needs (`objectives`, at most 8). The default, 0 and none, offers it from the start. `FAquariaUnlockRule` and `AquariaUnlocks` (in `AquariaSim`) check a rule against the progression. No code names any content.
+- **A reputation counts once reached.** The progression keeps the highest reputation reached (`PeakReputation`, 20 in a new game). The host raises it after each step, after the day is paid and the objectives' rewards, so a reward unlocks in its own step. It never falls, and objectives stay complete, so an unlock is for good.
+- **The purchase refuses, not just the button.** Each place that sells or places content checks its rule:
+  - the tank's swaps of filters, heaters, lights, air pumps and feeders (`AAquariaTankActor::BuySwap`);
+  - the HUD's media purchase. A medium of another kind must be unlocked; a fresh medium of the kind installed is always sold, so a tank can always renew its media;
+  - construction mode, which will not take a locked item in hand.
+- **Locked content is shown, never hidden.** Locked swaps, media and construction cards are greyed out and labelled "(locked)". Their tooltip starts with what is missing ("Unlocks at reputation 30 (your best so far: 22) and with the goal A steady week."). The best so far is rounded down, so it never reads as the reputation needed.
+- **The encyclopedia is the Species panel.** It lists the tank's species catalog (new: `UAquariaSpeciesCatalog`, one per tank setup), locked or not, with filters for care level, temperament, swimming zone, size, "suits this tank" and "unlocked only". A picked species shows its care facts, habitat, notes, what unlocks it and how it would fare here. The fit uses the simulation's own rules: its temperature and pH ranges against the water now, harassment both ways with the fish living there (`FAquariaFishHealth::GetHarassment`), its group against the fish of its kind, and the water type.
+- **New unlocks are announced once.** The feedback line names what a step unlocked ("Unlocked: Harlequin rasbora, Compact heater, 300 W and Lava rock."), after the day's or a goal's message of the same step, up to three names and a count. Loading a game, the first look and a change of the tank in view only note what is unlocked.
+- **Starting content must be unlocked from the start.** A setup whose content needs an objective its catalog lacks is refused (it could never unlock). A setup with no objective catalog only warns: the objectives are the player's, and another tank's catalog may offer them. Starting content a new game has not unlocked, and a stocked species missing from the species catalog, are allowed with a warning.
+- **Save version 15.** The progression saves `peak_reputation`. The 14→15 migration sets it to the reputation saved, or a new game's 20 if that is lower, so an old save re-locks content a reputation it had since lost had unlocked (labelled).
+- **No text search.** A Slate panel that rebuilds on refresh would take the text box's focus while typing. The filters cover the UI spec's needs for now (see Known issues).
+- **Simplifications** (labelled in `SIMULATION_MODEL.md` §7.13 and §8): one-way unlocks shared by every tank; nothing unlocks with coins or time alone; the fit judges the water and fish there now, not the load the species would add; every aquarium holds fresh water; a more pressing message can replace the announcement.
+
+### Completed
+- **`AquariaSim`:**
+  - `AquariaUnlocks`: `FAquariaUnlockRule`, `IsUnlocked`, `NoteReputation`, rule validation.
+  - `FAquariaProgressionState::PeakReputation`, raised in `RunSteps` and checked by progression validation.
+- **`Aquaria`:**
+  - An `Unlock` rule on species, filter model, equipment, medium and aquascape item definitions, validated with them.
+  - `UAquariaSpeciesCatalog` (with `FindSpecies`) and the tank setup's `SpeciesCatalog`. The setup refuses unknown objectives in any offer's rule and warns about locked starting content.
+  - Gating: `AAquariaTankActor::BuySwap`, the HUD's media purchase, `UAquariaConstructionComponent`.
+  - `AquariaUnlockView`: lock texts, the offers a setup gathers, what is unlocked, the announcement.
+  - Locked swaps and cards in the equipment, filtration and construction views and the HUD widget.
+  - `AquariaEncyclopediaView` and the HUD's Species panel: toolbar button, Tab after Goals, selection and filters.
+  - The HUD's announcement (`NoteUnlocks`).
+  - The subsystem raises the peak reputation after a load.
+  - Save version 15 with its migration.
+  - `ImportContent.py` reads and checks each entry's `unlock` (fields, range, known objectives, none twice, at most 8) and makes the species catalog.
+- **Content:**
+  - Three new species (Harlequin rasbora, Otocinclus catfish, Kribensis) and two aquascape items (Lava rock, Amazon sword), all placeholders.
+  - Unlock rules on ten offers (table in `SIMULATION_MODEL.md` §7.13).
+  - The species catalog, set on the startup tank.
+  - The import adds 6 assets (three species, two aquascape items, the species catalog). It changes the startup map, the scape catalog and the five definitions given rules, and nothing else.
+- **10 new automation tests:**
+
+  | Area | New tests |
+  |---|---|
+  | Unlock rules, the peak reputation and validation (`Aquaria.Sim.Unlocks.Rules`, `.Host`, `.Validation`) | 3 |
+  | Lock texts, gathered offers and announcements; locked swaps, media and cards; the encyclopedia (`Aquaria.UI.Panels.Unlocks`, `.LockedOffers`, `.Encyclopedia`) | 3 |
+  | The Species panel's widget (`Aquaria.UI.Hud.SpeciesPanel`) | 1 |
+  | Unlocks in the game: refusals, panels, construction, announcement, save and load; the announcement with two tanks (`Aquaria.World.Unlocks`, `.UnlocksWithTwoTanks`) | 2 |
+  | Setup validation of unlock rules and species catalogs (`Aquaria.Content.SetupUnlocks`) | 1 |
+
+  Existing tests now also cover:
+  - the peak reputation's round trip and the v14 migration (`Aquaria.Save.*`);
+  - the imported species catalog and unlock rules against the JSON (`Aquaria.Content.*`);
+  - locked swaps and cards greyed out in the widget (`Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions`, `.ConstructionPanels`);
+  - Tab reaching the Species panel (`Aquaria.World.*`);
+  - when each of the slice's offers unlocks at a diligent player's pace (`Aquaria.Scenario.SliceTankObjectives`).
+- **Docs:**
+  - `SIMULATION_MODEL.md`: a new §7.13 Unlocks with the measured times, plus the simplifications, deferred items and tests.
+  - `TECHNICAL_ARCHITECTURE.md`: unlocks in the core, the gating, the views, the species catalog and the save format (version 15).
+
+### Review
+An independent review read the M20 changes; it did not build or run anything. It found these sound:
+- `AquariaSim` still on Core and CoreUObject only, with no content ids. The peak reputation only rises, is safe with non-numbers, and is raised after the day's pay and the rewards.
+- The save's `peak_reputation`: written and read alike, the 14→15 migration, and validation that refuses no state the game can reach. The load raises the peak before the tanks are told.
+- Every purchase path checking the rule before the price, and the HUD's structure signature covering the filter, selection, locks and badges.
+- The encyclopedia's harassment both ways and its null handling; the announcement with one tank (never twice, never on a load or a change of tank in view); the import's checks.
+
+Its findings:
+- **Low, confirmed and fixed: a locked aquascape item stayed in hand after a load.** Construction mode checked the lock only when an item was taken in hand. Load a game that had not unlocked the item in hand, and each click still placed one. A load now puts a locked item in hand away, saying why, and placing re-checks the lock (`IsLocked`). `Aquaria.World.Unlocks` covers it.
+- **Low, confirmed and fixed: with two tanks, the announcement could be lost.** The HUD noted unlocks in every tank's step call, against the tank in view. When another tank's call came first, it announced there, and the tank in view's day message then replaced it. The unlocks are now noted only in the tank in view's call. The new `Aquaria.World.UnlocksWithTwoTanks` fails without the fix (the feedback was the day message alone) and passes with it.
+- **Low, latent, fixed: a filter swapped in brings its own media, unchecked.** A filter offered with media that unlock later than it would bring them early, and fresh ones of the kind installed are always sold. No current content does this. Setup validation now warns about such a filter (`Aquaria.Content.SetupUnlocks`).
+- **Low, confirmed and fixed: a setup with no objective catalog was refused.** Every offer that needed an objective was an error. But the objectives are the player's, so another tank's catalog may offer them. Without a catalog it is now a warning (`Aquaria.Content.SetupUnlocks`).
+- **Nit, fixed:** the log said the 14→15 migration sets the peak to the reputation saved. It is that reputation, or 20 if that is lower.
+- **Nit, kept:** the encyclopedia marks a tankmate Danger at exactly the harm threshold (`>=`), where health loss starts only above it. The fish panel and the simulation's harm cause use the same `>=`, and the tuning's validation already keeps `FishTankmateStressMax` within 0..1, so clamping it would change nothing.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, both before and after the review fixes.
+- Full automation suite:
+  - **Before the review fixes:** 242 of 244 passed. The two imported-species swim tests expected every species in `species.json` to be drawn. Three species are now offered to buy, not stocked, so the tests now count the stocked species. Both then passed.
+  - **After the review fixes:** **245 of 245 passed**, with no declared test missing and no warnings logged.
+  - `Aquaria.World.UnlocksWithTwoTanks` was also run with the HUD fix undone. It failed as expected: the feedback was the day message alone.
+- `ImportContent.py` ran twice after the JSON was final. Neither run changed anything: all 49 `.uasset` and `.umap` files hashed the same before, between and after. An earlier run in this milestone had added the 6 new assets and changed the 7 listed under Content. The files were unchanged again after the final suite run.
+- `Aquaria.Scenario.SliceTankObjectives` measured the unlock times in `SIMULATION_MODEL.md` §7.13.
+- Not verified: anything on screen (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified.** This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver. The Species panel and the locked offers are tested through their widgets' texts and enabled states, not on screen.
+- **The encyclopedia lacks parts of the UI spec:** text search, species artwork and a freshwater/saltwater filter (every aquarium is fresh water so far).
+- **The announcement can be replaced.** A more pressing message later in the same step replaces it; the panels still show what is unlocked.
+- **The rules are unbalanced placeholders.** The kept slice passes reputation 30 on day 2, so five offers open together then; the objective-gated ones follow over nine days. They will be tuned with purchasing (M21).
+- **An old save (version 14) re-locks** content that a reputation it had since lost had unlocked.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+
+---
+
 ## 2026-12-06 — M19: Objectives (Phase 5)
 
 ### Decisions

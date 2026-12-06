@@ -4,6 +4,7 @@
 #include "AquariaObjectives.h"
 #include "AquariaStateValidation.h"
 #include "AquariaTankSimulator.h"
+#include "AquariaUnlocks.h"
 #include "Data/AquariaObjectiveDefinition.h"
 #include "Engine/World.h"
 #include "GeneralProjectSettings.h"
@@ -222,8 +223,9 @@ bool UAquariaSimulationSubsystem::ApplySaveData(const FAquariaSaveData& Data, FA
 	Simulation.Clock.AccumulatedSeconds = FMath::Clamp(Data.AccumulatedSeconds, 0.0, FMath::Max(Simulation.Clock.StepSeconds, 0.0) * (1.0 - UE_DOUBLE_KINDA_SMALL_NUMBER));
 	// The economy is the player's, not a tank's: the save's replaces the world's (M17).
 	Simulation.Economy = Data.Economy;
-	// So is the progression (M19).
+	// So is the progression (M19). Its peak is never below the reputation it was saved with (M20).
 	Simulation.Progression = Data.Progression;
+	AquariaUnlocks::NoteReputation(Simulation.Progression, Simulation.Economy.Reputation);
 
 	for (const FGuid& TankId : Loaded)
 	{

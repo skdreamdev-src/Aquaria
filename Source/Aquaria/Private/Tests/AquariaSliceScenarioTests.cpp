@@ -24,6 +24,7 @@
 #include "Tank/AquariaTankActor.h"
 #include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFilterView.h"
+#include "UI/AquariaUnlockView.h"
 #include "UI/AquariaWaterHistory.h"
 #include "UI/AquariaWaterView.h"
 #include <limits>
@@ -66,6 +67,8 @@ namespace AquariaSliceScenario
 		const UAquariaFilterMediaCatalog* MediaCatalog = nullptr;
 		/** The objectives the tank sends to the simulation (M19). */
 		const UAquariaObjectiveCatalog* ObjectiveCatalog = nullptr;
+		/** The setup's offers that ask for something before they are offered (M20). */
+		TArray<FAquariaUnlockable> Offers;
 	};
 
 	/** Builds the startup map's tank from its saved setup and content, as AAquariaTankActor does in BeginPlay. */
@@ -112,6 +115,7 @@ namespace AquariaSliceScenario
 		Out.MinFeedPortionMg = TankActor->MinFeedPortionMg;
 		Out.MediaCatalog = TankActor->GetMediaCatalog();
 		Out.ObjectiveCatalog = TankActor->GetObjectiveCatalog();
+		Out.Offers = AquariaUnlockView::Gather(TankActor->Setup);
 		if (!Test.TestEqual(TEXT("The startup tank has one filter"), Out.Start.Filters.Num(), 1) || !Test.TestTrue(TEXT("The startup tank has fish"), Out.Start.Fish.Num() > 0))
 		{
 			return false;
@@ -1111,6 +1115,9 @@ bool FAquariaSliceObjectivesTest::RunTest(const FString& Parameters)
 	int32 Rinses = 0;
 	int32 Deaths = 0;
 	double LowestCare = 1.0;
+	// When each locked offer unlocks (M20), hours of game time.
+	TMap<FName, double> UnlockedAtHour;
+	TestEqual(TEXT("A new game has none of the slice's locked offers"), AquariaUnlockView::GetUnlockedIds(Slice.Offers, Simulation.Progression).Num(), 0);
 	for (int32 DayIndex = 0; DayIndex < Days; ++DayIndex)
 	{
 		const FAquariaTankState& Tank = *Simulation.FindTank(TankId);
@@ -1135,9 +1142,24 @@ bool FAquariaSliceObjectivesTest::RunTest(const FString& Parameters)
 				Simulation.RunSteps(1);
 				const FAquariaStepReport* Report = Simulation.FindLastReport(TankId);
 				Deaths += Report ? Report->Deaths.Num() : 0;
+				for (const FAquariaUnlockable& Offer : Slice.Offers)
+				{
+					if (!UnlockedAtHour.Contains(Offer.Id) && AquariaUnlocks::IsUnlocked(Offer.Rule, Simulation.Progression))
+					{
+						UnlockedAtHour.Add(Offer.Id, Simulation.FindTank(TankId)->SimTimeSeconds / 3600.0);
+					}
+				}
 			}
 		}
 	}
+	for (const FAquariaUnlockable& Offer : Slice.Offers)
+	{
+		const double* At = UnlockedAtHour.Find(Offer.Id);
+		AddInfo(At ? FString::Printf(TEXT("%s unlocked after %.1f h (day %d)"), *Offer.Id.ToString(), *At, AquariaUnits::DayNumber(*At * AquariaUnits::SecondsPerHour))
+			: FString::Printf(TEXT("%s: still locked after %d days"), *Offer.Id.ToString(), Days));
+	}
+	TestEqual(FString::Printf(TEXT("The kept slice unlocks all %d locked offers within the four weeks"), Slice.Offers.Num()), UnlockedAtHour.Num(), Slice.Offers.Num());
+	TestTrue(TEXT("The slice locks some content"), Slice.Offers.Num() >= 8);
 	for (const FAquariaCareDay& CareDay : Simulation.Economy.History)
 	{
 		LowestCare = FMath::Min(LowestCare, CareDay.Care);

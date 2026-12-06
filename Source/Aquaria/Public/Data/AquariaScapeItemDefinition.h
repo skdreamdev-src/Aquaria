@@ -4,6 +4,7 @@
 #include "Engine/DataAsset.h"
 #include "AquariaPlantState.h"
 #include "AquariaScapeState.h"
+#include "AquariaUnlocks.h"
 #include "Data/AquariaDataTypes.h"
 #include "AquariaScapeItemDefinition.generated.h"
 
@@ -76,6 +77,13 @@ public:
 	/** For plants: where they usually go. None for everything else. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity")
 	EAquariaPlantZone PlantZone = EAquariaPlantZone::None;
+
+	/**
+	 * What the player must achieve before it can be placed (M20; a placeholder): a reputation reached
+	 * and objectives completed. Empty: placeable from the start.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression")
+	FAquariaUnlockRule Unlock;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shape")
 	EAquariaScapeShape Shape = EAquariaScapeShape::Rounded;

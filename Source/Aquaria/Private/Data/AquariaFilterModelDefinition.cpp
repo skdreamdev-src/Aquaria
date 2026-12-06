@@ -37,6 +37,7 @@ bool UAquariaFilterModelDefinition::Validate(TArray<FString>& OutErrors) const
 	{
 		OutErrors.Add(TEXT("MaintenanceNotes must be written."));
 	}
+	AquariaUnlocks::ValidateRule(Unlock, TEXT("Unlock"), OutErrors);
 	if (!IsWithin(Spec.NominalFlowLph, 1.0, 20000.0))
 	{
 		OutErrors.Add(FString::Printf(TEXT("NominalFlowLph must be within 1..20000 (is %g)."), Spec.NominalFlowLph));

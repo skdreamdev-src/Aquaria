@@ -8,6 +8,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AquariaEconomy.h"
 #include "AquariaFiltration.h"
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
@@ -130,6 +131,29 @@ namespace AquariaContentTests
 		}
 		const FLinearColor Expected(Values[0]->AsNumber(), Values[1]->AsNumber(), Values[2]->AsNumber(), Values.Num() == 4 ? Values[3]->AsNumber() : 1.0);
 		return Color.Equals(Expected, 1e-6f);
+	}
+
+	/** An entry's "unlock" (M20) against the imported rule: the reputation exactly, the objectives in order. */
+	bool SameUnlock(const FJsonObject& Json, const FAquariaUnlockRule& Rule)
+	{
+		const TSharedPtr<FJsonObject>* Unlock = nullptr;
+		if (!Json.TryGetObjectField(TEXT("unlock"), Unlock) || !Unlock->IsValid() || (*Unlock)->GetNumberField(TEXT("min_reputation")) != Rule.MinReputation)
+		{
+			return false;
+		}
+		const TArray<TSharedPtr<FJsonValue>>& Objectives = (*Unlock)->GetArrayField(TEXT("objectives"));
+		if (Objectives.Num() != Rule.RequiredObjectives.Num())
+		{
+			return false;
+		}
+		for (int32 Index = 0; Index < Objectives.Num(); ++Index)
+		{
+			if (FName(*Objectives[Index]->AsString()) != Rule.RequiredObjectives[Index])
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	bool SameRange(const FJsonObject& Json, const FAquariaToleranceRange& Range)
@@ -2389,6 +2413,7 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		Same(TEXT("care_notes"), Medium->CareNotes.ToString() == Json.GetStringField(TEXT("care_notes")));
 		Same(TEXT("id, process, efficiencies, capacities and chemical target"), SameMedium(Json, Medium->Spec));
 		Same(TEXT("price_coins"), Medium->PriceCoins == Json.GetIntegerField(TEXT("price_coins")));
+		Same(TEXT("unlock"), SameUnlock(Json, Medium->Unlock));
 
 		TArray<FString> Errors;
 		TestTrue(FString::Printf(TEXT("%s is valid"), *Id), Medium->Validate(Errors));
@@ -2418,6 +2443,7 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 	}
 
 	TSet<FString> ExpectedSpeciesAssets;
+	TArray<const UAquariaSpeciesDefinition*> ExpectedCatalogSpecies;
 	TSet<FName> SpeciesIds;
 	for (const TSharedPtr<FJsonValue>& Value : SpeciesFile->GetArrayField(TEXT("species")))
 	{
@@ -2456,6 +2482,7 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		Same(TEXT("care_difficulty"), SameEnum(Json.GetStringField(TEXT("care_difficulty")), Species->CareDifficulty));
 		Same(TEXT("habitat"), Species->Habitat.ToString() == Json.GetStringField(TEXT("habitat")));
 		Same(TEXT("care_notes"), Species->CareNotes.ToString() == Json.GetStringField(TEXT("care_notes")));
+		Same(TEXT("unlock"), SameUnlock(Json, Species->Unlock));
 		Same(TEXT("movement.cruise_speed_cm_per_s"), Species->CruiseSpeedCmPerSec == Movement.GetNumberField(TEXT("cruise_speed_cm_per_s")));
 		Same(TEXT("movement.max_speed_cm_per_s"), Species->MaxSpeedCmPerSec == Movement.GetNumberField(TEXT("max_speed_cm_per_s")));
 		Same(TEXT("movement.turn_rate_deg_per_s"), Species->TurnRateDegPerSec == Movement.GetNumberField(TEXT("turn_rate_deg_per_s")));
@@ -2483,6 +2510,27 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		{
 			AddError(FString::Printf(TEXT("%s has a warning: %s"), *Id, *Warning));
 		}
+		ExpectedCatalogSpecies.Add(Species);
+	}
+	// The species catalog (M20): every species, in the file's order.
+	const FString SpeciesCatalogName = SpeciesFile->GetStringField(TEXT("catalog_asset_name"));
+	ExpectedSpeciesAssets.Add(SpeciesCatalogName);
+	if (const UAquariaSpeciesCatalog* Catalog = LoadContent<UAquariaSpeciesCatalog>(SpeciesFolder, SpeciesCatalogName); TestNotNull(TEXT("The species catalog is imported (M20)"), Catalog))
+	{
+		TestTrue(TEXT("The species catalog lists every species of species.json, in order"), Catalog->GetSpecies() == ExpectedCatalogSpecies && Catalog->Species.Num() == ExpectedCatalogSpecies.Num());
+		TArray<FString> Errors;
+		TestTrue(TEXT("The species catalog is valid"), Catalog->Validate(Errors));
+		for (const FString& Error : Errors)
+		{
+			AddError(FString::Printf(TEXT("Species catalog: %s"), *Error));
+		}
+		const FAquariaProgressionState NewGame;
+		int32 Locked = 0;
+		for (const UAquariaSpeciesDefinition* Species : Catalog->GetSpecies())
+		{
+			Locked += AquariaUnlocks::IsUnlocked(Species->Unlock, NewGame) ? 0 : 1;
+		}
+		TestTrue(TEXT("...with species to unlock and species offered from the start"), Locked > 0 && Locked < Catalog->Species.Num());
 	}
 
 	TSet<FString> ExpectedFilterAssets;
@@ -2516,6 +2564,7 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		Same(TEXT("air_lift_water_per_air"), Spec.AirLiftWaterPerAir == Json.GetNumberField(TEXT("air_lift_water_per_air")));
 		Same(TEXT("pump_life_hours"), Spec.PumpLifeHours == Json.GetNumberField(TEXT("pump_life_hours")));
 		Same(TEXT("price_coins and service_coins"), Model->PriceCoins == Json.GetIntegerField(TEXT("price_coins")) && Model->ServiceCoins == Json.GetIntegerField(TEXT("service_coins")));
+		Same(TEXT("unlock"), SameUnlock(Json, Model->Unlock));
 
 		const TArray<TSharedPtr<FJsonValue>>& Slots = Json.GetArrayField(TEXT("media_slots"));
 		if (TestEqual(FString::Printf(TEXT("%s: number of media slots"), *Id), Spec.MediaSlots.Num(), Slots.Num()))
@@ -2576,6 +2625,7 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		Same(TEXT("tannin_mg"), Item->TanninMg == Json.GetNumberField(TEXT("tannin_mg")));
 		Same(TEXT("tannin_release_per_day"), Item->TanninReleasePerDay == Json.GetNumberField(TEXT("tannin_release_per_day")));
 		Same(TEXT("color"), SameColor(Json.GetArrayField(TEXT("color")), Item->Color));
+		Same(TEXT("unlock"), SameUnlock(Json, Item->Unlock));
 
 		TArray<FString> Errors;
 		TestTrue(FString::Printf(TEXT("%s is valid"), *Id), Item->Validate(Errors));
@@ -2619,7 +2669,7 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 	{
 		TestTrue(FString::Printf(TEXT("%s/%s comes from filter_media.json"), MediaFolder, *AssetName), ExpectedMediaAssets.Contains(AssetName));
 	}
-	TestEqual(TEXT("The slice has three species"), ExpectedSpeciesAssets.Num(), 3);
+	TestEqual(TEXT("The slice has six species and their catalog (M20)"), ExpectedSpeciesAssets.Num(), 7);
 	return true;
 }
 
@@ -2670,6 +2720,7 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 		Same(TEXT("care_notes"), Definition->CareNotes.ToString() == Json.GetStringField(TEXT("care_notes")));
 		Same(TEXT("tank volumes"), Definition->MinTankVolumeL == Json.GetNumberField(TEXT("min_tank_volume_l")) && Definition->MaxTankVolumeL == Json.GetNumberField(TEXT("max_tank_volume_l")));
 		Same(TEXT("price_coins and service_coins"), Definition->PriceCoins == Json.GetIntegerField(TEXT("price_coins")) && Definition->ServiceCoins == Json.GetIntegerField(TEXT("service_coins")));
+		Same(TEXT("unlock"), SameUnlock(Json, Definition->Unlock));
 		const TArray<TSharedPtr<FJsonValue>>& Color = Json.GetArrayField(TEXT("body_color"));
 		const FJsonObject& Values = *Json.GetObjectField(Kind);
 		if (const UAquariaHeaterDefinition* Heater = Cast<UAquariaHeaterDefinition>(Definition))
@@ -2922,11 +2973,14 @@ namespace AquariaContentTests
 		}
 		Tank->Setup.Stocking.Reset();
 		int32 FishCount = 0;
+		// The species the tank is stocked with (species.json also lists species to buy, M20).
+		TSet<FString> StockedSpecies;
 		for (const TSharedPtr<FJsonValue>& Value : SetupFile->GetArrayField(TEXT("stocking")))
 		{
 			const FJsonObject& Entry = *Value->AsObject();
 			Tank->Setup.Stocking.Add({ SpeciesById.FindRef(Entry.GetStringField(TEXT("species"))), static_cast<int32>(Entry.GetIntegerField(TEXT("count"))) });
 			FishCount += static_cast<int32>(Entry.GetIntegerField(TEXT("count")));
+			StockedSpecies.Add(Entry.GetStringField(TEXT("species")));
 		}
 		Tank->GetFilter()->FilterModel = Model;
 		// The startup tank's aquascape, from the imported catalog.
@@ -2994,7 +3048,7 @@ namespace AquariaContentTests
 		Test.TestTrue(TEXT("The tank runs with the imported content"), Tank->IsRunningInSimulation());
 		const UAquariaFishSchoolComponent* School = Tank->GetFishSchool();
 		Test.TestEqual(TEXT("Every stocked fish swims"), School->GetSchool().GetFish().Num(), FishCount);
-		if (Test.TestEqual(TEXT("Every species is drawn"), School->GetSpeciesCount(), SpeciesById.Num()))
+		if (Test.TestEqual(TEXT("Every stocked species is drawn"), School->GetSpeciesCount(), StockedSpecies.Num()))
 		{
 			for (int32 Index = 0; Index < School->GetSpeciesCount(); ++Index)
 			{
@@ -3174,6 +3228,11 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 	{
 		const UAquariaObjectiveCatalog* Objectives = LoadContent<UAquariaObjectiveCatalog>(ObjectivesFolder, ObjectivesFile->GetStringField(TEXT("catalog_asset_name")));
 		TestTrue(TEXT("The tank's objective catalog is the imported one (M19)"), Objectives && Setup.ObjectiveCatalog.Get() == Objectives);
+	}
+	if (const TSharedPtr<FJsonObject> SpeciesFile = LoadDataFile(*this, TEXT("species.json")))
+	{
+		const UAquariaSpeciesCatalog* Catalog = LoadContent<UAquariaSpeciesCatalog>(SpeciesFolder, SpeciesFile->GetStringField(TEXT("catalog_asset_name")));
+		TestTrue(TEXT("The tank's species catalog is the imported one (M20)"), Catalog && Setup.SpeciesCatalog.Get() == Catalog);
 	}
 
 	const TArray<TSharedPtr<FJsonValue>>& Stocking = Json.GetArrayField(TEXT("stocking"));
@@ -3369,6 +3428,151 @@ bool FAquariaEngineShapesTest::RunTest(const FString& Parameters)
 	TestTrue(FString::Printf(TEXT("On the largest tail fin (%.1f cm tall), the drawn tip is at most %.4f cm outside the planned cone, within the %.2f cm swim clearance margin"),
 		TallestTailFinCm, WorstOnTheLargestFinCm, FAquariaSwimProfile::ClearanceMarginCm), WorstOnTheLargestFinCm <= FAquariaSwimProfile::ClearanceMarginCm);
 #endif
+	return true;
+}
+
+// M20: unlock rules on content. Each definition's rule is validated with it; a tank's setup
+// refuses a rule that needs a goal its objective catalog lacks (it could never unlock), validates
+// its species catalog, and warns about starting content a new game has not unlocked.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSetupUnlocksTest, "Aquaria.Content.SetupUnlocks", AquariaTest::Flags)
+
+bool FAquariaSetupUnlocksTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaContentTests;
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Small = AquariaTest::MakeSpecies(TEXT("species.test_small"), 3.5, 0.5, 0.35, 0.75);
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Large = AquariaTest::MakeSpecies(TEXT("species.test_large"), 8.0, 6.0, 0.4, 0.9);
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	const AquariaTest::FTestScape Scape;
+	const AquariaTest::FTestObjectives Objectives;
+	FAquariaUnlockRule Broken;
+	Broken.MinReputation = 150.0;
+
+	// Each kind of definition validates its rule.
+	{
+		auto Refuses = [&](const TCHAR* What, TFunctionRef<bool(TArray<FString>&)> Validate)
+		{
+			TArray<FString> Errors;
+			const bool bValid = Validate(Errors);
+			TestTrue(FString::Printf(TEXT("%s with reputation 150 to unlock is refused (%s)"), What, *FString::Join(Errors, TEXT(" | "))),
+				!bValid && ContainsText(Errors, TEXT("Unlock: MinReputation must be within 0..100")));
+		};
+		const TStrongObjectPtr<UAquariaSpeciesDefinition> Species = AquariaTest::MakeSpecies(TEXT("species.test_rule"), 4.0, 1.0, 0.3, 0.7);
+		Species->Unlock = Broken;
+		Refuses(TEXT("A species"), [&](TArray<FString>& Errors) { return Species->Validate(Errors); });
+		const TStrongObjectPtr<UAquariaHeaterDefinition> Heater = AquariaTest::MakeHeater(TEXT("heater.test_rule"), 100.0, 25.0, 2.5, 50.0, 150.0);
+		Heater->Unlock = Broken;
+		Refuses(TEXT("A heater"), [&](TArray<FString>& Errors) { return Heater->Validate(Errors); });
+		const TStrongObjectPtr<UAquariaFilterModelDefinition> Filter = AquariaTest::MakeFilterModel();
+		Filter->Unlock = Broken;
+		Refuses(TEXT("A filter model"), [&](TArray<FString>& Errors) { return Filter->Validate(Errors); });
+		const TStrongObjectPtr<UAquariaFilterMediaDefinition> Medium = AquariaTest::MakeMedium(Model->Spec.MediaSlots[0]);
+		Medium->Unlock = Broken;
+		Refuses(TEXT("A medium"), [&](TArray<FString>& Errors) { return Medium->Validate(Errors); });
+		const TStrongObjectPtr<UAquariaScapeItemDefinition> Item = AquariaTest::MakeScapeItem(TEXT("scape.test_rule"), EAquariaScapeCategory::Rock, EAquariaScapeShape::Rounded, FVector(10.0), 0.25);
+		Item->Unlock = Broken;
+		Refuses(TEXT("An aquascape item"), [&](TArray<FString>& Errors) { return Item->Validate(Errors); });
+	}
+
+	FAquariaTankSetup Setup = AquariaTest::MakeSetup(Small.Get(), Large.Get(), Scape);
+	Setup.ObjectiveCatalog = Objectives.Catalog.Get();
+	auto Validate = [&](const FAquariaTankSetup& Candidate, TArray<FString>& OutErrors, TArray<FString>& OutWarnings)
+	{
+		OutErrors.Reset();
+		OutWarnings.Reset();
+		return AquariaTankSetup::Validate(Candidate, Model.Get(), OutErrors, OutWarnings);
+	};
+	TArray<FString> Errors;
+	TArray<FString> Warnings;
+	TestTrue(FString::Printf(TEXT("The setup is valid with nothing locked (%s)"), *FString::Join(Errors, TEXT(" | "))), Validate(Setup, Errors, Warnings) && Warnings.IsEmpty());
+
+	// A catalog offer that needs a goal the catalog has: fine; one it lacks: it could never unlock.
+	Scape.Equipment.Long->Unlock.RequiredObjectives = { TEXT("objective.test.cycle") };
+	Scape.Media.Floss->Unlock.MinReputation = 30.0;
+	TestTrue(TEXT("Offers that unlock with a known goal or a reputation are fine"), Validate(Setup, Errors, Warnings) && Warnings.IsEmpty());
+	Scape.Equipment.Long->Unlock.RequiredObjectives = { TEXT("objective.test.never") };
+	TestFalse(TEXT("An offer that needs a goal the catalog lacks is refused"), Validate(Setup, Errors, Warnings));
+	TestTrue(FString::Printf(TEXT("...saying it could never unlock (%s)"), *FString::Join(Errors, TEXT(" | "))),
+		ContainsText(Errors, TEXT("heater.test_300w unlocks with objective.test.never, which the objective catalog does not offer: it could never unlock.")) && Errors.Num() == 1);
+	Scape.Equipment.Long->Unlock = FAquariaUnlockRule();
+	Scape.Carpet->Unlock.RequiredObjectives = { TEXT("objective.test.never") };
+	TestTrue(TEXT("...an aquascape item too"), !Validate(Setup, Errors, Warnings) && ContainsText(Errors, TEXT("scape.test_carpet unlocks with objective.test.never")));
+	Scape.Carpet->Unlock = FAquariaUnlockRule();
+	{
+		FAquariaTankSetup NoGoals = Setup;
+		NoGoals.ObjectiveCatalog = Scape.NoObjectives.Get();
+		Scape.Media.Zeolite->Unlock.RequiredObjectives = { TEXT("objective.test.cycle") };
+		TestTrue(TEXT("...and a medium, against a catalog with no goals"), !Validate(NoGoals, Errors, Warnings) && ContainsText(Errors, TEXT("media.zeolite unlocks with objective.test.cycle")));
+		// The objectives are the player's: a tank with no catalog of its own may rely on another tank's.
+		NoGoals.ObjectiveCatalog = nullptr;
+		TestTrue(FString::Printf(TEXT("Without an objective catalog it is allowed (%s)"), *FString::Join(Errors, TEXT(" | "))), Validate(NoGoals, Errors, Warnings));
+		TestTrue(FString::Printf(TEXT("...with a warning (%s)"), *FString::Join(Warnings, TEXT(" | "))),
+			ContainsText(Warnings, TEXT("media.zeolite unlocks with objective.test.cycle, and this tank has no objective catalog: it unlocks only if another tank's catalog offers it.")));
+		Scape.Media.Zeolite->Unlock = FAquariaUnlockRule();
+	}
+	// A filter offered with media that unlock later than it: a warning, since they would come early
+	// with it (after the review). The catalog offers the starting filter.
+	{
+		UAquariaEquipmentCatalog* Equipment = Scape.Equipment.Catalog.Get();
+		Equipment->Filters.Add(Model.Get());
+		{
+			const bool bValid = Validate(Setup, Errors, Warnings);
+			TestTrue(FString::Printf(TEXT("A filter offered with media as free as it is fine (%s | %s)"), *FString::Join(Errors, TEXT(" | ")), *FString::Join(Warnings, TEXT(" | "))), bValid && Warnings.IsEmpty());
+		}
+		Scape.Media.Rings->Unlock.MinReputation = 30.0;
+		TestTrue(FString::Printf(TEXT("A filter whose media unlock later is allowed, with a warning (%s)"), *FString::Join(Warnings, TEXT(" | "))), Validate(Setup, Errors, Warnings)
+			&& ContainsText(Warnings, TEXT("Filter filter.test_canister comes with media.rings, which unlocks later than the filter: swapping the filter in gives it early.")));
+		Model->Unlock.MinReputation = 30.0;
+		TestFalse(TEXT("...not once the filter asks as much"), Validate(Setup, Errors, Warnings) && ContainsText(Warnings, TEXT("Filter filter.test_canister comes with")));
+		Scape.Media.Rings->Unlock.RequiredObjectives = { TEXT("objective.test.cycle") };
+		TestTrue(TEXT("...or a goal it does not ask"), Validate(Setup, Errors, Warnings) && ContainsText(Warnings, TEXT("Filter filter.test_canister comes with media.rings")));
+		Scape.Media.Rings->Unlock = FAquariaUnlockRule();
+		Model->Unlock = FAquariaUnlockRule();
+		Equipment->Filters.Remove(Model.Get());
+	}
+
+	// Starting content a new game has not unlocked: allowed, with a warning.
+	Scape.Equipment.Large->Unlock.MinReputation = 30.0;
+	TestTrue(TEXT("A starting heater that asks for reputation 30 is allowed"), Validate(Setup, Errors, Warnings));
+	TestTrue(FString::Printf(TEXT("...with a warning (%s)"), *FString::Join(Warnings, TEXT(" | "))),
+		Warnings.Num() == 1 && ContainsText(Warnings, TEXT("The tank starts with heater.test_200w, which a new game has not unlocked yet.")));
+	Scape.Equipment.Large->Unlock = FAquariaUnlockRule();
+	Scape.Media.Sponge->Unlock.RequiredObjectives = { TEXT("objective.test.cycle") };
+	TestTrue(TEXT("...a starting medium"), Validate(Setup, Errors, Warnings) && ContainsText(Warnings, TEXT("The tank starts with media.sponge")));
+	Scape.Media.Sponge->Unlock = FAquariaUnlockRule();
+	Small->Unlock.MinReputation = 25.0;
+	TestTrue(TEXT("...a stocked species"), Validate(Setup, Errors, Warnings) && ContainsText(Warnings, TEXT("The tank starts with species.test_small")));
+	Small->Unlock = FAquariaUnlockRule();
+	Scape.Stone->Unlock.MinReputation = 25.0;
+	TestTrue(TEXT("...a starting aquascape item"), Validate(Setup, Errors, Warnings) && ContainsText(Warnings, TEXT("The tank starts with scape.test_stone")));
+	Scape.Stone->Unlock = FAquariaUnlockRule();
+	Model->Unlock.MinReputation = 25.0;
+	TestTrue(TEXT("...the starting filter"), Validate(Setup, Errors, Warnings) && ContainsText(Warnings, *FString::Printf(TEXT("The tank starts with %s"), *Model->GetModelId().ToString())));
+	Model->Unlock = FAquariaUnlockRule();
+	Scape.Equipment.Large->Unlock.MinReputation = AquariaEconomy::StartingReputation;
+	TestTrue(TEXT("A rule a new game already meets is no warning"), Validate(Setup, Errors, Warnings) && Warnings.IsEmpty());
+	Scape.Equipment.Large->Unlock = FAquariaUnlockRule();
+
+	// The species catalog: checked whole, its rules against the goals, and the stocking against it.
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Rare = AquariaTest::MakeSpecies(TEXT("species.test_rare"), 5.0, 2.0, 0.3, 0.7);
+	const TStrongObjectPtr<UAquariaSpeciesCatalog> Catalog(NewObject<UAquariaSpeciesCatalog>(GetTransientPackage(), NAME_None, RF_Transient));
+	Catalog->Species = { Small.Get(), Large.Get(), Rare.Get() };
+	Setup.SpeciesCatalog = Catalog.Get();
+	TestTrue(TEXT("A species catalog with the stocked species is fine"), Validate(Setup, Errors, Warnings) && Warnings.IsEmpty());
+	Rare->Unlock.RequiredObjectives = { TEXT("objective.test.never") };
+	TestTrue(TEXT("A catalog species that needs a missing goal is refused"), !Validate(Setup, Errors, Warnings) && ContainsText(Errors, TEXT("species.test_rare unlocks with objective.test.never")));
+	Rare->Unlock = Broken;
+	TestTrue(FString::Printf(TEXT("A catalog species with a broken rule is refused (%s)"), *FString::Join(Errors, TEXT(" | "))), !Validate(Setup, Errors, Warnings)
+		&& ContainsText(Errors, TEXT("Species catalog")) && ContainsText(Errors, TEXT("(species.test_rare): Unlock: MinReputation must be within 0..100")));
+	Rare->Unlock = FAquariaUnlockRule();
+	Catalog->Species = { Small.Get(), Large.Get(), nullptr, Small.Get() };
+	TestTrue(TEXT("...as is a catalog with a missing entry or a species twice"), !Validate(Setup, Errors, Warnings) && ContainsText(Errors, TEXT("Catalog species 2 is missing."))
+		&& ContainsText(Errors, TEXT("Catalog species 3: species.test_small is listed twice.")));
+	Catalog->Species = { Small.Get(), Rare.Get() };
+	TestTrue(TEXT("A stocked species the catalog lacks is allowed"), Validate(Setup, Errors, Warnings));
+	TestTrue(FString::Printf(TEXT("...with a warning that the encyclopedia does not list it (%s)"), *FString::Join(Warnings, TEXT(" | "))),
+		Warnings.Num() == 1 && ContainsText(Warnings, TEXT("species.test_large is stocked but not in the species catalog, so the encyclopedia does not list it.")));
+	TestTrue(TEXT("UAquariaSpeciesCatalog finds a species by id"), Catalog->FindSpecies(TEXT("species.test_rare")) == Rare.Get() && !Catalog->FindSpecies(TEXT("species.test_large"))
+		&& Catalog->GetSpecies().Num() == 2);
 	return true;
 }
 

@@ -31,6 +31,7 @@ bool UAquariaScapeItemDefinition::Validate(TArray<FString>& OutErrors) const
 	{
 		OutErrors.Add(FString::Printf(TEXT("ItemId must start with \"scape.\" and contain no spaces (is \"%s\")."), *Id));
 	}
+	AquariaUnlocks::ValidateRule(Unlock, TEXT("Unlock"), OutErrors);
 	if (DisplayName.IsEmpty())
 	{
 		OutErrors.Add(TEXT("DisplayName must be set."));

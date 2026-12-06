@@ -236,6 +236,7 @@ namespace AquariaSaveCodecImpl
 			Completed.Add(ObjectValue(Item));
 		}
 		Json->SetArrayField(TEXT("completed"), MoveTemp(Completed));
+		Json->SetNumberField(TEXT("peak_reputation"), Progression.PeakReputation);
 		return Json;
 	}
 
@@ -1493,6 +1494,26 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 		Root.SetObjectField(TEXT("progression"), AquariaSaveCodecImpl::WriteProgression(FAquariaProgressionState()));
 		return true;
 	} });
+	Steps.Add({ 14, TEXT("unlocks (version 14 saves did not keep the highest reputation reached): it starts at the reputation saved, or a new game's if that is lower."),
+		[](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TSharedPtr<FJsonObject>* Progression = nullptr;
+		if (!Root.TryGetObjectField(TEXT("progression"), Progression) || !Progression->IsValid())
+		{
+			OutErrors.Add(TEXT("progression: is missing or not an object."));
+			return false;
+		}
+		double Reputation = AquariaEconomy::StartingReputation;
+		const TSharedPtr<FJsonObject>* Economy = nullptr;
+		if (Root.TryGetObjectField(TEXT("economy"), Economy) && Economy->IsValid())
+		{
+			(*Economy)->TryGetNumberField(TEXT("reputation"), Reputation);
+		}
+		// A reputation the reader will refuse is left for it to report; the peak only has to be sound.
+		const double Peak = FMath::IsFinite(Reputation) ? FMath::Clamp(FMath::Max(Reputation, AquariaEconomy::StartingReputation), 0.0, AquariaEconomy::MaxReputation) : AquariaEconomy::StartingReputation;
+		(*Progression)->SetNumberField(TEXT("peak_reputation"), Peak);
+		return true;
+	} });
 	return FAquariaSaveMigrator(AquariaSave::CurrentSchemaVersion, MoveTemp(Steps));
 }
 
@@ -1706,6 +1727,7 @@ bool AquariaSaveCodec::FromJson(const FJsonObject& Root, FAquariaSaveData& OutDa
 			Entry.RewardCoins = Item.Number(TEXT("reward_coins"));
 			Entry.RewardReputation = Item.Number(TEXT("reward_reputation"));
 		});
+		OutData.Progression.PeakReputation = Progression.Number(TEXT("peak_reputation"));
 	});
 
 	if (OutErrors.Num() == ErrorsBefore)

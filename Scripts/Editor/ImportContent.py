@@ -1,6 +1,7 @@
 """Import AQUARIA content from Data/*.json into the project. Safe to run repeatedly.
 
-- Data/species.json       -> /Game/Aquaria/Data/Species/<asset_name>  (UAquariaSpeciesDefinition)
+- Data/species.json       -> /Game/Aquaria/Data/Species/<asset_name>  (UAquariaSpeciesDefinition), and
+  /Game/Aquaria/Data/Species/<catalog_asset_name> (UAquariaSpeciesCatalog) listing every species in file order
 - Data/filter_media.json  -> /Game/Aquaria/Data/Media/<asset_name>    (UAquariaFilterMediaDefinition), and
   /Game/Aquaria/Data/Media/<catalog_asset_name> (UAquariaFilterMediaCatalog) listing every medium in file order
 - Data/filter_models.json -> /Game/Aquaria/Data/Filters/<asset_name>  (UAquariaFilterModelDefinition), each
@@ -18,7 +19,12 @@
 - Data/tank_setup.json    -> the single AAquariaTankActor in the startup map (created if missing),
   including its TankId (tank_id), so the startup tank's identity is reproducible, its aquascape
   catalog and starting aquascape, its filter media catalog, its room, its heater, light, air
-  pump and feeder, its equipment catalog and the objective catalog.
+  pump and feeder, its equipment catalog, the objective catalog and the species catalog.
+
+Every species, filter, medium, aquascape item and equipment entry has an "unlock" (M20): the
+reputation the player must have reached (min_reputation, 0..100) and the objectives they must have
+completed (objectives, ids from objectives.json) before it is offered; 0 and [] offer it from the
+start.
 
 The import runs in stages and writes nothing unless every stage succeeds:
 1. Check all seven data files: known and required fields, value types, ids, references.
@@ -214,6 +220,36 @@ def check_price(checker, container, key, where, prefix=""):
         checker.report(where, prefix + key, f"must be within 0..{MAX_PRICE_COINS} coins (is {value!r})")
 
 
+# An entry's unlock (M20): the reputation reached and the objectives completed it needs.
+UNLOCK_FIELDS = ("min_reputation", "objectives")
+MAX_REPUTATION = 100.0
+# AquariaUnlocks::MaxRequiredObjectives
+MAX_UNLOCK_OBJECTIVES = 8
+
+
+def check_unlock(checker, entry, where, objective_ids):
+    """An entry's "unlock": min_reputation within 0..MAX_REPUTATION and objectives that objectives.json has, none twice."""
+    if entry is None or "unlock" not in entry:
+        return  # A missing key was reported by fields().
+    unlock = checker.fields(entry["unlock"], where, "unlock", UNLOCK_FIELDS)
+    reputation = checker.number(unlock, "min_reputation", where, "unlock.")
+    if reputation is not None and not 0.0 <= reputation <= MAX_REPUTATION:
+        checker.report(where, "unlock.min_reputation", f"must be within 0..{MAX_REPUTATION:g} (is {reputation!r})")
+    objectives = checker.items(unlock, "objectives", where, "unlock.")
+    if len(objectives) > MAX_UNLOCK_OBJECTIVES:
+        checker.report(where, "unlock.objectives", f"may list at most {MAX_UNLOCK_OBJECTIVES} objectives (has {len(objectives)})")
+    seen = set()
+    for index, objective in enumerate(objectives):
+        field = f"unlock.objectives[{index}]"
+        if not isinstance(objective, str) or ID_PATTERN.match(objective) is None:
+            checker.report(where, field, f"must be an objective id (is {kind(objective)}: {objective!r})")
+        elif objective not in objective_ids:
+            checker.report(where, field, f"'{objective}' is not an objective in objectives.json")
+        elif objective in seen:
+            checker.report(where, field, f"'{objective}' is listed twice")
+        seen.add(objective)
+
+
 def entry_where(index, entry):
     if isinstance(entry, dict) and is_text(entry.get("id")):
         return f"entry '{entry['id']}'"
@@ -234,27 +270,27 @@ def check_unique(checker, entries, key, what):
 
 SPECIES_FIELDS = ("id", "asset_name", "common_name", "scientific_name", "data_status", "source_notes", "water_type",
                   "adult_length_cm", "adult_body_mass_g", "temperature_c", "ph", "diet", "temperament",
-                  "social_group_minimum", "care_difficulty", "habitat", "care_notes", "movement", "animation", "visual")
+                  "social_group_minimum", "care_difficulty", "habitat", "care_notes", "unlock", "movement", "animation", "visual")
 MOVEMENT_NUMBERS = ("cruise_speed_cm_per_s", "max_speed_cm_per_s", "turn_rate_deg_per_s", "schooling_weight",
                     "swim_height_min_fraction", "swim_height_max_fraction", "wander_radius_cm", "hover_tendency")
 ANIMATION_NUMBERS = ("tail_beat_hz", "tail_swing_deg")
 FILTER_FIELDS = ("id", "asset_name", "display_name", "data_status", "source_notes", "type", "nominal_flow_lph", "power_w",
                  "rated_tank_volume_l", "media_resistance_factor", "surface_agitation", "air_lift_water_per_air", "pump_life_hours", "media_slots",
                  "footprint_cm", "intake_pipe_radius_cm", "outlet_pipe_radius_cm", "body_color", "maintenance_notes", "price_coins",
-                 "service_coins")
+                 "service_coins", "unlock")
 MEDIA_FIELDS = ("id", "asset_name", "display_name", "data_status", "description", "care_notes", "process",
                 "capture_efficiency", "debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_target",
-                "chemical_capacity_mg", "chemical_efficiency", "price_coins")
+                "chemical_capacity_mg", "chemical_efficiency", "price_coins", "unlock")
 MEDIA_NUMBERS = ("capture_efficiency", "debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_capacity_mg",
                  "chemical_efficiency")
 GEOMETRY_FIELDS = ("interior_width_cm", "interior_depth_cm", "interior_height_cm", "water_level_cm", "substrate_depth_cm",
                    "glass_thickness_cm", "stand_height_cm")
 SCAPE_FIELDS = ("id", "asset_name", "display_name", "data_status", "description", "category", "plant_zone", "shape",
-                "base_size_cm", "min_scale", "max_scale", "sink_fraction", "tannin_mg", "tannin_release_per_day", "color")
+                "base_size_cm", "min_scale", "max_scale", "sink_fraction", "tannin_mg", "tannin_release_per_day", "color", "unlock")
 # Plants (category "plant") also have "plant", with these fields; other items have none.
 PLANT_FIELDS = ("full_dry_mass_mg", "max_growth_per_day", "light_half_saturation", "nitrogen_fraction", "temperature_c")
 EQUIPMENT_FIELDS = ("id", "asset_name", "kind", "display_name", "data_status", "description", "care_notes",
-                    "min_tank_volume_l", "max_tank_volume_l", "price_coins", "service_coins", "body_color")
+                    "min_tank_volume_l", "max_tank_volume_l", "price_coins", "service_coins", "body_color", "unlock")
 # equipment.json's supplies (M18): what feeder food and a dose of buffer cost.
 SUPPLIES_FIELDS = ("food_coins_per_g", "buffer_dose_coins")
 # Each kind of equipment adds one object, named after the kind, with these number fields (and the
@@ -293,14 +329,17 @@ TANK_FIELDS = ("schema_version", "notes", "map", "actor_label", "tank_id", "loca
 PLACEMENT_FIELDS = ("item", "position_cm", "yaw_deg", "scale")
 
 
-def check_species_file(data, problems):
+def check_species_file(data, problems, objective_ids):
     checker = Checker("species.json", problems)
-    entries = checker.header(data, "species")
+    entries = checker.header(data, "species", ("catalog_asset_name",))
+    if isinstance(data, dict):
+        checker.asset_name(data, "catalog_asset_name", "")
     for index, entry in enumerate(entries):
         where = entry_where(index, entry)
         entry = checker.fields(entry, where, "", SPECIES_FIELDS)
         if entry is None:
             continue
+        check_unlock(checker, entry, where, objective_ids)
         checker.identifier(entry, "id", where)
         checker.asset_name(entry, "asset_name", where)
         for key in ("common_name", "scientific_name", "source_notes", "habitat", "care_notes"):
@@ -329,10 +368,12 @@ def check_species_file(data, problems):
         checker.number(visual, "body_width_ratio", where, "visual.")
     check_unique(checker, entries, "id", "id")
     check_unique(checker, entries, "asset_name", "asset_name")
+    if isinstance(data, dict) and any(isinstance(entry, dict) and entry.get("asset_name") == data.get("catalog_asset_name") for entry in entries):
+        checker.report("", "catalog_asset_name", "repeats a species' asset_name")
     return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
 
 
-def check_media_file(data, problems):
+def check_media_file(data, problems, objective_ids):
     checker = Checker("filter_media.json", problems)
     entries = checker.header(data, "media", ("catalog_asset_name",))
     if isinstance(data, dict):
@@ -342,6 +383,7 @@ def check_media_file(data, problems):
         entry = checker.fields(entry, where, "", MEDIA_FIELDS)
         if entry is None:
             continue
+        check_unlock(checker, entry, where, objective_ids)
         checker.identifier(entry, "id", where)
         checker.asset_name(entry, "asset_name", where)
         for key in ("display_name", "description", "care_notes"):
@@ -359,7 +401,7 @@ def check_media_file(data, problems):
     return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
 
 
-def check_equipment_file(data, problems):
+def check_equipment_file(data, problems, objective_ids):
     """Returns the ids of each kind of equipment: {"heater": {...}, "light": {...}, "air_pump": {...}, "feeder": {...}}."""
     checker = Checker("equipment.json", problems)
     entries = checker.header(data, "equipment", ("catalog_asset_name", "supplies"))
@@ -380,6 +422,7 @@ def check_equipment_file(data, problems):
         entry = checker.fields(entry, where, "", EQUIPMENT_FIELDS + ((equipment_kind,) if kind_fields else ()))
         if entry is None:
             continue
+        check_unlock(checker, entry, where, objective_ids)
         checker.identifier(entry, "id", where)
         checker.asset_name(entry, "asset_name", where)
         for key in ("display_name", "description", "care_notes"):
@@ -420,7 +463,7 @@ def check_equipment_file(data, problems):
     return ids_by_kind
 
 
-def check_filter_file(data, problems, media_ids):
+def check_filter_file(data, problems, media_ids, objective_ids):
     checker = Checker("filter_models.json", problems)
     entries = checker.header(data, "filters")
     for index, entry in enumerate(entries):
@@ -428,6 +471,7 @@ def check_filter_file(data, problems, media_ids):
         entry = checker.fields(entry, where, "", FILTER_FIELDS)
         if entry is None:
             continue
+        check_unlock(checker, entry, where, objective_ids)
         checker.identifier(entry, "id", where)
         checker.asset_name(entry, "asset_name", where)
         for key in ("display_name", "source_notes", "maintenance_notes"):
@@ -457,7 +501,7 @@ def check_filter_file(data, problems, media_ids):
     return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
 
 
-def check_scape_file(data, problems):
+def check_scape_file(data, problems, objective_ids):
     checker = Checker("scape_items.json", problems)
     entries = checker.header(data, "items", ("catalog_asset_name",))
     if isinstance(data, dict):
@@ -466,6 +510,7 @@ def check_scape_file(data, problems):
         where = entry_where(index, entry)
         is_plant = isinstance(entry, dict) and entry.get("category") == "plant"
         entry = checker.fields(entry, where, "", SCAPE_FIELDS + (("plant",) if is_plant else ()))
+        check_unlock(checker, entry, where, objective_ids)
         if entry is None:
             continue
         plant = checker.fields(entry["plant"], where, "plant", PLANT_FIELDS) if is_plant and "plant" in entry else None
@@ -631,12 +676,13 @@ def read_and_check_data():
     objectives_data = read_json("objectives.json")
     setup_data = read_json("tank_setup.json")
     problems = []
-    species_ids = check_species_file(species_data, problems)
-    media_ids = check_media_file(media_data, problems)
-    filter_ids = check_filter_file(filter_data, problems, media_ids)
-    scape_ids = check_scape_file(scape_data, problems)
-    equipment_ids = check_equipment_file(equipment_data, problems)
-    check_objectives_file(objectives_data, problems)
+    # Objectives first: the other files' unlocks name them (M20).
+    objective_ids = check_objectives_file(objectives_data, problems)
+    species_ids = check_species_file(species_data, problems, objective_ids)
+    media_ids = check_media_file(media_data, problems, objective_ids)
+    filter_ids = check_filter_file(filter_data, problems, media_ids, objective_ids)
+    scape_ids = check_scape_file(scape_data, problems, objective_ids)
+    equipment_ids = check_equipment_file(equipment_data, problems, objective_ids)
     check_tank_file(setup_data, problems, species_ids, filter_ids, scape_ids, equipment_ids)
     if problems:
         for problem in problems:
@@ -775,6 +821,7 @@ def apply_species(entry):
         "care_difficulty": enum_member(unreal.AquariaCareDifficulty, entry["care_difficulty"]),
         "habitat": entry["habitat"],
         "care_notes": entry["care_notes"],
+        "unlock": unlock_rule(entry["unlock"]),
         "cruise_speed_cm_per_sec": float(movement["cruise_speed_cm_per_s"]),
         "max_speed_cm_per_sec": float(movement["max_speed_cm_per_s"]),
         "turn_rate_deg_per_sec": float(movement["turn_rate_deg_per_s"]),
@@ -791,6 +838,19 @@ def apply_species(entry):
         "body_height_ratio": float(visual["body_height_ratio"]),
         "body_width_ratio": float(visual["body_width_ratio"]),
     })
+    return Staged(asset, created, changed)
+
+
+def unlock_rule(unlock):
+    """An entry's unlock (M20) as the definitions' FAquariaUnlockRule."""
+    return unreal.AquariaUnlockRule(
+        min_reputation=float(unlock["min_reputation"]),
+        required_objectives=[unreal.Name(objective) for objective in unlock["objectives"]])
+
+
+def apply_species_catalog(asset_name, species):
+    asset, created = get_or_create_asset(asset_name, SPECIES_PATH, unreal.AquariaSpeciesCatalog)
+    changed = set_properties(asset, {"species": species})
     return Staged(asset, created, changed)
 
 
@@ -816,6 +876,7 @@ def apply_medium(entry):
         "care_notes": entry["care_notes"],
         "spec": media_spec(entry),
         "price_coins": int(entry["price_coins"]),
+        "unlock": unlock_rule(entry["unlock"]),
     })
     return Staged(asset, created, changed)
 
@@ -853,6 +914,7 @@ def apply_filter(entry, media_entries_by_id):
         "maintenance_notes": entry["maintenance_notes"],
         "price_coins": int(entry["price_coins"]),
         "service_coins": int(entry["service_coins"]),
+        "unlock": unlock_rule(entry["unlock"]),
     })
     return Staged(asset, created, changed)
 
@@ -876,6 +938,7 @@ def apply_scape_item(entry):
         "tannin_release_per_day": float(entry["tannin_release_per_day"]),
         "color": linear_color(entry["color"]),
         "plant_spec": plant_spec(entry.get("plant")),
+        "unlock": unlock_rule(entry["unlock"]),
     })
     return Staged(asset, created, changed)
 
@@ -912,6 +975,7 @@ def apply_heater(entry):
         "max_tank_volume_l": float(entry["max_tank_volume_l"]),
         "price_coins": int(entry["price_coins"]),
         "service_coins": int(entry["service_coins"]),
+        "unlock": unlock_rule(entry["unlock"]),
         "spec": spec,
         "default_setpoint_c": float(heater["default_setpoint_c"]),
         "length_cm": float(heater["length_cm"]),
@@ -937,6 +1001,7 @@ def apply_light(entry):
         "max_tank_volume_l": float(entry["max_tank_volume_l"]),
         "price_coins": int(entry["price_coins"]),
         "service_coins": int(entry["service_coins"]),
+        "unlock": unlock_rule(entry["unlock"]),
         "spec": spec,
         "default_on_hour": float(light["default_on_hour"]),
         "default_off_hour": float(light["default_off_hour"]),
@@ -964,6 +1029,7 @@ def apply_air_pump(entry):
         "max_tank_volume_l": float(entry["max_tank_volume_l"]),
         "price_coins": int(entry["price_coins"]),
         "service_coins": int(entry["service_coins"]),
+        "unlock": unlock_rule(entry["unlock"]),
         "spec": spec,
         "default_mode": enum_member(unreal.AquariaAirPumpMode, air_pump["default_mode"]),
         "stone_length_cm": float(air_pump["stone_length_cm"]),
@@ -991,6 +1057,7 @@ def apply_feeder(entry):
         "max_tank_volume_l": float(entry["max_tank_volume_l"]),
         "price_coins": int(entry["price_coins"]),
         "service_coins": int(entry["service_coins"]),
+        "unlock": unlock_rule(entry["unlock"]),
         "spec": spec,
         "default_feeding_hours": [float(hour) for hour in feeder["default_feeding_hours"]],
         "default_portion_mg": float(feeder["default_portion_mg"]),
@@ -1054,7 +1121,7 @@ def apply_scape_catalog(asset_name, items):
 # ----------------------------------------------------------------------------- stage 4: the tank
 
 def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by_id, catalog, media_catalog, equipment_by_id,
-               equipment_catalog, objective_catalog):
+               equipment_catalog, objective_catalog, species_catalog):
     changed = []
     label = setup_data["actor_label"]
     location = vector(setup_data["location_cm"])
@@ -1109,6 +1176,7 @@ def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by
         heater_setpoint_c=float(heater_data["setpoint_c"]) if heater_data is not None else 25.0,
         equipment_catalog=equipment_catalog,
         objective_catalog=objective_catalog,
+        species_catalog=species_catalog,
         light_model=equipment_by_id[light_data["model"]] if light_data is not None else None,
         light_on_hour=float(light_data["on_hour"]) if light_data is not None else 10.0,
         light_off_hour=float(light_data["off_hour"]) if light_data is not None else 20.0,
@@ -1195,6 +1263,8 @@ def import_content():
         staged = apply_species(entry)
         species_by_id[entry["id"]] = staged.obj
         staged_assets.append(staged)
+    staged_species_catalog = apply_species_catalog(species_data["catalog_asset_name"], [species_by_id[entry["id"]] for entry in species_data["species"]])
+    staged_assets.append(staged_species_catalog)
     media_by_id = {}
     for entry in media_data["media"]:
         staged = apply_medium(entry)
@@ -1234,7 +1304,8 @@ def import_content():
                                                        [objectives_by_id[entry["id"]] for entry in objectives_data["objectives"]])
     staged_assets.append(staged_objective_catalog)
     staged_tank = apply_tank(tank, tank_created, setup_data, species_by_id, filters_by_id, scape_by_id, staged_catalog.obj,
-                             staged_media_catalog.obj, equipment_by_id, staged_equipment_catalog.obj, staged_objective_catalog.obj)
+                             staged_media_catalog.obj, equipment_by_id, staged_equipment_catalog.obj, staged_objective_catalog.obj,
+                             staged_species_catalog.obj)
 
     validate(staged_assets + [staged_tank])
     save_assets(staged_assets)

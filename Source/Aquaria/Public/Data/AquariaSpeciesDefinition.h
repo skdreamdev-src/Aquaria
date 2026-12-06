@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "AquariaSpeciesSpec.h"
+#include "AquariaUnlocks.h"
 #include "Data/AquariaDataTypes.h"
 #include "Fish/AquariaFishSchoolSim.h"
 #include "AquariaSpeciesDefinition.generated.h"
@@ -65,6 +66,13 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Care", meta = (MultiLine = "true"))
 	FText CareNotes;
+
+	/**
+	 * What the player must achieve before it is offered (the encyclopedia shows it either way) (M20; a placeholder): a reputation reached
+	 * and objectives completed. Empty: offered from the start.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression")
+	FAquariaUnlockRule Unlock;
 
 	/** Usual swimming speed, cm/s. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Movement", meta = (ClampMin = "0.1"))
@@ -158,6 +166,33 @@ public:
 
 	/** Swimming zone for display ("Bottom", "Middle", ...), derived from the height band. */
 	FText GetSwimmingZoneLabel() const;
+
+#if WITH_EDITOR
+	virtual EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;
+#endif
+};
+
+/**
+ * Every species the game knows (M20), in the encyclopedia's order: the encyclopedia lists them,
+ * locked or not. Created from Data/species.json by Scripts/Editor/ImportContent.py.
+ */
+UCLASS(BlueprintType)
+class AQUARIA_API UAquariaSpeciesCatalog : public UPrimaryDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Catalog")
+	TArray<TObjectPtr<UAquariaSpeciesDefinition>> Species;
+
+	/** The species with this id, or null. */
+	const UAquariaSpeciesDefinition* FindSpecies(FName SpeciesId) const;
+
+	/** The catalog's species, in catalog order (missing entries skipped). */
+	TArray<const UAquariaSpeciesDefinition*> GetSpecies() const;
+
+	/** Every species valid, none missing, no id twice. Appends one message per problem. */
+	bool Validate(TArray<FString>& OutErrors) const;
 
 #if WITH_EDITOR
 	virtual EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;

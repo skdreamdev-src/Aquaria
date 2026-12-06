@@ -1,12 +1,13 @@
 {
   "schema_version": 1,
-  "notes": "Filter models (M14: canister, internal, hang-on-back and air-driven sponge). All values are balancing PLACEHOLDERS, not real product specifications. Units are in the field names. media_slots lists the media the filter comes with, by id from filter_media.json; each slot takes media of that medium's process, and copies that medium's capacities (simplified: a medium holds as much in a small filter as in a large one, so the smaller filters differ by the media they take). surface_agitation is how much the return stirs the surface per litre moved (a gameplay figure, 0..5: 1 is a canister's nozzle just under the surface, a hang-on-back's waterfall more, a sponge filter's lift tube less); more stirring trades gas faster. air_lift_water_per_air is the litres of water an air-driven filter lifts per litre of air (0..10; 0 for a filter with its own pump): a sponge filter (type sponge, power_w 0) flows only while the tank's air pump runs, at most nominal_flow_lph. pump_life_hours (M16) is how long its own pump runs before its impeller wears out (more slowly while its mechanical media are clean): its flow falls a little towards the end, and then the filter stops until the pump is serviced; 0 for a sponge filter, which has no pump (its air pump wears instead). footprint_cm is the drawn body: a canister on the stand's shelf, an internal filter against the back glass, a hang-on-back's box behind it, a sponge on the substrate (height without its lift tube). Imported into /Game/Aquaria/Data/Filters by Scripts/Editor/ImportContent.py; the equipment catalog lists every model in this order, and the Filtration panel offers them as swaps. Saves copy an installed filter's values: changing them here changes newly installed filters only. Prices (M18, PLACEHOLDERS, whole coins): price_coins is what a model costs when the player swaps it in (the old filter is not sold back); service_coins what servicing its pump costs (a new impeller; 0 for a filter with no pump).",
+  "notes": "Filter models (M14: canister, internal, hang-on-back and air-driven sponge). All values are balancing PLACEHOLDERS, not real product specifications. Units are in the field names. media_slots lists the media the filter comes with, by id from filter_media.json; each slot takes media of that medium's process, and copies that medium's capacities (simplified: a medium holds as much in a small filter as in a large one, so the smaller filters differ by the media they take). surface_agitation is how much the return stirs the surface per litre moved (a gameplay figure, 0..5: 1 is a canister's nozzle just under the surface, a hang-on-back's waterfall more, a sponge filter's lift tube less); more stirring trades gas faster. air_lift_water_per_air is the litres of water an air-driven filter lifts per litre of air (0..10; 0 for a filter with its own pump): a sponge filter (type sponge, power_w 0) flows only while the tank's air pump runs, at most nominal_flow_lph. pump_life_hours (M16) is how long its own pump runs before its impeller wears out (more slowly while its mechanical media are clean): its flow falls a little towards the end, and then the filter stops until the pump is serviced; 0 for a sponge filter, which has no pump (its air pump wears instead). footprint_cm is the drawn body: a canister on the stand's shelf, an internal filter against the back glass, a hang-on-back's box behind it, a sponge on the substrate (height without its lift tube). Imported into /Game/Aquaria/Data/Filters by Scripts/Editor/ImportContent.py; the equipment catalog lists every model in this order, and the Filtration panel offers them as swaps. Saves copy an installed filter's values: changing them here changes newly installed filters only. Prices (M18, PLACEHOLDERS, whole coins): price_coins is what a model costs when the player swaps it in (the old filter is not sold back); service_coins what servicing its pump costs (a new impeller; 0 for a filter with no pump). unlock (M20, PLACEHOLDERS) is what the player must achieve before the filter is offered as a swap: min_reputation, the highest reputation they have reached (0..100), and objectives, ids from objectives.json they must have completed; 0 and [] offer it from the start. What the startup tank starts with must be unlocked from the start.",
   "filters": [
     {
       "id": "filter.compact_canister",
       "asset_name": "DA_Filter_CompactCanister",
       "display_name": "Compact canister filter",
       "data_status": "placeholder",
+      "unlock": { "min_reputation": 0, "objectives": [] },
       "source_notes": "Balancing placeholders for the vertical slice; not modelled on a specific product.",
       "type": "canister",
       "nominal_flow_lph": 700.0,
@@ -30,6 +31,7 @@
       "asset_name": "DA_Filter_InternalCompact",
       "display_name": "Compact internal filter",
       "data_status": "placeholder",
+      "unlock": { "min_reputation": 0, "objectives": [] },
       "source_notes": "Balancing placeholders; not modelled on a specific product.",
       "type": "internal",
       "nominal_flow_lph": 450.0,
@@ -53,6 +55,7 @@
       "asset_name": "DA_Filter_HangOnBack",
       "display_name": "Hang-on-back filter",
       "data_status": "placeholder",
+      "unlock": { "min_reputation": 30, "objectives": [] },
       "source_notes": "Balancing placeholders; not modelled on a specific product.",
       "type": "hang_on_back",
       "nominal_flow_lph": 600.0,
@@ -76,6 +79,7 @@
       "asset_name": "DA_Filter_SpongeAir",
       "display_name": "Air-driven sponge filter",
       "data_status": "placeholder",
+      "unlock": { "min_reputation": 0, "objectives": [] },
       "source_notes": "Balancing placeholders; not modelled on a specific product.",
       "type": "sponge",
       "nominal_flow_lph": 300.0,

@@ -3,6 +3,7 @@
 #include "AquariaObjectives.h"
 #include "AquariaStateValidation.h"
 #include "AquariaTankSimulator.h"
+#include "AquariaUnlocks.h"
 
 namespace AquariaSimulationImpl
 {
@@ -196,6 +197,8 @@ void FAquariaSimulation::RunSteps(int32 Steps)
 			AquariaObjectives::StepTank(Objectives, Tank, Tuning, Guidance, Clock.StepSeconds, TankDays, Economy, Progression, Completed, CompletedBefore);
 			LastReports.FindChecked(Id).CompletedObjectives.Append(Completed);
 		}
+		// Unlocks follow the highest reputation reached, after the day's pay and the rewards (M20).
+		AquariaUnlocks::NoteReputation(Progression, Economy.Reputation);
 	}
 }
 

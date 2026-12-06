@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AquariaEconomy.h"
 #include "AquariaObjectiveState.generated.h"
 
 /**
@@ -166,7 +167,10 @@ struct AQUARIASIM_API FAquariaObjectiveCompletion
 	double RewardReputation = 0.0;
 };
 
-/** The player's progression (M19): the objectives completed, in the order they were. Saved at the save's root. */
+/**
+ * The player's progression (M19): the objectives completed, in the order they were, and the
+ * highest reputation reached (M20). Unlocks follow both (AquariaUnlocks). Saved at the save's root.
+ */
 USTRUCT(BlueprintType)
 struct AQUARIASIM_API FAquariaProgressionState
 {
@@ -174,6 +178,13 @@ struct AQUARIASIM_API FAquariaProgressionState
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Objective")
 	TArray<FAquariaObjectiveCompletion> Completed;
+
+	/**
+	 * The highest reputation the player has reached, 0..MaxReputation (M20): the host raises it after
+	 * every step (AquariaUnlocks::NoteReputation). It never falls, so unlocks it gave stay.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Objective")
+	double PeakReputation = AquariaEconomy::StartingReputation;
 
 	const FAquariaObjectiveCompletion* FindCompleted(FName ObjectiveId) const
 	{

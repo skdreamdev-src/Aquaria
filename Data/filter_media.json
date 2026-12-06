@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "notes": "Filter media: what goes into a filter's media slots, and what the player can swap in (a slot takes media of its own process only). All values are balancing PLACEHOLDERS, not measured product data. Units are in the field names; chemical_capacity_mg is mg of the medium's target (mg N for ammonia). capture_efficiency is the share of the particles a mechanical medium catches per pass when clean; chemical_efficiency the share of its target a chemical medium takes per pass when fresh, falling as it fills. Imported into /Game/Aquaria/Data/Media by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) listing every medium in this order. Filter models list their starting media by id. Saves copy a slot's medium: changing values here changes new and replaced media only. price_coins (M18, a PLACEHOLDER, whole coins) is what a fresh medium costs, swapped in or as a replacement; rinsing is free.",
+  "notes": "Filter media: what goes into a filter's media slots, and what the player can swap in (a slot takes media of its own process only). All values are balancing PLACEHOLDERS, not measured product data. Units are in the field names; chemical_capacity_mg is mg of the medium's target (mg N for ammonia). capture_efficiency is the share of the particles a mechanical medium catches per pass when clean; chemical_efficiency the share of its target a chemical medium takes per pass when fresh, falling as it fills. Imported into /Game/Aquaria/Data/Media by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) listing every medium in this order. Filter models list their starting media by id. Saves copy a slot's medium: changing values here changes new and replaced media only. price_coins (M18, a PLACEHOLDER, whole coins) is what a fresh medium costs, swapped in or as a replacement; rinsing is free. unlock (M20, PLACEHOLDERS) is what the player must achieve before the medium is offered as a swap (a filter swapped in comes with its own media): min_reputation, the highest reputation they have reached (0..100), and objectives, ids from objectives.json they must have completed; 0 and [] offer it from the start. What the startup tank starts with must be unlocked from the start.",
   "catalog_asset_name": "DA_MediaCatalog_Slice",
   "media": [
     {
@@ -8,6 +8,7 @@
       "asset_name": "DA_Media_CoarseSponge",
       "display_name": "Coarse sponge",
       "data_status": "placeholder",
+      "unlock": { "min_reputation": 0, "objectives": [] },
       "description": "Open foam that strains out the larger particles. Holds a lot of dirt before the flow drops, and gives bacteria some room to live.",
       "care_notes": "Rinse it in old tank water when the flow drops; tap water kills its bacteria.",
       "process": "mechanical",
@@ -24,6 +25,7 @@
       "asset_name": "DA_Media_FineFloss",
       "display_name": "Fine filter floss",
       "data_status": "placeholder",
+      "unlock": { "min_reputation": 0, "objectives": [] },
       "description": "Dense wadding that polishes the water: it catches most of the fine particles that cloud it, but fills up quickly and holds no bacteria worth counting.",
       "care_notes": "Replace it when the flow drops; rinsing floss barely helps.",
       "process": "mechanical",
@@ -40,6 +42,7 @@
       "asset_name": "DA_Media_CeramicRings",
       "display_name": "Ceramic rings",
       "data_status": "placeholder",
+      "unlock": { "min_reputation": 0, "objectives": [] },
       "description": "Porous rings with a large surface for the bacteria that turn ammonia into nitrite and nitrite into nitrate.",
       "care_notes": "Leave them alone unless they clog; never let them dry out or rinse them in tap water.",
       "process": "biological",
@@ -56,6 +59,7 @@
       "asset_name": "DA_Media_ActivatedCarbon",
       "display_name": "Activated carbon",
       "data_status": "placeholder",
+      "unlock": { "min_reputation": 0, "objectives": [] },
       "description": "Adsorbs dissolved organics, including the tannins that tint water yellow-brown, so the water looks clear again. It does not remove ammonia, nitrite or nitrate.",
       "care_notes": "It fills up over the weeks, within two with new driftwood, and then does nothing: replace it. Rinsing does not restore it.",
       "process": "chemical",
@@ -72,6 +76,7 @@
       "asset_name": "DA_Media_Zeolite",
       "display_name": "Zeolite",
       "data_status": "placeholder",
+      "unlock": { "min_reputation": 30, "objectives": [] },
       "description": "A mineral that takes up ammonium from the water: an emergency help against ammonia. It also takes the bacteria's food, so a new filter cycles more slowly while it is in.",
       "care_notes": "Replace it when it is used up; the ammonia it holds leaves with it. Not a substitute for biological filtration.",
       "process": "chemical",

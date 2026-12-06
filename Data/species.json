@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
-  "notes": "Vertical-slice species. All values are PLACEHOLDERS for development: approximate figures from common aquarium references, not checked husbandry data. Research and cite sources before release. Units are in the field names. Imported into /Game/Aquaria/Data/Species by Scripts/Editor/ImportContent.py.",
+  "notes": "Vertical-slice species. All values are PLACEHOLDERS for development: approximate figures from common aquarium references, not checked husbandry data. Research and cite sources before release. Units are in the field names. Imported into /Game/Aquaria/Data/Species by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) listing every species in this order: the encyclopedia's list, and the startup tank's species catalog. unlock (M20, PLACEHOLDERS) is what the player must achieve before the species is offered (the encyclopedia lists every species, locked or not): min_reputation, the highest reputation they have reached (0..100), and objectives, ids from objectives.json they must have completed; 0 and [] offer it from the start. What the startup tank starts with must be unlocked from the start.",
+  "catalog_asset_name": "DA_SpeciesCatalog_Slice",
   "species": [
     {
       "id": "species.neon_tetra",
@@ -8,6 +9,7 @@
       "common_name": "Neon tetra",
       "scientific_name": "Paracheirodon innesi",
       "data_status": "placeholder",
+      "unlock": { "min_reputation": 0, "objectives": [] },
       "source_notes": "Placeholder values from general aquarium literature; not yet researched or cited. M10: pH max raised from 7.0 to 7.5, the upper end commonly given for farmed neons (a well-aerated tank with any useful KH settles near pH 7-7.5).",
       "water_type": "freshwater",
       "adult_length_cm": 3.5,
@@ -45,6 +47,7 @@
       "common_name": "Bronze corydoras",
       "scientific_name": "Corydoras aeneus",
       "data_status": "placeholder",
+      "unlock": { "min_reputation": 0, "objectives": [] },
       "source_notes": "Placeholder values from general aquarium literature; not yet researched or cited.",
       "water_type": "freshwater",
       "adult_length_cm": 6.0,
@@ -82,6 +85,7 @@
       "common_name": "Pearl gourami",
       "scientific_name": "Trichopodus leerii",
       "data_status": "placeholder",
+      "unlock": { "min_reputation": 0, "objectives": [] },
       "source_notes": "Placeholder values from general aquarium literature; not yet researched or cited.",
       "water_type": "freshwater",
       "adult_length_cm": 11.0,
@@ -111,6 +115,120 @@
         "fin_color": [0.85, 0.42, 0.18],
         "body_height_ratio": 0.42,
         "body_width_ratio": 0.14
+      }
+    },
+    {
+      "id": "species.harlequin_rasbora",
+      "asset_name": "DA_Species_HarlequinRasbora",
+      "common_name": "Harlequin rasbora",
+      "scientific_name": "Trigonostigma heteromorpha",
+      "data_status": "placeholder",
+      "unlock": { "min_reputation": 30, "objectives": [] },
+      "source_notes": "Placeholder values from general aquarium literature; not yet researched or cited (M20).",
+      "water_type": "freshwater",
+      "adult_length_cm": 4.5,
+      "adult_body_mass_g": 1.0,
+      "temperature_c": { "min": 22.0, "max": 28.0, "preferred": 25.0 },
+      "ph": { "min": 6.0, "max": 7.5, "preferred": 6.5 },
+      "diet": "omnivore",
+      "temperament": "peaceful",
+      "social_group_minimum": 8,
+      "care_difficulty": "beginner",
+      "habitat": "Slow, soft and acidic streams and peat-swamp waters of the Malay Peninsula, Sumatra and Borneo, among dense plants.",
+      "care_notes": "Peaceful shoaling fish: keep eight or more together in a planted tank with open water to swim in. Prefers soft, slightly acidic water but settles in neutral water.",
+      "movement": {
+        "cruise_speed_cm_per_s": 6.0,
+        "max_speed_cm_per_s": 16.0,
+        "turn_rate_deg_per_s": 220.0,
+        "schooling_weight": 0.85,
+        "swim_height_min_fraction": 0.4,
+        "swim_height_max_fraction": 0.8,
+        "wander_radius_cm": 28.0,
+        "hover_tendency": 0.0,
+        "feeds_from_substrate": false
+      },
+      "animation": { "tail_beat_hz": 4.5, "tail_swing_deg": 18.0 },
+      "visual": {
+        "body_color": [0.85, 0.48, 0.32],
+        "fin_color": [0.12, 0.1, 0.12],
+        "body_height_ratio": 0.3,
+        "body_width_ratio": 0.12
+      }
+    },
+    {
+      "id": "species.otocinclus",
+      "asset_name": "DA_Species_Otocinclus",
+      "common_name": "Otocinclus catfish",
+      "scientific_name": "Otocinclus vittatus",
+      "data_status": "placeholder",
+      "unlock": { "min_reputation": 35, "objectives": [ "objective.nitrogen_cycle" ] },
+      "source_notes": "Placeholder values from general aquarium literature; not yet researched or cited (M20).",
+      "water_type": "freshwater",
+      "adult_length_cm": 4.0,
+      "adult_body_mass_g": 1.0,
+      "temperature_c": { "min": 21.0, "max": 27.0, "preferred": 24.0 },
+      "ph": { "min": 6.0, "max": 7.5, "preferred": 6.8 },
+      "diet": "herbivore",
+      "temperament": "peaceful",
+      "social_group_minimum": 4,
+      "care_difficulty": "intermediate",
+      "habitat": "Small, clear rivers and streams of South America, grazing on plants, roots and wood in gently moving water.",
+      "care_notes": "Peaceful algae grazer: keep four or more in a mature, planted tank with steady water. Feed algae wafers or blanched vegetables when the algae run low. Sensitive to nitrate and to sudden changes.",
+      "movement": {
+        "cruise_speed_cm_per_s": 2.5,
+        "max_speed_cm_per_s": 9.0,
+        "turn_rate_deg_per_s": 120.0,
+        "schooling_weight": 0.3,
+        "swim_height_min_fraction": 0.0,
+        "swim_height_max_fraction": 0.55,
+        "wander_radius_cm": 20.0,
+        "hover_tendency": 0.6,
+        "feeds_from_substrate": true
+      },
+      "animation": { "tail_beat_hz": 2.5, "tail_swing_deg": 12.0 },
+      "visual": {
+        "body_color": [0.55, 0.5, 0.38],
+        "fin_color": [0.62, 0.6, 0.5],
+        "body_height_ratio": 0.22,
+        "body_width_ratio": 0.2
+      }
+    },
+    {
+      "id": "species.kribensis",
+      "asset_name": "DA_Species_Kribensis",
+      "common_name": "Kribensis",
+      "scientific_name": "Pelvicachromis pulcher",
+      "data_status": "placeholder",
+      "unlock": { "min_reputation": 50, "objectives": [ "objective.steady_week" ] },
+      "source_notes": "Placeholder values from general aquarium literature; not yet researched or cited (M20).",
+      "water_type": "freshwater",
+      "adult_length_cm": 8.5,
+      "adult_body_mass_g": 9.0,
+      "temperature_c": { "min": 24.0, "max": 28.0, "preferred": 26.0 },
+      "ph": { "min": 6.0, "max": 8.0, "preferred": 7.0 },
+      "diet": "omnivore",
+      "temperament": "semi_aggressive",
+      "social_group_minimum": 2,
+      "care_difficulty": "intermediate",
+      "habitat": "Shallow, slow and well-planted coastal rivers of southern Nigeria and Cameroon, often among roots and leaf litter.",
+      "care_notes": "A small cichlid usually kept as a pair: it claims a cave and defends it, chasing tankmates while it breeds. Give it caves among rocks or wood and sand to dig in.",
+      "movement": {
+        "cruise_speed_cm_per_s": 4.0,
+        "max_speed_cm_per_s": 14.0,
+        "turn_rate_deg_per_s": 160.0,
+        "schooling_weight": 0.1,
+        "swim_height_min_fraction": 0.0,
+        "swim_height_max_fraction": 0.35,
+        "wander_radius_cm": 25.0,
+        "hover_tendency": 0.4,
+        "feeds_from_substrate": true
+      },
+      "animation": { "tail_beat_hz": 2.5, "tail_swing_deg": 16.0 },
+      "visual": {
+        "body_color": [0.62, 0.55, 0.42],
+        "fin_color": [0.8, 0.3, 0.38],
+        "body_height_ratio": 0.32,
+        "body_width_ratio": 0.16
       }
     }
   ]

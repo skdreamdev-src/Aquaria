@@ -43,6 +43,7 @@ bool UAquariaFilterMediaDefinition::Validate(TArray<FString>& OutErrors) const
 		OutErrors.Add(TEXT("CareNotes must be written."));
 	}
 	FAquariaTankSimulator::IsUsableMedium(Spec, TEXT("Spec"), OutErrors);
+	AquariaUnlocks::ValidateRule(Unlock, TEXT("Unlock"), OutErrors);
 	if (!IsWithin(Spec.DebrisCapacityMg, 0.0, MaxCapacity) || !IsWithin(Spec.BioCapacityMgNPerDay, 0.0, MaxCapacity) || !IsWithin(Spec.ChemicalCapacity, 0.0, MaxCapacity))
 	{
 		OutErrors.Add(FString::Printf(TEXT("Capacities must be within 0..%g."), MaxCapacity));

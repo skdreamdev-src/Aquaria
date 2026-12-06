@@ -25,12 +25,14 @@
 #include "Tank/AquariaTankActor.h"
 #include "TimerManager.h"
 #include "UI/AquariaDebugText.h"
+#include "UI/AquariaEncyclopediaView.h"
 #include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFinanceView.h"
 #include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaPriceView.h"
 #include "UI/AquariaUIFormat.h"
+#include "UI/AquariaUnlockView.h"
 #include "UI/AquariaWearView.h"
 
 #define LOCTEXT_NAMESPACE "AquariaHUD"
@@ -231,6 +233,14 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.SelectFish = [WeakThis](const FGuid& FishId)
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->SelectFish(FishId); }
+	};
+	Callbacks.SelectSpecies = [WeakThis](FName SpeciesId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->SelectSpecies(SpeciesId); }
+	};
+	Callbacks.SetSpeciesFilter = [WeakThis](const FAquariaEncyclopediaFilter& Filter)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->SetSpeciesFilter(Filter); }
 	};
 	Callbacks.CleanMedia = [WeakThis](const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
 	{
@@ -435,7 +445,9 @@ void AAquariaHUD::HandleUIStepped(const FGuid& TankId, const FAquariaStepReport&
 {
 	RecordWater(TankId);
 	// The least pressing is said first, so what needs the player stands: a day's pay (the finance
-	// panel keeps it), a goal done (the Goals panel keeps it), then feedings, wear, and a death last.
+	// panel keeps it), a goal done (the Goals panel keeps it), what they unlocked (said with either;
+	// the Species panel and the swaps keep it), then feedings, wear, and a death last.
+	const int32 FeedbackBefore = FeedbackCount;
 	if (!Report.CareDays.IsEmpty())
 	{
 		ShowCareDays(TankId, Report);
@@ -443,6 +455,13 @@ void AAquariaHUD::HandleUIStepped(const FGuid& TankId, const FAquariaStepReport&
 	if (!Report.CompletedObjectives.IsEmpty())
 	{
 		ShowCompletedObjectives(Report);
+	}
+	// Unlocks are the player's, judged against the tank in view's offers: said in that tank's call,
+	// after its own day message, not before it in another tank's.
+	const AAquariaTankActor* Viewed = GetViewedTank();
+	if (Viewed && Viewed->GetActiveTankId() == TankId)
+	{
+		NoteUnlocks(true, FeedbackCount != FeedbackBefore);
 	}
 	if (!Report.FeederFeedings.IsEmpty())
 	{
@@ -694,6 +713,30 @@ void AAquariaHUD::ShowCareDays(const FGuid& TankId, const FAquariaStepReport& Re
 		AquariaFinanceView::ReputationWord(Economy.Reputation)));
 }
 
+void AAquariaHUD::NoteUnlocks(bool bAnnounce, bool bAppend)
+{
+	const UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	if (!Simulation || !Tank)
+	{
+		UnlocksNotedFor.Reset();
+		UnlockedOffers.Reset();
+		return;
+	}
+	const TArray<FAquariaUnlockable> Offers = AquariaUnlockView::Gather(Tank->Setup);
+	TSet<FName> Now = AquariaUnlockView::GetUnlockedIds(Offers, Simulation->GetProgression());
+	if (bAnnounce && UnlocksNotedFor.Get() == Tank)
+	{
+		const FText Said = AquariaUnlockView::Announcement(AquariaUnlockView::GetNewlyUnlocked(Offers, UnlockedOffers, Now));
+		if (!Said.IsEmpty())
+		{
+			ShowFeedback(bAppend && !Feedback.IsEmpty() ? FText::Format(LOCTEXT("FeedbackThenUnlocks", "{0}\n{1}"), Feedback, Said) : Said);
+		}
+	}
+	UnlockedOffers = MoveTemp(Now);
+	UnlocksNotedFor = Tank;
+}
+
 void AAquariaHUD::ShowCompletedObjectives(const FAquariaStepReport& Report)
 {
 	const UAquariaSimulationSubsystem* Simulation = GetSimulation();
@@ -772,6 +815,8 @@ void AAquariaHUD::HandleUIReplaced(const FGuid& TankId)
 {
 	// The recorded readings belong to the state before the load: start the trends again.
 	WaterHistories.Remove(TankId);
+	// What the loaded game has unlocked is not news.
+	NoteUnlocks(false, false);
 	if (SelectedFish.IsValid())
 	{
 		const UAquariaSimulationSubsystem* Simulation = GetSimulation();
@@ -943,6 +988,7 @@ bool AAquariaHUD::RequestLoadByKey()
 void AAquariaHUD::ShowFeedback(const FText& Text, bool bEvenWhenUIHidden)
 {
 	Feedback = Text;
+	++FeedbackCount;
 	bFeedbackWhenHidden = bEvenWhenUIHidden;
 	FeedbackShownAtSeconds = FPlatformTime::Seconds();
 	MarkUIDirty();
@@ -966,6 +1012,7 @@ void AAquariaHUD::CyclePanel()
 	case EAquariaHudPanel::Plants:     OpenPanel(EAquariaHudPanel::Algae); break;
 	case EAquariaHudPanel::Algae:      OpenPanel(EAquariaHudPanel::Finance); break;
 	case EAquariaHudPanel::Finance:    OpenPanel(EAquariaHudPanel::Goals); break;
+	case EAquariaHudPanel::Goals:      OpenPanel(EAquariaHudPanel::Species); break;
 	default:                           OpenPanel(EAquariaHudPanel::None); break;
 	}
 }
@@ -973,6 +1020,23 @@ void AAquariaHUD::CyclePanel()
 void AAquariaHUD::SetUIHidden(bool bHide)
 {
 	bUIHidden = bHide;
+	RefreshNow();
+}
+
+void AAquariaHUD::SelectSpecies(FName SpeciesId)
+{
+	SelectedSpecies = SpeciesId == SelectedSpecies ? NAME_None : SpeciesId;
+	if (!SpeciesId.IsNone())
+	{
+		Panel = EAquariaHudPanel::Species;
+		bUIHidden = false;
+	}
+	RefreshNow();
+}
+
+void AAquariaHUD::SetSpeciesFilter(const FAquariaEncyclopediaFilter& Filter)
+{
+	SpeciesFilter = Filter;
 	RefreshNow();
 }
 
@@ -1079,6 +1143,16 @@ bool AAquariaHUD::ReplaceMedia(const FGuid& FilterId, const FGuid& SlotId, FName
 	}
 	// Decided before the swap: afterwards the slot holds the new medium's id.
 	const bool bSameMedium = Slot->MediaId == MediaId;
+	// A medium of another kind is sold only once unlocked (M20); a fresh one of the installed kind always is.
+	if (!bSameMedium)
+	{
+		const FAquariaUnlockView Lock = AquariaUnlockView::Make(Medium->Unlock, &Simulation->GetProgression(), Simulation->GetObjectiveCatalog());
+		if (!Lock.bUnlocked)
+		{
+			ShowFeedback(FText::Format(LOCTEXT("SwapLocked", "{0} is locked. {1}"), NewName, Lock.Reason));
+			return false;
+		}
+	}
 	// Paid for at the new medium's price (M18).
 	const FGuid TankId = Tank->GetActiveTankId();
 	const FAquariaCharge Charge = AquariaPriceView::MakeCharge(EAquariaTransactionKind::Purchase, NewName, Medium->PriceCoins, TankId);
@@ -2012,6 +2086,8 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		EquipmentInput.Catalog = Tank->GetEquipmentCatalog();
 		EquipmentInput.Species = WaterInput.Species;
 		EquipmentInput.Economy = FinanceInput.Economy;
+		EquipmentInput.Progression = Simulation ? &Simulation->GetProgression() : nullptr;
+		EquipmentInput.Objectives = Simulation ? Simulation->GetObjectiveCatalog() : nullptr;
 		for (const FAquariaHeaterState& Heater : TankState->Heaters)
 		{
 			EquipmentInput.HeaterModels.Add(Tank->FindHeaterDefinition(Heater.ModelId));
@@ -2084,6 +2160,8 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		FilterInput.Models.Add(Tank->GetInstalledFilterModel());
 		FilterInput.EquipmentCatalog = Tank->GetEquipmentCatalog();
 		FilterInput.Economy = FinanceInput.Economy;
+		FilterInput.Progression = Simulation ? &Simulation->GetProgression() : nullptr;
+		FilterInput.Objectives = Simulation ? Simulation->GetObjectiveCatalog() : nullptr;
 		if (FilterInput.EquipmentCatalog && !TankState->Filters.IsEmpty())
 		{
 			// Swaps are offered on the first filter only; the panel shows why the others do not fit.
@@ -2133,6 +2211,21 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		GoalsInput.Species = Species;
 	}
 	State.Objectives = AquariaObjectivesView::Build(GoalsInput);
+
+	// The encyclopedia lists the species catalog's species, or without one the tank's own.
+	FAquariaEncyclopediaViewInput SpeciesInput;
+	const UAquariaSpeciesCatalog* SpeciesCatalog = Tank ? Tank->GetSpeciesCatalog() : nullptr;
+	SpeciesInput.Species = SpeciesCatalog ? SpeciesCatalog->GetSpecies() : Species;
+	SpeciesInput.Progression = GoalsInput.Progression;
+	SpeciesInput.Objectives = GoalsInput.Catalog;
+	if (TankState)
+	{
+		SpeciesInput.Tank = TankState;
+		SpeciesInput.Tuning = &Simulation->GetTuning();
+	}
+	SpeciesInput.Filter = SpeciesFilter;
+	SpeciesInput.SelectedSpeciesId = SelectedSpecies;
+	State.Encyclopedia = AquariaEncyclopediaView::Build(SpeciesInput);
 	State.Construction = AquariaConstructionView::Build(AquariaConstructionView::MakeInput(GetConstruction()));
 	return State;
 }

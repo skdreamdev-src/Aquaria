@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "AquariaEquipmentState.h"
+#include "AquariaUnlocks.h"
 #include "Data/AquariaDataTypes.h"
 #include "AquariaEquipmentDefinition.generated.h"
 
@@ -52,6 +53,13 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0"))
 	int32 ServiceCoins = 0;
+
+	/**
+	 * What the player must achieve before it is offered (M20; a placeholder): a reputation reached
+	 * and objectives completed. Empty: offered from the start.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression")
+	FAquariaUnlockRule Unlock;
 
 	/** The stable id saves refer to (such as "heater.compact_200w"). */
 	virtual FName GetEquipmentId() const PURE_VIRTUAL(UAquariaEquipmentDefinition::GetEquipmentId, return NAME_None;);

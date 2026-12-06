@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "AquariaFilterState.h"
+#include "AquariaUnlocks.h"
 #include "Data/AquariaDataTypes.h"
 #include "AquariaFilterMediaDefinition.generated.h"
 
@@ -43,6 +44,13 @@ public:
 	/** What a fresh one costs, whole coins (M18; a placeholder): paid when it goes into a slot, swapped in or as a replacement. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0"))
 	int32 PriceCoins = 0;
+
+	/**
+	 * What the player must achieve before it is offered (M20; a placeholder): a reputation reached
+	 * and objectives completed. Empty: offered from the start.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression")
+	FAquariaUnlockRule Unlock;
 
 	FName GetMediaId() const { return Spec.MediaId; }
 

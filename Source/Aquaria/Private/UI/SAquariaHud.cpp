@@ -334,9 +334,10 @@ namespace AquariaHudImpl
 
 FString FAquariaHudAction::GetKey() const
 {
-	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f|%s|%.6f|%.6f|%d|%d|%.6f|%.6f"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
+	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f|%s|%.6f|%.6f|%d|%d|%.6f|%.6f|%s"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
 		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction, *DefinitionId.ToString(), static_cast<int32>(Command),
-		*ItemId.ToString(), *HeaterId.ToString(), SetpointC, *EquipmentId.ToString(), OnHour, OffHour, static_cast<int32>(AirMode), FeedingIndex, DeltaHours, PortionMg);
+		*ItemId.ToString(), *HeaterId.ToString(), SetpointC, *EquipmentId.ToString(), OnHour, OffHour, static_cast<int32>(AirMode), FeedingIndex, DeltaHours, PortionMg,
+		*SpeciesFilter.GetKey());
 }
 
 FAquariaHudAction FAquariaHudAction::MakeSetLightTimer(const FGuid& InLightId, double InOnHour, double InOffHour)
@@ -442,6 +443,22 @@ FAquariaHudAction FAquariaHudAction::MakeServiceEquipment(const FGuid& InEquipme
 	FAquariaHudAction Action;
 	Action.Kind = EKind::ServiceEquipment;
 	Action.EquipmentId = InEquipmentId;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeSelectSpecies(FName InSpeciesId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::SelectSpecies;
+	Action.DefinitionId = InSpeciesId;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeSetSpeciesFilter(const FAquariaEncyclopediaFilter& InFilter)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::SetSpeciesFilter;
+	Action.SpeciesFilter = InFilter;
 	return Action;
 }
 
@@ -970,6 +987,12 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 	case EKind::ServiceEquipment:
 		if (Callbacks.ServiceEquipment) { Callbacks.ServiceEquipment(Action.EquipmentId); }
 		break;
+	case EKind::SelectSpecies:
+		if (Callbacks.SelectSpecies) { Callbacks.SelectSpecies(Action.DefinitionId); }
+		break;
+	case EKind::SetSpeciesFilter:
+		if (Callbacks.SetSpeciesFilter) { Callbacks.SetSpeciesFilter(Action.SpeciesFilter); }
+		break;
 	}
 	if (Action.bNeedsConfirmation)
 	{
@@ -1163,6 +1186,8 @@ TSharedRef<SWidget> SAquariaHud::BuildToolbar()
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Finance ? EAquariaHudPanel::None : EAquariaHudPanel::Finance), State.Panel == EAquariaHudPanel::Finance));
 	Add(BuildActionButton(LOCTEXT("GoalsButton", "Goals"), LOCTEXT("GoalsButtonTip", "Goals: what to aim for, how far each has come, and their rewards."),
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Goals ? EAquariaHudPanel::None : EAquariaHudPanel::Goals), State.Panel == EAquariaHudPanel::Goals));
+	Add(BuildActionButton(LOCTEXT("SpeciesButton", "Species"), LOCTEXT("SpeciesButtonTip", "The species encyclopedia: care facts, what unlocks each, and how each would suit this aquarium."),
+		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Species ? EAquariaHudPanel::None : EAquariaHudPanel::Species), State.Panel == EAquariaHudPanel::Species));
 	Add(BuildActionButton(LOCTEXT("BuildButton", "Build"), LOCTEXT("BuildButtonTip", "Construction mode (B): place, move, turn and size rocks, driftwood and plants."),
 		FAquariaHudAction::MakeToggleBuild()), 16.0f);
 
@@ -1255,6 +1280,10 @@ TSharedRef<SWidget> SAquariaHud::BuildPanel()
 	case EAquariaHudPanel::Goals:
 		Title = LOCTEXT("GoalsTitle", "Goals");
 		Body = BuildGoalsPanel();
+		break;
+	case EAquariaHudPanel::Species:
+		Title = LOCTEXT("SpeciesTitle", "Species");
+		Body = BuildSpeciesPanel();
 		break;
 	case EAquariaHudPanel::Fish:
 	default:
@@ -1442,7 +1471,7 @@ TSharedRef<SWidget> SAquariaHud::BuildFiltrationPanel()
 					Actions->AddSlot()
 					[
 						BuildActionButton(Swap.Label, Swap.Consequence,
-							FAquariaHudAction::MakeReplaceMedia(Filter.FilterId, Media.SlotId, Swap.MediaId, Swap.bNeedsConfirmation), false, Swap.Price.bAffordable)
+							FAquariaHudAction::MakeReplaceMedia(Filter.FilterId, Media.SlotId, Swap.MediaId, Swap.bNeedsConfirmation), false, Swap.Price.bAffordable && !Swap.bLocked)
 					];
 				}
 				AddToCard(Actions, 4.0f);
@@ -1459,7 +1488,7 @@ TSharedRef<SWidget> SAquariaHud::BuildFiltrationPanel()
 			{
 				Swaps->AddSlot()
 				[
-					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceFilter(Filter.FilterId, Swap.ModelId, Swap.bNeedsConfirmation), false, Swap.bFits && Swap.Price.bAffordable)
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceFilter(Filter.FilterId, Swap.ModelId, Swap.bNeedsConfirmation), false, Swap.bFits && Swap.Price.bAffordable && !Swap.bLocked)
 				];
 			}
 			AddToCard(Swaps, 4.0f);
@@ -1560,7 +1589,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			{
 				Swaps->AddSlot()
 				[
-					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceHeater(Heater.HeaterId, Swap.ModelId), false, Swap.bFits && Swap.Price.bAffordable)
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceHeater(Heater.HeaterId, Swap.ModelId), false, Swap.bFits && Swap.Price.bAffordable && !Swap.bLocked)
 				];
 			}
 			AddToCard(Swaps, 4.0f);
@@ -1648,7 +1677,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			{
 				Swaps->AddSlot()
 				[
-					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceLight(Light.LightId, Swap.ModelId), false, Swap.bFits && Swap.Price.bAffordable)
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceLight(Light.LightId, Swap.ModelId), false, Swap.bFits && Swap.Price.bAffordable && !Swap.bLocked)
 				];
 			}
 			AddToCard(Swaps, 4.0f);
@@ -1716,7 +1745,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			{
 				Swaps->AddSlot()
 				[
-					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceAirPump(Pump.AirPumpId, Swap.ModelId), false, Swap.bFits && Swap.Price.bAffordable)
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceAirPump(Pump.AirPumpId, Swap.ModelId), false, Swap.bFits && Swap.Price.bAffordable && !Swap.bLocked)
 				];
 			}
 			AddToCard(Swaps, 4.0f);
@@ -1821,7 +1850,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			{
 				Swaps->AddSlot()
 				[
-					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceFeeder(Feeder.FeederId, Swap.ModelId), false, Swap.bFits && Swap.Price.bAffordable)
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceFeeder(Feeder.FeederId, Swap.ModelId), false, Swap.bFits && Swap.Price.bAffordable && !Swap.bLocked)
 				];
 			}
 			AddToCard(Swaps, 4.0f);
@@ -2299,6 +2328,152 @@ TSharedRef<SWidget> SAquariaHud::BuildGoalsPanel()
 	return Box;
 }
 
+TSharedRef<SWidget> SAquariaHud::BuildSpeciesPanel()
+{
+	using namespace AquariaHudStyle;
+	const FAquariaEncyclopediaView& View = State.Encyclopedia;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+
+	Add(MakeText(View.Summary, 11, Text, true), 0.0f);
+	if (!View.bHasSpecies)
+	{
+		return Box;
+	}
+
+	// The filters: each button steps its part on (care level, temperament, zone, size) or toggles it.
+	const FAquariaEncyclopediaFilter& Filter = View.Filter;
+	TSharedRef<SWrapBox> Filters = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+	auto AddFilter = [this, &Filters](const FText& Label, const FText& Tip, const FAquariaEncyclopediaFilter& Next, bool bOn)
+	{
+		Filters->AddSlot()[BuildActionButton(Label, Tip, FAquariaHudAction::MakeSetSpeciesFilter(Next), bOn)];
+	};
+	AddFilter(View.DifficultyLabel, LOCTEXT("SpeciesCareFilterTip", "List only one care level (click to step through them)."), Filter.NextDifficulty(), Filter.Difficulty.IsSet());
+	AddFilter(View.TemperamentLabel, LOCTEXT("SpeciesTemperamentFilterTip", "List only one temperament (click to step through them)."), Filter.NextTemperament(), Filter.Temperament.IsSet());
+	AddFilter(View.ZoneLabel, LOCTEXT("SpeciesZoneFilterTip", "List only fish that swim near the bottom, in the middle or near the top."), Filter.NextZone(), Filter.Zone != EAquariaSwimZoneFilter::Any);
+	AddFilter(View.SizeLabel, LOCTEXT("SpeciesSizeFilterTip", "List only fish of one adult size."), Filter.NextSize(), Filter.Size != EAquariaSpeciesSizeFilter::Any);
+	{
+		FAquariaEncyclopediaFilter Next = Filter;
+		Next.bSuitsTankOnly = !Filter.bSuitsTankOnly;
+		AddFilter(LOCTEXT("SpeciesSuitsFilter", "Suits this tank"), LOCTEXT("SpeciesSuitsFilterTip", "List only species this aquarium could keep now."), Next, Filter.bSuitsTankOnly);
+	}
+	{
+		FAquariaEncyclopediaFilter Next = Filter;
+		Next.bUnlockedOnly = !Filter.bUnlockedOnly;
+		AddFilter(LOCTEXT("SpeciesUnlockedFilter", "Unlocked only"), LOCTEXT("SpeciesUnlockedFilterTip", "List only species you have unlocked."), Next, Filter.bUnlockedOnly);
+	}
+	if (!Filter.IsEmpty())
+	{
+		AddFilter(LOCTEXT("SpeciesClearFilters", "Show all"), LOCTEXT("SpeciesClearFiltersTip", "Clear every filter."), FAquariaEncyclopediaFilter(), false);
+	}
+	Add(Filters, 6.0f);
+	if (!View.Shown.IsEmpty())
+	{
+		Add(MakeText(View.Shown, 9, DimText), 4.0f);
+	}
+	if (!View.Empty.IsEmpty())
+	{
+		Add(MakeText(View.Empty, 10, DimText), 6.0f);
+	}
+
+	for (const FAquariaSpeciesEntryView& Entry : View.Entries)
+	{
+		const FAquariaHudAction Select = FAquariaHudAction::MakeSelectSpecies(Entry.SpeciesId);
+		NoteKey(FString::Printf(TEXT("species %s s%d l%d"), *Select.GetKey(), Entry.bSelected ? 1 : 0, Entry.bUnlocked ? 0 : 1));
+		TSharedRef<SHorizontalBox> Badges = SNew(SHorizontalBox);
+		if (!Entry.bUnlocked)
+		{
+			Badges->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(4.0f, 0.0f, 0.0f, 0.0f))[MakeBadge(EAquariaWaterBand::Unknown, LOCTEXT("SpeciesLockedBadge", "Locked"))];
+		}
+		if (!Entry.FitLabel.IsEmpty())
+		{
+			Badges->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(4.0f, 0.0f, 0.0f, 0.0f))[MakeBadge(Entry.Fit, Entry.FitLabel)];
+		}
+		TSharedRef<SVerticalBox> Row = SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Entry.CommonName, 10, Entry.bUnlocked ? Text : DimText, Entry.bSelected, false)]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[Badges]
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[MakeText(Entry.Summary, 9, DimText)];
+		if (!Entry.bUnlocked && !Entry.LockedReason.IsEmpty())
+		{
+			Row->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[MakeText(Entry.LockedReason, 9, Advice)];
+		}
+		Add(SNew(SButton)
+			.IsFocusable(false)
+			.ButtonStyle(&Button(Entry.bSelected))
+			.ToolTipText(Entry.bSelected ? LOCTEXT("SpeciesHideTip", "Hide this species' facts.") : LOCTEXT("SpeciesShowTip", "Show this species' care facts and how it would suit this aquarium."))
+			.OnClicked_Lambda([this, Select]()
+			{
+				HandleAction(Select);
+				return FReply::Handled();
+			})
+			[
+				Row
+			], 3.0f);
+
+		if (!Entry.bSelected)
+		{
+			continue;
+		}
+		// The species picked: who it is, how it would suit this aquarium, and its care.
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		auto AddToCard = [&CardBox](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+		};
+		if (!Entry.ScientificName.IsEmpty())
+		{
+			AddToCard(MakeText(Entry.ScientificName, 9, DimText), 0.0f);
+		}
+		if (Entry.InTank > 0)
+		{
+			AddToCard(MakeText(FText::Format(LOCTEXT("SpeciesInTank", "{0} living in this aquarium."), FText::AsNumber(Entry.InTank)), 9));
+		}
+		if (!Entry.bUnlocked && !Entry.Requirement.IsEmpty())
+		{
+			AddToCard(MakeFact(LOCTEXT("SpeciesUnlockLabel", "Unlocks with"), Entry.Requirement));
+		}
+		AddToCard(MakeSectionTitle(LOCTEXT("SpeciesFitTitle", "In this aquarium")));
+		AddToCard(MakeText(Entry.FitSummary, 10, Entry.FitLabel.IsEmpty() ? DimText : BandColor(Entry.Fit)));
+		for (const FAquariaFishFact& Fact : Entry.FitFacts)
+		{
+			AddToCard(MakeFact(Fact.Label, Fact.Value, Fact.Band, Fact.Band != EAquariaWaterBand::Unknown));
+		}
+		AddToCard(MakeSectionTitle(LOCTEXT("SpeciesCareTitle", "Care")));
+		for (const FAquariaFishFact& Fact : Entry.Facts)
+		{
+			AddToCard(MakeFact(Fact.Label, Fact.Value));
+		}
+		if (!Entry.Habitat.IsEmpty())
+		{
+			AddToCard(MakeSectionTitle(LOCTEXT("SpeciesHabitatTitle", "In the wild")));
+			AddToCard(MakeText(Entry.Habitat, 9, DimText));
+		}
+		if (!Entry.CareNotes.IsEmpty())
+		{
+			AddToCard(MakeText(Entry.CareNotes, 9, DimText), 6.0f);
+		}
+		if (Entry.bPlaceholder)
+		{
+			AddToCard(MakeText(LOCTEXT("SpeciesPlaceholder", "Placeholder values, still to be checked against husbandry sources."), 9, Advice), 6.0f);
+		}
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CardBox], 2.0f);
+	}
+
+	Add(MakeSectionTitle(LOCTEXT("SpeciesNotesTitle", "Good to know")), 6.0f);
+	for (const FText& Note : View.Notes)
+	{
+		Add(MakeText(Note, 9, DimText), 3.0f);
+	}
+	return Box;
+}
+
 TSharedRef<SWidget> SAquariaHud::BuildConstructionToolbar()
 {
 	using namespace AquariaHudStyle;
@@ -2362,12 +2537,17 @@ TSharedRef<SWidget> SAquariaHud::BuildItemPanel()
 				: FAquariaHudAction::MakePlaceItem(Item.DefinitionId);
 			const FText Tip = Item.bInHand
 				? FText::Format(LOCTEXT("CardInHandTip", "{0}\nIn hand: click the tank's floor to place it, or click here to put it away."), Item.Description)
+				: Item.bLocked
+				? FText::Format(LOCTEXT("CardLockedTip", "{0}\n{1}"), Item.Description, Item.LockedReason)
 				: FText::Format(LOCTEXT("CardTip", "{0}\nClick to take one in hand, then click the tank's floor to place it."), Item.Description);
-			NoteKey(FString::Printf(TEXT("card %s h%d %s"), *Action.GetKey(), Item.bInHand ? 1 : 0, *Tip.ToString()));
+			// A locked item (M20) cannot be taken in hand: its card is shown disabled, with what unlocks it.
+			const bool bCardEnabled = Item.bInHand || !Item.bLocked;
+			NoteKey(FString::Printf(TEXT("card %s h%d l%d %s %s"), *Action.GetKey(), Item.bInHand ? 1 : 0, Item.bLocked ? 1 : 0, *Item.Detail.ToString(), *Tip.ToString()));
 			List->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))
 			[
 				SNew(SButton)
 				.IsFocusable(false)
+				.IsEnabled(bCardEnabled)
 				.ButtonStyle(&Button(Item.bInHand))
 				.ToolTipText(Tip)
 				.OnClicked_Lambda([this, Action]()

@@ -9,7 +9,9 @@ class UAquariaEquipmentCatalog;
 class UAquariaFeederDefinition;
 class UAquariaHeaterDefinition;
 class UAquariaLightDefinition;
+class UAquariaObjectiveCatalog;
 class UAquariaSpeciesDefinition;
+struct FAquariaProgressionState;
 struct FAquariaAirPumpState;
 struct FAquariaFeederState;
 struct FAquariaHeaterState;
@@ -31,6 +33,8 @@ struct AQUARIA_API FAquariaEquipmentSwapView
 	bool bFits = true;
 	/** What it costs and whether the funds cover it (M18): the panel shows it disabled when they do not. Label and Consequence include it. */
 	FAquariaPriceView Price;
+	/** Locked (M20): the player has not unlocked it yet. Label says so and Consequence starts with what unlocks it; the panel shows it disabled. */
+	bool bLocked = false;
 };
 
 using FAquariaHeaterSwapView = FAquariaEquipmentSwapView;
@@ -229,6 +233,10 @@ struct AQUARIA_API FAquariaEquipmentViewInput
 	TMap<FName, FText> FeederFitProblems;
 	/** The player's coins (M18), for what swaps, services and refills cost them; null when not known (all affordable). */
 	const FAquariaEconomyState* Economy = nullptr;
+	/** The player's progression (M20), for what is unlocked; null when not known (all unlocked). */
+	const FAquariaProgressionState* Progression = nullptr;
+	/** The objectives, to name those an unlock needs (optional). */
+	const UAquariaObjectiveCatalog* Objectives = nullptr;
 };
 
 /** What keeping the water at a setpoint takes over one day in the tank's room (from the heat model). */

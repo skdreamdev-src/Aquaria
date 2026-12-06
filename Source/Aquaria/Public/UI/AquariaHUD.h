@@ -48,7 +48,7 @@ public:
 	/** Opens a detail panel (None closes it). */
 	void OpenPanel(EAquariaHudPanel Panel);
 
-	/** Opens the next panel: none, water, filtration, equipment, fish, plants, algae, finance, goals, none. */
+	/** Opens the next panel: none, water, filtration, equipment, fish, plants, algae, finance, goals, species, none. */
 	void CyclePanel();
 
 	EAquariaHudPanel GetPanel() const { return Panel; }
@@ -61,6 +61,17 @@ public:
 	/** Shows one fish's needs in the fish panel (opening it). An invalid id clears the selection. */
 	void SelectFish(const FGuid& FishId);
 	const FGuid& GetSelectedFish() const { return SelectedFish; }
+
+	/**
+	 * Shows one species' facts in the encyclopedia (opening the Species panel, M20); the species
+	 * already shown, or None, hides them.
+	 */
+	void SelectSpecies(FName SpeciesId);
+	FName GetSelectedSpecies() const { return SelectedSpecies; }
+
+	/** Lists only the species Filter lets through in the encyclopedia. */
+	void SetSpeciesFilter(const FAquariaEncyclopediaFilter& Filter);
+	const FAquariaEncyclopediaFilter& GetSpeciesFilter() const { return SpeciesFilter; }
 
 	/** Cleans or replaces a medium of the viewed tank's filter (a fresh one is paid for, M18). Returns false if nothing was done. */
 	bool CleanMedia(const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
@@ -230,6 +241,12 @@ private:
 	void ShowCareDays(const FGuid& TankId, const FAquariaStepReport& Report);
 	/** Says which objectives were just completed and what they paid (M19), whichever tank completed them: they are the player's. */
 	void ShowCompletedObjectives(const FAquariaStepReport& Report);
+	/**
+	 * Notes which of the viewed tank's offers are unlocked (M20) and, if bAnnounce, says those
+	 * unlocked since it last looked, after any message this step already showed (bAppend). The
+	 * first look, a load and another tank in view only note them.
+	 */
+	void NoteUnlocks(bool bAnnounce, bool bAppend);
 	/** Says, once at the start, that a saved game can be loaded. */
 	void ShowSaveHint();
 	void RecordWater(const FGuid& TankId);
@@ -242,7 +259,14 @@ private:
 	EAquariaHudPanel Panel = EAquariaHudPanel::None;
 	bool bUIHidden = false;
 	FGuid SelectedFish;
+	FName SelectedSpecies;
+	FAquariaEncyclopediaFilter SpeciesFilter;
+	/** The viewed tank's offers unlocked when last noted, and that tank (none: not noted yet). */
+	TSet<FName> UnlockedOffers;
+	TWeakObjectPtr<const AAquariaTankActor> UnlocksNotedFor;
 	FText Feedback;
+	/** How many messages were shown (to tell whether a step showed one). */
+	int32 FeedbackCount = 0;
 	bool bFeedbackWhenHidden = false;
 	double FeedbackShownAtSeconds = 0.0;
 	bool bUIDirty = true;
