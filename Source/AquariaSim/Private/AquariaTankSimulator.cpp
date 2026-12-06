@@ -1952,6 +1952,23 @@ double FAquariaTankSimulator::GetAlgaeFilmCoverage(const FAquariaTankState& Tank
 	return CapacityMg > 0.0 ? FMath::Clamp(Tank.AlgaeFilmMg / CapacityMg, 0.0, 1.0) : 0.0;
 }
 
+bool FAquariaTankSimulator::RemoveFish(FAquariaTankState& Tank, const FGuid& FishId)
+{
+	const int32 Index = Tank.Fish.IndexOfByPredicate([&FishId](const FAquariaFishState& Fish) { return Fish.FishId == FishId; });
+	if (Index == INDEX_NONE)
+	{
+		return false;
+	}
+	const double Pending = Tank.Fish[Index].PendingExcretionMgN;
+	if (FMath::IsFinite(Pending) && Pending > 0.0)
+	{
+		Tank.Water.AmmoniaMgN += Pending;
+		Tank.Water.AlkalinityMgCaCO3 += Pending * AquariaUnits::AlkalinityPerNitrogen;
+	}
+	Tank.Fish.RemoveAt(Index);
+	return true;
+}
+
 int32 FAquariaTankSimulator::RemoveDeadFish(FAquariaTankState& Tank)
 {
 	const int32 Removed = Tank.DeadFish.Num();

@@ -121,6 +121,8 @@ namespace AquariaHudTests
 			Callbacks.ServiceEquipment = [this](const FGuid& EquipmentId) { Calls.Add(TEXT("service ") + EquipmentId.ToString()); };
 			Callbacks.SelectSpecies = [this](FName SpeciesId) { Calls.Add(TEXT("species ") + SpeciesId.ToString()); };
 			Callbacks.SetSpeciesFilter = [this](const FAquariaEncyclopediaFilter& Filter) { Calls.Add(TEXT("filter ") + Filter.GetKey()); };
+			Callbacks.BuyFish = [this](FName SpeciesId, int32 Count) { Calls.Add(FString::Printf(TEXT("buy %s %d"), *SpeciesId.ToString(), Count)); };
+			Callbacks.RehomeFish = [this](const FGuid& FishId) { Calls.Add(TEXT("rehome ") + FishId.ToString()); };
 			return Callbacks;
 		}
 
@@ -383,10 +385,36 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("The list counts it apart and names it"), AnyContains(Texts, TEXT("In this tank (2, 1 dead)")) && AnyContains(Texts, TEXT("Tetra 1 (dead)")));
 		TestTrue(TEXT("The selected dead fish says what killed it"), AnyContains(Texts, TEXT("of ammonia poisoning")) && AnyContains(Texts, TEXT("What to do")));
 		TestTrue(TEXT("Removing the dead fish asks for it"), Hud->HandleAction(FAquariaHudAction::MakeRemoveDeadFish()) && Recorder.Calls.Last() == TEXT("remove dead"));
+		TestFalse(TEXT("A dead fish has no Rehome button"), FindButton(Hud, TEXT("Rehome")).IsValid());
 		Tank.DeadFish.Reset();
 		BuildFishState(FGuid(1, 0, 0, 2));
 		Hud->SetState(State);
 		Texts = Hud->CollectTexts();
+	}
+	// Rehoming a living fish (M21) cannot be undone: it asks for confirmation first.
+	{
+		const TSharedPtr<SButton> Rehome = FindButton(Hud, TEXT("Rehome"));
+		TestTrue(TEXT("The selected living fish has a Rehome button"), Rehome.IsValid() && Rehome->IsEnabled());
+		Recorder.Calls.Reset();
+		const FAquariaHudAction Action = FAquariaHudAction::MakeRehomeFish(FGuid(1, 0, 0, 2));
+		TestTrue(TEXT("Its first click only arms it"), !Hud->HandleAction(Action) && Recorder.Calls.IsEmpty() && FindButton(Hud, TEXT("Confirm: Rehome?")).IsValid());
+		TestTrue(TEXT("...the second rehomes that fish"), Hud->HandleAction(Action) && Recorder.Calls.Num() == 1 && Recorder.Calls.Last() == TEXT("rehome ") + FGuid(1, 0, 0, 2).ToString());
+		TestNotEqual(TEXT("Buying differs by count in its key"), FAquariaHudAction::MakeBuyFish(TEXT("species.tetra"), 1, false).GetKey(), FAquariaHudAction::MakeBuyFish(TEXT("species.tetra"), 4, false).GetKey());
+		// After the review: a sick fish's Rehome is shown disabled, saying why.
+		FAquariaFishState* Selected = Tank.Fish.FindByPredicate([](const FAquariaFishState& Fish) { return Fish.FishId == FGuid(1, 0, 0, 2); });
+		if (TestNotNull(TEXT("The selected fish"), Selected))
+		{
+			const double Health = Selected->Health;
+			Selected->Health = 0.5;
+			BuildFishState(FGuid(1, 0, 0, 2));
+			Hud->SetState(State);
+			const TSharedPtr<SButton> Weak = FindButton(Hud, TEXT("Rehome"));
+			TestTrue(TEXT("A sick fish's Rehome is disabled"), Weak.IsValid() && !Weak->IsEnabled());
+			Selected->Health = Health;
+			BuildFishState(FGuid(1, 0, 0, 2));
+			Hud->SetState(State);
+			Texts = Hud->CollectTexts();
+		}
 	}
 	FAquariaHudAction Select;
 	Select.Kind = FAquariaHudAction::EKind::SelectFish;
@@ -1214,6 +1242,10 @@ bool FAquariaHudSpeciesTest::RunTest(const FString& Parameters)
 	Input.Objectives = Objectives.Catalog.Get();
 	Input.Tank = &Tank;
 	Input.Tuning = &Tuning;
+	Tetra->PriceCoins = 3;
+	FAquariaEconomyState Economy;
+	Economy.Funds = 10.0;
+	Input.Economy = &Economy;
 
 	FRecorder Recorder;
 	const TSharedRef<SAquariaHud> Hud = SNew(SAquariaHud, Recorder.MakeCallbacks()).ConfirmDelaySeconds(0.0);
@@ -1270,6 +1302,14 @@ bool FAquariaHudSpeciesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...its care facts"), AnyContains(Texts, TEXT("6 or more together")) && AnyContains(Texts, TEXT("22-28 °C (best 25 °C)")) && AnyContains(Texts, TEXT("Testus fishus")));
 	TestTrue(TEXT("...where it lives and its notes"), AnyContains(Texts, TEXT("In the wild")) && AnyContains(Texts, TEXT("Test streams.")) && AnyContains(Texts, TEXT("Test notes.")));
 	TestTrue(TEXT("...and that its values are placeholders"), AnyContains(Texts, TEXT("Placeholder values, still to be checked against husbandry sources.")));
+	TestTrue(TEXT("...how stocked this aquarium is"), AnyContains(Texts, TEXT("Stocking")) && AnyContains(Texts, TEXT("5% stocked now, 8% with one more")));
+	// Buying (M21): one tetra at 3 coins, or the four that complete its group (12 coins, more than the 10 the player has).
+	TestTrue(TEXT("...what one costs"), AnyContains(Texts, TEXT("Buy")) && AnyContains(Texts, TEXT("3 coins a fish")));
+	TestEqual(TEXT("Buy one asks for one tetra"), Click(TEXT("Buy one (3 coins)")), FString(TEXT("buy species.test_tetra 1")));
+	{
+		const TSharedPtr<SButton> Group = FindButton(Hud, TEXT("Buy 4 for a group (12 coins)"));
+		TestTrue(TEXT("The group is shown, disabled: 10 coins do not cover it"), Group.IsValid() && !Group->IsEnabled());
+	}
 	TestEqual(TEXT("Its row, clicked again, asks to hide it"), Click(TEXT("Tetra")), FString(TEXT("species species.test_tetra")));
 
 	// The locked loach picked: what unlocks it.
@@ -1277,6 +1317,26 @@ bool FAquariaHudSpeciesTest::RunTest(const FString& Parameters)
 	State.Encyclopedia = AquariaEncyclopediaView::Build(Input);
 	Hud->SetState(State);
 	TestTrue(TEXT("A locked species picked says what unlocks it"), AnyContains(Hud->CollectTexts(), TEXT("Unlocks with")) && AnyContains(Hud->CollectTexts(), TEXT("Reputation 30")));
+	{
+		const TSharedPtr<SButton> Locked = FindButton(Hud, TEXT("Buy one (locked)"));
+		TestTrue(TEXT("...and cannot be bought"), Locked.IsValid() && !Locked->IsEnabled());
+	}
+	// A purchase that would not suit the aquarium asks first.
+	Recorder.Calls.Reset();
+	TestTrue(TEXT("An unsuitable purchase only arms at first"), !Hud->HandleAction(FAquariaHudAction::MakeBuyFish(Loach->SpeciesId, 1, true)) && Recorder.Calls.IsEmpty());
+	TestTrue(TEXT("...and buys when confirmed"), Hud->HandleAction(FAquariaHudAction::MakeBuyFish(Loach->SpeciesId, 1, true)) && Recorder.Calls.Last() == TEXT("buy species.test_loach 1"));
+	// After the review: a purchase's key names no tank, so a confirmation armed for one tank is
+	// cancelled when another comes into view; a refresh of the same tank keeps it.
+	{
+		Recorder.Calls.Reset();
+		const FAquariaHudAction Unsuitable = FAquariaHudAction::MakeBuyFish(Loach->SpeciesId, 1, true);
+		TestFalse(TEXT("Armed for the tank in view"), Hud->HandleAction(Unsuitable));
+		State.TankId = FGuid(9, 9, 9, 9);
+		Hud->SetState(State);
+		TestTrue(TEXT("...another tank in view cancels it: the next click only arms again"), !Hud->HandleAction(Unsuitable) && Recorder.Calls.IsEmpty());
+		Hud->SetState(State);
+		TestTrue(TEXT("...a refresh of the same tank keeps it armed"), Hud->HandleAction(Unsuitable) && Recorder.Calls.Num() == 1);
+	}
 
 	// A filter that leaves none: said, the active filter highlighted, and a way back.
 	Input.Filter = FAquariaEncyclopediaFilter().NextTemperament().NextTemperament().NextTemperament();

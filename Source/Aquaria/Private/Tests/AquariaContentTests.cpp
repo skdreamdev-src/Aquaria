@@ -288,6 +288,7 @@ bool FAquariaDefinitionValidationTest::RunTest(const FString& Parameters)
 		{ TEXT("MaxSpeedCmPerSec"), [](UAquariaSpeciesDefinition& S) { S.MaxSpeedCmPerSec = S.CruiseSpeedCmPerSec - 1.0; } },
 		{ TEXT("Swim height fractions"), [](UAquariaSpeciesDefinition& S) { S.SwimHeightMinFraction = 0.9; S.SwimHeightMaxFraction = 0.2; } },
 		{ TEXT("BodyHeightRatio"), [](UAquariaSpeciesDefinition& S) { S.BodyHeightRatio = std::numeric_limits<double>::quiet_NaN(); } },
+		{ TEXT("PriceCoins must be within 0..1e+06 (is -2)"), [](UAquariaSpeciesDefinition& S) { S.PriceCoins = -2; } },
 	};
 	for (const FSpeciesCase& Case : SpeciesCases)
 	{
@@ -2483,6 +2484,7 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		Same(TEXT("habitat"), Species->Habitat.ToString() == Json.GetStringField(TEXT("habitat")));
 		Same(TEXT("care_notes"), Species->CareNotes.ToString() == Json.GetStringField(TEXT("care_notes")));
 		Same(TEXT("unlock"), SameUnlock(Json, Species->Unlock));
+		Same(TEXT("price_coins"), Species->PriceCoins == Json.GetIntegerField(TEXT("price_coins")));
 		Same(TEXT("movement.cruise_speed_cm_per_s"), Species->CruiseSpeedCmPerSec == Movement.GetNumberField(TEXT("cruise_speed_cm_per_s")));
 		Same(TEXT("movement.max_speed_cm_per_s"), Species->MaxSpeedCmPerSec == Movement.GetNumberField(TEXT("max_speed_cm_per_s")));
 		Same(TEXT("movement.turn_rate_deg_per_s"), Species->TurnRateDegPerSec == Movement.GetNumberField(TEXT("turn_rate_deg_per_s")));

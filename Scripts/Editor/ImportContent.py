@@ -270,7 +270,7 @@ def check_unique(checker, entries, key, what):
 
 SPECIES_FIELDS = ("id", "asset_name", "common_name", "scientific_name", "data_status", "source_notes", "water_type",
                   "adult_length_cm", "adult_body_mass_g", "temperature_c", "ph", "diet", "temperament",
-                  "social_group_minimum", "care_difficulty", "habitat", "care_notes", "unlock", "movement", "animation", "visual")
+                  "social_group_minimum", "care_difficulty", "habitat", "care_notes", "unlock", "price_coins", "movement", "animation", "visual")
 MOVEMENT_NUMBERS = ("cruise_speed_cm_per_s", "max_speed_cm_per_s", "turn_rate_deg_per_s", "schooling_weight",
                     "swim_height_min_fraction", "swim_height_max_fraction", "wander_radius_cm", "hover_tendency")
 ANIMATION_NUMBERS = ("tail_beat_hz", "tail_swing_deg")
@@ -352,6 +352,7 @@ def check_species_file(data, problems, objective_ids):
         checker.number(entry, "adult_length_cm", where)
         checker.number(entry, "adult_body_mass_g", where)
         checker.integer(entry, "social_group_minimum", where)
+        check_price(checker, entry, "price_coins", where)
         checker.tolerance(entry, "temperature_c", where)
         checker.tolerance(entry, "ph", where)
         movement = checker.fields(entry["movement"], where, "movement", MOVEMENT_NUMBERS + ("feeds_from_substrate",)) if "movement" in entry else None
@@ -822,6 +823,7 @@ def apply_species(entry):
         "habitat": entry["habitat"],
         "care_notes": entry["care_notes"],
         "unlock": unlock_rule(entry["unlock"]),
+        "price_coins": int(entry["price_coins"]),
         "cruise_speed_cm_per_sec": float(movement["cruise_speed_cm_per_s"]),
         "max_speed_cm_per_sec": float(movement["max_speed_cm_per_s"]),
         "turn_rate_deg_per_sec": float(movement["turn_rate_deg_per_s"]),

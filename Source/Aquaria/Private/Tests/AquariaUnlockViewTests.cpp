@@ -340,7 +340,7 @@ bool FAquariaEncyclopediaViewTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Unfiltered: nothing about showing some"), View.Shown.IsEmpty() && View.Empty.IsEmpty() && View.Filter.IsEmpty());
 	TestTrue(TEXT("The filter buttons say every part is open"), View.DifficultyLabel.ToString() == TEXT("Care: any") && View.TemperamentLabel.ToString() == TEXT("Temperament: any")
 		&& View.ZoneLabel.ToString() == TEXT("Swims: anywhere") && View.SizeLabel.ToString() == TEXT("Size: any"));
-	TestEqual(TEXT("Notes: the fit, unlocks and placeholder values"), View.Notes.Num(), 3);
+	TestEqual(TEXT("Notes: the fit, unlocks, stocking and placeholder values"), View.Notes.Num(), 4);
 	if (View.Entries.Num() != 5)
 	{
 		return false;

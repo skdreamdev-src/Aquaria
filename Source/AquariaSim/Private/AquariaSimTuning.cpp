@@ -179,6 +179,8 @@ bool FAquariaSimTuning::Validate(TArray<FString>& OutErrors) const
 	CheckFraction(OutErrors, TEXT("FishHungerStressMax"), FishHungerStressMax);
 	CheckFraction(OutErrors, TEXT("FishGroupStressMax"), FishGroupStressMax);
 	CheckFraction(OutErrors, TEXT("FishTankmateStressMax"), FishTankmateStressMax);
+	CheckPositive(OutErrors, TEXT("StockingCapacityCmPerL"), StockingCapacityCmPerL);
+	CheckFraction(OutErrors, TEXT("FishRehomeMinHealth"), FishRehomeMinHealth);
 	CheckPositive(OutErrors, TEXT("FishStressRiseHours"), FishStressRiseHours);
 	CheckPositive(OutErrors, TEXT("FishStressFallHours"), FishStressFallHours);
 	CheckFraction(OutErrors, TEXT("FishStressHarmThreshold"), FishStressHarmThreshold);

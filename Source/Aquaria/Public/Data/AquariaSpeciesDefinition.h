@@ -74,6 +74,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression")
 	FAquariaUnlockRule Unlock;
 
+	/** What one fish costs, whole coins (M21; a placeholder): paid when the player buys it. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0"))
+	int32 PriceCoins = 0;
+
 	/** Usual swimming speed, cm/s. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Movement", meta = (ClampMin = "0.1"))
 	double CruiseSpeedCmPerSec = 6.0;

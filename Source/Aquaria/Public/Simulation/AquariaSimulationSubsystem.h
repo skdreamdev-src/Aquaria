@@ -185,6 +185,15 @@ public:
 	int32 RemoveDeadFish(const FGuid& TankId);
 
 	/**
+	 * Adds bought fish to a tank (see FAquariaSimulation::AddTankFish) and, if it took them,
+	 * broadcasts OnTankChanged. Returns the new fish's ids, empty when refused.
+	 */
+	TArray<FGuid> AddTankFish(const FGuid& TankId, FName SpeciesId, int32 Count);
+
+	/** Takes a living fish out of a tank (see FAquariaSimulation::RemoveTankFish) and, if it did, broadcasts OnTankChanged. */
+	bool RemoveTankFish(const FGuid& TankId, const FGuid& FishId);
+
+	/**
 	 * Gives a tank the content's species values (see FAquariaSimulation::SetSpecies) and, if any
 	 * entry changed, broadcasts OnTankChanged. Returns how many entries changed, or INDEX_NONE
 	 * when refused (the log says why).

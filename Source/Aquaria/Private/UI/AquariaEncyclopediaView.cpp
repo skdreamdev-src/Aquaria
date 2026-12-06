@@ -2,9 +2,11 @@
 
 #include "AquariaFishHealth.h"
 #include "AquariaSimTuning.h"
+#include "AquariaStocking.h"
 #include "AquariaTankState.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "UI/AquariaUnlockView.h"
+#include "UI/AquariaPriceView.h"
 
 #define LOCTEXT_NAMESPACE "AquariaEncyclopediaView"
 
@@ -51,6 +53,12 @@ namespace AquariaEncyclopediaViewImpl
 		return Definition && !Definition->CommonName.IsEmpty() ? Definition->CommonName : NameFromId(SpeciesId);
 	}
 
+	/** A stocking load as a percentage, past 100% when overstocked: 1.3 -> "130%". */
+	FText LoadPercent(double Load)
+	{
+		return FText::Format(LOCTEXT("LoadPercent", "{0}%"), Number(100.0 * (FMath::IsFinite(Load) ? FMath::Max(Load, 0.0) : 0.0), 0));
+	}
+
 	/** A living species of the tank in view: its simulation values and how many live. */
 	struct FTankmate
 	{
@@ -76,8 +84,12 @@ namespace AquariaEncyclopediaViewImpl
 		Entry.Facts.Add({ LOCTEXT("WaterLabel", "Water"), WaterTypeLabel(Species.WaterType) });
 	}
 
-	/** The species' fit in the tank in view: the water now, and tankmates both ways (the simulation's rules). */
-	void AddFit(FAquariaSpeciesEntryView& Entry, const UAquariaSpeciesDefinition& Species, const FAquariaTankState& Tank, TConstArrayView<FTankmate> Tankmates, const FAquariaSimTuning& Tuning)
+	/**
+	 * The species' fit in the tank in view: the water now, tankmates both ways (the simulation's
+	 * rules), its group and the stocking. Returns the fit without the stocking, the species' own
+	 * verdict, for the buy buttons (which judge the stocking for what they buy).
+	 */
+	EAquariaWaterBand AddFit(FAquariaSpeciesEntryView& Entry, const UAquariaSpeciesDefinition& Species, const FAquariaTankState& Tank, TConstArrayView<FTankmate> Tankmates, const FAquariaSimTuning& Tuning)
 	{
 		const FAquariaTankSpecies Candidate = Species.MakeTankSpecies();
 		const FAquariaWaterState& Water = Tank.Water;
@@ -139,9 +151,21 @@ namespace AquariaEncyclopediaViewImpl
 				Entry.InTank > 0 && Entry.InTank < Species.SocialGroupMinimum ? EAquariaWaterBand::Caution : EAquariaWaterBand::Unknown });
 		}
 
+		EAquariaWaterBand WithoutStocking = EAquariaWaterBand::Unknown;
 		for (const FAquariaFishFact& Fact : Entry.FitFacts)
 		{
-			Entry.Fit = G::Worst(Entry.Fit, Fact.Band);
+			WithoutStocking = G::Worst(WithoutStocking, Fact.Band);
+		}
+
+		// Stocking (M21): how full the aquarium would be with one more, by the rule of thumb.
+		Entry.Fit = WithoutStocking;
+		if (AquariaStocking::GetCapacityCm(Tank, Tuning) > 0.0)
+		{
+			const double After = AquariaStocking::GetLoad(Tank, Tuning, Species.AdultLengthCm);
+			FAquariaFishFact& Stocking = Entry.FitFacts.Add_GetRef({ LOCTEXT("FitStocking", "Stocking"),
+				FText::Format(LOCTEXT("FitStockingValue", "{0} stocked now, {1} with one more"), LoadPercent(AquariaStocking::GetLoad(Tank, Tuning)), LoadPercent(After)),
+				AquariaStocking::GetBand(After) });
+			Entry.Fit = G::Worst(Entry.Fit, Stocking.Band);
 		}
 		Entry.FitSummary = Entry.Fit == EAquariaWaterBand::Danger ? LOCTEXT("FitDanger", "Unsuitable for this aquarium now")
 			: Entry.Fit == EAquariaWaterBand::Caution ? LOCTEXT("FitCaution", "Possible here, with care")
@@ -149,6 +173,73 @@ namespace AquariaEncyclopediaViewImpl
 		Entry.FitLabel = Entry.Fit == EAquariaWaterBand::Danger ? LOCTEXT("FitDangerWord", "Unsuitable")
 			: Entry.Fit == EAquariaWaterBand::Caution ? LOCTEXT("FitCautionWord", "With care")
 			: LOCTEXT("FitSafeWord", "Suits");
+		return WithoutStocking;
+	}
+
+	/**
+	 * The buy buttons (M21): one fish, and the rest of its group for a schooling species short of
+	 * it. Each says how stocked the aquarium would be, and asks for confirmation when the species
+	 * would not suit it (SpeciesFit, AddFit's verdict without the stocking) or the purchase would
+	 * overstock it. Runs after AddFit.
+	 */
+	void AddBuys(FAquariaSpeciesEntryView& Entry, const UAquariaSpeciesDefinition& Species, EAquariaWaterBand SpeciesFit, const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning,
+		const FAquariaEconomyState* Economy, const FAquariaUnlockView& Lock)
+	{
+		const FAquariaPriceView Each = AquariaPriceView::Make(Species.PriceCoins, Economy);
+		Entry.PriceLine = Species.PriceCoins > 0 ? FText::Format(LOCTEXT("PriceEach", "{0} a fish"), Each.Text) : Each.Text;
+
+		TArray<int32, TInlineAllocator<2>> Counts;
+		Counts.Add(1);
+		const int32 ToCompleteGroup = Species.SocialGroupMinimum - Entry.InTank;
+		if (ToCompleteGroup > 1)
+		{
+			Counts.Add(ToCompleteGroup);
+		}
+		const int32 Room = AquariaStocking::GetRoomForFish(Tank);
+		const bool bHasCapacity = AquariaStocking::GetCapacityCm(Tank, Tuning) > 0.0;
+		const FText Name = MidSentence(Entry.CommonName);
+		for (const int32 Count : Counts)
+		{
+			FAquariaSpeciesBuyView& Buy = Entry.Buys.AddDefaulted_GetRef();
+			Buy.Count = Count;
+			Buy.Price = AquariaPriceView::Make(static_cast<double>(Species.PriceCoins) * Count, Economy);
+			FText Label = Count == 1 ? LOCTEXT("BuyOne", "Buy one") : FText::Format(LOCTEXT("BuyGroup", "Buy {0} for a group"), FText::AsNumber(Count));
+			Label = AquariaPriceView::WithPrice(Label, Buy.Price);
+
+			const double After = AquariaStocking::GetLoad(Tank, Tuning, Species.AdultLengthCm * Count);
+			const bool bOverstocks = bHasCapacity && AquariaStocking::GetBand(After) == EAquariaWaterBand::Danger;
+			const bool bUnsuitable = SpeciesFit == EAquariaWaterBand::Danger;
+			FText Tip = bHasCapacity
+				? FText::Format(LOCTEXT("BuyTip", "Adds {0} {1} to this aquarium, which would then be {2} stocked."), FText::AsNumber(Count), Name, LoadPercent(After))
+				: FText::Format(LOCTEXT("BuyTipNoCapacity", "Adds {0} {1} to this aquarium."), FText::AsNumber(Count), Name);
+			if (bUnsuitable)
+			{
+				Tip = FText::Format(LOCTEXT("BuyUnsuitable", "{0}\nThis species is unsuitable for this aquarium now: see the reasons above."), Tip);
+			}
+			if (bOverstocks)
+			{
+				Tip = FText::Format(LOCTEXT("BuyOverstocks", "{0}\nThat overstocks it: expect its water to foul faster than it can be kept clean."), Tip);
+			}
+			Buy.bNeedsConfirmation = bUnsuitable || bOverstocks;
+
+			const bool bWithinPriceLimit = AquariaEconomy::IsValidPrice(Buy.Price.Coins);
+			if (!bWithinPriceLimit)
+			{
+				Tip = AquariaEncyclopediaView::OverPriceLimitReason();
+			}
+			if (Count > Room)
+			{
+				Tip = AquariaEncyclopediaView::NoRoomReason(Room);
+			}
+			if (!Lock.bUnlocked)
+			{
+				Label = AquariaUnlockView::LockedLabel(Label);
+				Tip = FText::Format(LOCTEXT("BuyLocked", "{0}\n{1}"), Lock.Reason, Tip);
+			}
+			Buy.Label = Label;
+			Buy.Tooltip = AquariaPriceView::TipWithPrice(Tip, Buy.Price, Economy);
+			Buy.bEnabled = Lock.bUnlocked && Count <= Room && Buy.Price.bAffordable && bWithinPriceLimit;
+		}
 	}
 }
 
@@ -191,6 +282,19 @@ FString FAquariaEncyclopediaFilter::GetKey() const
 		Difficulty.IsSet() ? *FString::FromInt(static_cast<int32>(Difficulty.GetValue())) : TEXT("-"),
 		Temperament.IsSet() ? *FString::FromInt(static_cast<int32>(Temperament.GetValue())) : TEXT("-"),
 		static_cast<int32>(Zone), static_cast<int32>(Size), bSuitsTankOnly ? 1 : 0, bUnlockedOnly ? 1 : 0);
+}
+
+FText AquariaEncyclopediaView::NoRoomReason(int32 Room)
+{
+	return Room > 0
+		? FText::Format(LOCTEXT("NoRoom", "This aquarium holds at most {0} fish, living and dead: it has room for {1} more."), FText::AsNumber(AquariaFishLimits::MaxFishPerTank), FText::AsNumber(Room))
+		: FText::Format(LOCTEXT("Full", "This aquarium holds at most {0} fish, living and dead, and is full."), FText::AsNumber(AquariaFishLimits::MaxFishPerTank));
+}
+
+FText AquariaEncyclopediaView::OverPriceLimitReason()
+{
+	return FText::Format(LOCTEXT("OverPriceLimit", "That costs more than one purchase can ({0} at most): buy fewer."),
+		AquariaPriceView::Make(AquariaEconomy::MaxPriceCoins, nullptr).Text);
 }
 
 bool AquariaEncyclopediaView::MatchesZone(const UAquariaSpeciesDefinition& Species, EAquariaSwimZoneFilter Zone)
@@ -298,7 +402,8 @@ FAquariaEncyclopediaView AquariaEncyclopediaView::Build(const FAquariaEncycloped
 		}
 		if (Input.Tank)
 		{
-			AddFit(Entry, *Species, *Input.Tank, Tankmates, Tuning);
+			const EAquariaWaterBand SpeciesFit = AddFit(Entry, *Species, *Input.Tank, Tankmates, Tuning);
+			AddBuys(Entry, *Species, SpeciesFit, *Input.Tank, Tuning, Input.Economy, Lock);
 		}
 		else
 		{
@@ -342,6 +447,11 @@ FAquariaEncyclopediaView AquariaEncyclopediaView::Build(const FAquariaEncycloped
 	}
 	View.Notes.Add(LOCTEXT("NoteFit", "Each species is compared with the aquarium in view: its water now and the fish living in it, by the rules the fish's health follows."));
 	View.Notes.Add(LOCTEXT("NoteUnlock", "Locked species unlock with reputation and goals. Reputation counts once reached: a later slip does not lock them again."));
+	if (View.bHasTank)
+	{
+		View.Notes.Add(FText::Format(LOCTEXT("NoteStocking", "Stocking is a rule of thumb: about {0} cm of adult fish per litre of water, simplified. It ignores filtration and plants: the fish feel the water itself, which more fish foul faster."),
+			Compact(Tuning.StockingCapacityCmPerL, 2)));
+	}
 	if (bAnyPlaceholder)
 	{
 		View.Notes.Add(LOCTEXT("NotePlaceholder", "Some species' values are placeholders, still to be checked against husbandry sources."));

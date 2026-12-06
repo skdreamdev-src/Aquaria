@@ -126,6 +126,31 @@ public:
 	/** Every species the game offers, for the encyclopedia (Setup.SpeciesCatalog), or null. */
 	const UAquariaSpeciesCatalog* GetSpeciesCatalog() const { return Setup.SpeciesCatalog; }
 
+	/**
+	 * The species this tank knows, in order: the stocking's, then the species catalog's (M21), each
+	 * once. The simulation has their values and the fish school draws them, so any can be bought.
+	 */
+	TArray<const UAquariaSpeciesDefinition*> GetKnownSpecies() const;
+
+	/** The species this tank sells (M21): the species catalog's, or without one the stocking's; null for any other. */
+	const UAquariaSpeciesDefinition* FindOfferedSpecies(FName SpeciesId) const;
+
+	/**
+	 * Buys Count fish of a species the tank offers (FindOfferedSpecies) (M21), at Count x its
+	 * price, paid in full (a Purchase transaction); they join the tank healthy and half hungry.
+	 * Returns false, changing nothing, with the reason in OutReason, if the tank is not running,
+	 * the species is not offered or not unlocked, Count is below 1, the tank would hold more than
+	 * AquariaFishLimits::MaxFishPerTank fish (living and dead), or the funds are short.
+	 */
+	bool BuyFish(FName SpeciesId, int32 Count, FText& OutReason);
+
+	/**
+	 * Rehomes a living fish (M21): it leaves the tank for good, with no refund (see
+	 * FAquariaTankSimulator::RemoveFish). Returns false with the reason for a fish that is not
+	 * living in this tank, or a tank that is not running.
+	 */
+	bool RehomeFish(const FGuid& FishId, FText& OutReason);
+
 	/** The filter media the player can swap in (Setup.MediaCatalog), or null. */
 	const UAquariaFilterMediaCatalog* GetMediaCatalog() const { return Setup.MediaCatalog; }
 
@@ -439,7 +464,7 @@ private:
 	void TakeScapeFromSetupIfNeeded();
 	/** Gives every plant item of the state its definition's plant spec, planting those without a plant (older saves). */
 	void SyncPlantsWithCatalog();
-	/** Gives the state the stocking's species values (ranges, group size, aggression), so fish health follows the content. */
+	/** Gives the state the known species' values (ranges, group size, aggression; GetKnownSpecies), so fish health follows the content. */
 	void SyncSpeciesWithContent();
 
 	/** Sends the setup's objectives to the simulation (M19): they are the game's, so the tank sends them once, when it starts. */

@@ -390,6 +390,26 @@ int32 UAquariaSimulationSubsystem::RemoveDeadFish(const FGuid& TankId)
 	return Removed;
 }
 
+TArray<FGuid> UAquariaSimulationSubsystem::AddTankFish(const FGuid& TankId, FName SpeciesId, int32 Count)
+{
+	TArray<FGuid> Added = Simulation.AddTankFish(TankId, SpeciesId, Count);
+	if (!Added.IsEmpty())
+	{
+		OnTankChanged.Broadcast(TankId);
+	}
+	return Added;
+}
+
+bool UAquariaSimulationSubsystem::RemoveTankFish(const FGuid& TankId, const FGuid& FishId)
+{
+	const bool bRemoved = Simulation.RemoveTankFish(TankId, FishId);
+	if (bRemoved)
+	{
+		OnTankChanged.Broadcast(TankId);
+	}
+	return bRemoved;
+}
+
 int32 UAquariaSimulationSubsystem::SetSpecies(const FGuid& TankId, const TArray<FAquariaTankSpecies>& Entries)
 {
 	const int32 Changed = Simulation.SetSpecies(TankId, Entries);

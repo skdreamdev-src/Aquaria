@@ -288,7 +288,12 @@ In the game, Replace puts in fresh media with the tank catalog's current values 
   - A tank's setup installs its starting feeder (the slice's is switched off, its hopper full); a version 10 save takes the setup's feeder on load. Adding or removing a feeder is not offered yet (Phase 5, with purchasing).
 - **ServiceEquipment** (M16) makes a worn or failed part as new (condition 1), through `FAquariaSimulation::ServiceTankEquipment`, which refuses an unknown tank with a warning; an unknown part, an air-driven filter (it has no pump: its air pump is serviced instead) and a light return false, changing nothing. A filter's flow and the air-driven filters' share of the air are worked out again at once. It touches nothing else: a filter keeps its media and bacteria, a heater its setting, a feeder its hopper and record. In the game, each card of a part that wears shows its condition, how long it has left at its present use and a service button ("Service pump", "Replace heater", "New diaphragm", "Clean drum"), offered below 99% (`AquariaWearView::AsNewCondition`); the HUD refuses a part that does not wear or is as new, and its feedback says what the service did. In the game a service is paid for at its model's service price (§7.11, M18). Swapping a part for another model (§6 above) also puts in a new one.
 - **RemoveDeadFish** (M9) takes every dead fish out of the tank. The nitrogen still in the bodies leaves the system (a ledger sink); the ammonia they already released stays in the water. The fish panel's "Remove dead fish" button and advice reach it through `FAquariaSimulation::RemoveDeadFish(TankId)`.
-- **SetSpecies** (M9) adds or replaces species table entries. The tank actor sends one entry per stocked species, from its content, when the tank starts and after every load. `FAquariaSimulation::SetSpecies` refuses an invalid or repeated entry, changing nothing.
+- **AddTankFish / RemoveTankFish** (M21) stock and rehome fish.
+  - `FAquariaSimulation::AddTankFish(TankId, SpeciesId, Count)` adds Count fish of a species in the tank's species table and returns their ids. Each has a new id no other fish, tank or part uses, its species' adult body mass, full health, no stress and hunger 0.5.
+  - It refuses, with a warning and adding none, an unknown tank or species, a count below 1, and more fish than the tank has room for. The room is `AquariaStocking::GetRoomForFish`: 64 fish at most (`AquariaFishLimits::MaxFishPerTank`), counting the dead until they are taken out.
+  - `RemoveTankFish(TankId, FishId)` takes a living fish out for good. It refuses, with a warning, a fish below `FishRehomeMinHealth` (0.8; `AquariaStocking::CanRehome`): no one takes a sick fish, so a dying fish cannot be moved out to spare the day's care its death (§7.10). The ammonia it was about to excrete goes into the water at once, with the alkalinity excretion adds. The nitrogen it retained when it ate already left the books (Feed, above), so the system's nitrogen balances with no ledger entry.
+  - The game reaches both through the simulation subsystem, which tells the tank's listeners (its fish school, the HUD). Purchases, with their price and refusals, are in §7.14.
+- **SetSpecies** (M9) adds or replaces species table entries. The tank actor sends one entry per species it knows, from its content, when the tank starts and after every load: the stocked species, then its species catalog's (M21), so a fish bought of any offered species has values. `FAquariaSimulation::SetSpecies` refuses an invalid or repeated entry, changing nothing.
 - **TrimPlant(item)** (M7) cuts a plant larger than `TrimTargetFullness` (0.8 of full-grown) back to it. The nitrogen in the cuttings leaves the tank (a ledger sink). `TrimAllPlants` does this for every plant. The plants panel offers Trim on plants more than 5% above the target and tells the player to trim overgrown plants (above 110%).
 - **ScrubGlass** (M8) knocks `AlgaeScrubRemovedFraction` (90%) of the algae film loose into the water as degradable particulates, with its nitrogen. Nothing leaves the tank: the sponge catches the loose algae over the next hours (if it has room), or a water change takes them out, and what is left rots into ammonia. The algae panel offers it from 1% coverage and advises it from 25%; with the sponge half full or more, it advises rinsing the sponge first. `FAquariaSimulation::ScrubGlass(TankId)` refuses an unknown tank with a warning.
 - **Planting** (M7). Placing a plant item in construction plants it at `NewPlantFullness` (0.5); a tank's setup plants its starting aquascape at its `InitialPlantFullness` (1.0 for the slice). Making an item larger or smaller keeps its fullness, so its mass and nitrogen change with scale²; removing it removes its plant. These go through `FAquariaSimulation::PutScapeItem`, `RemoveScapeItem` and `SetScape`, which keep plants and plant items in step, and the ledger records the nitrogen as added or removed with plants. When a tank starts or loads, `SyncPlants` plants any plant item without a plant (a version 2 save, for example), refreshes every plant's spec from the content, and removes the plant of an item whose content is no longer a plant; a plant whose content is missing keeps its saved spec. A refreshed spec keeps the plant's fullness, so content that changes a plant's full-grown mass rescales the saved plants on load, the ledger recording the nitrogen as added or removed with plants. Unlike filters (§3), plants follow content changes: a species' traits are content, not a purchase.
@@ -666,6 +671,42 @@ Everything the startup tank starts with, and the rest of the content, is offered
 
 **Balancing note (M20).** The kept slice passes reputation 30 on its second day, when the first goals pay, so the reputation-30 offers open early: they give the first rewards something to show. The objective-gated offers follow the goals they name over the first nine days. A neglected tank's reputation falls toward its care (§7.10) and reaches them later or not at all. The rules are placeholders, to be tuned with purchasing (M21) and playtests.
 
+### 7.14 Buying fish (M21, placeholder prices)
+The Species panel sells fish for the tank in view. Each species has a price per fish (`PriceCoins`, content data in `Data/species.json`'s `price_coins`). A species' card, once picked, offers:
+- **Buy one**;
+- for a schooling species with fewer than its group in the tank, **Buy N for a group**, the number that completes it.
+
+A purchase (`AAquariaTankActor::BuyFish`, from the HUD) is refused, saying why and changing nothing, when:
+- the tank does not offer the species (its species catalog, or its stocking when it has none);
+- the species is locked (§7.13);
+- the tank has no room for that many (64 fish, living and dead);
+- the funds do not cover Count × the price (§7.11's `Buy`).
+
+Otherwise it is charged as one purchase ("Neon tetra x 6"), and the fish join the tank and its school at once, swimming in their species' zone. A rehomed fish keeps its place in the school, hidden, until the school restarts. When the school has no place left for a new fish, it is started again with every fish the tank holds.
+
+**Stocking** is a rule of thumb for the player (`AquariaStocking`): the adult lengths of the tank's living fish against `StockingCapacityCmPerL` (0.67 cm per litre, about an inch per US gallon) × its volume.
+- Up to 80% is comfortable, up to 100% crowded, and above that overstocked.
+- It is guidance only. The simulation judges the tank by its water, which more fish load on their own.
+- Each species' fit has a Stocking fact: the load now, and with one more of it.
+- A buy button asks for confirmation when the species would not suit the tank or when the purchase would overstock it; its tooltip says which. The tooltip judges the species' own suitability (its water and tankmates) apart from the stocking, so an overstock alone is not reported twice. The species' badge and summary do count the stocking: in a tank that one more fish would overstock, every species reads "Unsuitable for this aquarium now", and "Suits this tank" lists none.
+
+**Rehoming.** The fish panel's Rehome button, after a confirmation, takes a living fish out for good, with no coins back. Only a fish at 80% health or more can go (`FishRehomeMinHealth`); a sick fish's button is disabled and says to nurse it back first. Otherwise rehoming a dying fish would always pay: its death would not count against the day's care, and its body would not rot into ammonia. What it was about to excrete stays in the water as ammonia (§6).
+
+The prices (placeholders):
+
+| Species | Price | Its group | Adult length (the stocking it adds) |
+|---|---|---|---|
+| Neon tetra | 3 | 6 for 18 | 3.5 cm |
+| Bronze corydoras | 5 | 6 for 30 | 6 cm |
+| Pearl gourami | 12 | kept alone | 11 cm |
+| Harlequin rasbora | 4 | 8 for 32 | 4.5 cm |
+| Otocinclus catfish | 6 | 4 for 24 | 4 cm |
+| Kribensis | 15 | 2 for 30 | 8.5 cm |
+
+The slice tank's 226.8 L carry 152 cm by the rule. Its 12 neons, 6 corydoras and 2 gouramis (100 cm) fill 66%. A school of eight harlequins (36 cm) takes it to about 90%, crowded. Four otocinclus (16 cm) on top just pass 100%: overstocked.
+
+**Balancing note (M21).** Fish are cheap next to equipment: a part costs 15–160 coins, and a well-kept tank earns 26–47 coins a day at first. The stocking is meant to be limited by the water, not by the coins. What overstocking costs is the water quality and, through it, the daily income (§7.10).
+
 ## 8. Simplifications (intentional, gameplay-first)
 - The tank is well mixed, and there is no settling of particulates onto the substrate. Shed plant leaves are the exception: they settle as litter, which is not drawn, not cleanable yet (substrate vacuuming arrives with maintenance) and not removed by water changes.
 - Food is eaten instantly when offered: the simulation decides at the moment of feeding which fish eat how much. The visible pellets and the fish chasing them (M2) only show that outcome and never change the simulation.
@@ -695,6 +736,11 @@ Everything the startup tank starts with, and the rest of the content, is offered
   - Objectives (M19) are fixed, one-off and shared by every tank: no daily or repeatable goals, no chains other than `Requires`, and no failing an objective. A held condition is checked at each step's end, so a break shorter than a step is not seen; a held objective's streak restarts after any break, however short. SchoolKept counts the tank's best schooling species, not each species. ClearedClog watches one filter at a time: the most loaded one when it clogs. Swapping that filter for another model also counts as cleaning it, since a swap carries the bacteria over evenly and fits clean media (the filter types' simplification above). A reward's reputation is added once and then drifts with the rest. The objectives' words are content text; the panel's own texts are English until localization.
   - Unlocks (M20) are one-way and shared by every tank: what is unlocked stays unlocked, since the highest reputation never falls and objectives stay complete. Nothing unlocks with coins or time alone, and nothing is hidden: locked content is listed with what unlocks it. An old save (version 14) kept only the reputation it was saved with, so content a reputation since lost had unlocked is locked again after loading it. The unlock announcement names at most three offers, counts the rest, and looks at the tank in view's catalogs; like the other messages, a more pressing one in the same step replaces it (the panels still show what is unlocked). The encyclopedia judges a species against the water and fish there now, not the load it would add or how the water would move, and every aquarium holds fresh water. It has filters but no text search. The rules are content text and placeholders; the panel's own texts are English until localization.
   - Spending (M18): prices are fixed, with no sales or discounts, and a swapped-out part is not sold back. A part whose model is not in the content (an old save's) is serviced free, and a medium the catalog does not know is replaced free from its saved values. A refill is rounded up to whole coins, and a dose of buffer costs its full price even when the KH limit lets it add less (at the limit it is refused before any price). There is no debt or loan: what costs more than the funds is refused. Transaction labels are stored as English text until localization.
+  - Buying fish (M21):
+    - Fish arrive at once, adult, healthy, half hungry and at their species' adult mass: no shipping, acclimation, quarantine or disease.
+    - They are bought only for the tank in view, as many as it has room for.
+    - A rehomed fish earns nothing, and only a healthy one (80% or more) can go.
+    - Stocking is a length-per-litre rule of thumb, guidance only. It ignores body shape, filtration, plants and swimming zones, and nothing in the simulation reads it.
 - Decomposition doesn't depend on oxygen.
 - Algae (M8) are two pools, a film and floating algae, with no species (no hair algae, diatoms or cyanobacteria). They depend on light, nitrogen and plant competition only: no temperature effect, no phosphate, no CO2. Film capacity scales with the water's volume, not the glass area. There is no UV clarifier, blackout or algae-eating fish yet (UV arrives with more equipment in Phase 4). Since M13 the light's timer is a player lever: algae grow only while the light is on. The film is drawn as a green tint on the side glass and back panel, and floating algae as a green water surface (quantized to 2%). The blockout tank has no front pane, so the view into the tank is never tinted. This is unverified on screen: rendering needs a GPU machine.
 
@@ -749,7 +795,9 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
 - Economy: the coins, reputation, daily income from care and the finance panel are done in M17, and prices and spending in M18, with the limits listed in §8. The rest of Phase 5:
   - M19: objectives, done (§7.12), with the limits listed in §8;
   - M20: unlocks and the species encyclopedia, done (§7.13), with the limits listed in §8;
-  - M21: content and purchasing.
+  - M21: buying and rehoming fish, done (§7.14), with the limits listed in §8;
+  - M22: adding and removing equipment (an equipment store), next;
+  - M23: tank sizes and formats.
 - Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
 - Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
 
@@ -872,4 +920,15 @@ Additional tests:
     - `Aquaria.Scenario.SliceTankObjectives`: when each of the slice's locked offers unlocks in the kept run (§7.13).
   - Content: `Aquaria.Content.SetupUnlocks` (each definition's rule, a goal the catalog lacks, no catalog at all, warnings for locked starting content and for a filter whose media unlock later, the species catalog), `Aquaria.Content.ImportedAssetsMatchJson` and `ImportedEquipmentMatchesJson` (the rules and the species catalog against the JSON) and `Aquaria.Content.StartupMapHasConfiguredTank` (the startup tank's species catalog).
   - Saves: `Aquaria.Save.*`: version 15 saves the highest reputation; version 14 saves load with it at the reputation saved, or 20 if that is lower.
+- Buying fish (M21):
+  - Simulation:
+    - `Aquaria.Sim.Stocking.BuyAndRehome`: fish added as adults with new ids; refusals (unknown tank or species, no count, no room, a dead fish taking a place); rehoming leaving the undigested nitrogen as ammonia, with the nitrogen balancing a day later.
+    - `Aquaria.Sim.Stocking.Load`: lengths, capacity, load and bands; dead fish and unknown species; no water or no rule; the room.
+  - In the game:
+    - `Aquaria.UI.Panels.EncyclopediaBuy`: the buy buttons (one, a group) and their prices against the funds; locked species; confirmations for an unsuitable species and for overstocking, without calling an overstocked tank unsuitable; the room; the stocking fact past 100%; no water; no tank.
+    - `Aquaria.UI.Panels.FishRehome`: rehoming offered for living fish only.
+    - `Aquaria.UI.Hud.SpeciesPanel` and `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions`: the buy and rehome buttons, disabled when refused, their actions, and their confirmations.
+    - `Aquaria.World.BuyingFish`: buying from the HUD (paid, recorded, swimming); every refusal; rehoming; save and load; the room; the school started again when full.
+  - Content: `Aquaria.Content.ImportedAssetsMatchJson` (the prices against the JSON) and `Aquaria.Content.DefinitionValidation` (a price out of range).
+  - Saves: no new state. Bought fish are saved like any other fish (version 15).
 - Algae (M8), `Aquaria.Sim.Algae.*`: growth needs light and nitrogen; plants compete; capacity, seed and die-off; nitrogen balance with algae growing, dying and scrubbed; scrubbing; floating algae pass the filter, are diluted by water changes and cloud the water; tuning validation. `Aquaria.Scenario.SliceTankAlgae` gives the figures above. In the game: `Aquaria.UI.Panels.AlgaeView` (the algae panel and the water panel's clarity cause), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget, chip and scrub action), `Aquaria.World.Plants` (algae drawn on load, scrubbing through the HUD) and `Aquaria.Save.*` (version 4 saves algae; version 3 saves load with clean glass).

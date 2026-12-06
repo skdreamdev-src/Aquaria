@@ -451,6 +451,14 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	static int32 RemoveDeadFish(FAquariaTankState& Tank);
 
 	/**
+	 * Takes a living fish out of the tank (M21: rehomed). Its tissue was never in the system; the
+	 * nitrogen of its last meals not yet excreted (PendingExcretionMgN) is left in the water as
+	 * ammonia, with the alkalinity excretion adds (a labelled simplification), so the system's
+	 * nitrogen is unchanged and the ledger needs no entry. Returns false for an unknown fish.
+	 */
+	static bool RemoveFish(FAquariaTankState& Tank, const FGuid& FishId);
+
+	/**
 	 * Adds or replaces species table entries by SpeciesId (M9). Entries for other species are
 	 * kept. Returns how many entries were added or changed. Entries are not validated here
 	 * (FAquariaSimulation::SetSpecies refuses invalid ones).

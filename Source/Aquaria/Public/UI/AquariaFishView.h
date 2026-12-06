@@ -61,6 +61,14 @@ struct AQUARIA_API FAquariaFishDetailView
 	TArray<FText> Suggestions;
 	/** How health works, in brief (simplified gameplay rules). */
 	FText HealthNote;
+	/**
+	 * A living fish's card offers Rehome (M21): it leaves the aquarium for good. Enabled only when the
+	 * fish is healthy enough (bRehomeEnabled, AquariaStocking::CanRehome); RehomeTip says what it
+	 * does, or why it cannot be done yet.
+	 */
+	bool bCanRehome = false;
+	bool bRehomeEnabled = false;
+	FText RehomeTip;
 };
 
 /** How well the tank's species suit each other: shared water ranges, groups, temperament, size. */
@@ -119,6 +127,12 @@ namespace AquariaFishView
 	AQUARIA_API FAquariaFishCompatibilityView BuildCompatibility(const FAquariaFishViewInput& Input);
 
 	AQUARIA_API FAquariaFishSummaryView BuildSummary(const FAquariaFishViewInput& Input);
+
+	/**
+	 * Why a fish cannot be rehomed yet (M21): "Tetra 2 is too weak to move: only a fish at 80% health
+	 * or more can be rehomed. Nurse it back first." The tank says it too when it refuses.
+	 */
+	AQUARIA_API FText TooWeakToRehome(const FText& Name, const FAquariaSimTuning& Tuning);
 
 	/** A diet as the panels show it: "Omnivore (eats most foods)". */
 	AQUARIA_API FText DietLabel(EAquariaDiet Diet);

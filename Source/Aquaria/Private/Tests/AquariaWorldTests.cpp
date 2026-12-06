@@ -5580,4 +5580,206 @@ bool FAquariaUnlocksTwoTanksWorldTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// M21: buying fish for the tank in view, and rehoming them. Purchases are refused while a species
+// is locked, unaffordable or not offered, or the tank has no room (64 fish); bought fish join the
+// school where they swim, and a school with no room left is started again.
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaBuyingFishWorldTest, "Aquaria.World.BuyingFish", AquariaTest::Flags)
+
+bool FAquariaBuyingFishWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+
+	// The species catalog: the two stocked species (2 and 10 coins), a rare fish at reputation 30,
+	// and a fish no new game can pay for.
+	const FContent Content;
+	Content.Small->CommonName = FText::FromString(TEXT("Small fish"));
+	Content.Small->PriceCoins = 2;
+	Content.Large->CommonName = FText::FromString(TEXT("Large fish"));
+	Content.Large->PriceCoins = 10;
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Rare = AquariaTest::MakeSpecies(TEXT("species.test_rare"), 5.0, 2.0, 0.3, 0.7);
+	Rare->CommonName = FText::FromString(TEXT("Rare fish"));
+	Rare->Unlock.MinReputation = 30.0;
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Pricey = AquariaTest::MakeSpecies(TEXT("species.test_pricey"), 6.0, 3.0, 0.3, 0.7);
+	Pricey->CommonName = FText::FromString(TEXT("Pricey fish"));
+	Pricey->PriceCoins = 100000;
+	const TStrongObjectPtr<UAquariaSpeciesCatalog> Species(NewObject<UAquariaSpeciesCatalog>(GetTransientPackage(), NAME_None, RF_Transient));
+	Species->Species = { Content.Small.Get(), Content.Large.Get(), Rare.Get(), Pricey.Get() };
+
+	const FTransform Transform(FVector(0.0, 0.0, 81.0));
+	AAquariaTankActor* Tank = World.Get()->SpawnActorDeferred<AAquariaTankActor>(AAquariaTankActor::StaticClass(), Transform);
+	if (!TestNotNull(TEXT("The tank spawns"), Tank))
+	{
+		World.End(*this);
+		return false;
+	}
+	Tank->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get(), Content.Scape);
+	Tank->Setup.SpeciesCatalog = Species.Get();
+	Tank->GetFilter()->FilterModel = Content.Filter.Get();
+	Tank->FinishSpawning(Transform);
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()) || !TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	Controller->Possess(Pawn);
+	UAquariaFishSchoolComponent* School = Tank->GetFishSchool();
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud) || !TestTrue(TEXT("The fish school runs"), School && School->IsRunning()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	auto Feedback = [&]() { Hud->RefreshNow(); return Hud->GetHudState().Feedback.ToString(); };
+	auto TankState = [&]() { return Simulation->FindTank(TankId); };
+	auto Visible = [&]()
+	{
+		int32 Count = 0;
+		for (const FAquariaFishSchoolSim::FFish& Fish : School->GetSchool().GetFish())
+		{
+			Count += Fish.bHidden ? 0 : 1;
+		}
+		return Count;
+	};
+	auto FindEntry = [&](FName SpeciesId) -> const FAquariaSpeciesEntryView*
+	{
+		Hud->RefreshNow();
+		return Hud->GetHudState().Encyclopedia.Entries.FindByPredicate([SpeciesId](const FAquariaSpeciesEntryView& Entry) { return Entry.SpeciesId == SpeciesId; });
+	};
+	TestEqual(TEXT("The school draws the catalog's species too, so fish of any can join it"), School->GetSpeciesCount(), 4);
+	TestEqual(TEXT("...and swims the eight stocked"), Visible(), 8);
+	const double StartingFunds = Simulation->GetEconomy().Funds;
+
+	// Two small fish: paid for, in the tank, swimming.
+	const TSet<FGuid> Before = [&]() { TSet<FGuid> Ids; for (const FAquariaFishState& Fish : TankState()->Fish) { Ids.Add(Fish.FishId); } return Ids; }();
+	TestTrue(TEXT("Two small fish are bought"), Hud->BuyFish(Content.Small->SpeciesId, 2));
+	TestEqual(TEXT("...said, with what was paid"), Feedback(), FString(TEXT("Bought: Small fish x 2. More fish make more waste: watch the ammonia while the filter's bacteria catch up. Paid 4 coins.")));
+	TestEqual(TEXT("...for 2 x 2 coins"), Simulation->GetEconomy().Funds, StartingFunds - 4.0, 1e-9);
+	TestTrue(TEXT("...a purchase in the ledger"), !Simulation->GetEconomy().Transactions.IsEmpty() && Simulation->GetEconomy().Transactions.Last().Kind == EAquariaTransactionKind::Purchase
+		&& Simulation->GetEconomy().Transactions.Last().Label == TEXT("Small fish x 2"));
+	TArray<FGuid> Bought;
+	for (const FAquariaFishState& Fish : TankState()->Fish)
+	{
+		if (!Before.Contains(Fish.FishId))
+		{
+			Bought.Add(Fish.FishId);
+			TestTrue(TEXT("...each a small fish at its adult mass, half hungry"), Fish.SpeciesId == Content.Small->SpeciesId && Fish.BodyMassG == Content.Small->Sim.AdultBodyMassG && Fish.Hunger == 0.5);
+		}
+	}
+	if (!TestEqual(TEXT("...two new fish with their own ids"), Bought.Num(), 2))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestTrue(TEXT("...joining the school where it swims"), Visible() == 10 && School->GetSchool().FindFishIndex(Bought[0]) != INDEX_NONE && School->GetSchool().FindFishIndex(Bought[1]) != INDEX_NONE);
+	TestEqual(TEXT("...each with a body of its species"), School->GetBodyInstances(0)->GetInstanceCount(), 8);
+	{
+		const FAquariaSpeciesEntryView* Entry = FindEntry(Content.Small->SpeciesId);
+		TestTrue(TEXT("The encyclopedia counts them, and offers one more at 2 coins"), Entry && Entry->InTank == 8 && !Entry->Buys.IsEmpty() && Entry->Buys[0].bEnabled
+			&& Entry->Buys[0].Label.ToString() == TEXT("Buy one (2 coins)"));
+		const FAquariaSpeciesEntryView* Expensive = FindEntry(Pricey->SpeciesId);
+		TestTrue(TEXT("...and knows what the player can pay"), Expensive && !Expensive->Buys.IsEmpty() && !Expensive->Buys[0].bEnabled && !Expensive->Buys[0].Price.bAffordable);
+	}
+
+	// Refused: locked, unaffordable, not offered, none, each saying why and changing nothing.
+	const int32 Transactions = Simulation->GetEconomy().Transactions.Num();
+	TestFalse(TEXT("A locked species is not sold"), Hud->BuyFish(Rare->SpeciesId, 1));
+	TestTrue(FString::Printf(TEXT("...saying what unlocks it (%s)"), *Feedback()), Feedback() == TEXT("Rare fish x 1 is locked. Unlocks at reputation 30 (your best so far: 20)."));
+	TestFalse(TEXT("Nor one the player cannot pay for"), Hud->BuyFish(Pricey->SpeciesId, 1));
+	TestTrue(FString::Printf(TEXT("...saying so (%s)"), *Feedback()), Feedback().StartsWith(TEXT("Pricey fish x 1 costs 100,000 coins: you have")));
+	TestFalse(TEXT("Nor one the tank does not offer"), Hud->BuyFish(TEXT("species.test_unknown"), 1));
+	TestEqual(TEXT("...saying so"), Feedback(), FString(TEXT("species.test_unknown is not a species this aquarium offers.")));
+	TestFalse(TEXT("Nor none"), Hud->BuyFish(Content.Small->SpeciesId, 0));
+	TestEqual(TEXT("...saying so"), Feedback(), FString(TEXT("Choose how many Small fish to buy.")));
+	TestTrue(TEXT("Nothing was charged or added"), Simulation->GetEconomy().Transactions.Num() == Transactions && TankState()->Fish.Num() == 10 && Visible() == 10);
+
+	// Saved with the bought fish.
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The game is saved"), Saves->SaveGame(TEXT("bought"), Saved));
+
+	// Rehoming one: it leaves the tank and the school, with nothing back.
+	Hud->SelectFish(Bought[0]);
+	const double FundsBefore = Simulation->GetEconomy().Funds;
+	TestTrue(TEXT("A bought fish is rehomed"), Hud->RehomeFish(Bought[0]));
+	TestEqual(TEXT("...said"), Feedback(), FString(TEXT("The small fish left for a new home. Fewer fish make less waste; what is already in the water stays.")));
+	TestTrue(TEXT("...it is gone from the tank, unselected, with no refund"), !TankState()->FindFish(Bought[0]) && TankState()->Fish.Num() == 9 && !Hud->GetSelectedFish().IsValid()
+		&& Simulation->GetEconomy().Funds == FundsBefore && Simulation->GetEconomy().Transactions.Num() == Transactions);
+	{
+		const int32 Index = School->GetSchool().FindFishIndex(Bought[0]);
+		TestTrue(TEXT("...and no longer swims"), Index != INDEX_NONE && School->GetSchool().GetFish()[Index].bHidden && Visible() == 9);
+	}
+	TestFalse(TEXT("A fish not in the tank is not rehomed"), Hud->RehomeFish(Bought[0]));
+	TestEqual(TEXT("...saying so"), Feedback(), FString(TEXT("That fish is not in this aquarium.")));
+
+	// Loading the save brings it back, swimming.
+	FAquariaLoadResult Loaded;
+	TestTrue(TEXT("The save loads"), Saves->LoadGame(TEXT("bought"), Loaded));
+	TestTrue(TEXT("...with both bought fish"), TankState() && TankState()->Fish.Num() == 10 && TankState()->FindFish(Bought[0]) && TankState()->FindFish(Bought[1]));
+	TestTrue(TEXT("...each swimming"), Visible() == 10 && School->GetSchool().FindFishIndex(Bought[0]) != INDEX_NONE);
+
+	// After the review: a sick fish is not rehomed (it would spare the day's care its death), and a dead one is taken out instead.
+	auto SetHealth = [&](const FGuid& FishId, double Health, double Stress)
+	{
+		FAquariaSaveData Data = Simulation->CaptureSaveData();
+		FAquariaFishState* Fish = Data.Tanks.Num() == 1 ? Data.Tanks[0].Fish.FindByPredicate([&FishId](const FAquariaFishState& Each) { return Each.FishId == FishId; }) : nullptr;
+		if (!Fish)
+		{
+			return false;
+		}
+		Fish->Health = Health;
+		Fish->Stress = Stress;
+		FAquariaLoadReport Report;
+		return Simulation->ApplySaveData(Data, Report);
+	};
+	TestTrue(TEXT("A bought fish falls sick"), SetHealth(Bought[1], 0.5, 0.0));
+	TestFalse(TEXT("A sick fish is not rehomed"), Hud->RehomeFish(Bought[1]));
+	TestEqual(TEXT("...saying why"), Feedback(), FString(TEXT("That fish is too weak to move: only a fish at 80% health or more can be rehomed. Nurse it back first.")));
+	Hud->SelectFish(Bought[1]);
+	TestTrue(TEXT("...its card's Rehome disabled"), Hud->GetHudState().FishDetail.bCanRehome && !Hud->GetHudState().FishDetail.bRehomeEnabled && TankState()->FindFish(Bought[1]));
+	TestTrue(TEXT("It is brought to the brink"), SetHealth(Bought[1], 1e-4, 1.0));
+	Simulation->SetTimeScale(600.0);
+	World.Tick(1.0);
+	TestTrue(TEXT("...and dies"), TankState()->FindDeadFish(Bought[1]) != nullptr);
+	TestFalse(TEXT("A dead fish is not rehomed"), Hud->RehomeFish(Bought[1]));
+	TestEqual(TEXT("...saying what to do"), Feedback(), FString(TEXT("That fish has died: take the dead fish out instead.")));
+	TestEqual(TEXT("It is taken out"), Hud->RemoveDeadFish(), 1);
+
+	// Room: 64 fish at most. The school, with a place for each fish, is started again when it has no room left.
+	TestTrue(TEXT("A bought fish is rehomed again"), Hud->RehomeFish(Bought[0]) && Visible() == 8);
+	const int32 Room = AquariaFishLimits::MaxFishPerTank - TankState()->Fish.Num() - TankState()->DeadFish.Num();
+	TestFalse(TEXT("More fish than the tank has room for are not sold"), Hud->BuyFish(Content.Small->SpeciesId, Room + 1));
+	TestEqual(TEXT("...saying how many it has room for"), Feedback(), FString::Printf(TEXT("This aquarium holds at most 64 fish, living and dead: it has room for %d more."), Room));
+	TestTrue(TEXT("As many as it has room for are"), Hud->BuyFish(Content.Small->SpeciesId, Room) && TankState()->Fish.Num() == AquariaFishLimits::MaxFishPerTank);
+	TestTrue(FString::Printf(TEXT("...all swimming: the school started again, without the rehomed fish's place (%d of %d)"), Visible(), School->GetSchool().GetFish().Num()),
+		Visible() == AquariaFishLimits::MaxFishPerTank && School->GetSchool().GetFish().Num() == AquariaFishLimits::MaxFishPerTank);
+	TestFalse(TEXT("A full tank takes no more"), Hud->BuyFish(Content.Large->SpeciesId, 1));
+	TestEqual(TEXT("...saying so"), Feedback(), FString(TEXT("This aquarium holds at most 64 fish, living and dead, and is full.")));
+	{
+		const FAquariaSpeciesEntryView* Entry = FindEntry(Content.Large->SpeciesId);
+		TestTrue(TEXT("...and the encyclopedia's buy button says so too"), Entry && !Entry->Buys.IsEmpty() && !Entry->Buys[0].bEnabled
+			&& Entry->Buys[0].Tooltip.ToString().StartsWith(TEXT("This aquarium holds at most 64 fish, living and dead, and is full.")));
+	}
+	World.End(*this);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

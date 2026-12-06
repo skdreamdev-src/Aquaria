@@ -334,10 +334,10 @@ namespace AquariaHudImpl
 
 FString FAquariaHudAction::GetKey() const
 {
-	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f|%s|%.6f|%.6f|%d|%d|%.6f|%.6f|%s"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
+	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f|%s|%.6f|%.6f|%d|%d|%.6f|%.6f|%s|%d"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
 		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction, *DefinitionId.ToString(), static_cast<int32>(Command),
 		*ItemId.ToString(), *HeaterId.ToString(), SetpointC, *EquipmentId.ToString(), OnHour, OffHour, static_cast<int32>(AirMode), FeedingIndex, DeltaHours, PortionMg,
-		*SpeciesFilter.GetKey());
+		*SpeciesFilter.GetKey(), Count);
 }
 
 FAquariaHudAction FAquariaHudAction::MakeSetLightTimer(const FGuid& InLightId, double InOnHour, double InOffHour)
@@ -459,6 +459,25 @@ FAquariaHudAction FAquariaHudAction::MakeSetSpeciesFilter(const FAquariaEncyclop
 	FAquariaHudAction Action;
 	Action.Kind = EKind::SetSpeciesFilter;
 	Action.SpeciesFilter = InFilter;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeBuyFish(FName InSpeciesId, int32 InCount, bool bInNeedsConfirmation)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::BuyFish;
+	Action.DefinitionId = InSpeciesId;
+	Action.Count = InCount;
+	Action.bNeedsConfirmation = bInNeedsConfirmation;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeRehomeFish(const FGuid& InFishId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::RehomeFish;
+	Action.FishId = InFishId;
+	Action.bNeedsConfirmation = true;
 	return Action;
 }
 
@@ -645,6 +664,11 @@ void SAquariaHud::Construct(const FArguments& InArgs, FAquariaHudCallbacks InCal
 
 void SAquariaHud::SetState(const FAquariaHudState& InState)
 {
+	// A confirmation armed for one tank does not carry over to another (a purchase's key names no tank).
+	if (InState.TankId != State.TankId)
+	{
+		Confirm.Reset();
+	}
 	State = InState;
 	Rebuild();
 }
@@ -992,6 +1016,12 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 		break;
 	case EKind::SetSpeciesFilter:
 		if (Callbacks.SetSpeciesFilter) { Callbacks.SetSpeciesFilter(Action.SpeciesFilter); }
+		break;
+	case EKind::BuyFish:
+		if (Callbacks.BuyFish) { Callbacks.BuyFish(Action.DefinitionId, Action.Count); }
+		break;
+	case EKind::RehomeFish:
+		if (Callbacks.RehomeFish) { Callbacks.RehomeFish(Action.FishId); }
 		break;
 	}
 	if (Action.bNeedsConfirmation)
@@ -1940,6 +1970,11 @@ TSharedRef<SWidget> SAquariaHud::BuildFishPanel()
 			AddToCard(MakeText(Detail.CareNotes, 9, DimText), 6.0f);
 		}
 		AddToCard(MakeText(Detail.HealthNote, 9, DimText), 6.0f);
+		if (Detail.bCanRehome)
+		{
+			AddToCard(SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().AutoWidth()[BuildActionButton(LOCTEXT("RehomeButton", "Rehome"), Detail.RehomeTip, FAquariaHudAction::MakeRehomeFish(Detail.FishId), false, Detail.bRehomeEnabled)], 6.0f);
+		}
 		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CardBox], 0.0f);
 	}
 	else
@@ -2444,6 +2479,18 @@ TSharedRef<SWidget> SAquariaHud::BuildSpeciesPanel()
 		for (const FAquariaFishFact& Fact : Entry.FitFacts)
 		{
 			AddToCard(MakeFact(Fact.Label, Fact.Value, Fact.Band, Fact.Band != EAquariaWaterBand::Unknown));
+		}
+		if (!Entry.Buys.IsEmpty())
+		{
+			// Buying (M21): one fish, or the rest of its group; each says what it costs and does.
+			AddToCard(MakeSectionTitle(LOCTEXT("SpeciesBuyTitle", "Buy")));
+			AddToCard(MakeText(Entry.PriceLine, 9, DimText));
+			TSharedRef<SWrapBox> Buys = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+			for (const FAquariaSpeciesBuyView& Buy : Entry.Buys)
+			{
+				Buys->AddSlot()[BuildActionButton(Buy.Label, Buy.Tooltip, FAquariaHudAction::MakeBuyFish(Entry.SpeciesId, Buy.Count, Buy.bNeedsConfirmation), false, Buy.bEnabled)];
+			}
+			AddToCard(Buys, 4.0f);
 		}
 		AddToCard(MakeSectionTitle(LOCTEXT("SpeciesCareTitle", "Care")));
 		for (const FAquariaFishFact& Fact : Entry.Facts)

@@ -41,6 +41,8 @@ struct AQUARIA_API FAquariaHudState
 {
 	bool bHasTank = false;
 	FText TankName;
+	/** The tank in view's id. When it changes, a pending confirmation is cancelled (M21): it was asked for another tank. */
+	FGuid TankId;
 	/** "Day 2, 05:30" */
 	FText Clock;
 	/** "1 game min/s" */
@@ -155,7 +157,11 @@ struct AQUARIA_API FAquariaHudAction
 		/** Show species DefinitionId's facts in the encyclopedia (M20); the one shown again hides them. */
 		SelectSpecies,
 		/** List the species SpeciesFilter lets through. */
-		SetSpeciesFilter
+		SetSpeciesFilter,
+		/** Buy Count fish of species DefinitionId for the aquarium in view (M21). */
+		BuyFish,
+		/** Rehome living fish FishId: it leaves the aquarium for good (M21). */
+		RehomeFish
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -188,6 +194,8 @@ struct AQUARIA_API FAquariaHudAction
 	double PortionMg = 0.0;
 	/** The encyclopedia's filter to set (SetSpeciesFilter). */
 	FAquariaEncyclopediaFilter SpeciesFilter;
+	/** How many fish to buy (BuyFish). */
+	int32 Count = 0;
 	/** Destructive: the first request only asks for confirmation. */
 	bool bNeedsConfirmation = false;
 
@@ -228,6 +236,10 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeServiceEquipment(const FGuid& EquipmentId);
 	static FAquariaHudAction MakeSelectSpecies(FName SpeciesId);
 	static FAquariaHudAction MakeSetSpeciesFilter(const FAquariaEncyclopediaFilter& Filter);
+	/** Buying a species that would not suit the aquarium asks for confirmation (bNeedsConfirmation). */
+	static FAquariaHudAction MakeBuyFish(FName SpeciesId, int32 Count, bool bNeedsConfirmation);
+	/** Rehoming cannot be undone, so it asks for confirmation. */
+	static FAquariaHudAction MakeRehomeFish(const FGuid& FishId);
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -271,6 +283,8 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(const FGuid& /*EquipmentId*/)> ServiceEquipment;
 	TFunction<void(FName /*SpeciesId*/)> SelectSpecies;
 	TFunction<void(const FAquariaEncyclopediaFilter&)> SetSpeciesFilter;
+	TFunction<void(FName /*SpeciesId*/, int32 /*Count*/)> BuyFish;
+	TFunction<void(const FGuid& /*FishId*/)> RehomeFish;
 };
 
 /**

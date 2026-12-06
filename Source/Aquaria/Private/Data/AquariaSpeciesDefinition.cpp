@@ -2,6 +2,7 @@
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
+#include "AquariaEconomy.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "AquariaSpeciesDefinition"
@@ -59,6 +60,7 @@ bool UAquariaSpeciesDefinition::Validate(TArray<FString>& OutErrors, TArray<FStr
 	Require(!Habitat.IsEmpty(), TEXT("Habitat must be described."));
 	Require(!CareNotes.IsEmpty(), TEXT("CareNotes must be written."));
 	AquariaUnlocks::ValidateRule(Unlock, TEXT("Unlock"), OutErrors);
+	Require(AquariaEconomy::IsValidPrice(PriceCoins), FString::Printf(TEXT("PriceCoins must be within 0..%g (is %d)."), AquariaEconomy::MaxPriceCoins, PriceCoins));
 
 	Require(IsWithin(CruiseSpeedCmPerSec, 0.1, 200.0), FString::Printf(TEXT("CruiseSpeedCmPerSec must be within 0.1..200 (is %g)."), CruiseSpeedCmPerSec));
 	Require(IsWithin(MaxSpeedCmPerSec, CruiseSpeedCmPerSec, 400.0), FString::Printf(TEXT("MaxSpeedCmPerSec must be at least CruiseSpeedCmPerSec and at most 400 (is %g)."), MaxSpeedCmPerSec));

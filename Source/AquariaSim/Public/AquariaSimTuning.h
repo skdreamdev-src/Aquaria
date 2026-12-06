@@ -428,6 +428,21 @@ struct AQUARIASIM_API FAquariaSimTuning
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
 	double FishTankmateStressMax = 0.6;
 
+	/**
+	 * Stocking guidance (M21, AquariaStocking): the adult fish length a litre of water carries by
+	 * the old rule of thumb, an inch of fish per US gallon (2.54 cm / 3.785 L), cm/L. Guidance only,
+	 * shown to the player: the simulation judges a tank by its water, not by this rule.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double StockingCapacityCmPerL = 0.67;
+
+	/**
+	 * Only a fish at least this healthy can be rehomed (M21), 0..1: no one takes a sick fish, so a
+	 * dying fish cannot be moved out to spare the day's care its death (AquariaStocking::CanRehome).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
+	double FishRehomeMinHealth = 0.8;
+
 	/** Time constant of stress rising toward a higher target, hours. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
 	double FishStressRiseHours = 2.0;

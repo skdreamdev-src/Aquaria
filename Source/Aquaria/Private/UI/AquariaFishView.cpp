@@ -2,6 +2,7 @@
 
 #include "AquariaFishHealth.h"
 #include "AquariaSimTuning.h"
+#include "AquariaStocking.h"
 #include "AquariaTankState.h"
 #include "AquariaWaterGuidance.h"
 #include "Data/AquariaSpeciesDefinition.h"
@@ -558,6 +559,11 @@ FAquariaFishDetailView AquariaFishView::BuildDetail(const FAquariaFishViewInput&
 	View.Identity = FText::Format(LOCTEXT("Identity", "Fish {0}"), FText::FromString(ShortId(Fish.FishId)));
 	View.Band = Needs.Worst();
 	View.HealthNote = HealthNote(Tuning);
+	View.bCanRehome = true;
+	View.bRehomeEnabled = AquariaStocking::CanRehome(Fish, Tuning);
+	View.RehomeTip = View.bRehomeEnabled
+		? FText::Format(LOCTEXT("RehomeTip", "{0} leaves this aquarium for good, for a new home elsewhere. You get no coins back."), View.Name)
+		: AquariaFishView::TooWeakToRehome(View.Name, Tuning);
 
 	// Condition: health, stress and their causes, from the simulation's own rules.
 	{
@@ -913,6 +919,12 @@ FAquariaFishSummaryView AquariaFishView::BuildSummary(const FAquariaFishViewInpu
 			: FText::Format(LOCTEXT("ChipFish", "Fish {0}"), FText::AsNumber(Summary.Living));
 	}
 	return Summary;
+}
+
+FText AquariaFishView::TooWeakToRehome(const FText& Name, const FAquariaSimTuning& Tuning)
+{
+	return FText::Format(LOCTEXT("TooWeakToRehome", "{0} is too weak to move: only a fish at {1} health or more can be rehomed. Nurse it back first."),
+		Name, AquariaUIFormat::Percent(Tuning.FishRehomeMinHealth));
 }
 
 #undef LOCTEXT_NAMESPACE

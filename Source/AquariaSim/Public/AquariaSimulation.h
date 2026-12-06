@@ -205,6 +205,22 @@ struct AQUARIASIM_API FAquariaSimulation
 	int32 RemoveDeadFish(const FGuid& TankId);
 
 	/**
+	 * Adds Count new fish of a species the tank has values for (SetSpecies) (M21: bought fish):
+	 * adults at the species' body mass, healthy, calm and half hungry, each with a new id. Refused,
+	 * changing nothing, for an unknown tank or species, a count below 1, or a tank that would then
+	 * hold more than AquariaFishLimits::MaxFishPerTank fish, living and dead. Returns the new fish's
+	 * ids, empty when refused.
+	 */
+	TArray<FGuid> AddTankFish(const FGuid& TankId, FName SpeciesId, int32 Count);
+
+	/**
+	 * Takes a living fish out of a tank (M21: rehomed; see FAquariaTankSimulator::RemoveFish). False,
+	 * changing nothing, for an unknown tank or fish, and for a fish too weak to be rehomed
+	 * (AquariaStocking::CanRehome), with a warning.
+	 */
+	bool RemoveTankFish(const FGuid& TankId, const FGuid& FishId);
+
+	/**
 	 * Adds or replaces a tank's species table entries (FAquariaTankSimulator::SetSpecies). Refuses,
 	 * changing nothing, an unknown tank or any invalid or repeated entry, with a warning. Returns
 	 * how many entries were added or changed, or INDEX_NONE when refused.

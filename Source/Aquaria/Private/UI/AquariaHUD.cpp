@@ -242,6 +242,14 @@ void AAquariaHUD::CreateHudWidget()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->SetSpeciesFilter(Filter); }
 	};
+	Callbacks.BuyFish = [WeakThis](FName SpeciesId, int32 Count)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->BuyFish(SpeciesId, Count); }
+	};
+	Callbacks.RehomeFish = [WeakThis](const FGuid& FishId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->RehomeFish(FishId); }
+	};
 	Callbacks.CleanMedia = [WeakThis](const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->CleanMedia(FilterId, SlotId, Method); }
@@ -1038,6 +1046,65 @@ void AAquariaHUD::SetSpeciesFilter(const FAquariaEncyclopediaFilter& Filter)
 {
 	SpeciesFilter = Filter;
 	RefreshNow();
+}
+
+bool AAquariaHUD::BuyFish(FName SpeciesId, int32 Count)
+{
+	using namespace AquariaUIFormat;
+	AAquariaTankActor* Tank = GetViewedTank();
+	if (!Tank || !Tank->IsRunningInSimulation())
+	{
+		ShowFeedback(LOCTEXT("BuyFishNoTank", "No fish bought: no running aquarium in view."));
+		return false;
+	}
+	FText Reason;
+	if (!Tank->BuyFish(SpeciesId, Count, Reason))
+	{
+		ShowFeedback(Reason);
+		RefreshNow();
+		return false;
+	}
+	const UAquariaSpeciesDefinition* Species = Tank->FindOfferedSpecies(SpeciesId);
+	const FText Name = Species && !Species->CommonName.IsEmpty() ? Species->CommonName : NameFromId(SpeciesId);
+	ShowFeedback(AquariaPriceView::WithPaid(FText::Format(LOCTEXT("BoughtFish", "Bought: {0} x {1}. More fish make more waste: watch the ammonia while the filter's bacteria catch up."),
+		Name, FText::AsNumber(Count)), Species ? static_cast<double>(Species->PriceCoins) * Count : 0.0));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::RehomeFish(const FGuid& FishId)
+{
+	using namespace AquariaUIFormat;
+	AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Tank && Tank->IsRunningInSimulation() ? Tank->GetSimulationState() : nullptr;
+	if (!State)
+	{
+		ShowFeedback(LOCTEXT("RehomeNoTank", "Nothing rehomed: no running aquarium in view."));
+		return false;
+	}
+	// Its name, before it goes.
+	const FAquariaFishState* Fish = State->FindFish(FishId);
+	// Every species the tank knows (a stocked one may be missing from its catalog).
+	const TArray<const UAquariaSpeciesDefinition*> Known = Tank->GetKnownSpecies();
+	const UAquariaSpeciesDefinition* const* Found = Fish
+		? Known.FindByPredicate([Fish](const UAquariaSpeciesDefinition* Each) { return Each && Each->SpeciesId == Fish->SpeciesId; })
+		: nullptr;
+	const UAquariaSpeciesDefinition* Species = Found ? *Found : nullptr;
+	const FText Name = Species && !Species->CommonName.IsEmpty() ? Species->CommonName : Fish ? NameFromId(Fish->SpeciesId) : FText::GetEmpty();
+	FText Reason;
+	if (!Tank->RehomeFish(FishId, Reason))
+	{
+		ShowFeedback(Reason.IsEmpty() ? LOCTEXT("RehomeFailed", "The fish could not be rehomed (the log says why).") : Reason);
+		RefreshNow();
+		return false;
+	}
+	if (SelectedFish == FishId)
+	{
+		SelectedFish.Invalidate();
+	}
+	ShowFeedback(FText::Format(LOCTEXT("Rehomed", "The {0} left for a new home. Fewer fish make less waste; what is already in the water stays."), MidSentence(Name)));
+	RefreshNow();
+	return true;
 }
 
 void AAquariaHUD::SelectFish(const FGuid& FishId)
@@ -2065,6 +2132,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	{
 		State.bHasTank = true;
 		State.TankName = FText::FromString(Tank->GetActorNameOrLabel());
+		State.TankId = Tank->GetActiveTankId();
 		State.Clock = FText::FromString(AquariaDebugText::FormatGameTime(TankState->SimTimeSeconds));
 
 		WaterInput.Tank = TankState;
@@ -2223,6 +2291,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		SpeciesInput.Tank = TankState;
 		SpeciesInput.Tuning = &Simulation->GetTuning();
 	}
+	SpeciesInput.Economy = FinanceInput.Economy;
 	SpeciesInput.Filter = SpeciesFilter;
 	SpeciesInput.SelectedSpeciesId = SelectedSpecies;
 	State.Encyclopedia = AquariaEncyclopediaView::Build(SpeciesInput);

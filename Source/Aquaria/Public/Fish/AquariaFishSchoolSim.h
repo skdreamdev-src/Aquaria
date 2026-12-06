@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AquariaFishState.h"
 #include "Fish/AquariaFishBodyPlan.h"
 #include "Math/RandomStream.h"
 
@@ -188,7 +189,8 @@ public:
 		int32 MaxPellets = 120;
 		/** Pellets that may wait to drop; a feeding's pellets beyond this are not shown (FStats::PelletsSkipped). */
 		int32 MaxQueuedPellets = 480;
-		int32 MaxFish = 64;
+		/** Fish drawn at once, living, dead or hidden: as many as a tank may hold (M21). */
+		int32 MaxFish = AquariaFishLimits::MaxFishPerTank;
 		/** A fish gives up on a pellet it has chased this long; the pellet goes to another fish. */
 		double ChaseTimeoutSeconds = 8.0;
 		/** A meal pellet changes owner at most this often; after that it is eaten unseen. */

@@ -74,10 +74,13 @@ public:
 	/**
 	 * Brings the shown fish in line with the simulation's tank: a fish that died there is shown
 	 * dead (FAquariaFishSchoolSim::SetFishDead), one no longer in the tank at all (taken out,
-	 * rotted away) is hidden, and every living fish swims with the vigor of its health and stress
-	 * (GetVigor). Returns how many fish died or were hidden.
+	 * rehomed, rotted away) is hidden, a living fish the school does not have yet (bought, M21)
+	 * joins at a free spot in its height band, and every living fish swims with the vigor of its
+	 * health and stress (GetVigor). Returns how many fish died, were hidden or joined.
+	 * OutNotJoined counts new fish of a species the school draws that found no place: hidden
+	 * fish keep theirs, so the school is then full and should be started again from the tank.
 	 */
-	int32 SyncWithTank(const FAquariaTankState& State);
+	int32 SyncWithTank(const FAquariaTankState& State, int32* OutNotJoined = nullptr);
 
 	/** How lively a fish swims, 0..1: its health, slowed further by stress (simplified presentation). */
 	static double GetVigor(double Health, double Stress);

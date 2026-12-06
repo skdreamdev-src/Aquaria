@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AquariaFishState.h"
 #include "AquariaSimTuning.h"
 #include "AquariaTankState.h"
 #include "Tank/AquariaTankGeometry.h"
@@ -208,7 +209,7 @@ struct AQUARIA_API FAquariaTankSetup
 namespace AquariaTankSetup
 {
 	/** Most fish one tank shows (presentation budget). */
-	inline constexpr int32 MaxFishPerTank = 64;
+	inline constexpr int32 MaxFishPerTank = AquariaFishLimits::MaxFishPerTank;
 
 	/**
 	 * Checks the setup and its content. Errors make the setup unusable; warnings are shown but

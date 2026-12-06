@@ -73,6 +73,16 @@ public:
 	void SetSpeciesFilter(const FAquariaEncyclopediaFilter& Filter);
 	const FAquariaEncyclopediaFilter& GetSpeciesFilter() const { return SpeciesFilter; }
 
+	/**
+	 * Buys Count fish of species SpeciesId for the viewed tank (M21; AAquariaTankActor::BuyFish) and
+	 * says what was paid. Returns false, saying why, if none were bought: no running tank, a species
+	 * it does not offer or that is locked, no room, or funds that fall short.
+	 */
+	bool BuyFish(FName SpeciesId, int32 Count);
+
+	/** Rehomes living fish FishId of the viewed tank (M21): it leaves for good, with no refund. Returns false, saying why, if not. */
+	bool RehomeFish(const FGuid& FishId);
+
 	/** Cleans or replaces a medium of the viewed tank's filter (a fresh one is paid for, M18). Returns false if nothing was done. */
 	bool CleanMedia(const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
 

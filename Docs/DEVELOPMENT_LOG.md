@@ -4,6 +4,113 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M21: Buying and rehoming fish (Phase 5)
+
+### Decisions
+- **The plan is revised.** The original M21, "content and purchasing", was too large for one reviewable slice. It is now split:
+  - **M21:** buying and rehoming fish, the purchase the encyclopedia was built for;
+  - **M22:** adding and removing equipment (an equipment store);
+  - **M23:** tank sizes and formats;
+  - then Phases 6 and 7 as planned.
+- **Fish are bought from the Species panel.** A picked species' card offers one fish and, for a schooling species short of its group, the number that completes it. Each species has a price per fish (`price_coins` in `Data/species.json`, placeholders from 3 to 15 coins). A purchase is one charge ("Neon tetra x 6").
+- **The purchase refuses, not just the button.** `AAquariaTankActor::BuyFish` checks everything itself, through the same `BuySwap` as the equipment swaps. It refuses:
+  - a species the tank does not offer;
+  - a locked species;
+  - more fish than the tank has room for;
+  - a price the funds do not cover.
+- **A tank holds at most 64 fish, the dead counted until taken out** (`AquariaFishLimits::MaxFishPerTank`). The simulation, the fish school and the panels share this hard limit. It bounds the school's work per frame and its fixed array.
+- **Stocking is guidance, never a block.** The panels judge a tank by a rule of thumb: adult length against 0.67 cm per litre, comfortable to 80% and crowded to 100%. A buy that would overstock the tank, or a species whose water or tankmates would not suit it, asks for confirmation and says why. The simulation never reads the rule: the water carries the consequences.
+- **Rehoming is free and final, for a healthy fish.** A living fish at 80% health or more leaves for good, with no coins back. A sick fish cannot go, so a dying one cannot be moved out to spare the day its death. The ammonia it was about to excrete goes into the water, so the nitrogen balances with no ledger entry.
+- **Bought fish swim at once.** They join the running school where they are, without a restart. A rehomed fish keeps its place in the school, hidden, because pellets refer to fish by index. When the school runs out of places, the tank starts it again with every fish.
+- **Every offered species has values and a body.** The tank gives the simulation, and its school, the catalog's species as well as the stocked ones, so any fish bought has health rules and a mesh.
+- **No save change (version 15).** Bought fish are saved like any other fish, and rehomed ones are simply gone.
+- **Simplifications** (labelled in `SIMULATION_MODEL.md` §7.14 and §8): fish arrive at once, adult, healthy and half hungry, with no acclimation, quarantine or disease. They are bought only for the tank in view. The stocking rule ignores shape, filtration, plants and zones.
+
+### Completed
+- **`AquariaSim`:**
+  - `AquariaFishLimits::MaxFishPerTank`.
+  - `AquariaStocking`: length, capacity, load, band and room.
+  - `FAquariaSimTuning::StockingCapacityCmPerL`, validated.
+  - `FAquariaTankSimulator::RemoveFish`.
+  - `FAquariaSimulation::AddTankFish` and `RemoveTankFish`.
+- **`Aquaria`:**
+  - `UAquariaSpeciesDefinition::PriceCoins`, validated, imported and checked by `ImportContent.py`.
+  - The subsystem's `AddTankFish` and `RemoveTankFish`, each telling the tank's listeners.
+  - The tank actor's `GetKnownSpecies`, `FindOfferedSpecies`, `BuyFish` and `RehomeFish`. The school is synced, and started again when full.
+  - `UAquariaFishSchoolComponent::SyncWithTank` adds the fish the tank gained.
+  - The encyclopedia's buy buttons, price line and stocking fact (`FAquariaSpeciesBuyView`, `NoRoomReason`), with the funds as an input.
+  - The fish card's rehome flag.
+  - The HUD widget's `BuyFish` and `RehomeFish` actions, with a `Count` in the action key, and its Buy section and Rehome button.
+  - `AAquariaHUD::BuyFish` and `RehomeFish`.
+- **Content:** a price for each of the six species (table in `SIMULATION_MODEL.md` §7.14). The import changes the six species assets and nothing else.
+- **5 new automation tests:**
+
+  | Area | New tests |
+  |---|---|
+  | Adding and rehoming fish in the simulation; the stocking rule (`Aquaria.Sim.Stocking.BuyAndRehome`, `.Load`) | 2 |
+  | The encyclopedia's buy buttons and stocking fact; the fish card's rehome (`Aquaria.UI.Panels.EncyclopediaBuy`, `.FishRehome`) | 2 |
+  | Buying and rehoming in the game: charges, refusals, the school, save and load, a full tank (`Aquaria.World.BuyingFish`) | 1 |
+
+  Existing tests now also cover:
+  - the buy and rehome buttons and their confirmations in the widget (`Aquaria.UI.Hud.SpeciesPanel`, `.WidgetShowsStateAndRoutesActions`);
+  - the stocking note in the encyclopedia (`Aquaria.UI.Panels.Encyclopedia`);
+  - the imported prices and an invalid price (`Aquaria.Content.ImportedAssetsMatchJson`, `.DefinitionValidation`).
+- **Docs:**
+  - `SIMULATION_MODEL.md`: the fish actions in §6, a new §7.14 Buying fish with prices and the slice tank's stocking, the simplifications, the revised plan and the tests.
+  - `TECHNICAL_ARCHITECTURE.md`: stocking in the core, the tank's purchase and the school's sync, the panels and the species prices.
+
+### Review
+An independent review read the M21 changes; it did not build or run anything. It found these sound:
+- **Rehoming's nitrogen and alkalinity.** They match excretion in a step and a death, and the ledger needs no entry.
+- **`AddTankFish`.** It adds all of the fish or none, its ids are unique across the world, and the room counts the dead.
+- **The school's sync.**
+  - Its instance indices stay aligned, and the pellets' fish indices are unchanged.
+  - It finds species by id.
+  - After a normal restart the school holds at most 64 fish.
+- **Purchases and the HUD.**
+  - Purchases are gated by `BuySwap`, which checks the lock before the price.
+  - `Count` is in the action key, and the tooltip is in the button's structure key.
+- **Edge cases:** a count below one; no water; a group already complete; no catalog; a dead fish's id; a free species.
+- **The larger species table** changes no judgement.
+
+Its findings:
+- **Medium, confirmed and fixed: rehoming spared a dying fish's death.**
+  - **Problem:** rehoming a fish about to die kept its death off the day's care and its body from rotting. Rehoming every failing fish was always the best move.
+  - **Fix:** only a fish at 80% health or more can be rehomed (`FishRehomeMinHealth`). The core refuses the others, the tank says why, and the fish card's button is disabled with the reason.
+  - **Tests:** `Aquaria.Sim.Stocking.BuyAndRehome`, `Aquaria.UI.Panels.FishRehome`, `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` and `Aquaria.World.BuyingFish`.
+- **Low, confirmed and fixed: a tank with more than 64 living fish restarted its school every step.** Only an edited save can hold that many. The tank now restarts the school only when hidden places can be freed. Not covered by automation: no save the game makes reaches it.
+- **Low, plausible, fixed: a buy's confirmation carried over to another tank in view.** Its action key names no tank. The HUD state now carries the tank's id, and the widget cancels a pending confirmation when it changes (`Aquaria.UI.Hud.SpeciesPanel`).
+- **Doc, fixed:** `SetSpecies`' description now says the catalog's species are sent too.
+- **Nit, docs fixed, behaviour kept: an overstocked tank's species all read "Unsuitable".** One more fish would overstock it, so the badge counts the stocking. Only the buy tooltip judges the species apart from it, and the docs now say so.
+- **Nit, fixed: two separate 64-fish constants.** The setup's limit now uses the shared one.
+- **Nit, fixed: a vague refusal for a total over the limit.** A count times a valid price could pass the most one purchase may cost, and the refusal did not say why. The tank and the buy button now say so (`Aquaria.UI.Panels.EncyclopediaBuy`).
+- **Nit, fixed: a fish named from its species id.** The rehome message could use the id of a stocked species missing from the catalog. It now looks among every species the tank knows.
+- **Tests, partly addressed:** `Aquaria.World.BuyingFish` now also rehomes a sick and a dead fish. Not added:
+  - a purchase for a tank that is not running;
+  - a check of where a bought fish swims.
+
+### Verification (executed on this machine)
+- **Builds:** the editor and game targets built with no warnings or errors, both before and after the review fixes.
+- **Full automation suite:**
+  - **Before the review fixes:** 250 of 250 passed, with no declared test missing and no warnings logged.
+  - **After the review fixes:** **250 of 250 passed**, again with nothing missing and no warnings.
+  - The fixes' tests were not re-run with the fixes undone.
+- **Import:** `ImportContent.py` ran twice after the JSON was final.
+  - The first run changed the six species assets (their prices) and nothing else; the other 43 of the 49 `.uasset` and `.umap` files hashed as at M20.
+  - The second run changed nothing.
+  - The files were unchanged again after the final suite run.
+- **Not verified:** anything on screen (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified.** This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver. The buy and rehome buttons are tested through their widgets' texts and enabled states, and the bought fish through the school's state, not on screen.
+- **A full school restarts.** A school full of rehomed fish's hidden places starts again when a fish is bought, and every fish is placed afresh, a visible jump. It needs 64 places, so it is rare.
+- **A tank over 64 living fish** (only from an edited save) draws 64 and warns. No save the game makes can hold more, and the load does not cap them.
+- **The shop is minimal.** It sells one fish or a group, for the tank in view only. There is no basket and no other quantity.
+- **The prices are unbalanced placeholders.** Fish are cheap next to equipment, so stocking is limited by the water, not the coins.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+
+---
+
 ## 2026-12-06 — M20: Unlocks and the species encyclopedia (Phase 5)
 
 ### Decisions

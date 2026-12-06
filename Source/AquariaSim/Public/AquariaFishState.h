@@ -3,6 +3,16 @@
 #include "CoreMinimal.h"
 #include "AquariaFishState.generated.h"
 
+/** Limits on a tank's fish (M21). */
+namespace AquariaFishLimits
+{
+	/**
+	 * The most fish, living and dead, a tank holds: as many as its fish school draws
+	 * (the fish school's MaxFish). Buying fish stops here.
+	 */
+	inline constexpr int32 MaxFishPerTank = 64;
+}
+
 /** What stresses a fish (FAquariaFishHealth::EvaluateStressors). */
 UENUM(BlueprintType)
 enum class EAquariaStressor : uint8

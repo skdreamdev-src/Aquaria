@@ -1,6 +1,7 @@
 #include "Tank/AquariaTankActor.h"
 
 #include "Aquaria.h"
+#include "AquariaStocking.h"
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -19,6 +20,8 @@
 #include "Simulation/AquariaSimulationSubsystem.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankIdentity.h"
+#include "UI/AquariaEncyclopediaView.h"
+#include "UI/AquariaFishView.h"
 #include "UI/AquariaPriceView.h"
 #include "UI/AquariaUnlockView.h"
 #include "UObject/ConstructorHelpers.h"
@@ -933,12 +936,9 @@ void AAquariaTankActor::SyncSpeciesWithContent()
 		return;
 	}
 	TArray<FAquariaTankSpecies> Entries;
-	for (const FAquariaStockingEntry& Entry : Setup.Stocking)
+	for (const UAquariaSpeciesDefinition* Species : GetKnownSpecies())
 	{
-		if (Entry.Species && !Entries.ContainsByPredicate([&Entry](const FAquariaTankSpecies& Known) { return Known.SpeciesId == Entry.Species->SpeciesId; }))
-		{
-			Entries.Add(Entry.Species->MakeTankSpecies());
-		}
+		Entries.Add(Species->MakeTankSpecies());
 	}
 	const int32 Changed = Simulation->SetSpecies(ActiveTankId, Entries);
 	if (Changed == INDEX_NONE)
@@ -1137,6 +1137,124 @@ TArray<FText> AAquariaTankActor::GetItemsCrowding(const TArray<FAquariaSwimObsta
 		}
 	}
 	return Names;
+}
+
+TArray<const UAquariaSpeciesDefinition*> AAquariaTankActor::GetKnownSpecies() const
+{
+	TArray<const UAquariaSpeciesDefinition*> Known;
+	auto Add = [&Known](const UAquariaSpeciesDefinition* Species)
+	{
+		if (Species && !Known.ContainsByPredicate([Species](const UAquariaSpeciesDefinition* Each) { return Each->SpeciesId == Species->SpeciesId; }))
+		{
+			Known.Add(Species);
+		}
+	};
+	for (const FAquariaStockingEntry& Entry : Setup.Stocking)
+	{
+		Add(Entry.Species);
+	}
+	if (Setup.SpeciesCatalog)
+	{
+		for (const UAquariaSpeciesDefinition* Species : Setup.SpeciesCatalog->Species)
+		{
+			Add(Species);
+		}
+	}
+	return Known;
+}
+
+const UAquariaSpeciesDefinition* AAquariaTankActor::FindOfferedSpecies(FName SpeciesId) const
+{
+	if (Setup.SpeciesCatalog)
+	{
+		return Setup.SpeciesCatalog->FindSpecies(SpeciesId);
+	}
+	for (const FAquariaStockingEntry& Entry : Setup.Stocking)
+	{
+		if (Entry.Species && Entry.Species->SpeciesId == SpeciesId)
+		{
+			return Entry.Species;
+		}
+	}
+	return nullptr;
+}
+
+bool AAquariaTankActor::BuyFish(FName SpeciesId, int32 Count, FText& OutReason)
+{
+	OutReason = FText::GetEmpty();
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State)
+	{
+		OutReason = LOCTEXT("BuyFishNotRunning", "This aquarium is not running, so it takes no fish.");
+		return false;
+	}
+	const UAquariaSpeciesDefinition* Species = FindOfferedSpecies(SpeciesId);
+	if (!Species)
+	{
+		OutReason = FText::Format(LOCTEXT("BuyFishNotOffered", "{0} is not a species this aquarium offers."), FText::FromName(SpeciesId));
+		return false;
+	}
+	const FText Name = Species->CommonName.IsEmpty() ? FText::FromName(SpeciesId) : Species->CommonName;
+	if (Count < 1)
+	{
+		OutReason = FText::Format(LOCTEXT("BuyFishNone", "Choose how many {0} to buy."), Name);
+		return false;
+	}
+	const int32 Room = AquariaStocking::GetRoomForFish(*State);
+	if (Count > Room)
+	{
+		OutReason = AquariaEncyclopediaView::NoRoomReason(Room);
+		return false;
+	}
+	const FText Label = FText::Format(LOCTEXT("BuyFishLabel", "{0} x {1}"), Name, Count);
+	if (!AquariaEconomy::IsValidPrice(static_cast<double>(Species->PriceCoins) * Count))
+	{
+		OutReason = AquariaEncyclopediaView::OverPriceLimitReason();
+		return false;
+	}
+	TArray<FGuid> Added;
+	if (!BuySwap(*Simulation, Label, Species->PriceCoins * Count, Species->Unlock, [&]()
+		{
+			Added = Simulation->AddTankFish(ActiveTankId, SpeciesId, Count);
+			return Added.Num() == Count;
+		}, OutReason))
+	{
+		if (OutReason.IsEmpty())
+		{
+			OutReason = FText::Format(LOCTEXT("BuyFishFailed", "The aquarium could not take the {0} (the log says why)."), Name);
+		}
+		return false;
+	}
+	UE_LOG(LogAquaria, Verbose, TEXT("%s: bought %d fish of %s."), *GetName(), Added.Num(), *SpeciesId.ToString());
+	return true;
+}
+
+bool AAquariaTankActor::RehomeFish(const FGuid& FishId, FText& OutReason)
+{
+	OutReason = FText::GetEmpty();
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State)
+	{
+		OutReason = LOCTEXT("RehomeNotRunning", "This aquarium is not running.");
+		return false;
+	}
+	const FAquariaFishState* Fish = State->FindFish(FishId);
+	if (!Fish)
+	{
+		OutReason = State->FindDeadFish(FishId)
+			? LOCTEXT("RehomeDead", "That fish has died: take the dead fish out instead.")
+			: LOCTEXT("RehomeUnknown", "That fish is not in this aquarium.");
+		return false;
+	}
+	// No one takes a sick fish, so a dying one cannot be moved out to spare the day its death.
+	if (!AquariaStocking::CanRehome(*Fish, Simulation->GetTuning()))
+	{
+		OutReason = AquariaFishView::TooWeakToRehome(LOCTEXT("ThatFish", "That fish"), Simulation->GetTuning());
+		return false;
+	}
+	return Simulation->RemoveTankFish(ActiveTankId, FishId);
 }
 
 bool AAquariaTankActor::BuySwap(UAquariaSimulationSubsystem& Simulation, const FText& Name, int32 PriceCoins, const FAquariaUnlockRule& Unlock, TFunctionRef<bool()> Swap, FText& OutReason) const
@@ -2058,13 +2176,11 @@ void AAquariaTankActor::StartFishSchool(const FAquariaTankState& State)
 	SchoolSetup.FoodArea = Setup.Geometry.GetWaterBox();
 	SchoolSetup.Obstacles = BuildSwimObstacles();
 	SchoolSetup.Seed = AquariaTankActorImpl::SeedFromId(ActiveTankId);
+	// Every species the tank knows has a place in the school, so a fish bought later can join it (M21).
 	TMap<FName, int32> SpeciesIndex;
-	for (const FAquariaStockingEntry& Entry : Setup.Stocking)
+	for (const UAquariaSpeciesDefinition* Species : GetKnownSpecies())
 	{
-		if (Entry.Species && !SpeciesIndex.Contains(Entry.Species->SpeciesId))
-		{
-			SpeciesIndex.Add(Entry.Species->SpeciesId, SchoolSetup.Species.Add(Entry.Species));
-		}
+		SpeciesIndex.Add(Species->SpeciesId, SchoolSetup.Species.Add(Species));
 	}
 	int32 UnknownSpecies = 0;
 	for (const FAquariaFishState& Fish : State.Fish)
@@ -2167,7 +2283,15 @@ void AAquariaTankActor::HandleTankChanged(const FGuid& ChangedTankId)
 	UpdateAlgaeLook(*State);
 	if (FishSchool)
 	{
-		FishSchool->SyncWithTank(*State);
+		int32 NotJoined = 0;
+		FishSchool->SyncWithTank(*State, &NotJoined);
+		// Hidden fish (rehomed, taken out, rotted away) keep their places, so a school can fill before
+		// the tank does: a fresh one frees them. Without hidden places a fresh school would be as full
+		// (a tank holding more fish than a school can, from an edited save), so it is not restarted.
+		if (NotJoined > 0 && FishSchool->GetSchool().GetFish().ContainsByPredicate([](const FAquariaFishSchoolSim::FFish& Shown) { return Shown.bHidden; }))
+		{
+			StartFishSchool(*State);
+		}
 	}
 	const bool bHeaterChanged = GetInstalledHeaterModelId() != DrawnHeaterModelId;
 	const bool bFilterChanged = GetInstalledFilterModelId() != DrawnFilterModelId;

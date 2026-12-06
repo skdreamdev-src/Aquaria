@@ -2,6 +2,7 @@
 #include "AquariaSim.h"
 #include "AquariaObjectives.h"
 #include "AquariaStateValidation.h"
+#include "AquariaStocking.h"
 #include "AquariaTankSimulator.h"
 #include "AquariaUnlocks.h"
 
@@ -444,6 +445,58 @@ int32 FAquariaSimulation::RemoveDeadFish(const FGuid& TankId)
 		return INDEX_NONE;
 	}
 	return FAquariaTankSimulator::RemoveDeadFish(*Tank);
+}
+
+TArray<FGuid> FAquariaSimulation::AddTankFish(const FGuid& TankId, FName SpeciesId, int32 Count)
+{
+	TArray<FGuid> Added;
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("AddTankFish: tank %s is not registered."), *TankId.ToString());
+		return Added;
+	}
+	const FAquariaTankSpecies* Species = Tank->FindSpecies(SpeciesId);
+	if (!Species)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("AddTankFish: tank %s has no values for species %s."), *TankId.ToString(), *SpeciesId.ToString());
+		return Added;
+	}
+	if (Count < 1 || Count > AquariaStocking::GetRoomForFish(*Tank))
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("AddTankFish: tank %s cannot take %d more fish (it holds %d of %d)."), *TankId.ToString(), Count,
+			Tank->Fish.Num() + Tank->DeadFish.Num(), AquariaFishLimits::MaxFishPerTank);
+		return Added;
+	}
+	const double BodyMassG = Species->Sim.AdultBodyMassG;
+	for (int32 Index = 0; Index < Count; ++Index)
+	{
+		FGuid FishId = FGuid::NewGuid();
+		while (IsIdInUse(FishId))
+		{
+			FishId = FGuid::NewGuid();
+		}
+		FAquariaTankSimulator::AddFish(*Tank, FishId, SpeciesId, BodyMassG, FAquariaFishState().Hunger);
+		Added.Add(FishId);
+	}
+	return Added;
+}
+
+bool FAquariaSimulation::RemoveTankFish(const FGuid& TankId, const FGuid& FishId)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("RemoveTankFish: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	const FAquariaFishState* Fish = Tank->FindFish(FishId);
+	if (Fish && !AquariaStocking::CanRehome(*Fish, Tuning))
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("RemoveTankFish: fish %s is too weak to be rehomed (health %.2f, at least %.2f needed)."), *FishId.ToString(), Fish->Health, Tuning.FishRehomeMinHealth);
+		return false;
+	}
+	return FAquariaTankSimulator::RemoveFish(*Tank, FishId);
 }
 
 int32 FAquariaSimulation::SetSpecies(const FGuid& TankId, const TArray<FAquariaTankSpecies>& Entries)

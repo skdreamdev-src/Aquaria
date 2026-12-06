@@ -136,8 +136,12 @@ int32 UAquariaFishSchoolComponent::ShowFeeding(const FAquariaFeedResult& Result,
 	return Shown;
 }
 
-int32 UAquariaFishSchoolComponent::SyncWithTank(const FAquariaTankState& State)
+int32 UAquariaFishSchoolComponent::SyncWithTank(const FAquariaTankState& State, int32* OutNotJoined)
 {
+	if (OutNotJoined)
+	{
+		*OutNotJoined = 0;
+	}
 	if (!bRunning)
 	{
 		return 0;
@@ -163,6 +167,36 @@ int32 UAquariaFishSchoolComponent::SyncWithTank(const FAquariaTankState& State)
 		{
 			Changed += School.HideFish(FishId) ? 1 : 0;
 		}
+	}
+	// Fish the tank gained (bought, M21) join the school, each with a body and tail instance of its species.
+	for (const FAquariaFishState& Living : State.Fish)
+	{
+		if (School.FindFishIndex(Living.FishId) != INDEX_NONE)
+		{
+			continue;
+		}
+		const int32 SpeciesIndex = Species.IndexOfByPredicate([&Living](const TObjectPtr<const UAquariaSpeciesDefinition>& Definition) { return Definition && Definition->SpeciesId == Living.SpeciesId; });
+		UInstancedStaticMeshComponent* Bodies = BodyInstances.IsValidIndex(SpeciesIndex) ? BodyInstances[SpeciesIndex].Get() : nullptr;
+		UInstancedStaticMeshComponent* Tails = TailInstances.IsValidIndex(SpeciesIndex) ? TailInstances[SpeciesIndex].Get() : nullptr;
+		if (!Bodies || !Tails)
+		{
+			continue; // a species the school does not draw (the tank warns about those)
+		}
+		const int32 FishIndex = School.AddFish(Living.FishId, SpeciesIndex);
+		if (FishIndex == INDEX_NONE)
+		{
+			if (OutNotJoined)
+			{
+				++*OutNotJoined;
+			}
+			continue;
+		}
+		School.SetFishVigor(Living.FishId, GetVigor(Living.Health, Living.Stress));
+		FishBySpecies[SpeciesIndex].Add(FishIndex);
+		const FTransform Hidden(FQuat::Identity, School.GetFoodArea().GetCenter(), FVector(AquariaFishSchoolComponentImpl::HiddenScale));
+		Bodies->AddInstance(Hidden, /*bWorldSpace*/ false);
+		Tails->AddInstance(Hidden, /*bWorldSpace*/ false);
+		++Changed;
 	}
 	if (Changed > 0)
 	{
