@@ -95,6 +95,8 @@ struct AQUARIA_API FAquariaAirPumpView
 	FText Power;
 	FText Notes;
 	TArray<FAquariaEquipmentSwapView> Swaps;
+	/** It drives the tank's sponge filter (M14): the mode buttons then say what each mode does to the filter. */
+	bool bDrivesFilter = false;
 
 	FAquariaAirPumpView();
 };
@@ -219,8 +221,16 @@ namespace AquariaEquipmentView
 	AQUARIA_API TArray<FAquariaEquipmentSwapView> GetAirPumpSwaps(const FAquariaAirPumpState& Pump, const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning,
 		const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems);
 
-	/** How much faster the surface trades gas with this airflow running than without it, as a share (0.75 = 75% faster). */
+	/**
+	 * How much faster the surface trades gas with this airflow running than without it, as a share
+	 * (0.75 = 75% faster). An air-driven filter (M14) counts as flowing what this air lifts while it
+	 * runs and standing still without it (FAquariaTankSimulator::GetGasExchangePerHourAtAirflow), so
+	 * the figure is the same whether the pump runs now or not.
+	 */
 	AQUARIA_API double GetAirExchangeGain(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double AirflowLph);
+
+	/** Water the tank's air-driven filters (M14) would lift with this much air shared among them, L/h, in all; 0 without any. */
+	AQUARIA_API double GetAirDrivenFlowLph(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double AirflowLph);
 
 	/** "Off", "Always" or "At night" (the mode button's label). */
 	AQUARIA_API FText AirPumpModeLabel(EAquariaAirPumpMode Mode);

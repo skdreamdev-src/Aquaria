@@ -204,6 +204,33 @@ public:
 	 */
 	bool ReplaceAirPump(FName ModelId, FText& OutReason);
 
+	/** The filter model with this model id: the equipment catalog's, else the filter component's starting model if it is that model; or null. */
+	const UAquariaFilterModelDefinition* FindFilterDefinition(FName ModelId) const;
+
+	/**
+	 * The filter drawn (M14): the live state's first filter's model while the tank runs (null if
+	 * the tank has none or its model is unknown), otherwise the filter component's starting model.
+	 */
+	const UAquariaFilterModelDefinition* GetInstalledFilterModel() const;
+
+	/** Where the installed filter's parts go (empty without one). */
+	FAquariaFilterLayout GetFilterLayout() const;
+
+	/**
+	 * Whether a filter of this model could take the installed one's place (M14): it fits the tank
+	 * for its type (UAquariaFilterComponent::CheckFits), the installed heater and air pump still fit
+	 * beside it, and no aquascape item stands in the way of its parts in the water. OutReason says
+	 * why not.
+	 */
+	bool CanFitFilter(const UAquariaFilterModelDefinition& Model, FText& OutReason) const;
+
+	/**
+	 * Swaps the installed filter for one of this model (FAquariaTankSimulator::ReplaceFilter: same
+	 * id and switch, new media, the bacteria moved over). False, changing nothing, if refused
+	 * (OutReason says why).
+	 */
+	bool ReplaceFilter(FName ModelId, FText& OutReason);
+
 	/**
 	 * The algae the tank is drawn with (placeholder look): how coated the glass and back panel are
 	 * (the film's coverage) and how green the water surface is (1 - the clarity floating algae
@@ -266,6 +293,9 @@ public:
 
 	/** The heater's drawn parts (tube, head and cable), one instance per part. */
 	const UInstancedStaticMeshComponent* GetHeaterPartsMesh() const { return HeaterPartsMesh; }
+
+	/** The filter's drawn parts (M14: the installed model's). */
+	const UInstancedStaticMeshComponent* GetFilterPartsMesh() const { return FilterPartsMesh; }
 
 	/** The light bar's drawn parts. */
 	const UInstancedStaticMeshComponent* GetLightPartsMesh() const { return LightPartsMesh; }
@@ -387,6 +417,15 @@ private:
 	TArray<FText> GetItemsCrowding(const TArray<FAquariaSwimObstacle>& HeaterObstacles) const;
 	/** The model id of the heater that should be drawn now (NAME_None for none). */
 	FName GetInstalledHeaterModelId() const;
+	/** The model id of the filter that should be drawn now (NAME_None for none). */
+	FName GetInstalledFilterModelId() const;
+	/** Draws the installed filter's placeholder parts and remembers which model it drew (M14). */
+	void DrawFilter();
+	/**
+	 * The first aquascape item within the filter clearance of these filter obstacles
+	 * (AquariaScapePlacement's rule), with the run it blocks; false when none is.
+	 */
+	bool FindItemBlockingFilter(const FAquariaFilterLayout& Layout, FText& OutName, EAquariaFilterPartGroup& OutGroup) const;
 	/** Draws the aquascape, gives the fish its obstacles and updates the selection marker. */
 	void RefreshScape();
 	/** Draws the aquascape's items only (plants at their grown height). */
@@ -547,6 +586,8 @@ private:
 	double DrawnTint = 0.0;
 	/** The heater model last drawn (NAME_None for none), so a swap or a load redraws it. */
 	FName DrawnHeaterModelId;
+	/** The filter model last drawn, so a swap or a load redraws it (and the air pump's airline, which may go into it). */
+	FName DrawnFilterModelId;
 	/** The light and air pump models last drawn, so a swap or a load redraws them. */
 	FName DrawnLightModelId;
 	FName DrawnAirPumpModelId;

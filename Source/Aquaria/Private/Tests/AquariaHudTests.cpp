@@ -105,6 +105,7 @@ namespace AquariaHudTests
 			Callbacks.ReplaceLight = [this](const FGuid& LightId, FName ModelId) { Calls.Add(FString::Printf(TEXT("swap light %s %s"), *LightId.ToString(), *ModelId.ToString())); };
 			Callbacks.SetAirPumpMode = [this](const FGuid& AirPumpId, EAquariaAirPumpMode Mode) { Calls.Add(FString::Printf(TEXT("air %s %d"), *AirPumpId.ToString(), static_cast<int32>(Mode))); };
 			Callbacks.ReplaceAirPump = [this](const FGuid& AirPumpId, FName ModelId) { Calls.Add(FString::Printf(TEXT("swap air %s %s"), *AirPumpId.ToString(), *ModelId.ToString())); };
+			Callbacks.ReplaceFilter = [this](const FGuid& FilterId, FName ModelId) { Calls.Add(FString::Printf(TEXT("swap filter %s %s"), *FilterId.ToString(), *ModelId.ToString())); };
 			return Callbacks;
 		}
 
@@ -303,6 +304,38 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Swapping a medium with bacteria asks first"), Hud->HandleAction(Swap));
 	TestTrue(TEXT("...and the second click asks the game to swap it"), Hud->HandleAction(Swap)
 		&& Recorder.Calls.Last() == FString::Printf(TEXT("swap %s %s media.floss"), *FGuid(5, 6, 7, 8).ToString(), *SpongeId.ToString()));
+
+	// Filter types (M14): the card says how the filter stirs the surface and what drives it, and
+	// offers other filters in its place; one that does not fit is greyed out with the reason.
+	{
+		FAquariaFilterView& Card = State.Filtration.Filters[0];
+		Card.Drive = FText::FromString(TEXT("Air lift: 150 L/h of air from the air pump lifts 225 L/h of water (up to 300 L/h)."));
+		Card.Surface = FText::FromString(TEXT("Stirs the surface gently."));
+		FAquariaFilterSwapView Fits;
+		Fits.ModelId = TEXT("filter.hang_on_back");
+		Fits.Label = FText::FromString(TEXT("Swap for: Hang-on-back filter"));
+		Fits.Consequence = FText::FromString(TEXT("Hang-on-back filter: 600 L/h, 7 W."));
+		FAquariaFilterSwapView TooBig;
+		TooBig.ModelId = TEXT("filter.big");
+		TooBig.Label = FText::FromString(TEXT("Swap for: Big filter"));
+		TooBig.Consequence = FText::FromString(TEXT("Big filter does not fit this tank."));
+		TooBig.bFits = false;
+		Card.Swaps = { Fits, TooBig };
+	}
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The filter card shows its drive and its surface"), AnyContains(Texts, TEXT("Air lift: 150 L/h of air")) && AnyContains(Texts, TEXT("Stirs the surface gently.")));
+	TestTrue(TEXT("...and the other filters"), AnyContains(Texts, TEXT("Other filters")) && AnyContains(Texts, TEXT("Swap for: Hang-on-back filter")));
+	const TSharedPtr<SButton> HangOnBackButton = FindButton(Hud, TEXT("Swap for: Hang-on-back filter"));
+	const TSharedPtr<SButton> BigButton = FindButton(Hud, TEXT("Swap for: Big filter"));
+	TestTrue(TEXT("A filter that fits can be chosen; one that does not is greyed out"), HangOnBackButton.IsValid() && HangOnBackButton->IsEnabled() && BigButton.IsValid() && !BigButton->IsEnabled());
+	const FAquariaHudAction SwapFilter = FAquariaHudAction::MakeReplaceFilter(FGuid(5, 6, 7, 8), TEXT("filter.hang_on_back"), true);
+	const int32 CallsBeforeFilterSwap = Recorder.Calls.Num();
+	TestFalse(TEXT("Swapping the filter asks first (every medium goes)"), Hud->HandleAction(SwapFilter));
+	TestTrue(TEXT("...asking nothing of the game yet"), Recorder.Calls.Num() == CallsBeforeFilterSwap && Hud->IsArmed(SwapFilter));
+	TestTrue(TEXT("...and the second click asks the game for that model"), Hud->HandleAction(SwapFilter)
+		&& Recorder.Calls.Last() == FString::Printf(TEXT("swap filter %s filter.hang_on_back"), *FGuid(5, 6, 7, 8).ToString()));
+
 	TestTrue(TEXT("A water change goes straight through"), Hud->HandleAction(FAquariaHudAction::MakeChangeWater(0.25)) && Recorder.Calls.Last() == TEXT("water 0.25"));
 	TestTrue(TEXT("So does a buffer dose"), Hud->HandleAction(FAquariaHudAction::MakeAddBuffer()) && Recorder.Calls.Last() == TEXT("buffer"));
 

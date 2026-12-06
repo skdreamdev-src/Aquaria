@@ -4262,4 +4262,185 @@ bool FAquariaLightAndAirWorldTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFilterTypesWorldTest, "Aquaria.World.FilterTypes", AquariaTest::Flags)
+
+bool FAquariaFilterTypesWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+	const FString Slot = UAquariaSaveSubsystem::QuickSlot;
+
+	// The test canister, and the catalog's filters (M14): it, one of each other type, and an
+	// internal filter too tall for the slice tank's 42 cm of water.
+	const FContent Content;
+	const AquariaTest::FTestScape& Scape = Content.Scape;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Internal = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::Internal);
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> HangOnBack = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::HangOnBack);
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> SpongeFilter = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::Sponge);
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> TooTall = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::Internal);
+	TooTall->Spec.ModelId = TEXT("filter.test_too_tall");
+	TooTall->DisplayName = FText::FromString(TEXT("Tall internal filter"));
+	TooTall->FootprintCm = FVector(7.0, 9.0, 45.0);
+	Scape.Equipment.Catalog->Filters = { Content.Filter.Get(), Internal.Get(), HangOnBack.Get(), SpongeFilter.Get(), TooTall.Get() };
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	if (!Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestEqual(FString::Printf(TEXT("A catalog that offers the starting filter gives no warning (%s)"), *FString::Join(Tank->GetConfigurationWarnings(), TEXT(" | "))),
+		Tank->GetConfigurationWarnings().Num(), 0);
+	const FGuid TankId = Tank->GetActiveTankId();
+	const FGuid FilterId = AquariaTankSetup::MakeFilterId(TankId);
+	auto FilterOf = [&]() { const FAquariaTankState* S = Simulation->FindTank(TankId); return S && S->Filters.Num() == 1 ? S->Filters[0] : FAquariaFilterState(); };
+	auto Swims = [&](const FAquariaSwimObstacle& Expected)
+	{
+		return Tank->GetFishSchool()->GetSchool().GetObstacles().ContainsByPredicate([&Expected](const FAquariaSwimObstacle& O)
+		{
+			return O.PointA.Equals(Expected.PointA, 1e-9) && O.PointB.Equals(Expected.PointB, 1e-9) && O.RadiusCm == Expected.RadiusCm;
+		});
+	};
+	// The installed model is drawn part for part, and fish swim around all of it.
+	auto DrawnAndSwumAround = [&](const UAquariaFilterModelDefinition* Expected)
+	{
+		const FAquariaFilterLayout Layout = UAquariaFilterComponent::ComputeLayout(Tank->Setup.Geometry, Expected);
+		return Tank->GetInstalledFilterModel() == Expected && Tank->GetFilterPartsMesh() && Tank->GetFilterPartsMesh()->GetInstanceCount() == Layout.Parts.Num()
+			&& !Layout.Obstacles.IsEmpty() && !Layout.Obstacles.ContainsByPredicate([&Swims](const FAquariaSwimObstacle& O) { return !Swims(O); });
+	};
+	const FAquariaFilterLayout CanisterLayout = UAquariaFilterComponent::ComputeLayout(Tank->Setup.Geometry, Content.Filter.Get());
+	const FAquariaSwimObstacle StoneObstacle = AquariaAirPumpLayout::Compute(Tank->Setup.Geometry, Scape.Equipment.MediumAirPump.Get()).Obstacles[0];
+
+	TestTrue(TEXT("The canister is installed, drawn and swum around"), FilterOf().FilterId == FilterId && DrawnAndSwumAround(Content.Filter.Get()));
+	TestTrue(TEXT("...and fish swim around the air stone"), Swims(StoneObstacle) && !Tank->GetAirPumpLayout().bDrivesFilter);
+
+	// Refusals: a filter not offered, and one too tall for the water.
+	FText Reason;
+	TestFalse(TEXT("A filter the catalog does not offer is refused"), Tank->ReplaceFilter(TEXT("filter.nowhere"), Reason));
+	TestEqual(TEXT("...saying so"), Reason.ToString(), FString(TEXT("That filter is not offered for this tank.")));
+	TestFalse(TEXT("A filter too tall for the water does not fit"), Tank->CanFitFilter(*TooTall, Reason));
+	TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Reason.ToString()), Reason.ToString() == TEXT("Tall internal filter needs 49 cm of water above the substrate; the tank has 42 cm."));
+	TestFalse(TEXT("...and is not swapped in"), Tank->ReplaceFilter(TooTall->GetModelId(), Reason));
+	TestTrue(TEXT("The other three fit"), Tank->CanFitFilter(*Internal, Reason) && Tank->CanFitFilter(*HangOnBack, Reason) && Tank->CanFitFilter(*SpongeFilter, Reason));
+
+	// The sponge filter swapped in: same filter id, its own media, drawn and swum around; the
+	// canister's pipes leave the fish's way, and the air pump now drives it (no stone).
+	TestTrue(TEXT("The sponge filter is swapped in"), Tank->ReplaceFilter(SpongeFilter->GetModelId(), Reason));
+	FAquariaFilterState Filter = FilterOf();
+	TestTrue(TEXT("...keeping the filter's id, with the new model's media"), Filter.FilterId == FilterId && Filter.ModelId == SpongeFilter->GetModelId() && Filter.IsAirDriven()
+		&& Filter.MediaSlots.Num() == 1);
+	TestTrue(TEXT("...drawn and swum around"), DrawnAndSwumAround(SpongeFilter.Get()));
+	TestFalse(TEXT("...the canister's pipes are gone from the fish's way"), Swims(CanisterLayout.Obstacles[1]));
+	const FAquariaAirPumpLayout Driving = Tank->GetAirPumpLayout();
+	TestTrue(TEXT("The air pump drives it: its airline goes into the lift tube, and there is no stone"), Driving.bDrivesFilter && Driving.Obstacles.IsEmpty() && !Swims(StoneObstacle)
+		&& Tank->GetAirPumpPartsMesh() && Tank->GetAirPumpPartsMesh()->GetInstanceCount() == Driving.Parts.Num());
+	TestTrue(TEXT("With the pump off, it does not flow"), Filter.DrivingAirLph == 0.0 && Filter.CurrentFlowLph == 0.0);
+	Simulation->SetAirPumpMode(TankId, AquariaTankSetup::MakeAirPumpId(TankId), EAquariaAirPumpMode::Always);
+	Filter = FilterOf();
+	TestTrue(FString::Printf(TEXT("With the pump running, its air lifts water through it (%.0f L/h)"), Filter.CurrentFlowLph), Filter.DrivingAirLph == 150.0 && Filter.CurrentFlowLph > 0.0);
+	Simulation->RunSteps(30);
+	TestTrue(TEXT("...and keeps flowing as the tank runs"), FilterOf().CurrentFlowLph > 0.0);
+
+	// Grass where the canister's return would stand (back left) is fine beside the sponge filter,
+	// but then the canister cannot go back until it is moved.
+	{
+		const FAquariaScapeItemState Grass = Scape.MakeItem(*Scape.Grass, 17.0, -52.0, 1.4);
+		FAquariaScapeCheck Check;
+		const bool bPlaced = Tank->PlaceScapeItem(Grass, Check);
+		TestTrue(FString::Printf(TEXT("Grass can stand at the back left beside the sponge filter (%s)"), *FText::Join(FText::FromString(TEXT(" ")), Check.Reasons).ToString()), bPlaced);
+		TestFalse(TEXT("...where the canister's return would go"), Tank->CanFitFilter(*Content.Filter, Reason));
+		TestTrue(FString::Printf(TEXT("...saying which item, and where (%s)"), *Reason.ToString()), Reason.ToString().Contains(TEXT("stands where Test canister would go (back left). Move it first.")));
+		TestFalse(TEXT("...and the canister is not swapped in"), Tank->ReplaceFilter(Content.Filter->GetModelId(), Reason));
+		TestTrue(TEXT("The grass is removed"), !bPlaced || Tank->RemoveScapeItem(Grass.ItemId));
+		TestTrue(TEXT("...and the canister fits again"), Tank->CanFitFilter(*Content.Filter, Reason));
+	}
+
+	// Grass where the air stone would stand is fine beside the sponge filter (the pump feeds no
+	// stone), but a filter without an air lift would give the pump its stone back: not until the
+	// grass is moved.
+	{
+		const FAquariaScapeItemState Grass = Scape.MakeItem(*Scape.Grass, 17.0, 0.5 * (StoneObstacle.PointA.Y + StoneObstacle.PointB.Y), 1.4);
+		FAquariaScapeCheck Check;
+		const bool bPlaced = Tank->PlaceScapeItem(Grass, Check);
+		TestTrue(FString::Printf(TEXT("Grass can stand where the air stone would go, beside the sponge filter (%s)"), *FText::Join(FText::FromString(TEXT(" ")), Check.Reasons).ToString()), bPlaced);
+		TestFalse(TEXT("...but then a filter without an air lift does not fit"), Tank->CanFitFilter(*Internal, Reason));
+		TestTrue(FString::Printf(TEXT("...saying the stone would come back, and that the grass is in its way (%s)"), *Reason.ToString()),
+			Reason.ToString().Contains(TEXT("has no air lift, so")) && Reason.ToString().Contains(TEXT("would feed its air stone again"))
+			&& Reason.ToString().Contains(TEXT("stands where the stone goes (back glass, right of the middle). Move it first.")));
+		TestTrue(TEXT("...while an air-driven filter still fits"), Tank->CanFitFilter(*SpongeFilter, Reason));
+		TestTrue(TEXT("The grass is removed"), !bPlaced || Tank->RemoveScapeItem(Grass.ItemId));
+		TestTrue(TEXT("...and the internal filter fits again"), Tank->CanFitFilter(*Internal, Reason));
+	}
+
+	// Through the HUD.
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	Hud->OpenPanel(EAquariaHudPanel::Filtration);
+	const FAquariaFiltrationView* Panel = &Hud->GetHudState().Filtration;
+	if (TestEqual(TEXT("The filtration panel shows the filter"), Panel->Filters.Num(), 1))
+	{
+		const FAquariaFilterView& Card = Panel->Filters[0];
+		TestTrue(FString::Printf(TEXT("...the sponge filter, driven by the air (%s)"), *Card.Drive.ToString()), Card.Title.ToString() == TEXT("Test sponge filter") && Card.Drive.ToString().Contains(TEXT("150 L/h of air")));
+		const FAquariaFilterSwapView* Tall = Card.Swaps.FindByPredicate([&TooTall](const FAquariaFilterSwapView& S) { return S.ModelId == TooTall->GetModelId(); });
+		TestTrue(TEXT("...offering the four others"), Card.Swaps.Num() == 4);
+		TestTrue(TEXT("...greying out the one too tall, saying why"), Tall && !Tall->bFits && Tall->Consequence.ToString().Contains(TEXT("needs 49 cm of water")));
+	}
+	// The air pump's modes, through the HUD, say what they do to the sponge filter it drives.
+	const FGuid PumpId = AquariaTankSetup::MakeAirPumpId(TankId);
+	TestTrue(TEXT("Night-only air is set through the HUD"), Hud->SetAirPumpMode(PumpId, EAquariaAirPumpMode::LightsOff));
+	TestTrue(FString::Printf(TEXT("...which says the sponge filter stops by day (%s)"), *Hud->GetHudState().Feedback.ToString()),
+		Hud->GetHudState().Feedback.ToString().Contains(TEXT("the sponge filter it drives stops by day, and its bacteria starve without flow")));
+	TestTrue(TEXT("Air all the time again"), Hud->SetAirPumpMode(PumpId, EAquariaAirPumpMode::Always));
+	TestTrue(FString::Printf(TEXT("...which says the sponge filter flows day and night (%s)"), *Hud->GetHudState().Feedback.ToString()),
+		Hud->GetHudState().Feedback.ToString().Contains(TEXT("the sponge filter it drives flows day and night")));
+	TestTrue(TEXT("The hang-on-back is swapped in through the HUD"), Hud->ReplaceFilter(FilterId, HangOnBack->GetModelId()) && FilterOf().ModelId == HangOnBack->GetModelId());
+	TestTrue(FString::Printf(TEXT("...which says what was swapped (%s)"), *Hud->GetHudState().Feedback.ToString()),
+		Hud->GetHudState().Feedback.ToString().StartsWith(TEXT("The test sponge filter was swapped for the test hang-on-back filter, with new media.")));
+	TestTrue(TEXT("...drawn and swum around"), DrawnAndSwumAround(HangOnBack.Get()));
+	TestTrue(TEXT("...and the air pump feeds its stone again"), !Tank->GetAirPumpLayout().bDrivesFilter && Swims(StoneObstacle));
+	TestFalse(TEXT("The same filter again is refused"), Hud->ReplaceFilter(FilterId, HangOnBack->GetModelId()));
+	TestFalse(TEXT("A filter not in the tank is refused"), Hud->ReplaceFilter(FGuid(1, 2, 3, 4), Internal->GetModelId()));
+	TestFalse(TEXT("A model the catalog does not offer is refused"), Hud->ReplaceFilter(FilterId, TEXT("filter.nowhere")));
+	TestFalse(TEXT("A model that does not fit is refused"), Hud->ReplaceFilter(FilterId, TooTall->GetModelId()));
+	Hud->RefreshNow();
+	TestTrue(TEXT("...saying why"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("needs 49 cm of water")));
+
+	// Save and load: the swapped model comes back, and is drawn.
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The tank is saved"), Saves->SaveGame(Slot, Saved));
+	TestTrue(TEXT("The canister is swapped back in"), Tank->ReplaceFilter(Content.Filter->GetModelId(), Reason) && DrawnAndSwumAround(Content.Filter.Get()));
+	FAquariaLoadResult Loaded;
+	TestTrue(TEXT("The save loads"), Saves->LoadGame(Slot, Loaded));
+	TestTrue(TEXT("The hang-on-back is back"), FilterOf().FilterId == FilterId && FilterOf().ModelId == HangOnBack->GetModelId());
+	TestTrue(TEXT("...and drawn and swum around"), DrawnAndSwumAround(HangOnBack.Get()));
+	World.End(*this);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

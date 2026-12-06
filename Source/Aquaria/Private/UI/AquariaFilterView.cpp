@@ -3,7 +3,9 @@
 #include "AquariaFiltration.h"
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
+#include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
+#include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
 
@@ -24,26 +26,53 @@ namespace AquariaFilterViewImpl
 	constexpr double ReducedFlow = 0.5;
 	constexpr double VeryLowFlow = 0.25;
 
-	FText FilterTypeLabel(EAquariaFilterType Type)
-	{
-		switch (Type)
-		{
-		case EAquariaFilterType::HangOnBack: return LOCTEXT("TypeHangOnBack", "Hang-on-back filter");
-		case EAquariaFilterType::Internal:   return LOCTEXT("TypeInternal", "Internal filter");
-		default:                             return LOCTEXT("TypeCanister", "Canister filter");
-		}
-	}
+	/** Agitation from which a return counts as stirring the surface strongly, and below which gently (1 is a canister's nozzle). */
+	constexpr double StrongAgitation = 1.5;
+	constexpr double GentleAgitation = 0.75;
 
-	const UAquariaFilterModelDefinition* FindModel(const TArray<const UAquariaFilterModelDefinition*>& Models, FName ModelId)
+	const UAquariaFilterModelDefinition* FindModel(const FAquariaFiltrationViewInput& Input, FName ModelId)
 	{
-		for (const UAquariaFilterModelDefinition* Model : Models)
+		for (const UAquariaFilterModelDefinition* Model : Input.Models)
 		{
 			if (Model && Model->Spec.ModelId == ModelId)
 			{
 				return Model;
 			}
 		}
-		return nullptr;
+		return Input.EquipmentCatalog ? Input.EquipmentCatalog->FindFilter(ModelId) : nullptr;
+	}
+
+	/** The air the running air pumps push now, shared by Count air-driven filters (as the simulation shares it). */
+	double AirShareLph(const FAquariaTankState& Tank, int32 Count)
+	{
+		return Count > 0 ? FAquariaTankSimulator::GetRunningAirflowLph(Tank, FAquariaTankSimulator::GetLightLevel(Tank)) / Count : 0.0;
+	}
+
+	int32 CountAirDriven(const FAquariaTankState& Tank)
+	{
+		int32 Count = 0;
+		for (const FAquariaFilterState& Filter : Tank.Filters)
+		{
+			Count += Filter.IsAirDriven() ? 1 : 0;
+		}
+		return Count;
+	}
+
+	/** Why an air-driven filter gets no air now, and how serious it is. */
+	FText NoAirReason(const FAquariaTankState& Tank, EAquariaWaterBand& OutBand)
+	{
+		OutBand = EAquariaWaterBand::Danger;
+		if (Tank.AirPumps.IsEmpty())
+		{
+			return LOCTEXT("NoAirNoPump", "No flow: it is driven by an air pump, and the tank has none.");
+		}
+		const bool bNightPump = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode == EAquariaAirPumpMode::LightsOff; });
+		if (bNightPump)
+		{
+			OutBand = EAquariaWaterBand::Caution;
+			return LOCTEXT("NoAirNight", "No flow now: its air pump runs only while the lights are off, so it filters only at night.");
+		}
+		return LOCTEXT("NoAirOff", "No flow: the air pump that drives it is off.");
 	}
 
 	FText MediaName(const UAquariaFilterMediaCatalog* Catalog, FName MediaId)
@@ -160,6 +189,109 @@ TArray<FAquariaMediaSwapView> AquariaFilterView::GetSwaps(const FAquariaMediaSlo
 	return Swaps;
 }
 
+FText AquariaFilterView::FilterTypeLabel(EAquariaFilterType Type)
+{
+	switch (Type)
+	{
+	case EAquariaFilterType::HangOnBack: return LOCTEXT("TypeHangOnBack", "Hang-on-back filter");
+	case EAquariaFilterType::Internal:   return LOCTEXT("TypeInternal", "Internal filter");
+	case EAquariaFilterType::Sponge:     return LOCTEXT("TypeSponge", "Air-driven sponge filter");
+	default:                             return LOCTEXT("TypeCanister", "Canister filter");
+	}
+}
+
+FText AquariaFilterView::SurfaceText(double SurfaceAgitation)
+{
+	using namespace AquariaFilterViewImpl;
+	const double Agitation = FMath::IsFinite(SurfaceAgitation) ? FMath::Max(SurfaceAgitation, 0.0) : 1.0;
+	if (Agitation >= StrongAgitation)
+	{
+		return FText::Format(LOCTEXT("SurfaceStrong", "Stirs the surface strongly ({0} times a canister's nozzle per litre): more oxygen in, and more of the plants' CO2 out."),
+			AquariaUIFormat::Number(Agitation, 1));
+	}
+	if (Agitation < GentleAgitation)
+	{
+		return LOCTEXT("SurfaceGentle", "Stirs the surface gently: it brings in less oxygen than a canister's nozzle, and leaves the plants more CO2.");
+	}
+	return LOCTEXT("SurfaceNormal", "Stirs the surface like a canister's nozzle, trading gas with the air as it moves the water.");
+}
+
+TArray<FAquariaFilterSwapView> AquariaFilterView::GetFilterSwaps(const FAquariaFilterState& Filter, const FAquariaTankState& Tank,
+	const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems)
+{
+	using namespace AquariaFilterViewImpl;
+	using namespace AquariaUIFormat;
+	TArray<FAquariaFilterSwapView> Swaps;
+	if (!Catalog)
+	{
+		return Swaps;
+	}
+	const double VolumeL = Tank.Water.VolumeL;
+	const int32 OtherAirDriven = CountAirDriven(Tank) - (Filter.IsAirDriven() ? 1 : 0);
+	for (const UAquariaFilterModelDefinition* Model : Catalog->GetFilters())
+	{
+		if (Model->GetModelId() == Filter.ModelId)
+		{
+			continue;
+		}
+		FAquariaFilterSwapView Swap;
+		Swap.ModelId = Model->GetModelId();
+		Swap.Label = FText::Format(LOCTEXT("SwapFilterFor", "Swap for: {0}"), Model->DisplayName.IsEmpty() ? NameFromId(Swap.ModelId) : Model->DisplayName);
+		if (const FText* Problem = FitProblems.Find(Swap.ModelId))
+		{
+			Swap.bFits = false;
+			Swap.Consequence = *Problem;
+			Swaps.Add(MoveTemp(Swap));
+			continue;
+		}
+		const FAquariaFilterModelSpec& Spec = Model->Spec;
+		TArray<FText> Parts;
+		if (Spec.IsAirDriven())
+		{
+			const double Air = AirShareLph(Tank, OtherAirDriven + 1);
+			Parts.Add(Tank.AirPumps.IsEmpty()
+				? FText::Format(LOCTEXT("SwapAirNoPump", "{0}, driven by an air pump; this tank has none, so it would not flow."), FilterTypeLabel(Model->FilterType))
+				: Air > 0.0
+				? FText::Format(LOCTEXT("SwapAirNow", "{0}, driven by the air pump: with {1} L/h of air now it would move {2} L/h (up to {3})."),
+					FilterTypeLabel(Model->FilterType), Number(Air, 0), Number(FMath::Min(Spec.NominalFlowLph, Spec.AirLiftWaterPerAir * Air), 0), Number(Spec.NominalFlowLph, 0))
+				: FText::Format(LOCTEXT("SwapAirOff", "{0}, driven by the air pump, which is not running now: it moves water only while the pump runs (up to {1} L/h)."),
+					FilterTypeLabel(Model->FilterType), Number(Spec.NominalFlowLph, 0)));
+		}
+		else
+		{
+			Parts.Add(FText::Format(LOCTEXT("SwapPumped", "{0}: {1} L/h, {2} W."), FilterTypeLabel(Model->FilterType), Number(Spec.NominalFlowLph, 0), Number(Spec.PowerW, 0)));
+		}
+		const FAquariaFilterSwapPreview Preview = FAquariaTankSimulator::PreviewFilterSwap(Filter, Spec);
+		const double NewMaturity = FMath::Min(Preview.AobMaturity, Preview.NobMaturity);
+		if (!(Preview.NewBioCapacityMgNPerDay > 0.0))
+		{
+			Parts.Add(LOCTEXT("SwapNoBio", "Its media host no bacteria: nothing would turn ammonia into nitrite and nitrate."));
+		}
+		else if (NewMaturity >= 0.999)
+		{
+			Parts.Add(FText::Format(LOCTEXT("SwapBioFull", "The bacteria move over with the media: fully mature at once, for {0} mg of ammonia nitrogen a day."),
+				Number(Preview.NewWorkingCapacityMgNPerDay, 0)));
+		}
+		else if (NewMaturity > 0.0)
+		{
+			Parts.Add(FText::Format(LOCTEXT("SwapBioPart", "The bacteria move over with the media, {0} mature at first: ammonia and nitrite can rise while they grow."),
+				Percent(NewMaturity)));
+		}
+		else
+		{
+			Parts.Add(LOCTEXT("SwapBioNone", "There are no bacteria to move over: ammonia and nitrite will rise while they grow."));
+		}
+		if (VolumeL > Spec.RatedTankVolumeL)
+		{
+			Parts.Add(FText::Format(LOCTEXT("SwapRated", "Rated for {0} L: small for this {1} L tank."), Number(Spec.RatedTankVolumeL, 0), Number(VolumeL, 0)));
+		}
+		Parts.Add(LOCTEXT("SwapLoss", "The old media's debris, and what its chemical media hold, go with the old filter."));
+		Swap.Consequence = FText::Join(FText::FromString(TEXT(" ")), Parts);
+		Swaps.Add(MoveTemp(Swap));
+	}
+	return Swaps;
+}
+
 TArray<FAquariaMediaActionView> AquariaFilterView::GetChemicalActions(const FAquariaMediaSlotState& Slot)
 {
 	TArray<FAquariaMediaActionView> Actions;
@@ -209,7 +341,7 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 
 	for (const FAquariaFilterState& Filter : Tank.Filters)
 	{
-		const UAquariaFilterModelDefinition* Model = FindModel(Input.Models, Filter.ModelId);
+		const UAquariaFilterModelDefinition* Model = FindModel(Input, Filter.ModelId);
 		FAquariaFilterView Card;
 		Card.FilterId = Filter.FilterId;
 		Card.Title = Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : NameFromId(Filter.ModelId);
@@ -218,6 +350,10 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		Card.Notes = Model ? Model->MaintenanceNotes : FText::GetEmpty();
 
 		const double FlowFraction = Filter.NominalFlowLph > 0.0 ? FMath::Clamp(Filter.CurrentFlowLph / Filter.NominalFlowLph, 0.0, 1.0) : 0.0;
+		// Clogging and wear are judged against the flow its drive allows: an air-driven filter (M14)
+		// on little air flows less than its maximum without being clogged (the drive line says why).
+		const double DrivenFlow = FAquariaFiltration::GetDrivenFlowLph(Filter);
+		const double KeptFraction = DrivenFlow > 0.0 ? FMath::Clamp(Filter.CurrentFlowLph / DrivenFlow, 0.0, 1.0) : 0.0;
 		const double Load = FAquariaFiltration::GetMechanicalLoadFraction(Filter);
 		const bool bHasBio = FAquariaFiltration::GetBioCapacityMgNPerDay(Filter) > 0.0;
 		const double Maturity = FAquariaFiltration::GetBiologicalMaturity(Filter);
@@ -234,24 +370,46 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		Card.Turnover = Tank.Water.VolumeL > 0.0
 			? FText::Format(LOCTEXT("Turnover", "Moves the tank's water {0} times per hour"), Number(Filter.CurrentFlowLph / Tank.Water.VolumeL, 1))
 			: FText::GetEmpty();
-		Card.Power = Filter.bPowered
-			? FText::Format(LOCTEXT("Power", "{0} W · {1} kWh used"), Number(Filter.PowerW, 0), Number(Filter.EnergyUsedWh / 1000.0, 2))
-			: LOCTEXT("PowerOff", "Off");
+		const bool bAirDriven = Filter.IsAirDriven();
+		const bool bNoAir = bAirDriven && !(Filter.DrivingAirLph > 0.0);
+		Card.Power = !Filter.bPowered ? LOCTEXT("PowerOff", "Off")
+			: bAirDriven ? LOCTEXT("PowerAir", "None of its own: the air pump drives it")
+			: FText::Format(LOCTEXT("Power", "{0} W · {1} kWh used"), Number(Filter.PowerW, 0), Number(Filter.EnergyUsedWh / 1000.0, 2));
+		if (bAirDriven)
+		{
+			Card.Drive = bNoAir
+				? FText::Format(LOCTEXT("DriveNoAir", "Air lift: no air from the air pump now, so no water rises (it lifts {0} L of water per litre of air, up to {1} L/h)."),
+					Number(Filter.AirLiftWaterPerAir, 1), Number(Filter.NominalFlowLph, 0))
+				: FText::Format(LOCTEXT("DriveAir", "Air lift: {0} L/h of air from the air pump lifts {1} L/h of water (up to {2} L/h)."),
+					Number(Filter.DrivingAirLph, 0), Number(Filter.CurrentFlowLph, 0), Number(Filter.NominalFlowLph, 0));
+		}
+		Card.Surface = AquariaFilterView::SurfaceText(Filter.SurfaceAgitation);
 
 		// Status: the most serious problem decides.
+		EAquariaWaterBand NoAirBand = EAquariaWaterBand::Danger;
+		const FText NoAir = bNoAir ? NoAirReason(Tank, NoAirBand) : FText::GetEmpty();
 		if (!Filter.bPowered)
 		{
 			Card.Band = EAquariaWaterBand::Danger;
 			Card.Status = LOCTEXT("StatusOff", "Off: no flow and no filtration.");
 		}
-		else if (FlowFraction < ReducedFlow)
+		else if (bNoAir)
 		{
-			Card.Band = FlowFraction < VeryLowFlow ? EAquariaWaterBand::Danger : EAquariaWaterBand::Caution;
+			// An air-driven filter without air (M14): no flow, so no filtration.
+			Card.Band = NoAirBand;
+			Card.Status = NoAir;
+		}
+		else if (KeptFraction < ReducedFlow)
+		{
+			Card.Band = KeptFraction < VeryLowFlow ? EAquariaWaterBand::Danger : EAquariaWaterBand::Caution;
+			const FText Reduced = bAirDriven
+				? FText::Format(LOCTEXT("ReducedOfAir", "{0} of what its air lifts"), Percent(KeptFraction))
+				: Percent(KeptFraction);
 			Card.Status = Load >= CloggingLoad
-				? FText::Format(LOCTEXT("StatusClogged", "Flow reduced to {0}: mechanical media {1} clogged."), Percent(FlowFraction), Percent(Load))
+				? FText::Format(LOCTEXT("StatusClogged", "Flow reduced to {0}: mechanical media {1} clogged."), Reduced, Percent(Load))
 				: Filter.PumpCondition < 0.8
-				? FText::Format(LOCTEXT("StatusPump", "Flow reduced to {0}: pump worn ({1} condition)."), Percent(FlowFraction), Percent(Filter.PumpCondition))
-				: FText::Format(LOCTEXT("StatusLowFlow", "Flow reduced to {0}."), Percent(FlowFraction));
+				? FText::Format(LOCTEXT("StatusPump", "Flow reduced to {0}: pump worn ({1} condition)."), Reduced, Percent(Filter.PumpCondition))
+				: FText::Format(LOCTEXT("StatusLowFlow", "Flow reduced to {0}."), Reduced);
 		}
 		else if (Load >= FullLoad)
 		{
@@ -269,6 +427,13 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 			Card.Status = SpentChemical->IsActiveChemical()
 				? FText::Format(LOCTEXT("StatusChemicalUsedUp", "Running; the {0} is used up."), SpentName)
 				: FText::Format(LOCTEXT("StatusChemicalIdle", "Running; the {0} does nothing."), SpentName);
+		}
+		else if (bAirDriven && DrivenFlow < ReducedFlow * Filter.NominalFlowLph)
+		{
+			// Not a fault: it filters what its air lifts. A stronger air pump would lift more.
+			Card.Band = EAquariaWaterBand::Safe;
+			Card.Status = FText::Format(LOCTEXT("StatusAirLimited", "Running on the air it gets: {0} of its {1} L/h. A stronger air pump would lift more."),
+				Percent(FlowFraction), Number(Filter.NominalFlowLph, 0));
 		}
 		else
 		{
@@ -349,6 +514,12 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		{
 			Card.Maintenance = LOCTEXT("MaintenanceOff", "The filter has no power. Its bacteria starve without flow.");
 		}
+		else if (bNoAir)
+		{
+			Card.Maintenance = Tank.AirPumps.IsEmpty()
+				? LOCTEXT("MaintenanceNoPump", "Without an air pump this filter does nothing: swap it for a filter with its own pump.")
+				: LOCTEXT("MaintenanceNoAir", "Run the air pump (Equipment panel): a sponge filter filters only while air flows, and its bacteria starve without flow.");
+		}
 		else if (Load >= CloggingLoad)
 		{
 			Card.Maintenance = FText::Format(LOCTEXT("MaintenanceRinse", "The mechanical media is {0} clogged: rinse it in tank water to restore flow without losing many bacteria."), Percent(Load));
@@ -371,6 +542,12 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		else
 		{
 			Card.Maintenance = LOCTEXT("MaintenanceNone", "No maintenance needed now.");
+		}
+
+		// Swaps on the tank's first filter only: the one the tank draws and swaps.
+		if (&Filter == &Tank.Filters[0])
+		{
+			Card.Swaps = AquariaFilterView::GetFilterSwaps(Filter, Tank, Input.EquipmentCatalog, Input.FilterFitProblems);
 		}
 
 		Worst = FAquariaWaterGuidance::Worst(Worst, Card.Band);

@@ -45,14 +45,20 @@ enum class EAquariaCareDifficulty : uint8
 	Advanced
 };
 
-/** Kind of filter, for display and placement. Simulation behaviour comes from the media slots. */
+/**
+ * Kind of filter, for display and placement (each type has its own layout and fit checks). The
+ * simulation behaviour comes from the model's values: its media, flow, surface agitation and, for
+ * an air-driven filter, the water it lifts per litre of air (M14).
+ */
 UENUM(BlueprintType)
 enum class EAquariaFilterType : uint8
 {
 	/** External canister, usually in the cabinet, with intake and return pipes in the tank. */
 	Canister,
-	/** Hangs on the back rim of the tank. */
+	/** Hangs on the back rim of the tank: an intake tube into the water, a waterfall back in. */
 	HangOnBack,
-	/** Sits inside the tank. */
-	Internal
+	/** Sits inside the tank against the back glass, with its own small pump. */
+	Internal,
+	/** An air-driven sponge on the substrate (M14): the air pump's air lifts water through it. */
+	Sponge
 };

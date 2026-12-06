@@ -1,5 +1,6 @@
 #include "UI/AquariaEquipmentView.h"
 
+#include "AquariaFiltration.h"
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
 #include "AquariaTankSimulator.h"
@@ -177,9 +178,23 @@ double AquariaEquipmentView::GetTimerHours(double OnHour, double OffHour)
 
 double AquariaEquipmentView::GetAirExchangeGain(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double AirflowLph)
 {
-	const double Without = FAquariaTankSimulator::GetGasExchangePerHour(Tank, Tuning, 0.0);
-	const double With = FAquariaTankSimulator::GetGasExchangePerHour(Tank, Tuning, AirflowLph);
+	const double Without = FAquariaTankSimulator::GetGasExchangePerHourAtAirflow(Tank, Tuning, 0.0);
+	const double With = FAquariaTankSimulator::GetGasExchangePerHourAtAirflow(Tank, Tuning, AirflowLph);
 	return Without > 0.0 && FMath::IsFinite(With) ? FMath::Max(With / Without - 1.0, 0.0) : 0.0;
+}
+
+double AquariaEquipmentView::GetAirDrivenFlowLph(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double AirflowLph)
+{
+	const int32 AirDriven = Tank.Filters.FilterByPredicate([](const FAquariaFilterState& Filter) { return Filter.IsAirDriven(); }).Num();
+	double Flow = 0.0;
+	for (const FAquariaFilterState& Filter : Tank.Filters)
+	{
+		if (Filter.IsAirDriven())
+		{
+			Flow += FAquariaFiltration::ComputeEffectiveFlowLph(Filter, Tuning, (FMath::IsFinite(AirflowLph) ? FMath::Max(AirflowLph, 0.0) : 0.0) / AirDriven);
+		}
+	}
+	return Flow;
 }
 
 FText AquariaEquipmentView::AirPumpModeLabel(EAquariaAirPumpMode Mode)
@@ -245,6 +260,7 @@ TArray<FAquariaEquipmentSwapView> AquariaEquipmentView::GetAirPumpSwaps(const FA
 	{
 		return Swaps;
 	}
+	const bool bDrivesFilter = Tank.Filters.ContainsByPredicate([](const FAquariaFilterState& Filter) { return Filter.IsAirDriven(); });
 	for (const UAquariaAirPumpDefinition* Model : Catalog->GetAirPumps())
 	{
 		const FName ModelId = Model->GetEquipmentId();
@@ -262,9 +278,15 @@ TArray<FAquariaEquipmentSwapView> AquariaEquipmentView::GetAirPumpSwaps(const FA
 			Swaps.Add(MoveTemp(Swap));
 			continue;
 		}
-		FText Consequence = FText::Format(LOCTEXT("SwapAirPumpEffect", "{0} L/h, {1} W: while it runs the surface would trade gas about {2} faster (this pump: {3})."),
-			Number(Model->Spec.AirflowLph, 0), Number(Model->Spec.PowerW, 0), Percent(GetAirExchangeGain(Tank, Tuning, Model->Spec.AirflowLph)),
-			Percent(GetAirExchangeGain(Tank, Tuning, Pump.AirflowLph)));
+		// With a sponge filter (M14) the pump's air is the filter's flow: say what each would lift.
+		FText Consequence = bDrivesFilter
+			? FText::Format(LOCTEXT("SwapAirPumpEffectFilter", "{0} L/h, {1} W: while it runs it would lift about {2} L/h through the sponge filter (this pump: {3} L/h), and the surface would trade gas about {4} faster (this pump: {5})."),
+				Number(Model->Spec.AirflowLph, 0), Number(Model->Spec.PowerW, 0), Number(GetAirDrivenFlowLph(Tank, Tuning, Model->Spec.AirflowLph), 0),
+				Number(GetAirDrivenFlowLph(Tank, Tuning, Pump.AirflowLph), 0), Percent(GetAirExchangeGain(Tank, Tuning, Model->Spec.AirflowLph)),
+				Percent(GetAirExchangeGain(Tank, Tuning, Pump.AirflowLph)))
+			: FText::Format(LOCTEXT("SwapAirPumpEffect", "{0} L/h, {1} W: while it runs the surface would trade gas about {2} faster (this pump: {3})."),
+				Number(Model->Spec.AirflowLph, 0), Number(Model->Spec.PowerW, 0), Percent(GetAirExchangeGain(Tank, Tuning, Model->Spec.AirflowLph)),
+				Percent(GetAirExchangeGain(Tank, Tuning, Pump.AirflowLph)));
 		if (!Model->SuitsTankVolume(Tank.Water.VolumeL))
 		{
 			Consequence = FText::Format(LOCTEXT("SwapAirPumpVolume", "{0} It is made for tanks of {1} to {2} L; this one holds {3} L."),
@@ -640,7 +662,9 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		Warnings.Add(FText::Format(LOCTEXT("WarnLongDay", "The lights are on {0}: long days feed algae more than plants need. Set the timer to 8 to 10 hours."), HoursText(LitHours)));
 	}
 
-	// Air pumps (M13): oxygen, and the CO2 they drive out.
+	// Air pumps (M13): oxygen, and the CO2 they drive out; and an air-driven sponge filter (M14)
+	// flows only while they run.
+	const bool bDrivesFilter = Tank.Filters.ContainsByPredicate([](const FAquariaFilterState& Filter) { return Filter.IsAirDriven(); });
 	for (const FAquariaAirPumpState& Pump : Tank.AirPumps)
 	{
 		const UAquariaAirPumpDefinition* Model = FindDefinition<UAquariaAirPumpDefinition>(Input.AirPumpModels, Pump.ModelId, FromCatalogPump);
@@ -660,22 +684,50 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 			: !(Pump.AirflowLph > 0.0) ? LOCTEXT("AirStatusNoAir", "It pushes no air, so it does nothing.")
 			: bRunning ? LOCTEXT("AirStatusRunning", "Running: bubbles stir the surface.")
 			: LOCTEXT("AirStatusResting", "Resting until the lights go off.");
-		Card.ModeText = bCostsPlants
+		// A pump that drives a sponge filter (M14) must run all the time for the filter to flow, so
+		// its card does not suggest night-only air for the plants' CO2.
+		Card.ModeText = bDrivesFilter
+			? (Pump.Mode == EAquariaAirPumpMode::Always
+				? LOCTEXT("AirModeAlwaysFilter", "Set to run all the time: the sponge filter it drives flows day and night. By day its bubbles also drive out some of the CO2 plants use.")
+				: Pump.Mode == EAquariaAirPumpMode::LightsOff
+				? LOCTEXT("AirModeLightsOffFilter", "Set to run while the lights are off: the sponge filter it drives flows only at night.")
+				: LOCTEXT("AirModeOffFilter", "Set to stay off: the sponge filter it drives does not flow."))
+			: bCostsPlants
 			? LOCTEXT("AirModeAlwaysPlants", "Set to run all the time: the most oxygen, but by day it drives out the CO2 plants use. With plants in the tank, run it at night unless the fish need the oxygen by day.")
 			: Pump.Mode == EAquariaAirPumpMode::Always
 			? LOCTEXT("AirModeAlways", "Set to run all the time: the most oxygen, but by day it drives out the CO2 plants use.")
 			: Pump.Mode == EAquariaAirPumpMode::LightsOff
 				? LOCTEXT("AirModeLightsOff", "Set to run while the lights are off: oxygen at night, when plants use it too, and the CO2 left for them by day.")
 				: LOCTEXT("AirModeOff", "Set to stay off.");
-		Card.Effect = FText::Format(LOCTEXT("AirEffect", "While it runs ({0} L/h) the surface trades gas about {1} faster: more oxygen, less CO2."),
-			Number(Pump.AirflowLph, 0), Percent(GetAirExchangeGain(Tank, Tuning, Pump.AirflowLph)));
+		Card.bDrivesFilter = bDrivesFilter;
+		Card.Effect = bDrivesFilter
+			? FText::Format(LOCTEXT("AirEffectFilter", "While it runs ({0} L/h) it drives the sponge filter, lifting about {1} L/h through it, and the surface trades gas about {2} faster."),
+				Number(Pump.AirflowLph, 0), Number(GetAirDrivenFlowLph(Tank, Tuning, Pump.AirflowLph), 0), Percent(GetAirExchangeGain(Tank, Tuning, Pump.AirflowLph)))
+			: FText::Format(LOCTEXT("AirEffect", "While it runs ({0} L/h) the surface trades gas about {1} faster: more oxygen, less CO2."),
+				Number(Pump.AirflowLph, 0), Percent(GetAirExchangeGain(Tank, Tuning, Pump.AirflowLph)));
 		Card.Power = FText::Format(LOCTEXT("AirPower", "{0} W · {1} kWh used"), Number(Pump.PowerW, 0), Number(Pump.EnergyUsedWh / 1000.0, 2));
-		Card.Band = bCostsPlants || !Input.ItemsCrowdingAirStone.IsEmpty() ? EAquariaWaterBand::Caution : EAquariaWaterBand::Safe;
+		Card.Band = (bCostsPlants && !bDrivesFilter) || !Input.ItemsCrowdingAirStone.IsEmpty() || (bDrivesFilter && Pump.Mode != EAquariaAirPumpMode::Always)
+			? EAquariaWaterBand::Caution : EAquariaWaterBand::Safe;
 		if (&Pump == &Tank.AirPumps[0])
 		{
 			Card.Swaps = GetAirPumpSwaps(Pump, Tank, Tuning, Input.Catalog, Input.AirPumpFitProblems);
 		}
 		View.AirPumps.Add(MoveTemp(Card));
+	}
+	if (bDrivesFilter)
+	{
+		const bool bAnyAlways = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode == EAquariaAirPumpMode::Always && Pump.AirflowLph > 0.0; });
+		const bool bAnyNight = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode == EAquariaAirPumpMode::LightsOff && Pump.AirflowLph > 0.0; });
+		if (Tank.AirPumps.IsEmpty())
+		{
+			Warnings.Add(LOCTEXT("WarnSpongeNoPump", "The sponge filter is driven by an air pump, and the tank has none: nothing is filtered."));
+		}
+		else if (!bAnyAlways)
+		{
+			Warnings.Add(bAnyNight
+				? LOCTEXT("WarnSpongeNight", "The air pump runs only at night, so the sponge filter filters only at night. Set it to run all the time.")
+				: LOCTEXT("WarnSpongeOff", "The air pump is off, so the sponge filter it drives filters nothing. Set it to run all the time."));
+		}
 	}
 	for (const FText& ItemName : Input.ItemsCrowdingAirStone)
 	{

@@ -269,6 +269,9 @@ namespace AquariaSaveCodecImpl
 		Json->SetNumberField(TEXT("pump_condition"), Filter.PumpCondition);
 		Json->SetNumberField(TEXT("current_flow_lph"), Filter.CurrentFlowLph);
 		Json->SetNumberField(TEXT("energy_used_wh"), Filter.EnergyUsedWh);
+		Json->SetNumberField(TEXT("surface_agitation"), Filter.SurfaceAgitation);
+		Json->SetNumberField(TEXT("air_lift_water_per_air"), Filter.AirLiftWaterPerAir);
+		Json->SetNumberField(TEXT("driving_air_lph"), Filter.DrivingAirLph);
 		TArray<TSharedPtr<FJsonValue>> Media;
 		for (const FAquariaMediaSlotState& Slot : Filter.MediaSlots)
 		{
@@ -690,6 +693,9 @@ namespace AquariaSaveCodecImpl
 		Filter.PumpCondition = In.Number(TEXT("pump_condition"));
 		Filter.CurrentFlowLph = In.Number(TEXT("current_flow_lph"));
 		Filter.EnergyUsedWh = In.Number(TEXT("energy_used_wh"));
+		Filter.SurfaceAgitation = In.Number(TEXT("surface_agitation"));
+		Filter.AirLiftWaterPerAir = In.Number(TEXT("air_lift_water_per_air"));
+		Filter.DrivingAirLph = In.Number(TEXT("driving_air_lph"));
 		In.Each(TEXT("media"), [&Filter](const FReader& Item) { ReadMedium(Item, Filter.MediaSlots.AddDefaulted_GetRef()); });
 	}
 
@@ -1113,6 +1119,34 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 			TankObject->SetArrayField(TEXT("lights"), TArray<TSharedPtr<FJsonValue>>());
 			TankObject->SetBoolField(TEXT("air_pumps_from_setup"), true);
 			TankObject->SetArrayField(TEXT("air_pumps"), TArray<TSharedPtr<FJsonValue>>());
+		}
+		return true;
+	} });
+	Steps.Add({ 9, TEXT("filter types (version 9 filters all had their own pump and a return just under the surface): every filter stirs the surface "
+		"as a canister does and is not air-driven."), [](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			const TArray<TSharedPtr<FJsonValue>>* Filters = nullptr;
+			if (!Tank.IsValid() || Tank->Type != EJson::Object || !Tank->AsObject()->TryGetArrayField(TEXT("filters"), Filters))
+			{
+				continue; // the reader reports what is missing
+			}
+			for (const TSharedPtr<FJsonValue>& Filter : *Filters)
+			{
+				if (Filter.IsValid() && Filter->Type == EJson::Object)
+				{
+					Filter->AsObject()->SetNumberField(TEXT("surface_agitation"), 1.0);
+					Filter->AsObject()->SetNumberField(TEXT("air_lift_water_per_air"), 0.0);
+					Filter->AsObject()->SetNumberField(TEXT("driving_air_lph"), 0.0);
+				}
+			}
 		}
 		return true;
 	} });

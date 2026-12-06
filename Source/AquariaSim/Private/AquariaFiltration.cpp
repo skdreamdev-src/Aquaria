@@ -4,11 +4,33 @@
 
 double FAquariaFiltration::ComputeEffectiveFlowLph(const FAquariaFilterState& Filter, const FAquariaSimTuning& Tuning)
 {
+	return ComputeEffectiveFlowLph(Filter, Tuning, Filter.DrivingAirLph);
+}
+
+double FAquariaFiltration::GetDrivenFlowLph(const FAquariaFilterState& Filter)
+{
+	return GetDrivenFlowLph(Filter, Filter.DrivingAirLph);
+}
+
+double FAquariaFiltration::GetDrivenFlowLph(const FAquariaFilterState& Filter, double AirLph)
+{
+	const double Nominal = FMath::IsFinite(Filter.NominalFlowLph) ? FMath::Max(Filter.NominalFlowLph, 0.0) : 0.0;
+	if (!Filter.IsAirDriven())
+	{
+		return Nominal;
+	}
+	const double Air = FMath::IsFinite(AirLph) ? FMath::Max(AirLph, 0.0) : 0.0;
+	const double Lifted = Filter.AirLiftWaterPerAir * Air;
+	return FMath::IsFinite(Lifted) ? FMath::Min(Nominal, Lifted) : 0.0;
+}
+
+double FAquariaFiltration::ComputeEffectiveFlowLph(const FAquariaFilterState& Filter, const FAquariaSimTuning& Tuning, double AirLph)
+{
 	if (!Filter.bPowered)
 	{
 		return 0.0;
 	}
-	const double Nominal = FMath::Max(Filter.NominalFlowLph, 0.0);
+	const double Nominal = GetDrivenFlowLph(Filter, AirLph);
 	const double PumpFactor = FMath::Clamp(Filter.PumpCondition, 0.0, 1.0);
 	const double Load = GetMechanicalLoadFraction(Filter);
 	const double CloggingPenalty = FMath::Clamp(Tuning.MaxCloggingFlowLoss, 0.0, 1.0) * FMath::Pow(Load, FMath::Max(Tuning.CloggingFlowExponent, UE_SMALL_NUMBER));

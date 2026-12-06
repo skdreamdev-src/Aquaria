@@ -4,6 +4,137 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M14: Filter types (Phase 4)
+
+### Phase 4 plan (revised)
+- **M14** (this entry): more filter types, and swapping a tank's filter for another model.
+- **M15:** an automatic feeder (split from M14, which the M11 plan paired with it).
+- **M16:** equipment wear and faults (the M13 entry called this M15).
+- Then Phases 5–7.
+
+### Decisions
+- **Four filter types, each a set of values and a placement.** They share one simulation; a type differs by its flow, power, media, how much its return stirs the surface and whether air drives it, not by separate hydraulics.
+
+  | Model (`Data/filter_models.json`) | Type | Flow | Power | Rated | Surface | Media |
+  |---|---|---|---|---|---|---|
+  | Compact canister (the slice's) | canister | 700 L/h | 10 W | 250 L | 1.0 | coarse sponge, ceramic rings, carbon |
+  | Compact internal filter | internal | 450 L/h | 6 W | 120 L | 1.2 | coarse sponge, carbon |
+  | Hang-on-back filter | hang-on-back | 600 L/h | 7 W | 200 L | 2.0 | fine floss, ceramic rings, carbon |
+  | Air-driven sponge filter | sponge | up to 300 L/h | none | 100 L | 0.5 | coarse sponge |
+
+  All values are *placeholders*. The equipment catalog lists the four (`UAquariaEquipmentCatalog::Filters`); the slice still starts with the canister.
+- **How a return stirs the surface is a model value** (`SurfaceAgitation`). The surface's gas exchange counts each filter's flow × its agitation, so a hang-on-back's waterfall brings in more oxygen and drives out more of the plants' CO2 than a canister's nozzle at the same flow, and a sponge filter's gentle return less. The same flow and media otherwise filter the same.
+- **A sponge filter is driven by the air pump.** It has no pump or power of its own: its flow is min(its maximum, `AirLiftWaterPerAir` × the air it gets). The running air pumps' airflow is shared equally among the air-driven filters (one gang valve, simplified), every step and at once after a light or air pump action. Its airline goes into the top of its lift tube, so the air pump feeds no stone.
+  - Without a running air pump it stands still, and so do its bacteria. The filter card says why it does not flow and what to do; the equipment panel warns while its pump is off, missing or on at night only.
+  - When the pump drives a sponge filter, its card, the HUD's mode buttons and their feedback say what each mode does to the filter, and no advice suggests night-only air. The water panel's oxygen and pH advice asks for air all the time while the pump is off or runs at night only, and for more air when the air lifts less than half the filter's maximum.
+  - Clogging is judged against the flow the filter's air allows, so a sponge filter on little air is told to get more air, not to be rinsed.
+- **Swapping a filter keeps the tank cycled.** `ReplaceFilter` puts another model in the filter's place, keeping its id and switch, with a new pump and new media. The bacteria move with the biological media: each group's population is spread evenly over the new media that host bacteria, up to full maturity, and what does not fit is lost. What the old media held leaves through the ledger as maintenance. This is how aquarists change filters without a new cycle (moving media, or running the new filter beside the old); a swap to new media with no bacteria would restart the cycle with fish in the tank (`SIMULATION_MODEL.md` §7.7).
+- **Compact, secondary placement for each type** (all at the back right, away from the heater on the left):
+  - Internal: an upright body against the back glass, its top 2 cm under the surface, its outlet pointing forward, its cable up the glass, over the rim and down behind the tank.
+  - Hang-on-back: the box behind the back glass, hanging on the rim; its intake tube comes over the rim down to a strainer; its waterfall lip reaches back over the rim, above the water.
+  - Sponge: the sponge on the substrate, its lift tube rising just above the surface, an elbow under the surface pointing forward.
+  - Fish swim around every part in the water, and aquascape items keep 1 cm from them. Each type has its own fit checks (deep enough water; room across and front to back; the box's height), naming the size needed; the canister keeps its stand and pipe checks.
+- **The player swaps from the filtration panel.** The first filter's card lists the catalog's other filters, each with what it would do here (flow and power, or the air it would get; how mature its bacteria would start; whether it is small for the tank) or why it does not fit (greyed out). A swap asks for confirmation, since every medium goes. The tank refuses a model it does not offer, one that does not fit, and one an aquascape item stands in the way of, naming the item and which side.
+- **Save version 10** stores each filter's surface agitation, air lift and current air. The 9→10 migration gives every filter a canister's values (1, 0, 0), so old saves behave as before.
+
+### Completed
+- **`AquariaSim`:**
+  - `FAquariaFilterModelSpec` and `FAquariaFilterState` gain `SurfaceAgitation`, `AirLiftWaterPerAir` and (state) `DrivingAirLph`. The model and the loaded state are validated; a step sanitizes the current air, and the places that use the two model values guard against bad ones.
+  - `GetAgitatingTurnoversPerHour` in the gas exchange; `UpdateAirDrivenFilters` in step 0 and after light and air actions; the air cap in `ComputeEffectiveFlowLph`.
+  - `ReplaceFilter`, `PreviewFilterSwap` and the host's `ReplaceTankFilter`.
+- **`Aquaria`:**
+  - `EAquariaFilterType::Sponge`; the model's validation of agitation, air lift and the sponge rules; the catalog's filters.
+  - `UAquariaFilterComponent`: layouts, run names and fit checks for the internal, hang-on-back and sponge types.
+  - The air pump layout's airline into a sponge filter and its `FilterBody` check; the heater's and placement rules' messages name each type's runs.
+  - The tank actor draws the installed model (not just the starting one), redraws on a swap, and checks and makes swaps (`CanFitFilter`, `ReplaceFilter`).
+  - The subsystem's `ReplaceFilter`; the filtration panel's drive, surface and swap list; the HUD's swap action and buttons; the air pump card's and water panel's sponge-aware texts.
+  - Setup validation: each type's fit checks, a sponge filter without running air, and a catalog that offers filters but not the starting one.
+  - Save v10 and its migration; the importer reads the new fields and fills the catalog's filters.
+- **10 new automation tests, 192 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Surface agitation, the air-driven sponge filter, swapping a filter (`Aquaria.Sim.FilterTypes.*`) | 3 |
+  | A swap keeps the cycle; a sponge filter on night-only air (`Aquaria.Sim.Scenario.FilterSwapKeepsTheCycle`) | 1 |
+  | The host's filter swap (`Aquaria.Sim.Host.ReplaceFilter`) | 1 |
+  | Each type's layout and fit checks (`Aquaria.Content.FilterTypeLayouts`, `Aquaria.Content.FilterTypeFits`) | 2 |
+  | The filter card's types and swaps, and the sponge filter's advice (`Aquaria.UI.Panels.FilterTypesAndSwaps`, `Aquaria.UI.Panels.SpongeFilterAdvice`) | 2 |
+  | Filter types in the world: drawn, swum around, the airline, refusals, the HUD, saves (`Aquaria.World.FilterTypes`) | 1 |
+
+  Existing tests now also cover the model's new validation rules, the setup's new warnings, the air pump layout with a sponge filter and beside a hang-on-back, the imported filters and the catalog against the JSON, the HUD widget's filter swap buttons, and the save round trip and 9→10 migration.
+- **Docs:** `SIMULATION_MODEL.md` (filter state, step 0, flow, gas exchange, ReplaceFilter, a new §7.7 with figures and a balancing note, simplifications, deferred items); `TECHNICAL_ARCHITECTURE.md` §11 (the types, the layouts, the tank actor, the panels, content and save versions 9 and 10, which it had not recorded).
+
+### Review
+An independent review read the M14 changes; it did not build or run anything. It found these sound:
+- the air cap and the equal sharing of air, and the step order (step 0 gives the air before step 4 computes the flow);
+- every light and air action refreshing the air, and `ReplaceFilter` too;
+- `ReplaceFilter` validating before it changes anything, the ledger, the bacteria spread matching `PreviewFilterSwap`, and no energy or pump heat for a sponge filter;
+- save v10, its strict reading and the 9→10 migration;
+- the model and catalog validation, and the importer;
+- the tank actor's redraws (start, load, construction, swap) and null-safety;
+- the HUD's first-filter guard and confirmation key;
+- the layouts staying inside the glass for the catalog's models, and the run names in messages;
+- the log's decision table, test names and test count.
+
+Its findings, each confirmed in the code and fixed:
+- **Low sponge flow read as clogging.** The filter card and the water panel measured flow against the filter's maximum.
+  - A sponge filter on the small air pump (90 of 300 L/h) showed "Flow reduced to 30%" as a caution, and the water panel advised rinsing mechanical media for low oxygen and low pH.
+  - With night-only air, by day, the low-oxygen advice said to restore filter flow while the filter card said the pump runs only at night.
+  - Now clogging and wear are judged against the flow the drive allows (`FAquariaFiltration::GetDrivenFlowLph`).
+  - The card says a sponge filter runs on the air it gets.
+  - The water panel names a sponge filter without air now, asks for air all the time while the pump is off or night-only (or for a filter with its own pump when there is no air pump), and asks for more air when the air lifts less than half the maximum.
+  - New panel cases cover night-only air by day, the small pump and a clogged sponge.
+- **The HUD's air pump modes ignored the sponge filter.** Switching off said the surface still trades gas through the filter's flow, and night mode was presented as the plants' choice. The feedback and the mode buttons' tips now say what each mode does to the filter it drives (new world case).
+- **The airline was refused beside a hang-on-back's box it cleared.** The fit check treated the box as a capsule, whose rounded ends reach 6 cm past the drawn flat ends.
+  - On tanks about 57–70 cm wide with the medium pump, this refused a swap and flagged setup validation, though the airline passed 1.1 cm or more from the box.
+  - The check now measures to the flat ends (`AquariaAirPumpLayout::CylinderGapCm`). The content test checks 56 (refused), 57, 60 and 70 cm (clear) and the gap function itself.
+
+Lower-confidence concerns, decided:
+- **Air pump figures** (fixed).
+  - The "trades gas about N% faster" figure kept the sponge filter's current flow in the "without air" case, so it doubled when the pump was off.
+  - It now counts the filter's flow at the pump's air while it runs and none without it (`GetGasExchangePerHourAtAirflow`).
+  - The card says how much water the pump lifts, and each air pump swap says what the other pump would lift.
+- **Default tuning after light and air actions** (fixed). The tank's own actions refresh a sponge filter's flow with the default clogging terms. The host's actions now redo it with the host's tuning (new host case with a clogged sponge).
+- **The air stone that comes back after a sponge filter** (fixed).
+  - Swapping a sponge filter for one without an air lift gives the pump its stone back, but `CanFitFilter` did not check that stone against the glass, the heater or the aquascape.
+  - It now does, as `CanFitAirPump` does, naming the cause (new world case: grass placed where the stone goes beside the sponge filter).
+- **Bubbles in the lift tube** (fixed). They swayed up to 1.2 cm off the tube's axis, through a 1 cm tube; they now keep to the axis. The comment on where they start was corrected. Not verifiable on screen here.
+- **Edge geometry** (partly).
+  - The reviewer thought the outlet and elbow could reach the front glass at the minimum depth the checks accept. They cannot: both are flat-ended cylinders along the depth axis, so their radius does not reach forward.
+  - But an outlet or lift tube wider than its body could reach past the side or back glass. Validation now refuses an internal filter's outlet or a sponge filter's lift tube wider than the body's radius (new validation cases).
+- **Docs** (fixed). `SanitizeTank` did not touch the new fields: a step now sanitizes the current air, and the log says what is validated where. `SIMULATION_MODEL.md` named an internal helper instead of `UpdateAirDrivenFilters`. The log's advice line now matches the code.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, before and after the review fixes.
+- Full automation suite: **192 of 192 passed** after the review fixes, with no warnings, and no declared test was missing.
+  - Before the review, it passed 191 of 191 (`Aquaria.Sim.Host.ReplaceFilter`, written next, passed on its own run).
+  - The new sanitizing case logs the expected correction warning, which the test now declares.
+- Found and fixed while testing:
+  - The world tests failed on the setup warning for a catalog that does not offer the starting filter: their catalogs offer no filters at all. A catalog with no filters offers no swaps, so it no longer warns.
+  - The aquascape refusal named the intake's position even when an item blocked the return. `FindItemBlockingFilter` now reports the run it blocks, and the message names that run's side.
+  - The air pump card and the water panel still suggested night-only air for a pump that drives a sponge filter. They became sponge-aware, and the review then widened this (above).
+  - The hang-on-back's height check was off by a centimetre in the first test (27 against 28 cm). The test now checks it fits at 28 cm inside and fails at 27.
+- `ImportContent.py` ran OK twice, before and after the review fixes. All 31 `.uasset` and `.umap` files hashed the same after each run, so the import is idempotent. Against M13, the three filter assets are new and the equipment catalog changed (its filters); the rest are byte-identical.
+- Figures (`SIMULATION_MODEL.md` §7.7, from this run):
+  - O2 after an hour from 4 mg/L in a dark 100 L tank: 4.72 mg/L at agitation 0.5, 5.17 at 1, 5.91 at 2.
+  - Ammonia 12 h after 0.1 mg N/L with a mature sponge filter: 0.0251 mg N/L with the air pump running, 0.1000 with it off.
+  - A stocked 200 L tank swapping its canister for a hang-on-back: peak ammonia / nitrite 0.009 / 0.009 mg N/L with the bacteria moved (0.006 / 0.006 before); 0.105 / 0.008 with new media only.
+  - A sponge filter's tank, peak ammonia: 0.005 mg N/L with air all the time, 0.014 with air at night only.
+- Not verified: anything on screen, including the internal, hang-on-back and sponge filter shapes, the recoloured filter, the airline into the lift tube and the bubbles (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified**, including the new filter shapes. This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+- **The 75% framing** holds at 21:9 only (61% at 16:9, 55% at 16:10, 46% at 4:3).
+- **Pellet rounding has no fixed bound** once meals change between feedings (`SIMULATION_MODEL.md` §6.1).
+- **Filter scope:**
+  - only a tank's first filter is drawn and swappable in the game, though the simulation runs any number; adding a second filter is not offered yet (Phase 5, with purchasing);
+  - all types stand at the back right, so a swap can be refused by items placed there for another type;
+  - no sump, moving-bed or specialist filters; no splash, noise or flow path through the media;
+  - no wear or faults yet (M16).
+
+---
+
 ## 2026-12-06 — M13: Lights and an air pump (Phase 4)
 
 ### Decisions

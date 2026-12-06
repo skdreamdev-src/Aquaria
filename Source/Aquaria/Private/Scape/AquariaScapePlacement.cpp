@@ -337,7 +337,7 @@ FAquariaScapeCheck AquariaScapePlacement::Check(const FAquariaScapeContext& Cont
 		for (int32 Index = 0; Index < Filter.Obstacles.Num(); ++Index)
 		{
 			const EAquariaFilterPartGroup Group = Filter.ObstacleGroups.IsValidIndex(Index) ? Filter.ObstacleGroups[Index] : EAquariaFilterPartGroup::Canister;
-			if (Group == EAquariaFilterPartGroup::Canister)
+			if (Group != EAquariaFilterPartGroup::Intake && Group != EAquariaFilterPartGroup::Return)
 			{
 				continue;
 			}
@@ -352,15 +352,18 @@ FAquariaScapeCheck AquariaScapePlacement::Check(const FAquariaScapeContext& Cont
 			}
 		}
 		const FText Clearance = AquariaUIFormat::Compact(FilterClearanceCm, 1);
+		// The layout names its runs (a canister's intake pipe, a sponge filter's lift tube, M14).
 		if (bIntake)
 		{
 			AddProblem(EAquariaScapeProblem::BlocksIntake,
-				FText::Format(LOCTEXT("BlocksIntake", "{0} would be in the way of the filter's intake pipe (back right). Keep it {1} cm away for flow and cleaning."), Name, Clearance));
+				FText::Format(LOCTEXT("BlocksIntake", "{0} would be in the way of {1} ({2}). Keep it {3} cm away for flow and cleaning."), Name,
+					Filter.GetRunName(EAquariaFilterPartGroup::Intake), Filter.GetRunWhere(EAquariaFilterPartGroup::Intake), Clearance));
 		}
 		if (bReturn)
 		{
 			AddProblem(EAquariaScapeProblem::BlocksReturn,
-				FText::Format(LOCTEXT("BlocksReturn", "{0} would be in the way of the filter's return pipe and nozzle (back left). Keep it {1} cm away for flow and cleaning."), Name, Clearance));
+				FText::Format(LOCTEXT("BlocksReturn", "{0} would be in the way of {1} ({2}). Keep it {3} cm away for flow and cleaning."), Name,
+					Filter.GetRunName(EAquariaFilterPartGroup::Return), Filter.GetRunWhere(EAquariaFilterPartGroup::Return), Clearance));
 		}
 		if (!AquariaHeaterLayout::IsClearOf(Context.HeaterObstacles, Capsules))
 		{

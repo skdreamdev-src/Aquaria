@@ -506,6 +506,17 @@ bool FAquariaSimulation::ReplaceTankMedia(const FGuid& TankId, const FGuid& Filt
 	return FAquariaTankSimulator::ReplaceMedia(*Tank, Tuning, FilterId, SlotId, Medium);
 }
 
+bool FAquariaSimulation::ReplaceTankFilter(const FGuid& TankId, const FGuid& FilterId, const FAquariaFilterModelSpec& Model)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("ReplaceTankFilter: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	return FAquariaTankSimulator::ReplaceFilter(*Tank, Tuning, FilterId, Model);
+}
+
 bool FAquariaSimulation::SetClimate(const FGuid& TankId, const FAquariaRoomClimate& Room, double HeatLossWPerK)
 {
 	FAquariaTankState* Tank = Tanks.Find(TankId);
@@ -612,6 +623,20 @@ bool FAquariaSimulation::ReplaceTankHeater(const FGuid& TankId, const FGuid& Hea
 namespace AquariaSimulationImpl
 {
 	/**
+	 * After a light or air pump action that changed the tank: the tank's own action gave its
+	 * air-driven filters (M14) their new air with default tuning; this redoes their flow with the
+	 * host's, so the panels show what the next step will. Returns bChanged.
+	 */
+	bool RefreshAirDriven(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, bool bChanged)
+	{
+		if (bChanged)
+		{
+			FAquariaTankSimulator::UpdateAirDrivenFilters(Tank, FAquariaTankSimulator::GetLightLevel(Tank), Tuning);
+		}
+		return bChanged;
+	}
+
+	/**
 	 * Gives a tank marked to take some equipment from its setup that equipment (lights or air
 	 * pumps), checked as a whole tank (models, values, unique ids) and each id against the other
 	 * tanks; clears the mark. Logs each refusal under Caller.
@@ -658,14 +683,18 @@ namespace AquariaSimulationImpl
 
 bool FAquariaSimulation::SetLights(const FGuid& TankId, const TArray<FAquariaLightState>& Lights)
 {
-	return AquariaSimulationImpl::SetFromSetup([this](const FGuid& Id) { return IsIdInUse(Id); }, Tanks.Find(TankId), TankId, &FAquariaTankState::Lights, &FAquariaTankState::bLightsFromSetup, Lights,
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	const bool bSet = AquariaSimulationImpl::SetFromSetup([this](const FGuid& Id) { return IsIdInUse(Id); }, Tank, TankId, &FAquariaTankState::Lights, &FAquariaTankState::bLightsFromSetup, Lights,
 		[](const FAquariaLightState& Light) { return Light.LightId; }, TEXT("SetLights"), TEXT("lights"));
+	return bSet && AquariaSimulationImpl::RefreshAirDriven(*Tank, Tuning, true);
 }
 
 bool FAquariaSimulation::SetAirPumps(const FGuid& TankId, const TArray<FAquariaAirPumpState>& AirPumps)
 {
-	return AquariaSimulationImpl::SetFromSetup([this](const FGuid& Id) { return IsIdInUse(Id); }, Tanks.Find(TankId), TankId, &FAquariaTankState::AirPumps, &FAquariaTankState::bAirPumpsFromSetup, AirPumps,
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	const bool bSet = AquariaSimulationImpl::SetFromSetup([this](const FGuid& Id) { return IsIdInUse(Id); }, Tank, TankId, &FAquariaTankState::AirPumps, &FAquariaTankState::bAirPumpsFromSetup, AirPumps,
 		[](const FAquariaAirPumpState& Pump) { return Pump.AirPumpId; }, TEXT("SetAirPumps"), TEXT("air pumps"));
+	return bSet && AquariaSimulationImpl::RefreshAirDriven(*Tank, Tuning, true);
 }
 
 bool FAquariaSimulation::SetTankLightSchedule(const FGuid& TankId, const FGuid& LightId, double OnHour, double OffHour)
@@ -676,7 +705,7 @@ bool FAquariaSimulation::SetTankLightSchedule(const FGuid& TankId, const FGuid& 
 		UE_LOG(LogAquariaSim, Warning, TEXT("SetTankLightSchedule: tank %s is not registered."), *TankId.ToString());
 		return false;
 	}
-	return FAquariaTankSimulator::SetLightSchedule(*Tank, LightId, OnHour, OffHour);
+	return AquariaSimulationImpl::RefreshAirDriven(*Tank, Tuning, FAquariaTankSimulator::SetLightSchedule(*Tank, LightId, OnHour, OffHour));
 }
 
 bool FAquariaSimulation::SetTankLightPowered(const FGuid& TankId, const FGuid& LightId, bool bPowered)
@@ -687,7 +716,7 @@ bool FAquariaSimulation::SetTankLightPowered(const FGuid& TankId, const FGuid& L
 		UE_LOG(LogAquariaSim, Warning, TEXT("SetTankLightPowered: tank %s is not registered."), *TankId.ToString());
 		return false;
 	}
-	return FAquariaTankSimulator::SetLightPowered(*Tank, LightId, bPowered);
+	return AquariaSimulationImpl::RefreshAirDriven(*Tank, Tuning, FAquariaTankSimulator::SetLightPowered(*Tank, LightId, bPowered));
 }
 
 bool FAquariaSimulation::ReplaceTankLight(const FGuid& TankId, const FGuid& LightId, const FAquariaLightSpec& Model)
@@ -698,7 +727,7 @@ bool FAquariaSimulation::ReplaceTankLight(const FGuid& TankId, const FGuid& Ligh
 		UE_LOG(LogAquariaSim, Warning, TEXT("ReplaceTankLight: tank %s is not registered."), *TankId.ToString());
 		return false;
 	}
-	return FAquariaTankSimulator::ReplaceLight(*Tank, LightId, Model);
+	return AquariaSimulationImpl::RefreshAirDriven(*Tank, Tuning, FAquariaTankSimulator::ReplaceLight(*Tank, LightId, Model));
 }
 
 bool FAquariaSimulation::SetTankAirPumpMode(const FGuid& TankId, const FGuid& AirPumpId, EAquariaAirPumpMode Mode)
@@ -709,7 +738,7 @@ bool FAquariaSimulation::SetTankAirPumpMode(const FGuid& TankId, const FGuid& Ai
 		UE_LOG(LogAquariaSim, Warning, TEXT("SetTankAirPumpMode: tank %s is not registered."), *TankId.ToString());
 		return false;
 	}
-	return FAquariaTankSimulator::SetAirPumpMode(*Tank, AirPumpId, Mode);
+	return AquariaSimulationImpl::RefreshAirDriven(*Tank, Tuning, FAquariaTankSimulator::SetAirPumpMode(*Tank, AirPumpId, Mode));
 }
 
 bool FAquariaSimulation::ReplaceTankAirPump(const FGuid& TankId, const FGuid& AirPumpId, const FAquariaAirPumpSpec& Model)
@@ -720,7 +749,7 @@ bool FAquariaSimulation::ReplaceTankAirPump(const FGuid& TankId, const FGuid& Ai
 		UE_LOG(LogAquariaSim, Warning, TEXT("ReplaceTankAirPump: tank %s is not registered."), *TankId.ToString());
 		return false;
 	}
-	return FAquariaTankSimulator::ReplaceAirPump(*Tank, AirPumpId, Model);
+	return AquariaSimulationImpl::RefreshAirDriven(*Tank, Tuning, FAquariaTankSimulator::ReplaceAirPump(*Tank, AirPumpId, Model));
 }
 
 const FAquariaStepReport* FAquariaSimulation::FindLastReport(const FGuid& TankId) const

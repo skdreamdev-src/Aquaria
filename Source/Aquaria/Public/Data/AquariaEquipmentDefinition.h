@@ -6,6 +6,8 @@
 #include "Data/AquariaDataTypes.h"
 #include "AquariaEquipmentDefinition.generated.h"
 
+class UAquariaFilterModelDefinition;
+
 /**
  * What every piece of tank equipment defines (M12): its name, what it does, how to look after it
  * and the tanks it suits. Each kind (heaters, lights and air pumps; feeders later) adds its
@@ -171,7 +173,10 @@ public:
 	virtual bool Validate(TArray<FString>& OutErrors) const override;
 };
 
-/** The equipment a tank offers, in display order (heaters, lights and air pumps; later feeders). */
+/**
+ * The equipment a tank offers, in display order: heaters, lights and air pumps (later feeders), and
+ * the filter models the player can swap the tank's filter for (M14).
+ */
 UCLASS(BlueprintType)
 class AQUARIA_API UAquariaEquipmentCatalog : public UPrimaryDataAsset
 {
@@ -180,6 +185,16 @@ class AQUARIA_API UAquariaEquipmentCatalog : public UPrimaryDataAsset
 public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Catalog")
 	TArray<TObjectPtr<UAquariaEquipmentDefinition>> Equipment;
+
+	/** The filter models offered (M14), in display order (Data/filter_models.json's order). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Catalog")
+	TArray<TObjectPtr<UAquariaFilterModelDefinition>> Filters;
+
+	/** The filter model with this model id, or null. */
+	const UAquariaFilterModelDefinition* FindFilter(FName ModelId) const;
+
+	/** The catalog's filter models, in catalog order (missing entries skipped). */
+	TArray<const UAquariaFilterModelDefinition*> GetFilters() const;
 
 	/** The heater with this model id, or null. */
 	const UAquariaHeaterDefinition* FindHeater(FName ModelId) const;
@@ -199,7 +214,7 @@ public:
 	/** The catalog's air pumps, in catalog order. */
 	TArray<const UAquariaAirPumpDefinition*> GetAirPumps() const;
 
-	/** Every definition valid, none missing, no id twice. Appends one message per problem. */
+	/** Every definition and filter model valid, none missing, no id twice. Appends one message per problem. */
 	bool Validate(TArray<FString>& OutErrors) const;
 
 #if WITH_EDITOR

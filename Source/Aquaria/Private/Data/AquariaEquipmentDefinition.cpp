@@ -1,6 +1,7 @@
 #include "Data/AquariaEquipmentDefinition.h"
 
 #include "AquariaTankSimulator.h"
+#include "Data/AquariaFilterModelDefinition.h"
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
@@ -177,6 +178,35 @@ TArray<const UAquariaAirPumpDefinition*> UAquariaEquipmentCatalog::GetAirPumps()
 	return AquariaEquipmentDefinitionImpl::GetOfKind<UAquariaAirPumpDefinition>(Equipment);
 }
 
+const UAquariaFilterModelDefinition* UAquariaEquipmentCatalog::FindFilter(FName ModelId) const
+{
+	if (ModelId.IsNone())
+	{
+		return nullptr;
+	}
+	for (const UAquariaFilterModelDefinition* Model : Filters)
+	{
+		if (Model && Model->GetModelId() == ModelId)
+		{
+			return Model;
+		}
+	}
+	return nullptr;
+}
+
+TArray<const UAquariaFilterModelDefinition*> UAquariaEquipmentCatalog::GetFilters() const
+{
+	TArray<const UAquariaFilterModelDefinition*> Models;
+	for (const UAquariaFilterModelDefinition* Model : Filters)
+	{
+		if (Model)
+		{
+			Models.Add(Model);
+		}
+	}
+	return Models;
+}
+
 bool UAquariaEquipmentCatalog::Validate(TArray<FString>& OutErrors) const
 {
 	const int32 ErrorsBefore = OutErrors.Num();
@@ -202,6 +232,29 @@ bool UAquariaEquipmentCatalog::Validate(TArray<FString>& OutErrors) const
 		if (bAlreadyThere)
 		{
 			OutErrors.Add(FString::Printf(TEXT("Catalog entry %d repeats the id %s."), Index, *Definition->GetEquipmentId().ToString()));
+		}
+	}
+	for (int32 Index = 0; Index < Filters.Num(); ++Index)
+	{
+		const UAquariaFilterModelDefinition* Model = Filters[Index];
+		if (!Model)
+		{
+			OutErrors.Add(FString::Printf(TEXT("Catalog filter %d is missing."), Index));
+			continue;
+		}
+		TArray<FString> ModelErrors;
+		if (!Model->Validate(ModelErrors))
+		{
+			for (const FString& Error : ModelErrors)
+			{
+				OutErrors.Add(FString::Printf(TEXT("Catalog filter %d (%s): %s"), Index, *Model->GetModelId().ToString(), *Error));
+			}
+		}
+		bool bAlreadyThere = false;
+		Ids.Add(Model->GetModelId(), &bAlreadyThere);
+		if (bAlreadyThere)
+		{
+			OutErrors.Add(FString::Printf(TEXT("Catalog filter %d repeats the id %s."), Index, *Model->GetModelId().ToString()));
 		}
 	}
 	return OutErrors.Num() == ErrorsBefore;

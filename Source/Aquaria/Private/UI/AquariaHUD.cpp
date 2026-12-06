@@ -8,6 +8,7 @@
 #include "AquariaTankSimulator.h"
 #include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterMediaDefinition.h"
+#include "Data/AquariaFilterModelDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
@@ -267,6 +268,10 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.ReplaceAirPump = [WeakThis](const FGuid& AirPumpId, FName ModelId)
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ReplaceAirPump(AirPumpId, ModelId); }
+	};
+	Callbacks.ReplaceFilter = [WeakThis](const FGuid& FilterId, FName ModelId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ReplaceFilter(FilterId, ModelId); }
 	};
 
 	HudWidget = SNew(SAquariaHud, MoveTemp(Callbacks));
@@ -983,12 +988,20 @@ bool AAquariaHUD::SetAirPumpMode(const FGuid& AirPumpId, EAquariaAirPumpMode Mod
 		ShowFeedback(FText::Format(LOCTEXT("AirModeSame", "{0} is already set to {1}."), Name, AquariaUIFormat::MidSentence(AquariaEquipmentView::AirPumpModeLabel(Mode))));
 		return false;
 	}
+	// A pump that drives a sponge filter (M14) is the filter's flow: say what the mode does to it.
+	const bool bDrivesFilter = State->Filters.ContainsByPredicate([](const FAquariaFilterState& Filter) { return Filter.IsAirDriven(); });
 	if (!Simulation->SetAirPumpMode(Tank->GetActiveTankId(), AirPumpId, Mode))
 	{
 		ShowFeedback(FText::Format(LOCTEXT("AirModeFailed", "{0} could not be set."), Name));
 		return false;
 	}
-	ShowFeedback(Mode == EAquariaAirPumpMode::Always
+	ShowFeedback(bDrivesFilter
+		? (Mode == EAquariaAirPumpMode::Always
+			? FText::Format(LOCTEXT("AirSetAlwaysFilter", "{0} now runs all the time: the sponge filter it drives flows day and night."), Name)
+			: Mode == EAquariaAirPumpMode::LightsOff
+			? FText::Format(LOCTEXT("AirSetNightFilter", "{0} now runs only while the lights are off: the sponge filter it drives stops by day, and its bacteria starve without flow."), Name)
+			: FText::Format(LOCTEXT("AirSetOffFilter", "{0} switched off: the sponge filter it drives stops, and its bacteria starve without flow."), Name))
+		: Mode == EAquariaAirPumpMode::Always
 		? FText::Format(LOCTEXT("AirSetAlways", "{0} now runs all the time: more oxygen day and night, but by day its bubbles drive out the CO2 plants use."), Name)
 		: Mode == EAquariaAirPumpMode::LightsOff
 			? FText::Format(LOCTEXT("AirSetNight", "{0} now runs while the lights are off: oxygen at night, when plants use it too, and the CO2 left for them by day."), Name)
@@ -1036,6 +1049,61 @@ bool AAquariaHUD::ReplaceAirPump(const FGuid& AirPumpId, FName ModelId)
 		return false;
 	}
 	ShowFeedback(FText::Format(LOCTEXT("SwappedAirPump", "The {0} was swapped for the {1}, in the same mode. {2}"), OldName, MidSentence(NewName), Model->Description));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::ReplaceFilter(const FGuid& FilterId, FName ModelId)
+{
+	using namespace AquariaUIFormat;
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Simulation && Tank && Tank->IsRunningInSimulation() ? Simulation->FindTank(Tank->GetActiveTankId()) : nullptr;
+	const FAquariaFilterState* Filter = State ? State->FindFilter(FilterId) : nullptr;
+	if (!Filter)
+	{
+		ShowFeedback(LOCTEXT("SwapFilterNotFound", "That filter is not in the aquarium in view."));
+		return false;
+	}
+	// The tank swaps its first filter (the one it draws); the panel offers swaps on it only.
+	if (Filter != &State->Filters[0])
+	{
+		ShowFeedback(LOCTEXT("SwapFilterNotFirst", "Only the tank's first filter can be swapped."));
+		return false;
+	}
+	const UAquariaEquipmentCatalog* Catalog = Tank->GetEquipmentCatalog();
+	const UAquariaFilterModelDefinition* Model = Catalog ? Catalog->FindFilter(ModelId) : nullptr;
+	if (!Model)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapFilterUnknown", "{0} is not among this aquarium's filters."), NameFromId(ModelId)));
+		return false;
+	}
+	const FText NewName = Model->DisplayName.IsEmpty() ? NameFromId(ModelId) : Model->DisplayName;
+	const UAquariaFilterModelDefinition* Old = Tank->FindFilterDefinition(Filter->ModelId);
+	const FText OldName = MidSentence(Old && !Old->DisplayName.IsEmpty() ? Old->DisplayName : NameFromId(Filter->ModelId));
+	if (Filter->ModelId == ModelId)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapFilterSame", "That is the {0} already in use."), OldName));
+		return false;
+	}
+	const FAquariaFilterSwapPreview Preview = FAquariaTankSimulator::PreviewFilterSwap(*Filter, Model->Spec);
+	FText Reason;
+	if (!Tank->ReplaceFilter(ModelId, Reason))
+	{
+		ShowFeedback(Reason);
+		return false;
+	}
+	const double Maturity = FMath::Min(Preview.AobMaturity, Preview.NobMaturity);
+	const FText Bacteria = !(Preview.NewBioCapacityMgNPerDay > 0.0)
+		? LOCTEXT("SwappedFilterNoBio", "Its media host no bacteria.")
+		: Maturity >= 0.999
+		? LOCTEXT("SwappedFilterBioFull", "The bacteria moved over with the media: it is fully mature.")
+		: FText::Format(LOCTEXT("SwappedFilterBioPart", "The bacteria moved over with the media, {0} mature: watch ammonia and nitrite while they grow."), Percent(Maturity));
+	const FAquariaTankState* After = Simulation->FindTank(Tank->GetActiveTankId());
+	const FText Air = Model->Spec.IsAirDriven() && After && !After->Filters.IsEmpty() && !(After->Filters[0].DrivingAirLph > 0.0)
+		? LOCTEXT("SwappedFilterNoAir", " It flows only while the air pump runs, and it is not running now.")
+		: FText::GetEmpty();
+	ShowFeedback(FText::Format(LOCTEXT("SwappedFilter", "The {0} was swapped for the {1}, with new media. {2}{3}"), OldName, MidSentence(NewName), Bacteria, Air));
 	RefreshNow();
 	return true;
 }
@@ -1311,9 +1379,19 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		FilterInput.StepSeconds = Simulation->GetClock().StepSeconds;
 		FilterInput.TankName = State.TankName;
 		FilterInput.MediaCatalog = Tank->GetMediaCatalog();
-		if (const UAquariaFilterComponent* FilterComponent = Tank->GetFilter())
+		FilterInput.Models.Add(Tank->GetInstalledFilterModel());
+		FilterInput.EquipmentCatalog = Tank->GetEquipmentCatalog();
+		if (FilterInput.EquipmentCatalog && !TankState->Filters.IsEmpty())
 		{
-			FilterInput.Models.Add(FilterComponent->FilterModel);
+			// Swaps are offered on the first filter only; the panel shows why the others do not fit.
+			for (const UAquariaFilterModelDefinition* Model : FilterInput.EquipmentCatalog->GetFilters())
+			{
+				FText Reason;
+				if (Model->GetModelId() != TankState->Filters[0].ModelId && !Tank->CanFitFilter(*Model, Reason))
+				{
+					FilterInput.FilterFitProblems.Add(Model->GetModelId(), Reason);
+				}
+			}
 		}
 
 		FishInput.Tank = TankState;

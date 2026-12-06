@@ -508,6 +508,16 @@ bool UAquariaSimulationSubsystem::ReplaceAirPump(const FGuid& TankId, const FGui
 	return true;
 }
 
+bool UAquariaSimulationSubsystem::ReplaceFilter(const FGuid& TankId, const FGuid& FilterId, const FAquariaFilterModelSpec& Model)
+{
+	if (!Simulation.ReplaceTankFilter(TankId, FilterId, Model))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
 bool UAquariaSimulationSubsystem::CleanFilterMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
 {
 	if (!Simulation.CleanTankMedia(TankId, FilterId, SlotId, Method))

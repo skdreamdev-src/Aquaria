@@ -208,6 +208,9 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 		FilterCheck.Within(TEXT("PumpCondition"), Filter.PumpCondition, 0.0, 1.0);
 		FilterCheck.NonNegative(TEXT("CurrentFlowLph"), Filter.CurrentFlowLph);
 		FilterCheck.NonNegative(TEXT("EnergyUsedWh"), Filter.EnergyUsedWh);
+		FilterCheck.Within(TEXT("SurfaceAgitation"), Filter.SurfaceAgitation, 0.0, FAquariaFilterModelSpec::MaxSurfaceAgitation);
+		FilterCheck.Within(TEXT("AirLiftWaterPerAir"), Filter.AirLiftWaterPerAir, 0.0, FAquariaFilterModelSpec::MaxAirLiftWaterPerAir);
+		FilterCheck.NonNegative(TEXT("DrivingAirLph"), Filter.DrivingAirLph);
 
 		for (int32 SlotIndex = 0; SlotIndex < Filter.MediaSlots.Num(); ++SlotIndex)
 		{

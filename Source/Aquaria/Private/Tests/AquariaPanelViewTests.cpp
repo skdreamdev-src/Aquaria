@@ -1026,6 +1026,269 @@ bool FAquariaFilterViewTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// M14: each filter type's card says how its return stirs the surface and, for an air-driven filter,
+// what drives it and why it does not flow; the card offers the catalog's other filters in its place.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFilterTypeViewTest, "Aquaria.UI.Panels.FilterTypesAndSwaps", AquariaTest::Flags)
+
+bool FAquariaFilterTypeViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Canister = AquariaTest::MakeFilterModel();
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Internal = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::Internal);
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> HangOnBack = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::HangOnBack);
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> SpongeFilter = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::Sponge);
+	const TStrongObjectPtr<UAquariaEquipmentCatalog> Catalog(NewObject<UAquariaEquipmentCatalog>(GetTransientPackage(), NAME_None, RF_Transient));
+	Catalog->Filters = { Canister.Get(), Internal.Get(), HangOnBack.Get(), SpongeFilter.Get() };
+	const FAquariaSimTuning Tuning;
+
+	TestEqual(TEXT("The sponge filter's type label"), AquariaFilterView::FilterTypeLabel(EAquariaFilterType::Sponge).ToString(), FString(TEXT("Air-driven sponge filter")));
+	TestTrue(TEXT("A waterfall stirs the surface strongly"), Contains(AquariaFilterView::SurfaceText(2.0), TEXT("Stirs the surface strongly")));
+	TestTrue(TEXT("A canister's nozzle is the reference"), Contains(AquariaFilterView::SurfaceText(1.0), TEXT("like a canister's nozzle")));
+	TestTrue(TEXT("A sponge filter stirs it gently"), Contains(AquariaFilterView::SurfaceText(0.5), TEXT("Stirs the surface gently")));
+
+	// The canister's card (200 L, bacteria 90% mature): no drive line, and the catalog's three other
+	// filters offered in its place, in the catalog's order.
+	FAquariaTankState Tank = MakeCleanTank(*Canister);
+	FAquariaFiltrationViewInput Input;
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Models = { Canister.Get() };
+	Input.EquipmentCatalog = Catalog.Get();
+	FAquariaFiltrationView View = AquariaFilterView::Build(Input);
+	if (!TestEqual(TEXT("One filter card"), View.Filters.Num(), 1))
+	{
+		return false;
+	}
+	TestTrue(TEXT("A filter with its own pump has no drive line"), View.Filters[0].Drive.IsEmpty());
+	TestTrue(TEXT("...and stirs the surface like a canister's nozzle"), Contains(View.Filters[0].Surface, TEXT("like a canister's nozzle")));
+	const TArray<FAquariaFilterSwapView>& Swaps = View.Filters[0].Swaps;
+	if (!TestEqual(TEXT("Three other filters are offered"), Swaps.Num(), 3))
+	{
+		return false;
+	}
+	TestTrue(TEXT("...in the catalog's order, the installed one left out"), Swaps[0].ModelId == Internal->GetModelId() && Swaps[1].ModelId == HangOnBack->GetModelId()
+		&& Swaps[2].ModelId == SpongeFilter->GetModelId());
+	for (const FAquariaFilterSwapView& Swap : Swaps)
+	{
+		TestTrue(FString::Printf(TEXT("%s: it fits, needs a second click, and says the old media go"), *Swap.Label.ToString()),
+			Swap.bFits && Swap.bNeedsConfirmation && Contains(Swap.Consequence, TEXT("go with the old filter")));
+	}
+	TestEqual(TEXT("A swap is labelled with the model's name"), Swaps[1].Label.ToString(), FString(TEXT("Swap for: Test hang-on-back filter")));
+	TestTrue(FString::Printf(TEXT("The internal filter: its flow and power, the bacteria at 90%%, small for 200 L (%s)"), *Swaps[0].Consequence.ToString()),
+		Contains(Swaps[0].Consequence, TEXT("Internal filter: 450 L/h, 6 W.")) && Contains(Swaps[0].Consequence, TEXT("90% mature at first"))
+		&& Contains(Swaps[0].Consequence, TEXT("Rated for 120 L: small for this 200 L tank.")));
+	TestFalse(TEXT("The hang-on-back is rated for this tank"), Contains(Swaps[1].Consequence, TEXT("Rated for")));
+	// The sponge holds less: the canister's bacteria fill it at once (15 mg N a day).
+	TestTrue(FString::Printf(TEXT("The sponge filter: no air pump here, but its bacteria are mature at once (%s)"), *Swaps[2].Consequence.ToString()),
+		Contains(Swaps[2].Consequence, TEXT("driven by an air pump; this tank has none, so it would not flow"))
+		&& Contains(Swaps[2].Consequence, TEXT("fully mature at once, for 15 mg of ammonia nitrogen a day")));
+
+	// A filter that does not fit is offered disabled, saying why.
+	Input.FilterFitProblems.Add(HangOnBack->GetModelId(), FText::FromString(TEXT("Test hang-on-back filter does not fit this tank.")));
+	View = AquariaFilterView::Build(Input);
+	const FAquariaFilterSwapView* Refused = View.Filters[0].Swaps.FindByPredicate([&HangOnBack](const FAquariaFilterSwapView& Swap) { return Swap.ModelId == HangOnBack->GetModelId(); });
+	TestTrue(TEXT("A filter that does not fit is disabled, with the reason"), Refused && !Refused->bFits && Refused->Consequence.ToString() == TEXT("Test hang-on-back filter does not fit this tank."));
+	Input.FilterFitProblems.Reset();
+
+	// With an air pump the sponge filter's offer names the air it would get, or that the pump is off.
+	FAquariaAirPumpSpec Pump;
+	Pump.ModelId = TEXT("air_pump.test");
+	Pump.AirflowLph = 150.0;
+	const FGuid PumpId(9, 9, 9, 9);
+	FAquariaTankSimulator::InstallAirPump(Tank, Pump, PumpId, EAquariaAirPumpMode::Always);
+	TestTrue(TEXT("With 150 L/h of air the sponge filter would move 225 L/h"), Contains(AquariaFilterView::Build(Input).Filters[0].Swaps[2].Consequence,
+		TEXT("with 150 L/h of air now it would move 225 L/h (up to 300)")));
+	FAquariaTankSimulator::SetAirPumpMode(Tank, PumpId, EAquariaAirPumpMode::Off);
+	TestTrue(TEXT("With the pump off it says it moves water only while the pump runs"), Contains(AquariaFilterView::Build(Input).Filters[0].Swaps[2].Consequence,
+		TEXT("which is not running now")));
+	Input.EquipmentCatalog = nullptr;
+	TestEqual(TEXT("Without a catalog nothing is offered"), AquariaFilterView::Build(Input).Filters[0].Swaps.Num(), 0);
+	Input.EquipmentCatalog = Catalog.Get();
+
+	// The sponge filter installed: its card is named from the catalog, says the air pump drives
+	// it, and why it does not flow.
+	FAquariaTankState SpongeTank = MakeCleanTank(*SpongeFilter);
+	SpongeTank.SimTimeSeconds = (12.0 - AquariaUnits::StartHourOfDay) * AquariaUnits::SecondsPerHour; // noon: the light is on
+	FAquariaFilterState& Sponge = SpongeTank.Filters[0];
+	Sponge.CurrentFlowLph = 0.0;
+	FAquariaFiltrationViewInput SpongeInput;
+	SpongeInput.Tank = &SpongeTank;
+	SpongeInput.Tuning = &Tuning;
+	SpongeInput.EquipmentCatalog = Catalog.Get();
+	View = AquariaFilterView::Build(SpongeInput);
+	const FAquariaFilterView* Card = &View.Filters[0];
+	TestEqual(TEXT("A model found only in the catalog names the card"), Card->Title.ToString(), FString(TEXT("Test sponge filter")));
+	TestTrue(TEXT("Its type is in the subtitle"), Contains(Card->Subtitle, TEXT("Air-driven sponge filter")));
+	TestTrue(TEXT("It uses no power of its own"), Contains(Card->Power, TEXT("None of its own: the air pump drives it")));
+	TestTrue(TEXT("It stirs the surface gently"), Contains(Card->Surface, TEXT("Stirs the surface gently")));
+	TestTrue(FString::Printf(TEXT("Without air, no water rises (%s)"), *Card->Drive.ToString()), Contains(Card->Drive, TEXT("no air from the air pump now, so no water rises (it lifts 1.5 L of water per litre of air, up to 300 L/h)")));
+	TestTrue(TEXT("No air pump: danger, no flow"), Card->Band == EAquariaWaterBand::Danger && Contains(Card->Status, TEXT("No flow: it is driven by an air pump, and the tank has none.")));
+	TestTrue(TEXT("...and the fix is another filter"), Contains(Card->Maintenance, TEXT("swap it for a filter with its own pump")));
+	TestTrue(TEXT("It offers the three others"), Card->Swaps.Num() == 3 && Card->Swaps[0].ModelId == Canister->GetModelId());
+
+	FAquariaTankSimulator::InstallAirPump(SpongeTank, Pump, PumpId, EAquariaAirPumpMode::Off);
+	View = AquariaFilterView::Build(SpongeInput);
+	TestTrue(TEXT("Its air pump off: danger, run the pump"), View.Filters[0].Band == EAquariaWaterBand::Danger && Contains(View.Filters[0].Status, TEXT("the air pump that drives it is off"))
+		&& Contains(View.Filters[0].Maintenance, TEXT("Run the air pump")));
+	FAquariaTankSimulator::SetAirPumpMode(SpongeTank, PumpId, EAquariaAirPumpMode::LightsOff);
+	View = AquariaFilterView::Build(SpongeInput);
+	TestTrue(TEXT("A night-only pump, by day: caution, it filters only at night"), View.Filters[0].Band == EAquariaWaterBand::Caution && Contains(View.Filters[0].Status, TEXT("filters only at night")));
+
+	FAquariaTankSimulator::SetAirPumpMode(SpongeTank, PumpId, EAquariaAirPumpMode::Always);
+	FAquariaTankSimulator::UpdateAirDrivenFilters(SpongeTank, FAquariaTankSimulator::GetLightLevel(SpongeTank), Tuning);
+	View = AquariaFilterView::Build(SpongeInput);
+	Card = &View.Filters[0];
+	TestTrue(FString::Printf(TEXT("Running: the air lifts the water (%s)"), *Card->Drive.ToString()), Sponge.DrivingAirLph == 150.0 && Sponge.CurrentFlowLph > 0.0
+		&& Contains(Card->Drive, *FString::Printf(TEXT("Air lift: 150 L/h of air from the air pump lifts %s L/h of water (up to 300 L/h)."), *AquariaUIFormat::Number(Sponge.CurrentFlowLph, 0).ToString())));
+	TestTrue(FString::Printf(TEXT("...and the card is fine (%s)"), *Card->Status.ToString()), Card->Band == EAquariaWaterBand::Safe);
+	TestTrue(TEXT("Its swap to the canister says what it would be"), Card->Swaps.Num() == 3 && Contains(Card->Swaps[0].Consequence, TEXT("Canister filter: 700 L/h, 10 W.")));
+	return true;
+}
+
+// M14: an air pump that drives a sponge filter says so, the equipment panel warns while it does not
+// run all the time, and no advice asks for night-only air, which would stop the filter by day.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSpongeFilterAdviceTest, "Aquaria.UI.Panels.SpongeFilterAdvice", AquariaTest::Flags)
+
+bool FAquariaSpongeFilterAdviceTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> SpongeFilter = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::Sponge);
+	const FAquariaSimTuning Tuning;
+	const FAquariaWaterGuidance Guidance;
+	const AquariaTest::FTestEquipment Equipment;
+
+	// A clean 200 L tank at 09:00 with the planted test light on 10:00-20:00, a plant, and the
+	// sponge filter, but no air pump yet.
+	FAquariaTankState Tank = MakeCleanTank(*SpongeFilter);
+	Tank.Filters[0].CurrentFlowLph = 0.0;
+	FAquariaTankSimulator::AddPlant(Tank, FGuid(3, 3, 3, 3), FAquariaPlantSpec(), 1.0, 1.0);
+	FAquariaEquipmentViewInput Input;
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Catalog = Equipment.Catalog.Get();
+	Input.AirPumpModels = { Equipment.MediumAirPump.Get() };
+	auto Warned = [](const FAquariaEquipmentView& View, const TCHAR* Fragment)
+	{
+		return View.Warnings.ContainsByPredicate([Fragment](const FText& Warning) { return Warning.ToString().Contains(Fragment); });
+	};
+	FAquariaEquipmentView View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("No air pump: the panel warns that nothing is filtered"), Warned(View, TEXT("The sponge filter is driven by an air pump, and the tank has none: nothing is filtered.")));
+
+	const FGuid PumpId(7, 7, 7, 2);
+	FAquariaTankSimulator::InstallAirPump(Tank, Equipment.MediumAirPump->Spec, PumpId, EAquariaAirPumpMode::Off);
+	View = AquariaEquipmentView::Build(Input);
+	if (!TestEqual(TEXT("One air pump card"), View.AirPumps.Num(), 1))
+	{
+		return false;
+	}
+	TestTrue(TEXT("Off: the panel warns the sponge filter filters nothing"), Warned(View, TEXT("The air pump is off, so the sponge filter it drives filters nothing. Set it to run all the time.")));
+	TestTrue(FString::Printf(TEXT("...its card says it drives the filter, and is a caution (%s)"), *View.AirPumps[0].Effect.ToString()),
+		Contains(View.AirPumps[0].Effect, TEXT("it drives the sponge filter")) && View.AirPumps[0].Band == EAquariaWaterBand::Caution
+		&& View.AirPumps[0].ModeText.ToString() == TEXT("Set to stay off: the sponge filter it drives does not flow."));
+
+	FAquariaTankSimulator::SetAirPumpMode(Tank, PumpId, EAquariaAirPumpMode::LightsOff);
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("Night only: the panel warns it filters only at night"), Warned(View, TEXT("The air pump runs only at night, so the sponge filter filters only at night.")));
+	TestTrue(TEXT("...and the card says the filter flows only at night"), View.AirPumps[0].Band == EAquariaWaterBand::Caution && Contains(View.AirPumps[0].ModeText, TEXT("flows only at night")));
+
+	// All the time, in a planted tank: no warning, and the card does not suggest night-only air.
+	FAquariaTankSimulator::SetAirPumpMode(Tank, PumpId, EAquariaAirPumpMode::Always);
+	View = AquariaEquipmentView::Build(Input);
+	TestFalse(TEXT("All the time: no sponge filter warning"), Warned(View, TEXT("sponge filter")));
+	TestTrue(FString::Printf(TEXT("...the card is fine and keeps the air on (%s)"), *View.AirPumps[0].ModeText.ToString()), View.AirPumps[0].Band == EAquariaWaterBand::Safe
+		&& Contains(View.AirPumps[0].ModeText, TEXT("flows day and night")) && !Contains(View.AirPumps[0].ModeText, TEXT("run it at night")));
+
+	// The water panel: with the air pump off and oxygen low, the advice is to run it all the time.
+	FAquariaTankSimulator::SetAirPumpMode(Tank, PumpId, EAquariaAirPumpMode::Off);
+	SetReadings(Tank, 0.0, 0.0, 10.0);
+	Tank.Water.DissolvedOxygenMg = 4.0 * Tank.Water.VolumeL;
+	FAquariaWaterViewInput WaterInput;
+	WaterInput.Tank = &Tank;
+	WaterInput.Tuning = &Tuning;
+	WaterInput.Guidance = &Guidance;
+	const FAquariaWaterView Water = AquariaWaterView::Build(WaterInput);
+	const FAquariaWaterParameterView* Oxygen = Water.Find(EAquariaWaterReading::Oxygen);
+	TestTrue(FString::Printf(TEXT("Low oxygen with the pump off: run it all the time, for the sponge filter (%s)"), Oxygen ? *Oxygen->Action.ToString() : TEXT("none")),
+		Oxygen && Oxygen->Band == EAquariaWaterBand::Caution && Contains(Oxygen->Action, TEXT("Set the air pump to run all the time (Equipment panel): it drives the sponge filter")));
+
+	// Night-only air, by day (12:00): the sponge filter gets no air now. The water panel says so
+	// and asks for air all the time, not for a rinse.
+	Tank.SimTimeSeconds = 3.0 * AquariaUnits::SecondsPerHour;
+	FAquariaTankSimulator::SetAirPumpMode(Tank, PumpId, EAquariaAirPumpMode::LightsOff);
+	TestEqual(TEXT("By day a night-only pump gives the sponge filter no air"), Tank.Filters[0].DrivingAirLph, 0.0);
+	{
+		const FAquariaWaterView ByDay = AquariaWaterView::Build(WaterInput);
+		const FAquariaWaterParameterView* DayOxygen = ByDay.Find(EAquariaWaterReading::Oxygen);
+		TestTrue(FString::Printf(TEXT("Low oxygen by day on night-only air: no air now, so run the pump all the time (%s | %s)"),
+			DayOxygen ? *DayOxygen->Explanation.ToString() : TEXT("none"), DayOxygen ? *DayOxygen->Action.ToString() : TEXT("none")),
+			DayOxygen && Contains(DayOxygen->Explanation, TEXT("The sponge filter gets no air now, so it does not flow"))
+			&& Contains(DayOxygen->Action, TEXT("Set the air pump to run all the time")) && !Contains(DayOxygen->Action, TEXT("rinse")));
+	}
+
+	// A small air pump all the time: its 60 L/h of air lifts 90 of the sponge filter's 300 L/h.
+	// That is not clogging: the card says what the air allows, the water panel asks for more air.
+	FAquariaTankSimulator::ReplaceAirPump(Tank, PumpId, Equipment.SmallAirPump->Spec);
+	FAquariaTankSimulator::SetAirPumpMode(Tank, PumpId, EAquariaAirPumpMode::Always);
+	TestEqual(TEXT("The small pump's air lifts 90 L/h"), Tank.Filters[0].CurrentFlowLph, 90.0, 1e-9);
+	FAquariaFiltrationViewInput FilterInput;
+	FilterInput.Tank = &Tank;
+	FilterInput.Tuning = &Tuning;
+	FilterInput.Models = { SpongeFilter.Get() };
+	{
+		const FAquariaFiltrationView Filters = AquariaFilterView::Build(FilterInput);
+		TestTrue(FString::Printf(TEXT("The card: running on the air it gets, not reduced flow (%s)"), Filters.Filters.IsEmpty() ? TEXT("none") : *Filters.Filters[0].Status.ToString()),
+			!Filters.Filters.IsEmpty() && Filters.Filters[0].Band == EAquariaWaterBand::Safe
+			&& Filters.Filters[0].Status.ToString() == TEXT("Running on the air it gets: 30% of its 300 L/h. A stronger air pump would lift more."));
+		const FAquariaWaterView Weak = AquariaWaterView::Build(WaterInput);
+		const FAquariaWaterParameterView* WeakOxygen = Weak.Find(EAquariaWaterReading::Oxygen);
+		TestTrue(FString::Printf(TEXT("Low oxygen on little air: more air, not a rinse (%s | %s)"),
+			WeakOxygen ? *WeakOxygen->Explanation.ToString() : TEXT("none"), WeakOxygen ? *WeakOxygen->Action.ToString() : TEXT("none")),
+			WeakOxygen && Contains(WeakOxygen->Explanation, TEXT("The sponge filter gets little air, so it lifts only 30% of its flow."))
+			&& Contains(WeakOxygen->Action, TEXT("Give the sponge filter more air")) && !Contains(WeakOxygen->Action, TEXT("rinse")));
+	}
+
+	// The air pump's card: it lifts 90 L/h, and its figure is the same running or not; the
+	// medium pump offered in its place would lift 225 L/h.
+	Input.AirPumpModels = { Equipment.SmallAirPump.Get(), Equipment.MediumAirPump.Get() };
+	View = AquariaEquipmentView::Build(Input);
+	const double GainRunning = AquariaEquipmentView::GetAirExchangeGain(Tank, Tuning, 60.0);
+	FAquariaTankSimulator::SetAirPumpMode(Tank, PumpId, EAquariaAirPumpMode::Off);
+	TestEqual(TEXT("The pump's gas exchange figure is the same whether it runs or not"), AquariaEquipmentView::GetAirExchangeGain(Tank, Tuning, 60.0), GainRunning, 1e-12);
+	FAquariaTankSimulator::SetAirPumpMode(Tank, PumpId, EAquariaAirPumpMode::Always);
+	if (TestEqual(TEXT("One air pump card"), View.AirPumps.Num(), 1))
+	{
+		const FAquariaAirPumpView& Card = View.AirPumps[0];
+		TestTrue(FString::Printf(TEXT("The card says it drives the sponge filter and lifts 90 L/h (%s)"), *Card.Effect.ToString()),
+			Card.bDrivesFilter && Contains(Card.Effect, TEXT("lifting about 90 L/h through it")));
+		const FAquariaEquipmentSwapView* Medium = Card.Swaps.FindByPredicate([&Equipment](const FAquariaEquipmentSwapView& Swap) { return Swap.ModelId == Equipment.MediumAirPump->GetEquipmentId(); });
+		TestTrue(FString::Printf(TEXT("...and the medium pump would lift 225 L/h (%s)"), Medium ? *Medium->Consequence.ToString() : TEXT("none")),
+			Medium && Contains(Medium->Consequence, TEXT("it would lift about 225 L/h through the sponge filter (this pump: 90 L/h)")));
+	}
+
+	// Clogged as well: the card and the water panel speak of clogging, judged against what its
+	// air lifts (90 L/h), and advise a rinse.
+	for (FAquariaMediaSlotState& Slot : Tank.Filters[0].MediaSlots)
+	{
+		if (Slot.Process == EAquariaFilterProcess::Mechanical)
+		{
+			Slot.DebrisInertMg = Slot.DebrisCapacityMg;
+		}
+	}
+	Tank.Filters[0].CurrentFlowLph = FAquariaFiltration::ComputeEffectiveFlowLph(Tank.Filters[0], Tuning);
+	{
+		const FAquariaFiltrationView Filters = AquariaFilterView::Build(FilterInput);
+		TestTrue(FString::Printf(TEXT("The card: clogged, against what its air lifts (%s)"), Filters.Filters.IsEmpty() ? TEXT("none") : *Filters.Filters[0].Status.ToString()),
+			!Filters.Filters.IsEmpty() && Filters.Filters[0].Band == EAquariaWaterBand::Danger
+			&& Filters.Filters[0].Status.ToString() == TEXT("Flow reduced to 10% of what its air lifts: mechanical media 100% clogged."));
+		const FAquariaWaterView Clogged = AquariaWaterView::Build(WaterInput);
+		const FAquariaWaterParameterView* CloggedOxygen = Clogged.Find(EAquariaWaterReading::Oxygen);
+		TestTrue(FString::Printf(TEXT("Low oxygen with the sponge clogged: rinse (%s | %s)"),
+			CloggedOxygen ? *CloggedOxygen->Explanation.ToString() : TEXT("none"), CloggedOxygen ? *CloggedOxygen->Action.ToString() : TEXT("none")),
+			CloggedOxygen && Contains(CloggedOxygen->Explanation, TEXT("Filter flow is down to 10%")) && Contains(CloggedOxygen->Action, TEXT("rinse clogged mechanical media")));
+	}
+	return true;
+}
+
 // M11: the water panel's clarity names a yellow-brown tint and what to do about it, depending on the
 // filter's chemical media, and its ammonia explanation mentions zeolite.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaWaterViewChemicalMediaTest, "Aquaria.UI.Panels.WaterViewTintAndZeolite", AquariaTest::Flags)

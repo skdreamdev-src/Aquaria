@@ -2,8 +2,10 @@
 
 #include "CoreMinimal.h"
 #include "AquariaFilterState.h"
+#include "Data/AquariaDataTypes.h"
 #include "UI/AquariaUIFormat.h"
 
+class UAquariaEquipmentCatalog;
 class UAquariaFilterMediaCatalog;
 class UAquariaFilterModelDefinition;
 struct FAquariaSimTuning;
@@ -33,6 +35,21 @@ struct AQUARIA_API FAquariaMediaSwapView
 	FText Consequence;
 	/** Destructive (the old medium's bacteria are lost): the panel asks for a second click. */
 	bool bNeedsConfirmation = false;
+};
+
+/** Another filter model the player can put in the installed filter's place (M14, from the tank's equipment catalog). */
+struct AQUARIA_API FAquariaFilterSwapView
+{
+	/** The model to put in (found again in the tank's equipment catalog when the swap is done). */
+	FName ModelId;
+	/** "Swap for: Hang-on-back filter" */
+	FText Label;
+	/** What it would do in this tank (flow, drive, the bacteria that move over), or why it cannot go in. */
+	FText Consequence;
+	/** False when it does not fit the tank (Consequence says why): the panel shows it disabled. */
+	bool bFits = true;
+	/** A swap replaces every medium: the panel asks for a second click. */
+	bool bNeedsConfirmation = true;
 };
 
 /** One medium in the filter panel. */
@@ -68,8 +85,14 @@ struct AQUARIA_API FAquariaFilterView
 	FText Flow;
 	/** "Moves the tank's water 2.6 times per hour" */
 	FText Turnover;
-	/** "10 W · 0.24 kWh used" / "Off" */
+	/** "10 W · 0.24 kWh used" / "None of its own: the air pump drives it" / "Off" */
 	FText Power;
+	/** An air-driven filter's drive (M14): "150 L/h of air from the air pump lifts 225 L/h (at most 300)"; empty for a filter with its own pump. */
+	FText Drive;
+	/** How its return stirs the surface (M14): "Stirs the surface strongly (a waterfall): more oxygen in, more of the plants' CO2 out." */
+	FText Surface;
+	/** Other filters to put in its place (the tank's first filter only, the one the tank draws). */
+	TArray<FAquariaFilterSwapView> Swaps;
 	TArray<FAquariaMediaView> Media;
 	/** The maintenance it needs now (or that none is needed). */
 	FText Maintenance;
@@ -104,6 +127,10 @@ struct AQUARIA_API FAquariaFiltrationViewInput
 	TArray<const UAquariaFilterModelDefinition*> Models;
 	/** The media the player can swap in, which also name the installed media (optional). */
 	const UAquariaFilterMediaCatalog* MediaCatalog = nullptr;
+	/** The filter models the player can swap in (M14), which also name an installed model not in Models (optional). */
+	const UAquariaEquipmentCatalog* EquipmentCatalog = nullptr;
+	/** Why a catalog filter does not fit the tank, by model id (from AAquariaTankActor::CanFitFilter); absent when it fits. */
+	TMap<FName, FText> FilterFitProblems;
 	FText TankName;
 };
 
@@ -141,6 +168,21 @@ namespace AquariaFilterView
 
 	/** A chemical medium's share used from which it counts as used up: it takes up next to nothing. */
 	inline constexpr double UsedUp = 0.99;
+
+	/**
+	 * The filters the panel offers in a filter's place (M14): the catalog's other models, each with
+	 * what it would do here (flow and drive, the bacteria that move over with the media, the tank
+	 * volume it suits) or why it does not fit (FitProblems). Empty without a catalog. The HUD swaps
+	 * only to these, and only to those that fit.
+	 */
+	AQUARIA_API TArray<FAquariaFilterSwapView> GetFilterSwaps(const FAquariaFilterState& Filter, const FAquariaTankState& Tank,
+		const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems);
+
+	/** How the filter's return stirs the surface, for its card (M14). */
+	AQUARIA_API FText SurfaceText(double SurfaceAgitation);
+
+	/** "Canister filter", "Hang-on-back filter", "Internal filter" or "Air-driven sponge filter". */
+	AQUARIA_API FText FilterTypeLabel(EAquariaFilterType Type);
 
 	/** A media slot's debris load, 0..1 (0 without debris capacity). */
 	AQUARIA_API double GetSlotLoad(const FAquariaMediaSlotState& Slot);

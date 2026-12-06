@@ -21,16 +21,6 @@ namespace AquariaHeaterLayoutImpl
 	{
 		return AquariaHeaterLayout::HeadRadiusShare * TubeRadiusCm(Model);
 	}
-
-	const TCHAR* RunName(EAquariaFilterPartGroup Group)
-	{
-		switch (Group)
-		{
-		case EAquariaFilterPartGroup::Intake: return TEXT("intake pipe");
-		case EAquariaFilterPartGroup::Return: return TEXT("return pipe and nozzle");
-		default: return TEXT("canister");
-		}
-	}
 }
 
 FTransform FAquariaHeaterPart::ToCylinderTransform() const
@@ -128,8 +118,8 @@ bool AquariaHeaterLayout::CheckFits(const FAquariaTankGeometry& Geometry, const 
 		if (Gap < ClearanceCm - AquariaTankFit::ToleranceCm)
 		{
 			const EAquariaFilterPartGroup Group = FilterLayout.ObstacleGroups.IsValidIndex(Index) ? FilterLayout.ObstacleGroups[Index] : EAquariaFilterPartGroup::Canister;
-			OutErrors.Add(FString::Printf(TEXT("Heater %s would stand %s cm from the filter's %s; it needs %s cm (a wider tank or thinner pipes)."),
-				*Name, *FormatCm(FMath::Max(FMath::RoundToDouble(Gap * 100.0) / 100.0, 0.0)), RunName(Group), *FormatCm(ClearanceCm)));
+			OutErrors.Add(FString::Printf(TEXT("Heater %s would stand %s cm from %s; it needs %s cm (a wider tank or a smaller filter)."),
+				*Name, *FormatCm(FMath::Max(FMath::RoundToDouble(Gap * 100.0) / 100.0, 0.0)), *FilterLayout.GetRunName(Group).ToString(), *FormatCm(ClearanceCm)));
 			break;
 		}
 	}

@@ -85,6 +85,60 @@ namespace AquariaTest
 		return Model;
 	}
 
+	/**
+	 * A valid filter of another type (M14), MakeFilterModel's media and the sizes of the slice's
+	 * models of that type (Data/filter_models.json): an internal filter (450 L/h, 6 W, a body 7 x 9
+	 * x 18 cm), a hang-on-back (600 L/h, 7 W, a box 12 deep, 22 wide, 16 tall) or an air-driven
+	 * sponge filter (up to 300 L/h, 1.5 L of water per L of air, no power, a sponge 10 x 10 x 14 cm,
+	 * MakeFilterModel's sponge only). Canister gives MakeFilterModel's canister.
+	 */
+	inline TStrongObjectPtr<UAquariaFilterModelDefinition> MakeFilterModelOfType(EAquariaFilterType Type)
+	{
+		TStrongObjectPtr<UAquariaFilterModelDefinition> Model = MakeFilterModel();
+		Model->FilterType = Type;
+		switch (Type)
+		{
+		case EAquariaFilterType::Internal:
+			Model->DisplayName = FText::FromString(TEXT("Test internal filter"));
+			Model->Spec.ModelId = TEXT("filter.test_internal");
+			Model->Spec.NominalFlowLph = 450.0;
+			Model->Spec.PowerW = 6.0;
+			Model->Spec.RatedTankVolumeL = 120.0;
+			Model->Spec.SurfaceAgitation = 1.2;
+			Model->FootprintCm = FVector(7.0, 9.0, 18.0);
+			Model->IntakePipeRadiusCm = 1.0;
+			Model->OutletPipeRadiusCm = 1.0;
+			break;
+		case EAquariaFilterType::HangOnBack:
+			Model->DisplayName = FText::FromString(TEXT("Test hang-on-back filter"));
+			Model->Spec.ModelId = TEXT("filter.test_hang_on_back");
+			Model->Spec.NominalFlowLph = 600.0;
+			Model->Spec.PowerW = 7.0;
+			Model->Spec.RatedTankVolumeL = 200.0;
+			Model->Spec.SurfaceAgitation = 2.0;
+			Model->FootprintCm = FVector(12.0, 22.0, 16.0);
+			Model->IntakePipeRadiusCm = 1.2;
+			Model->OutletPipeRadiusCm = 1.0;
+			break;
+		case EAquariaFilterType::Sponge:
+			Model->DisplayName = FText::FromString(TEXT("Test sponge filter"));
+			Model->Spec.ModelId = TEXT("filter.test_sponge");
+			Model->Spec.NominalFlowLph = 300.0;
+			Model->Spec.PowerW = 0.0;
+			Model->Spec.RatedTankVolumeL = 100.0;
+			Model->Spec.SurfaceAgitation = 0.5;
+			Model->Spec.AirLiftWaterPerAir = 1.5;
+			Model->Spec.MediaSlots.SetNum(1);
+			Model->FootprintCm = FVector(10.0, 10.0, 14.0);
+			Model->IntakePipeRadiusCm = 1.0;
+			Model->OutletPipeRadiusCm = 1.0;
+			break;
+		default:
+			break;
+		}
+		return Model;
+	}
+
 	/** A valid filter medium definition with Spec, rooted for the lifetime of the pointer. */
 	inline TStrongObjectPtr<UAquariaFilterMediaDefinition> MakeMedium(const FAquariaMediaSlotSpec& Spec)
 	{

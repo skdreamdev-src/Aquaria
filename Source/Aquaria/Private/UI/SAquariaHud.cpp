@@ -385,6 +385,16 @@ FAquariaHudAction FAquariaHudAction::MakeReplaceAirPump(const FGuid& InAirPumpId
 	return Action;
 }
 
+FAquariaHudAction FAquariaHudAction::MakeReplaceFilter(const FGuid& InFilterId, FName InModelId, bool bInNeedsConfirmation)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ReplaceFilter;
+	Action.FilterId = InFilterId;
+	Action.DefinitionId = InModelId;
+	Action.bNeedsConfirmation = bInNeedsConfirmation;
+	return Action;
+}
+
 FAquariaHudAction FAquariaHudAction::MakeSetHeaterSetpoint(const FGuid& InHeaterId, double InSetpointC)
 {
 	FAquariaHudAction Action;
@@ -852,6 +862,9 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 	case EKind::ReplaceAirPump:
 		if (Callbacks.ReplaceAirPump) { Callbacks.ReplaceAirPump(Action.EquipmentId, Action.DefinitionId); }
 		break;
+	case EKind::ReplaceFilter:
+		if (Callbacks.ReplaceFilter) { Callbacks.ReplaceFilter(Action.FilterId, Action.DefinitionId); }
+		break;
 	}
 	if (Action.bNeedsConfirmation)
 	{
@@ -1235,6 +1248,14 @@ TSharedRef<SWidget> SAquariaHud::BuildFiltrationPanel()
 			AddToCard(MakeFact(LOCTEXT("TurnoverLabel", "Turnover"), Filter.Turnover));
 		}
 		AddToCard(MakeFact(LOCTEXT("PowerLabel", "Power"), Filter.Power));
+		if (!Filter.Drive.IsEmpty())
+		{
+			AddToCard(MakeText(Filter.Drive, 9, DimText), 4.0f);
+		}
+		if (!Filter.Surface.IsEmpty())
+		{
+			AddToCard(MakeText(Filter.Surface, 9, DimText), 4.0f);
+		}
 
 		AddToCard(MakeSectionTitle(LOCTEXT("MediaTitle", "Media")));
 		for (const FAquariaMediaView& Media : Filter.Media)
@@ -1267,6 +1288,20 @@ TSharedRef<SWidget> SAquariaHud::BuildFiltrationPanel()
 		}
 		AddToCard(MakeSectionTitle(LOCTEXT("MaintenanceTitle", "Maintenance")));
 		AddToCard(MakeText(Filter.Maintenance, 10, Filter.Band == EAquariaWaterBand::Safe ? Text : Advice));
+		if (!Filter.Swaps.IsEmpty())
+		{
+			// Other filter types (M14): a swap replaces every medium, so it asks for a second click.
+			AddToCard(MakeSectionTitle(LOCTEXT("OtherFiltersTitle", "Other filters")));
+			TSharedRef<SWrapBox> Swaps = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+			for (const FAquariaFilterSwapView& Swap : Filter.Swaps)
+			{
+				Swaps->AddSlot()
+				[
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceFilter(Filter.FilterId, Swap.ModelId, Swap.bNeedsConfirmation), false, Swap.bFits)
+				];
+			}
+			AddToCard(Swaps, 4.0f);
+		}
 		if (!Filter.Notes.IsEmpty())
 		{
 			AddToCard(MakeText(Filter.Notes, 9, DimText), 4.0f);
@@ -1481,10 +1516,17 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 
 		// The mode in use is highlighted and not offered again.
 		TSharedRef<SWrapBox> Modes = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+		// A pump that drives a sponge filter (M14) is the filter's flow: the tips say what each mode does to it.
 		const TPair<EAquariaAirPumpMode, FText> Choices[] = {
-			{ EAquariaAirPumpMode::Off, LOCTEXT("AirOffTip", "Leave the air pump off.") },
-			{ EAquariaAirPumpMode::LightsOff, LOCTEXT("AirNightTip", "Run it while the lights are off: oxygen at night, and the CO2 left for the plants by day.") },
-			{ EAquariaAirPumpMode::Always, LOCTEXT("AirAlwaysTip", "Run it all the time: the most oxygen, but by day it drives out the CO2 plants use.") }
+			{ EAquariaAirPumpMode::Off, Pump.bDrivesFilter
+				? LOCTEXT("AirOffTipFilter", "Switch the air pump off: the sponge filter it drives stops.")
+				: LOCTEXT("AirOffTip", "Leave the air pump off.") },
+			{ EAquariaAirPumpMode::LightsOff, Pump.bDrivesFilter
+				? LOCTEXT("AirNightTipFilter", "Run it only while the lights are off: the sponge filter it drives stops by day.")
+				: LOCTEXT("AirNightTip", "Run it while the lights are off: oxygen at night, and the CO2 left for the plants by day.") },
+			{ EAquariaAirPumpMode::Always, Pump.bDrivesFilter
+				? LOCTEXT("AirAlwaysTipFilter", "Run it all the time: the sponge filter it drives flows day and night.")
+				: LOCTEXT("AirAlwaysTip", "Run it all the time: the most oxygen, but by day it drives out the CO2 plants use.") }
 		};
 		for (const TPair<EAquariaAirPumpMode, FText>& Choice : Choices)
 		{

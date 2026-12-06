@@ -40,6 +40,25 @@ struct AQUARIASIM_API FAquariaAlgaeGrowthFactors
 };
 
 /**
+ * What swapping a filter for a model would do with its bacteria (M14,
+ * FAquariaTankSimulator::PreviewFilterSwap): they move with the biological media, spread evenly
+ * over the new media that host bacteria, up to full maturity.
+ */
+struct AQUARIASIM_API FAquariaFilterSwapPreview
+{
+	/** Nitrification capacity at full maturity of the old and the new filter, mg N per day. */
+	double OldBioCapacityMgNPerDay = 0.0;
+	double NewBioCapacityMgNPerDay = 0.0;
+	/** Maturity of each bacteria group in the new filter's media, 0..1. */
+	double AobMaturity = 0.0;
+	double NobMaturity = 0.0;
+	/** Share of the old filter's bacteria (both groups, by capacity) the new one keeps, 0..1; 1 when it had none. */
+	double KeptShare = 1.0;
+	/** What the new filter can nitrify now, mg N per day (capacity x the weaker group's maturity). */
+	double NewWorkingCapacityMgNPerDay = 0.0;
+};
+
+/**
  * Deterministic tank simulation: pure functions over FAquariaTankState.
  *
  * Step() advances one fixed step; the same state, tuning and step size always give the same
@@ -191,8 +210,52 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	 */
 	static double GetGasExchangePerHour(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double AirflowLph);
 
+	/**
+	 * As GetGasExchangePerHour, if the air pumps pushed AirflowLph in all: the air-driven filters
+	 * (M14) take equal shares of it and flow as much as it lifts, the other filters keep their flow
+	 * now. With no air-driven filter it equals GetGasExchangePerHour. For the panels' "while it
+	 * runs" figures, so a pump that drives a sponge filter is credited with the flow it drives.
+	 */
+	static double GetGasExchangePerHourAtAirflow(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double AirflowLph);
+
 	/** Air the tank's air pumps would push at this light level (0 = dark), L/h: those whose mode has them running. */
 	static double GetRunningAirflowLph(const FAquariaTankState& Tank, double LightLevel);
+
+	// ---------------------------------------------------------------- Filter types and swaps (M14)
+
+	/**
+	 * Gives the tank's air-driven filters the air its pumps push at this light level, shared
+	 * equally (DrivingAirLph), and updates their flow. Step 0 does this every step; the light and
+	 * air pump actions do it at once, so the panels show the new flow.
+	 */
+	static void UpdateAirDrivenFilters(FAquariaTankState& Tank, double LightLevel, const FAquariaSimTuning& Tuning);
+
+	/**
+	 * Puts a filter of another model in a filter's place. It keeps the filter's id, tank and
+	 * switch; its pump is new and its energy meter starts at 0. Its media are the model's, new;
+	 * what the old media held (debris, a chemical medium's load) leaves the tank, recorded as
+	 * removed by maintenance. The bacteria move with the biological media: each group's population
+	 * (capacity x maturity, summed) is spread evenly over the new media that host bacteria, up to
+	 * full maturity, and what does not fit is lost (PreviewFilterSwap). Returns false, changing
+	 * nothing, if the filter does not exist or Model is not usable (IsUsableFilterModel).
+	 */
+	static bool ReplaceFilter(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& FilterId, const FAquariaFilterModelSpec& Model);
+
+	/** What ReplaceFilter would do with this filter's bacteria if it swapped it for Model. */
+	static FAquariaFilterSwapPreview PreviewFilterSwap(const FAquariaFilterState& Filter, const FAquariaFilterModelSpec& Model);
+
+	/**
+	 * True when Model is usable: a model id; flow, power and rated volume finite and at least 0;
+	 * media resistance 0..1; surface agitation and air lift within their bounds; every medium
+	 * usable (IsUsableMedium). Otherwise appends one message per problem, each starting with Where.
+	 */
+	static bool IsUsableFilterModel(const FAquariaFilterModelSpec& Model, const FString& Where, TArray<FString>& OutErrors);
+
+	/**
+	 * Surface gas exchange the filters' flow gives now, as filter turnovers per hour: each filter's
+	 * flow x its SurfaceAgitation, over the volume. GetGasExchangePerHour uses it.
+	 */
+	static double GetAgitatingTurnoversPerHour(const FAquariaTankState& Tank);
 
 	// ---------------------------------------------------------------- Heat and heaters (M12)
 

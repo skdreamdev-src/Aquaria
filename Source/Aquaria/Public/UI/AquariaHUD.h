@@ -124,6 +124,13 @@ public:
 	bool ReplaceAirPump(const FGuid& AirPumpId, FName ModelId);
 
 	/**
+	 * Puts a filter of model ModelId from the equipment catalog in the tank's first filter's place
+	 * (M14; AAquariaTankActor::ReplaceFilter: new media, the bacteria moved over) and says what
+	 * moved over. Returns false, saying why, if nothing was done.
+	 */
+	bool ReplaceFilter(const FGuid& FilterId, FName ModelId);
+
+	/**
 	 * Saves the world into the quick slot and shows the result. Returns false if nothing was
 	 * saved. A save on disk that this session neither made nor loaded holds progress it has not
 	 * seen: the first request then only says so, and a second within a few seconds saves.

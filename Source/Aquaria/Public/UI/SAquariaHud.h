@@ -118,7 +118,9 @@ struct AQUARIA_API FAquariaHudAction
 		/** Set air pump EquipmentId's mode to AirMode. */
 		SetAirPumpMode,
 		/** Put an air pump of model DefinitionId in air pump EquipmentId's place. */
-		ReplaceAirPump
+		ReplaceAirPump,
+		/** Put a filter of model DefinitionId in filter FilterId's place (M14). */
+		ReplaceFilter
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -172,6 +174,8 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeReplaceLight(const FGuid& LightId, FName ModelId);
 	static FAquariaHudAction MakeSetAirPumpMode(const FGuid& AirPumpId, EAquariaAirPumpMode Mode);
 	static FAquariaHudAction MakeReplaceAirPump(const FGuid& AirPumpId, FName ModelId);
+	/** Swapping a filter replaces every medium, so it asks for confirmation (bNeedsConfirmation). */
+	static FAquariaHudAction MakeReplaceFilter(const FGuid& FilterId, FName ModelId, bool bNeedsConfirmation);
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -204,6 +208,7 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(const FGuid& /*LightId*/, FName /*ModelId*/)> ReplaceLight;
 	TFunction<void(const FGuid& /*AirPumpId*/, EAquariaAirPumpMode)> SetAirPumpMode;
 	TFunction<void(const FGuid& /*AirPumpId*/, FName /*ModelId*/)> ReplaceAirPump;
+	TFunction<void(const FGuid& /*FilterId*/, FName /*ModelId*/)> ReplaceFilter;
 };
 
 /**

@@ -52,6 +52,25 @@ bool UAquariaFilterModelDefinition::Validate(TArray<FString>& OutErrors) const
 	{
 		OutErrors.Add(FString::Printf(TEXT("MediaResistanceFactor must be within 0.05..1 (is %g)."), Spec.MediaResistanceFactor));
 	}
+	// Filter types (M14): how much the return stirs the surface, and what drives the water.
+	if (!IsWithin(Spec.SurfaceAgitation, 0.0, FAquariaFilterModelSpec::MaxSurfaceAgitation))
+	{
+		OutErrors.Add(FString::Printf(TEXT("SurfaceAgitation must be within 0..%g (is %g)."), FAquariaFilterModelSpec::MaxSurfaceAgitation, Spec.SurfaceAgitation));
+	}
+	if (!IsWithin(Spec.AirLiftWaterPerAir, 0.0, FAquariaFilterModelSpec::MaxAirLiftWaterPerAir))
+	{
+		OutErrors.Add(FString::Printf(TEXT("AirLiftWaterPerAir must be within 0..%g (is %g)."), FAquariaFilterModelSpec::MaxAirLiftWaterPerAir, Spec.AirLiftWaterPerAir));
+	}
+	else if ((FilterType == EAquariaFilterType::Sponge) != Spec.IsAirDriven())
+	{
+		OutErrors.Add(FilterType == EAquariaFilterType::Sponge
+			? TEXT("A sponge filter is driven by the air pump's air: it needs AirLiftWaterPerAir > 0.")
+			: TEXT("Only a sponge filter is driven by air: AirLiftWaterPerAir must be 0 for a filter with its own pump."));
+	}
+	if (Spec.IsAirDriven() && Spec.PowerW != 0.0)
+	{
+		OutErrors.Add(FString::Printf(TEXT("An air-driven filter uses no power of its own (the air pump drives it): PowerW must be 0 (is %g)."), Spec.PowerW));
+	}
 
 	bool bHasMechanical = false;
 	bool bHasBiological = false;
@@ -107,6 +126,14 @@ bool UAquariaFilterModelDefinition::Validate(TArray<FString>& OutErrors) const
 	if (!IsWithin(IntakePipeRadiusCm, 0.3, 5.0) || !IsWithin(OutletPipeRadiusCm, 0.3, 5.0))
 	{
 		OutErrors.Add(FString::Printf(TEXT("Pipe radii must be within 0.3..5 cm (intake %g, outlet %g)."), IntakePipeRadiusCm, OutletPipeRadiusCm));
+	}
+	// An internal filter's outlet and a sponge filter's lift tube stand on the body's axis (M14):
+	// wider than the body, they would reach past the room the fit checks leave it.
+	else if ((FilterType == EAquariaFilterType::Internal || FilterType == EAquariaFilterType::Sponge)
+		&& OutletPipeRadiusCm > 0.5 * FMath::Min(FootprintCm.X, FootprintCm.Y))
+	{
+		OutErrors.Add(FString::Printf(TEXT("OutletPipeRadiusCm (%g) must be at most the body's radius, half the smaller of FootprintCm X and Y (%g): the %s stands on the body's axis."),
+			OutletPipeRadiusCm, 0.5 * FMath::Min(FootprintCm.X, FootprintCm.Y), FilterType == EAquariaFilterType::Sponge ? TEXT("lift tube") : TEXT("outlet")));
 	}
 	return OutErrors.Num() == ErrorsBefore;
 }

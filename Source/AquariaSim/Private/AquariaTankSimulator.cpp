@@ -41,6 +41,25 @@ namespace AquariaTankSimulatorImpl
 		Slot.ChemicalEfficiency = FMath::Clamp(Medium.ChemicalEfficiency, 0.0, 1.0);
 	}
 
+	/** A filter's flow (L/h) weighted by how much its return stirs the surface (M14), for the gas exchange. */
+	double AgitatingLph(const FAquariaFilterState& Filter, double FlowLph)
+	{
+		const double Flow = FMath::IsFinite(FlowLph) ? FMath::Max(FlowLph, 0.0) : 0.0;
+		const double Agitation = FMath::IsFinite(Filter.SurfaceAgitation) ? FMath::Clamp(Filter.SurfaceAgitation, 0.0, FAquariaFilterModelSpec::MaxSurfaceAgitation) : 1.0;
+		return Flow * Agitation;
+	}
+
+	/**
+	 * Gives the air-driven filters the air the pumps push now (after an action that changes the
+	 * light or the air). The tank's own actions have no tuning, so the flow uses the default's
+	 * clogging terms; the host's actions then refresh it with the host's tuning
+	 * (FAquariaSimulation), and step 0 does every step.
+	 */
+	void RefreshAirDriven(FAquariaTankState& Tank)
+	{
+		FAquariaTankSimulator::UpdateAirDrivenFilters(Tank, FAquariaTankSimulator::GetLightLevel(Tank), FAquariaSimTuning());
+	}
+
 	/** Empties a slot of what the old medium held, recording the nitrogen that leaves with it. */
 	void EmptyMedium(FAquariaTankState& Tank, FAquariaMediaSlotState& Slot)
 	{
@@ -346,6 +365,7 @@ namespace AquariaTankSimulatorImpl
 		for (FAquariaFilterState& Filter : Tank.Filters)
 		{
 			SanitizeNonNegative(Filter.CurrentFlowLph, Corrections);
+			SanitizeNonNegative(Filter.DrivingAirLph, Corrections);
 			for (FAquariaMediaSlotState& Slot : Filter.MediaSlots)
 			{
 				NitrogenAdded += SanitizeNonNegative(Slot.DebrisOrganicNMgN, Corrections);
@@ -485,6 +505,8 @@ FAquariaFilterState& FAquariaTankSimulator::InstallFilter(FAquariaTankState& Tan
 	Filter.PowerW = FMath::Max(Model.PowerW, 0.0);
 	Filter.RatedTankVolumeL = FMath::Max(Model.RatedTankVolumeL, 0.0);
 	Filter.MediaResistanceFactor = FMath::Clamp(Model.MediaResistanceFactor, 0.0, 1.0);
+	Filter.SurfaceAgitation = FMath::Clamp(FMath::IsFinite(Model.SurfaceAgitation) ? Model.SurfaceAgitation : 1.0, 0.0, FAquariaFilterModelSpec::MaxSurfaceAgitation);
+	Filter.AirLiftWaterPerAir = FMath::Clamp(FMath::IsFinite(Model.AirLiftWaterPerAir) ? Model.AirLiftWaterPerAir : 0.0, 0.0, FAquariaFilterModelSpec::MaxAirLiftWaterPerAir);
 
 	for (int32 SlotIndex = 0; SlotIndex < Model.MediaSlots.Num(); ++SlotIndex)
 	{
@@ -506,7 +528,12 @@ FAquariaFilterState& FAquariaTankSimulator::InstallFilter(FAquariaTankState& Tan
 	}
 	// Report the flow from the start, not only after the first step: new media are clean, so the
 	// clogging terms (the only tuning the flow uses) are zero and default tuning gives the same flow.
+	// An air-driven filter takes its share of the air the pumps push now (M14).
 	Filter.CurrentFlowLph = FAquariaFiltration::ComputeEffectiveFlowLph(Filter, FAquariaSimTuning());
+	if (Filter.IsAirDriven())
+	{
+		AquariaTankSimulatorImpl::RefreshAirDriven(Tank);
+	}
 	return Filter;
 }
 
@@ -562,6 +589,8 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 				Report.AirPumpOnSeconds += DtSeconds;
 			}
 		}
+		// Air-driven filters (M14) flow on the air the running pumps push (their flow is set in step 4).
+		UpdateAirDrivenFilters(Tank, LightLevel, Tuning);
 	}
 
 	// 1. Fish: stress and health (judged on the water at the start of the step), hunger, ammonia
@@ -839,11 +868,9 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 
 	// 4. Filtration: flow, mechanical capture, biological conversion, then chemical media (M11) on
 	//    what the bacteria left.
-	double TotalFlowLph = 0.0;
 	for (FAquariaFilterState& Filter : Tank.Filters)
 	{
 		Filter.CurrentFlowLph = FAquariaFiltration::ComputeEffectiveFlowLph(Filter, Tuning);
-		TotalFlowLph += Filter.CurrentFlowLph;
 		if (Filter.bPowered)
 		{
 			Filter.EnergyUsedWh += Filter.PowerW * DtHours;
@@ -863,10 +890,8 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 	Report.OxygenConsumedMg += Consumed;
 
 	const double SaturationMg = AquariaUnits::OxygenSaturationMgPerL(Water.TemperatureC) * Water.VolumeL;
-	const double TurnoversPerHour = Water.VolumeL > 0.0 ? TotalFlowLph / Water.VolumeL : 0.0;
-	const double AirTurnoversPerHour = Water.VolumeL > 0.0 ? GetRunningAirflowLph(Tank, LightLevel) / Water.VolumeL : 0.0;
-	const double ExchangePerHour = FMath::Max(Tuning.BaseReaerationPerHour + Tuning.FlowReaerationPerTurnover * TurnoversPerHour
-		+ Tuning.AirReaerationPerAirTurnover * AirTurnoversPerHour, 0.0);
+	// The still surface, the filters' flow as each stirs it (M14) and the running air pumps' air.
+	const double ExchangePerHour = GetGasExchangePerHour(Tank, Tuning, GetRunningAirflowLph(Tank, LightLevel));
 	const double OxygenBefore = Water.DissolvedOxygenMg;
 	Water.DissolvedOxygenMg = SaturationMg - (SaturationMg - OxygenBefore) * FMath::Exp(-ExchangePerHour * DtHours);
 	Report.OxygenExchangedMg += Water.DissolvedOxygenMg - OxygenBefore;
@@ -1170,6 +1195,7 @@ FAquariaLightState& FAquariaTankSimulator::InstallLight(FAquariaTankState& Tank,
 	Light.OnHour = FMath::Clamp(FMath::IsFinite(OnHour) ? OnHour : 10.0, 0.0, 24.0);
 	Light.OffHour = FMath::Clamp(FMath::IsFinite(OffHour) ? OffHour : 20.0, 0.0, 24.0);
 	Light.InstalledAtSimSeconds = Tank.SimTimeSeconds;
+	AquariaTankSimulatorImpl::RefreshAirDriven(Tank);
 	return Light;
 }
 
@@ -1183,6 +1209,7 @@ bool FAquariaTankSimulator::SetLightSchedule(FAquariaTankState& Tank, const FGui
 	}
 	Light->OnHour = OnHour;
 	Light->OffHour = OffHour;
+	AquariaTankSimulatorImpl::RefreshAirDriven(Tank);
 	return true;
 }
 
@@ -1194,6 +1221,7 @@ bool FAquariaTankSimulator::SetLightPowered(FAquariaTankState& Tank, const FGuid
 		return false;
 	}
 	Light->bPowered = bPowered;
+	AquariaTankSimulatorImpl::RefreshAirDriven(Tank);
 	return true;
 }
 
@@ -1219,6 +1247,7 @@ bool FAquariaTankSimulator::ReplaceLight(FAquariaTankState& Tank, const FGuid& L
 	Replacement.bPowered = Light->bPowered;
 	Replacement.InstalledAtSimSeconds = Tank.SimTimeSeconds;
 	*Light = Replacement;
+	AquariaTankSimulatorImpl::RefreshAirDriven(Tank);
 	return true;
 }
 
@@ -1250,6 +1279,7 @@ FAquariaAirPumpState& FAquariaTankSimulator::InstallAirPump(FAquariaTankState& T
 	Pump.AirflowLph = FMath::Clamp(FMath::IsFinite(Model.AirflowLph) ? Model.AirflowLph : 0.0, 0.0, FAquariaAirPumpSpec::MaxAirflowLph);
 	Pump.Mode = IsAirPumpMode(Mode) ? Mode : EAquariaAirPumpMode::Off;
 	Pump.InstalledAtSimSeconds = Tank.SimTimeSeconds;
+	AquariaTankSimulatorImpl::RefreshAirDriven(Tank);
 	return Pump;
 }
 
@@ -1261,6 +1291,7 @@ bool FAquariaTankSimulator::SetAirPumpMode(FAquariaTankState& Tank, const FGuid&
 		return false;
 	}
 	Pump->Mode = Mode;
+	AquariaTankSimulatorImpl::RefreshAirDriven(Tank);
 	return true;
 }
 
@@ -1284,6 +1315,7 @@ bool FAquariaTankSimulator::ReplaceAirPump(FAquariaTankState& Tank, const FGuid&
 	Replacement.Mode = Pump->Mode;
 	Replacement.InstalledAtSimSeconds = Tank.SimTimeSeconds;
 	*Pump = Replacement;
+	AquariaTankSimulatorImpl::RefreshAirDriven(Tank);
 	return true;
 }
 
@@ -1654,13 +1686,169 @@ double FAquariaTankSimulator::GetGasExchangePerHour(const FAquariaTankState& Tan
 	{
 		return FMath::Max(Tuning.BaseReaerationPerHour, 0.0);
 	}
-	double FlowLph = 0.0;
+	const double Air = FMath::IsFinite(AirflowLph) ? FMath::Max(AirflowLph, 0.0) : 0.0;
+	return FMath::Max(Tuning.BaseReaerationPerHour + Tuning.FlowReaerationPerTurnover * GetAgitatingTurnoversPerHour(Tank)
+		+ Tuning.AirReaerationPerAirTurnover * Air / VolumeL, 0.0);
+}
+
+double FAquariaTankSimulator::GetAgitatingTurnoversPerHour(const FAquariaTankState& Tank)
+{
+	const double VolumeL = Tank.Water.VolumeL;
+	if (!(VolumeL > 0.0))
+	{
+		return 0.0;
+	}
+	double AgitatingLph = 0.0;
 	for (const FAquariaFilterState& Filter : Tank.Filters)
 	{
-		FlowLph += FMath::Max(Filter.CurrentFlowLph, 0.0);
+		AgitatingLph += AquariaTankSimulatorImpl::AgitatingLph(Filter, Filter.CurrentFlowLph);
+	}
+	return AgitatingLph / VolumeL;
+}
+
+double FAquariaTankSimulator::GetGasExchangePerHourAtAirflow(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double AirflowLph)
+{
+	const double VolumeL = Tank.Water.VolumeL;
+	if (!(VolumeL > 0.0))
+	{
+		return FMath::Max(Tuning.BaseReaerationPerHour, 0.0);
 	}
 	const double Air = FMath::IsFinite(AirflowLph) ? FMath::Max(AirflowLph, 0.0) : 0.0;
-	return FMath::Max(Tuning.BaseReaerationPerHour + Tuning.FlowReaerationPerTurnover * FlowLph / VolumeL + Tuning.AirReaerationPerAirTurnover * Air / VolumeL, 0.0);
+	const int32 AirDriven = Tank.Filters.FilterByPredicate([](const FAquariaFilterState& Filter) { return Filter.IsAirDriven(); }).Num();
+	double AgitatingLph = 0.0;
+	for (const FAquariaFilterState& Filter : Tank.Filters)
+	{
+		// The air-driven filters share this air as UpdateAirDrivenFilters shares the pumps'.
+		const double Flow = Filter.IsAirDriven() ? FAquariaFiltration::ComputeEffectiveFlowLph(Filter, Tuning, Air / AirDriven) : Filter.CurrentFlowLph;
+		AgitatingLph += AquariaTankSimulatorImpl::AgitatingLph(Filter, Flow);
+	}
+	return FMath::Max(Tuning.BaseReaerationPerHour + Tuning.FlowReaerationPerTurnover * AgitatingLph / VolumeL
+		+ Tuning.AirReaerationPerAirTurnover * Air / VolumeL, 0.0);
+}
+
+void FAquariaTankSimulator::UpdateAirDrivenFilters(FAquariaTankState& Tank, double LightLevel, const FAquariaSimTuning& Tuning)
+{
+	int32 AirDriven = 0;
+	for (const FAquariaFilterState& Filter : Tank.Filters)
+	{
+		AirDriven += Filter.IsAirDriven() ? 1 : 0;
+	}
+	if (AirDriven == 0)
+	{
+		return;
+	}
+	// Simplified: one gang valve shares the pumps' air equally among the air-driven filters. The
+	// air still breaks the surface (in their lift tubes), so it counts for gas exchange as before.
+	const double Share = GetRunningAirflowLph(Tank, LightLevel) / AirDriven;
+	for (FAquariaFilterState& Filter : Tank.Filters)
+	{
+		if (Filter.IsAirDriven())
+		{
+			Filter.DrivingAirLph = FMath::IsFinite(Share) ? FMath::Max(Share, 0.0) : 0.0;
+			Filter.CurrentFlowLph = FAquariaFiltration::ComputeEffectiveFlowLph(Filter, Tuning);
+		}
+	}
+}
+
+FAquariaFilterSwapPreview FAquariaTankSimulator::PreviewFilterSwap(const FAquariaFilterState& Filter, const FAquariaFilterModelSpec& Model)
+{
+	FAquariaFilterSwapPreview Preview;
+	double AobPopulation = 0.0;
+	double NobPopulation = 0.0;
+	for (const FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+	{
+		const double Capacity = FMath::IsFinite(Slot.BioCapacityMgNPerDay) ? FMath::Max(Slot.BioCapacityMgNPerDay, 0.0) : 0.0;
+		Preview.OldBioCapacityMgNPerDay += Capacity;
+		AobPopulation += Capacity * FMath::Clamp(Slot.AobMaturity, 0.0, 1.0);
+		NobPopulation += Capacity * FMath::Clamp(Slot.NobMaturity, 0.0, 1.0);
+	}
+	for (const FAquariaMediaSlotSpec& Slot : Model.MediaSlots)
+	{
+		Preview.NewBioCapacityMgNPerDay += FMath::IsFinite(Slot.BioCapacityMgNPerDay) ? FMath::Max(Slot.BioCapacityMgNPerDay, 0.0) : 0.0;
+	}
+	const double NewCapacity = Preview.NewBioCapacityMgNPerDay;
+	Preview.AobMaturity = NewCapacity > 0.0 ? FMath::Min(AobPopulation / NewCapacity, 1.0) : 0.0;
+	Preview.NobMaturity = NewCapacity > 0.0 ? FMath::Min(NobPopulation / NewCapacity, 1.0) : 0.0;
+	const double Before = AobPopulation + NobPopulation;
+	const double After = NewCapacity * (Preview.AobMaturity + Preview.NobMaturity);
+	Preview.KeptShare = Before > 0.0 ? FMath::Clamp(After / Before, 0.0, 1.0) : 1.0;
+	Preview.NewWorkingCapacityMgNPerDay = NewCapacity * FMath::Min(Preview.AobMaturity, Preview.NobMaturity);
+	return Preview;
+}
+
+bool FAquariaTankSimulator::ReplaceFilter(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& FilterId, const FAquariaFilterModelSpec& Model)
+{
+	const int32 Index = Tank.Filters.IndexOfByPredicate([&FilterId](const FAquariaFilterState& Filter) { return Filter.FilterId == FilterId; });
+	if (Index == INDEX_NONE)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("ReplaceFilter: filter %s not found in tank %s."), *FilterId.ToString(), *Tank.TankId.ToString());
+		return false;
+	}
+	TArray<FString> Errors;
+	if (!IsUsableFilterModel(Model, TEXT("Filter"), Errors))
+	{
+		for (const FString& Error : Errors)
+		{
+			UE_LOG(LogAquariaSim, Warning, TEXT("ReplaceFilter: %s"), *Error);
+		}
+		return false;
+	}
+	FAquariaFilterState Old = Tank.Filters[Index];
+	const FAquariaFilterSwapPreview Preview = PreviewFilterSwap(Old, Model);
+	// What the old media held leaves with them (the bacteria move, below).
+	for (FAquariaMediaSlotState& Slot : Old.MediaSlots)
+	{
+		AquariaTankSimulatorImpl::EmptyMedium(Tank, Slot);
+	}
+
+	// Install the new model in place: same id, tank and switch; a new pump and energy meter.
+	FAquariaTankState Scratch;
+	Scratch.TankId = Tank.TankId;
+	Scratch.SimTimeSeconds = Tank.SimTimeSeconds;
+	FAquariaFilterState Replacement = InstallFilter(Scratch, Model, Old.FilterId);
+	Replacement.bPowered = Old.bPowered;
+	for (FAquariaMediaSlotState& Slot : Replacement.MediaSlots)
+	{
+		if (Slot.BioCapacityMgNPerDay > 0.0)
+		{
+			Slot.AobMaturity = Preview.AobMaturity;
+			Slot.NobMaturity = Preview.NobMaturity;
+		}
+	}
+	Tank.Filters[Index] = MoveTemp(Replacement);
+	FAquariaFilterState& Installed = Tank.Filters[Index];
+	Installed.CurrentFlowLph = FAquariaFiltration::ComputeEffectiveFlowLph(Installed, Tuning);
+	UpdateAirDrivenFilters(Tank, GetLightLevel(Tank), Tuning);
+	return true;
+}
+
+bool FAquariaTankSimulator::IsUsableFilterModel(const FAquariaFilterModelSpec& Model, const FString& Where, TArray<FString>& OutErrors)
+{
+	const int32 ErrorsBefore = OutErrors.Num();
+	auto Fail = [&](const FString& Message) { OutErrors.Add(FString::Printf(TEXT("%s: %s"), *Where, *Message)); };
+	if (Model.ModelId.IsNone())
+	{
+		Fail(TEXT("ModelId is not set."));
+	}
+	auto Within = [&](const TCHAR* Name, double Value, double Min, double Max)
+	{
+		if (!FMath::IsFinite(Value) || Value < Min || Value > Max)
+		{
+			Fail(FString::Printf(TEXT("%s must be within %g..%g (is %g)."), Name, Min, Max, Value));
+		}
+	};
+	constexpr double Huge = 1.0e9;
+	Within(TEXT("NominalFlowLph"), Model.NominalFlowLph, 0.0, Huge);
+	Within(TEXT("PowerW"), Model.PowerW, 0.0, Huge);
+	Within(TEXT("RatedTankVolumeL"), Model.RatedTankVolumeL, 0.0, Huge);
+	Within(TEXT("MediaResistanceFactor"), Model.MediaResistanceFactor, 0.0, 1.0);
+	Within(TEXT("SurfaceAgitation"), Model.SurfaceAgitation, 0.0, FAquariaFilterModelSpec::MaxSurfaceAgitation);
+	Within(TEXT("AirLiftWaterPerAir"), Model.AirLiftWaterPerAir, 0.0, FAquariaFilterModelSpec::MaxAirLiftWaterPerAir);
+	for (int32 SlotIndex = 0; SlotIndex < Model.MediaSlots.Num(); ++SlotIndex)
+	{
+		IsUsableMedium(Model.MediaSlots[SlotIndex], FString::Printf(TEXT("%s: media slot %d"), *Where, SlotIndex + 1), OutErrors);
+	}
+	return OutErrors.Num() == ErrorsBefore;
 }
 
 double FAquariaTankSimulator::GetPlantLightFactor(double LightLevel, const FAquariaPlantSpec& Spec)

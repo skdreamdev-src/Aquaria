@@ -73,7 +73,9 @@ enum class EAquariaAirPumpFitProblem : uint8
 	/** The stone or airline is within ClearanceCm of the heater. */
 	Heater,
 	/** The pump's body is within ClearanceCm of the filter's canister on the stand's shelf. */
-	Canister
+	Canister,
+	/** The airline behind the tank is within ClearanceCm of a hang-on-back filter's box (M14). */
+	FilterBody
 };
 
 /** Where one air pump, its airline and its air stone go in one tank. */
@@ -82,8 +84,13 @@ struct AQUARIA_API FAquariaAirPumpLayout
 	TArray<FAquariaLightAirPart> Parts;
 	/** The stone and the airline in the water: fish swim around them, aquascape items keep clear. */
 	TArray<FAquariaSwimObstacle> Obstacles;
-	/** Centre of the air stone, tank-local cm (where the bubbles rise from). */
+	/**
+	 * Centre of the air stone, tank-local cm (where the bubbles rise from); with a sponge filter,
+	 * the foot of its lift tube on the substrate, inside the sponge (the bubbles rise inside the tube).
+	 */
 	FVector Stone = FVector::ZeroVector;
+	/** The pump drives an air-driven filter (M14): its airline goes into the filter's lift tube, and there is no air stone. */
+	bool bDrivesFilter = false;
 
 	bool IsEmpty() const { return Parts.IsEmpty(); }
 };
@@ -92,7 +99,9 @@ struct AQUARIA_API FAquariaAirPumpLayout
  * Where an air pump's parts go (M13): the air stone lies on the substrate near the back glass,
  * right of the tank's middle (between the planted back and the filter's intake in the corner);
  * its airline climbs the back glass and goes over the rim, down behind the tank to the pump, which
- * stands on the stand's shelf, left of the filter's canister. Compact and secondary.
+ * stands on the stand's shelf, left of the filter's canister. Compact and secondary. With an
+ * air-driven sponge filter (M14) the pump drives the filter instead: its airline goes from the top
+ * of the filter's lift tube over the rim to the pump, and there is no air stone.
  */
 namespace AquariaAirPumpLayout
 {
@@ -110,13 +119,18 @@ namespace AquariaAirPumpLayout
 	/** Space kept between the stone (and airline) and the filter's pipes, the heater and the aquascape, cm. */
 	inline constexpr double ClearanceCm = 1.0;
 
-	/** The layout for an air pump of this model in a tank of this geometry; empty without a model. */
-	AQUARIA_API FAquariaAirPumpLayout Compute(const FAquariaTankGeometry& Geometry, const UAquariaAirPumpDefinition* Model);
+	/**
+	 * The layout for an air pump of this model in a tank of this geometry; empty without a model.
+	 * With a FilterLayout that takes air (a sponge filter), the airline goes into the filter.
+	 */
+	AQUARIA_API FAquariaAirPumpLayout Compute(const FAquariaTankGeometry& Geometry, const UAquariaAirPumpDefinition* Model, const FAquariaFilterLayout* FilterLayout = nullptr);
 
 	/**
-	 * Checks that the stone and airline fit where Compute puts them: inside the glass and
-	 * ClearanceCm from the filter's pipes and the heater; and that the pump's body stands on the
-	 * shelf ClearanceCm from the filter's canister. Appends a message per problem; true if it fits.
+	 * Checks that the stone and airline fit where Compute puts them (with this filter): inside the
+	 * glass and ClearanceCm from the filter's parts in the water and the heater; that the pump's
+	 * body stands on the shelf ClearanceCm from the filter's canister; and that the airline behind
+	 * the tank keeps ClearanceCm from a hang-on-back filter's box. With a sponge filter there is no
+	 * stone to check. Appends a message per problem; true if it fits.
 	 */
 	AQUARIA_API bool CheckFits(const FAquariaTankGeometry& Geometry, const UAquariaAirPumpDefinition& Model, const FAquariaFilterLayout& FilterLayout,
 		const TArray<FAquariaSwimObstacle>& HeaterObstacles, TArray<FString>& OutErrors);
@@ -127,4 +141,13 @@ namespace AquariaAirPumpLayout
 
 	/** True when every capsule of Others is at least ClearanceCm from the stone and its airline. */
 	AQUARIA_API bool IsClearOf(const TArray<FAquariaSwimObstacle>& AirObstacles, const TArray<FAquariaSwimObstacle>& Others);
+
+	/**
+	 * Gap (cm) between a capsule and a cylinder drawn with flat ends between Cylinder's points
+	 * (a hang-on-back filter's box, M14): beside an end it is measured to the flat end, not to a
+	 * rounded cap the cylinder's radius further out. Exact for a capsule square to the cylinder's
+	 * axis (the airline's runs past the box); otherwise the capsule gap, which is never larger.
+	 * Negative when they overlap.
+	 */
+	AQUARIA_API double CylinderGapCm(const FAquariaSwimObstacle& Capsule, const FAquariaSwimObstacle& Cylinder);
 }

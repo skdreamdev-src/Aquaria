@@ -235,6 +235,13 @@ public:
 	/** Puts an air pump of another model in one pump's place (FAquariaTankSimulator::ReplaceAirPump) and broadcasts OnTankChanged. False, changing nothing, if refused. */
 	bool ReplaceAirPump(const FGuid& TankId, const FGuid& AirPumpId, const FAquariaAirPumpSpec& Model);
 
+	/**
+	 * Puts a filter of another model in one filter's place (FAquariaTankSimulator::ReplaceFilter:
+	 * same id and switch, new media, the bacteria moved over) and broadcasts OnTankChanged (M14).
+	 * False, changing nothing, if refused.
+	 */
+	bool ReplaceFilter(const FGuid& TankId, const FGuid& FilterId, const FAquariaFilterModelSpec& Model);
+
 	/** Advances the simulation by a real-time delta (what Tick does). Returns the steps run. */
 	int32 AdvanceRealTime(double RealDeltaSeconds);
 

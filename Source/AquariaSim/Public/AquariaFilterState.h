@@ -104,8 +104,31 @@ struct AQUARIASIM_API FAquariaFilterModelSpec
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Filter")
 	double MediaResistanceFactor = 1.0;
 
+	/**
+	 * How much the filter's return stirs the surface for each litre it moves (M14; a gameplay
+	 * figure): 1 is a return just under the surface, as a canister's nozzle. A hang-on-back's
+	 * waterfall stirs it more, a sponge filter's lift tube less. More stirring trades gas faster:
+	 * more oxygen in, and more of the plants' CO2 out.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Filter")
+	double SurfaceAgitation = 1.0;
+
+	/**
+	 * Litres of water an air-driven filter (a sponge filter) lifts for each litre of air (M14);
+	 * 0 for a filter with its own pump. An air-driven filter flows only while the tank's air pumps
+	 * run, up to NominalFlowLph, and its PowerW is 0: the air pump drives it.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Filter")
+	double AirLiftWaterPerAir = 0.0;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Filter")
 	TArray<FAquariaMediaSlotSpec> MediaSlots;
+
+	/** Bounds for a filter model's values (sanity bounds for content and saves). */
+	static constexpr double MaxSurfaceAgitation = 5.0;
+	static constexpr double MaxAirLiftWaterPerAir = 10.0;
+
+	bool IsAirDriven() const { return AirLiftWaterPerAir > 0.0; }
 };
 
 /** Runtime state of one installed medium. */
@@ -211,6 +234,21 @@ struct AQUARIASIM_API FAquariaFilterState
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Filter")
 	double MediaResistanceFactor = 1.0;
 
+	/** See FAquariaFilterModelSpec::SurfaceAgitation (M14). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Filter")
+	double SurfaceAgitation = 1.0;
+
+	/** See FAquariaFilterModelSpec::AirLiftWaterPerAir (M14). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Filter")
+	double AirLiftWaterPerAir = 0.0;
+
+	/**
+	 * The air an air-driven filter got on the last step, L/h (M14): the tank's running air pumps'
+	 * airflow, shared equally among its air-driven filters. 0 for a filter with its own pump.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Filter")
+	double DrivingAirLph = 0.0;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Filter")
 	bool bPowered = true;
 
@@ -228,4 +266,6 @@ struct AQUARIASIM_API FAquariaFilterState
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Filter")
 	TArray<FAquariaMediaSlotState> MediaSlots;
+
+	bool IsAirDriven() const { return AirLiftWaterPerAir > 0.0; }
 };

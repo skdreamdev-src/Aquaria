@@ -119,16 +119,18 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 				OutErrors.Add(FString::Printf(TEXT("Filter %s: %s"), *FilterModel->GetName(), *Error));
 			}
 		}
-		if (UAquariaFilterComponent::HasLayout(FilterModel))
+		// Each filter type has its own layout and fit checks (M14).
+		UAquariaFilterComponent::CheckFits(Geometry, *FilterModel, OutErrors);
+		if (FilterModel->Spec.IsAirDriven() && (!Setup.AirPumpModel || Setup.AirPumpMode == EAquariaAirPumpMode::Off))
 		{
-			UAquariaFilterComponent::CheckCanisterSize(*FilterModel, OutErrors);
-			UAquariaFilterComponent::CheckFitsStand(Geometry, *FilterModel, OutErrors);
-			UAquariaFilterComponent::CheckPipesFit(Geometry, *FilterModel, OutErrors);
+			OutWarnings.Add(FString::Printf(TEXT("Filter %s is driven by the air pump's air, but the tank starts with %s: it does not flow until the player runs one."),
+				*FilterModel->GetName(), Setup.AirPumpModel ? TEXT("its air pump off") : TEXT("no air pump")));
 		}
-		else
+		// A catalog that offers no filters offers no swaps, so there is nothing to put back.
+		if (Setup.EquipmentCatalog && !Setup.EquipmentCatalog->GetFilters().IsEmpty() && Setup.EquipmentCatalog->FindFilter(FilterModel->GetModelId()) != FilterModel)
 		{
-			OutWarnings.Add(FString::Printf(TEXT("Filter %s is a %s filter; this build draws only canister filters, so it is simulated but not shown."),
-				*FilterModel->GetName(), *UEnum::GetDisplayValueAsText(FilterModel->FilterType).ToString()));
+			OutWarnings.Add(FString::Printf(TEXT("Filter %s is not among the filters of equipment catalog %s, so once replaced it cannot be put back."),
+				*FilterModel->GetName(), *Setup.EquipmentCatalog->GetName()));
 		}
 		const double VolumeL = Geometry.GetWaterVolumeL();
 		if (VolumeL > FilterModel->Spec.RatedTankVolumeL)
@@ -243,7 +245,8 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 		OutWarnings.Add(TEXT("No light (LightModel) is assigned, so the tank is dark: plants and algae cannot grow."));
 	}
 
-	// Air pump: optional; its stone must keep clear of the filter's pipes and the heater.
+	// Air pump: optional; its stone must keep clear of the filter's pipes and the heater (with a
+	// sponge filter it drives the filter instead, M14).
 	if (const UAquariaAirPumpDefinition* Pump = Setup.AirPumpModel)
 	{
 		const FString PumpName = Pump->GetEquipmentId().IsNone() ? Pump->GetName() : Pump->GetEquipmentId().ToString();
@@ -364,7 +367,7 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 	Context.Geometry = Geometry;
 	Context.FilterLayout = UAquariaFilterComponent::ComputeLayout(Geometry, FilterModel);
 	Context.HeaterObstacles = AquariaHeaterLayout::Compute(Geometry, Heater).Obstacles;
-	Context.AirObstacles = AquariaAirPumpLayout::Compute(Geometry, Setup.AirPumpModel).Obstacles;
+	Context.AirObstacles = AquariaAirPumpLayout::Compute(Geometry, Setup.AirPumpModel, &Context.FilterLayout).Obstacles;
 	Context.Catalog = Setup.ScapeCatalog;
 	for (int32 Index = 0; Index < Setup.Scape.Num(); ++Index)
 	{

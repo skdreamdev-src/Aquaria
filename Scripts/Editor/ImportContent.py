@@ -10,7 +10,7 @@
 - Data/equipment.json     -> /Game/Aquaria/Data/Equipment/<asset_name> (UAquariaHeaterDefinition for kind
   "heater", UAquariaLightDefinition for "light", UAquariaAirPumpDefinition for "air_pump"), and
   /Game/Aquaria/Data/Equipment/<catalog_asset_name> (UAquariaEquipmentCatalog) listing every entry
-  in file order
+  in file order, and every filter model of filter_models.json (its Filters, in that file's order)
 - Data/tank_setup.json    -> the single AAquariaTankActor in the startup map (created if missing),
   including its TankId (tank_id), so the startup tank's identity is reproducible, its aquascape
   catalog and starting aquascape, its filter media catalog, its room, its heater, light and air
@@ -221,8 +221,8 @@ MOVEMENT_NUMBERS = ("cruise_speed_cm_per_s", "max_speed_cm_per_s", "turn_rate_de
                     "swim_height_min_fraction", "swim_height_max_fraction", "wander_radius_cm", "hover_tendency")
 ANIMATION_NUMBERS = ("tail_beat_hz", "tail_swing_deg")
 FILTER_FIELDS = ("id", "asset_name", "display_name", "data_status", "source_notes", "type", "nominal_flow_lph", "power_w",
-                 "rated_tank_volume_l", "media_resistance_factor", "media_slots", "footprint_cm", "intake_pipe_radius_cm",
-                 "outlet_pipe_radius_cm", "body_color", "maintenance_notes")
+                 "rated_tank_volume_l", "media_resistance_factor", "surface_agitation", "air_lift_water_per_air", "media_slots",
+                 "footprint_cm", "intake_pipe_radius_cm", "outlet_pipe_radius_cm", "body_color", "maintenance_notes")
 MEDIA_FIELDS = ("id", "asset_name", "display_name", "data_status", "description", "care_notes", "process",
                 "capture_efficiency", "debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_target",
                 "chemical_capacity_mg", "chemical_efficiency")
@@ -380,8 +380,8 @@ def check_filter_file(data, problems, media_ids):
             checker.text(entry, key, where)
         checker.enum(entry, "data_status", where, unreal.AquariaDataStatus)
         checker.enum(entry, "type", where, unreal.AquariaFilterType)
-        for key in ("nominal_flow_lph", "power_w", "rated_tank_volume_l", "media_resistance_factor",
-                    "intake_pipe_radius_cm", "outlet_pipe_radius_cm"):
+        for key in ("nominal_flow_lph", "power_w", "rated_tank_volume_l", "media_resistance_factor", "surface_agitation",
+                    "air_lift_water_per_air", "intake_pipe_radius_cm", "outlet_pipe_radius_cm"):
             checker.number(entry, key, where)
         checker.numbers(entry, "body_color", where, (3, 4))
         footprint = checker.fields(entry["footprint_cm"], where, "footprint_cm", ("depth", "width", "height")) if "footprint_cm" in entry else None
@@ -723,6 +723,8 @@ def apply_filter(entry, media_entries_by_id):
         power_w=float(entry["power_w"]),
         rated_tank_volume_l=float(entry["rated_tank_volume_l"]),
         media_resistance_factor=float(entry["media_resistance_factor"]),
+        surface_agitation=float(entry["surface_agitation"]),
+        air_lift_water_per_air=float(entry["air_lift_water_per_air"]),
         media_slots=slots)
     footprint = entry["footprint_cm"]
     changed = set_properties(asset, {
@@ -850,9 +852,9 @@ def apply_air_pump(entry):
 APPLY_EQUIPMENT = {"heater": apply_heater, "light": apply_light, "air_pump": apply_air_pump}
 
 
-def apply_equipment_catalog(asset_name, equipment):
+def apply_equipment_catalog(asset_name, equipment, filters):
     asset, created = get_or_create_asset(asset_name, EQUIPMENT_PATH, unreal.AquariaEquipmentCatalog)
-    changed = set_properties(asset, {"equipment": equipment})
+    changed = set_properties(asset, {"equipment": equipment, "filters": filters})
     return Staged(asset, created, changed)
 
 
@@ -1028,7 +1030,8 @@ def import_content():
         equipment_by_id[entry["id"]] = staged.obj
         staged_assets.append(staged)
     staged_equipment_catalog = apply_equipment_catalog(equipment_data["catalog_asset_name"],
-                                                       [equipment_by_id[entry["id"]] for entry in equipment_data["equipment"]])
+                                                       [equipment_by_id[entry["id"]] for entry in equipment_data["equipment"]],
+                                                       [filters_by_id[entry["id"]] for entry in filter_data["filters"]])
     staged_assets.append(staged_equipment_catalog)
     staged_tank = apply_tank(tank, tank_created, setup_data, species_by_id, filters_by_id, scape_by_id, staged_catalog.obj,
                              staged_media_catalog.obj, equipment_by_id, staged_equipment_catalog.obj)

@@ -293,6 +293,16 @@ bool FAquariaDefinitionValidationTest::RunTest(const FString& Parameters)
 		{ TEXT("CaptureEfficiency must be within 0..1"), [](UAquariaFilterModelDefinition& M) { M.Spec.MediaSlots[0].CaptureEfficiency = std::numeric_limits<double>::quiet_NaN(); } },
 		{ TEXT("mechanical but captures nothing"), [](UAquariaFilterModelDefinition& M) { M.Spec.MediaSlots[0].CaptureEfficiency = 0.0; } },
 		{ TEXT("Only a chemical medium may have a ChemicalTarget."), [](UAquariaFilterModelDefinition& M) { M.Spec.MediaSlots[1].ChemicalTarget = EAquariaChemicalTarget::Ammonia; } },
+		// Filter types (M14).
+		{ TEXT("SurfaceAgitation must be within 0..5"), [](UAquariaFilterModelDefinition& M) { M.Spec.SurfaceAgitation = 6.0; } },
+		{ TEXT("AirLiftWaterPerAir must be within 0..10"), [](UAquariaFilterModelDefinition& M) { M.Spec.AirLiftWaterPerAir = -1.0; } },
+		{ TEXT("Only a sponge filter is driven by air"), [](UAquariaFilterModelDefinition& M) { M.Spec.AirLiftWaterPerAir = 1.5; M.Spec.PowerW = 0.0; } },
+		{ TEXT("A sponge filter is driven by the air pump's air: it needs AirLiftWaterPerAir > 0."), [](UAquariaFilterModelDefinition& M) { M.FilterType = EAquariaFilterType::Sponge; } },
+		{ TEXT("An air-driven filter uses no power of its own"), [](UAquariaFilterModelDefinition& M) { M.FilterType = EAquariaFilterType::Sponge; M.Spec.AirLiftWaterPerAir = 1.5; } },
+		{ TEXT("must be at most the body's radius, half the smaller of FootprintCm X and Y (2): the outlet"),
+			[](UAquariaFilterModelDefinition& M) { M.FilterType = EAquariaFilterType::Internal; M.FootprintCm = FVector(4.0, 5.0, 18.0); M.OutletPipeRadiusCm = 3.0; } },
+		{ TEXT("(2): the lift tube stands on the body's axis"),
+			[](UAquariaFilterModelDefinition& M) { M.FilterType = EAquariaFilterType::Sponge; M.Spec.AirLiftWaterPerAir = 1.5; M.Spec.PowerW = 0.0; M.FootprintCm = FVector(4.0, 4.0, 14.0); M.OutletPipeRadiusCm = 2.5; } },
 	};
 	for (const FFilterCase& Case : FilterCases)
 	{
@@ -729,13 +739,40 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	Narrow.Geometry.InteriorWidthCm = 22.0;
 	TestTrue(FString::Printf(TEXT("At 22 cm the same setup is valid (%s)"), *ValidErrors), IsValidSetup(Narrow, *ThickPipes, ValidErrors));
 
-	// A hang-on-back filter is not drawn in the stand, so a stand too low for it as a canister
-	// (6 + 32 + 4 + 3 = 45 cm needed) is fine; the player is told it is not shown.
-	const TStrongObjectPtr<UAquariaFilterModelDefinition> HangOnBack = AquariaTest::MakeFilterModel();
-	HangOnBack->FilterType = EAquariaFilterType::HangOnBack;
+	// A hang-on-back filter hangs on the rim, not in the stand (M14), so a stand too low for this
+	// canister (6 + 32 + 4 + 3 = 45 cm needed) is fine for it: no error, and no warning about it.
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> HangOnBack = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::HangOnBack);
 	FAquariaTankSetup LowStand = Setup;
 	LowStand.Geometry.StandHeightCm = 40.0;
-	Check(LowStand, HangOnBack.Get(), true, TEXT("simulated but not shown"), true);
+	{
+		TArray<FString> FoundErrors;
+		TArray<FString> FoundWarnings;
+		TestTrue(TEXT("A hang-on-back filter does not need the stand's height"), AquariaTankSetup::Validate(LowStand, HangOnBack.Get(), FoundErrors, FoundWarnings));
+		TestFalse(FString::Printf(TEXT("...and no warning is about the stand or the filter's drawing (%s)"), *FString::Join(FoundWarnings, TEXT(" | "))),
+			ContainsText(FoundWarnings, TEXT("stand")) || ContainsText(FoundWarnings, TEXT("not shown")));
+	}
+
+	// An air-driven sponge filter does not flow until an air pump runs: the setup says so.
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> SpongeFilter = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::Sponge);
+	Check(Setup, SpongeFilter.Get(), true, TEXT("is driven by the air pump's air, but the tank starts with its air pump off"), true);
+	FAquariaTankSetup NoPump = Setup;
+	NoPump.AirPumpModel = nullptr;
+	Check(NoPump, SpongeFilter.Get(), true, TEXT("is driven by the air pump's air, but the tank starts with no air pump"), true);
+
+	// A catalog that offers filters but not the starting one cannot put it back once swapped.
+	const TStrongObjectPtr<UAquariaEquipmentCatalog> FilterCatalog(NewObject<UAquariaEquipmentCatalog>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
+	FilterCatalog->Equipment = Setup.EquipmentCatalog->Equipment;
+	FilterCatalog->Filters = { SpongeFilter.Get() };
+	FAquariaTankSetup Unoffered = Setup;
+	Unoffered.EquipmentCatalog = FilterCatalog.Get();
+	Check(Unoffered, Model.Get(), true, TEXT("is not among the filters of equipment catalog"), true);
+	FilterCatalog->Filters.Add(Model.Get());
+	{
+		TArray<FString> FoundErrors;
+		TArray<FString> FoundWarnings;
+		AquariaTankSetup::Validate(Unoffered, Model.Get(), FoundErrors, FoundWarnings);
+		TestFalse(TEXT("...a catalog that offers it does not warn"), ContainsText(FoundWarnings, TEXT("is not among the filters")));
+	}
 
 	const TStrongObjectPtr<UAquariaSpeciesDefinition> Chunky = AquariaTest::MakeSpecies(TEXT("species.test_chunky"), 4.0, 6.0, 0.3, 0.8);
 	Chunky->SocialGroupMinimum = 1;
@@ -982,11 +1019,236 @@ bool FAquariaFilterLayoutTest::RunTest(const FString& Parameters)
 	}
 	TestEqual(TEXT("Four drawn parts reach into the water (strainer, intake pipe, return nozzle, return pipe)"), PartsInWater, 4);
 
-	// Other filter types have no placeholder layout yet (simulated but not drawn).
-	const TStrongObjectPtr<UAquariaFilterModelDefinition> Internal = AquariaTest::MakeFilterModel();
-	Internal->FilterType = EAquariaFilterType::Internal;
-	const FAquariaFilterLayout InternalLayout = UAquariaFilterComponent::ComputeLayout(Geometry, Internal.Get());
-	TestTrue(TEXT("A non-canister filter has no layout"), InternalLayout.Parts.Num() == 0 && InternalLayout.Obstacles.Num() == 0);
+	TestEqual(TEXT("The canister takes no air"), Layout.bTakesAir, false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFilterTypeLayoutTest, "Aquaria.Content.FilterTypeLayouts", AquariaTest::Flags)
+
+bool FAquariaFilterTypeLayoutTest::RunTest(const FString& Parameters)
+{
+	// Each other filter type (M14) has its own compact layout at the back right: fish swim around
+	// every part of it in the water, and its messages name its own runs.
+	const FAquariaTankGeometry Geometry;
+	const FBox Water = Geometry.GetWaterBox();
+	const double HalfDepth = 0.5 * Geometry.InteriorDepthCm;
+	const double HalfWidth = 0.5 * Geometry.InteriorWidthCm;
+	constexpr double Tolerance = 1e-6;
+	for (const EAquariaFilterType Type : { EAquariaFilterType::Internal, EAquariaFilterType::HangOnBack, EAquariaFilterType::Sponge })
+	{
+		const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModelOfType(Type);
+		const FString Name = Model->DisplayName.ToString();
+		TArray<FString> Errors;
+		TestTrue(FString::Printf(TEXT("%s is valid"), *Name), Model->Validate(Errors));
+		TestTrue(FString::Printf(TEXT("%s fits the slice tank (%s)"), *Name, *FString::Join(Errors, TEXT(" | "))), UAquariaFilterComponent::CheckFits(Geometry, *Model, Errors));
+		TestTrue(FString::Printf(TEXT("%s has a layout and is no canister"), *Name), UAquariaFilterComponent::HasLayout(Model.Get()) && !UAquariaFilterComponent::IsCanister(Model.Get()));
+		const FAquariaFilterLayout Layout = UAquariaFilterComponent::ComputeLayout(Geometry, Model.Get());
+		if (!TestTrue(FString::Printf(TEXT("%s is drawn and fish avoid it"), *Name), Layout.Parts.Num() > 0 && Layout.Obstacles.Num() > 0 && Layout.ObstacleGroups.Num() == Layout.Obstacles.Num()))
+		{
+			continue;
+		}
+		TestFalse(FString::Printf(TEXT("%s has no canister parts"), *Name), Layout.Parts.ContainsByPredicate([](const FAquariaFilterPart& Part) { return Part.Group == EAquariaFilterPartGroup::Canister; }));
+		TestTrue(FString::Printf(TEXT("%s: each obstacle is its intake or its return"), *Name), !Layout.ObstacleGroups.ContainsByPredicate([](EAquariaFilterPartGroup Group)
+		{
+			return Group != EAquariaFilterPartGroup::Intake && Group != EAquariaFilterPartGroup::Return;
+		}));
+		TestTrue(FString::Printf(TEXT("%s names its own runs, at the back right"), *Name), !Layout.IntakeName.IsEmpty() && !Layout.ReturnName.IsEmpty()
+			&& !Layout.GetRunName(EAquariaFilterPartGroup::Intake).EqualTo(FAquariaFilterLayout().GetRunName(EAquariaFilterPartGroup::Intake))
+			&& Layout.GetRunWhere(EAquariaFilterPartGroup::Intake).ToString() == TEXT("back right") && Layout.GetRunWhere(EAquariaFilterPartGroup::Return).ToString() == TEXT("back right"));
+		TestEqual(FString::Printf(TEXT("%s takes the air pump's air only if it is a sponge filter"), *Name), Layout.bTakesAir, Type == EAquariaFilterType::Sponge);
+
+		// Every drawn part that reaches into the water is at the back right, inside the glass and
+		// above the substrate, and fish avoid all of it: each in-water point of it lies inside an
+		// obstacle by at least its radius. An internal filter's cable is the exception: it lies
+		// against the back glass, behind the body.
+		double DrawnVolumeL = 0.0;
+		for (int32 PartIndex = 0; PartIndex < Layout.Parts.Num(); ++PartIndex)
+		{
+			const FAquariaFilterPart& Part = Layout.Parts[PartIndex];
+			DrawnVolumeL += UE_DOUBLE_PI * FMath::Square(Part.RadiusCm) * FVector::Dist(Part.Start, Part.End) / 1000.0;
+			const FBox Reach = Water.ExpandBy(Part.RadiusCm);
+			if (!FMath::LineBoxIntersection(Reach, Part.Start, Part.End, Part.End - Part.Start))
+			{
+				continue;
+			}
+			TestTrue(FString::Printf(TEXT("%s: part %d in the water is in the back right quarter"), *Name, PartIndex), FMath::Min(Part.Start.X, Part.End.X) > 0.0 && FMath::Min(Part.Start.Y, Part.End.Y) > 0.0);
+			TestTrue(FString::Printf(TEXT("%s: part %d in the water stays inside the glass"), *Name, PartIndex),
+				FMath::Max(Part.Start.X, Part.End.X) + Part.RadiusCm <= HalfDepth + Tolerance && FMath::Max(Part.Start.Y, Part.End.Y) + Part.RadiusCm <= HalfWidth + Tolerance);
+			TestTrue(FString::Printf(TEXT("%s: part %d in the water stays above the substrate"), *Name, PartIndex), FMath::Min(Part.Start.Z, Part.End.Z) >= Water.Min.Z - Tolerance);
+			constexpr int32 Samples = 64;
+			int32 Uncovered = 0;
+			for (int32 Sample = 0; Sample <= Samples; ++Sample)
+			{
+				const FVector Point = FMath::Lerp(Part.Start, Part.End, double(Sample) / Samples);
+				if (!Reach.IsInside(Point))
+				{
+					continue;
+				}
+				const bool bCovered = Layout.Obstacles.ContainsByPredicate([&Point, &Part](const FAquariaSwimObstacle& Obstacle)
+				{
+					return FAquariaFishSchoolSim::DistanceToObstacle(Obstacle, Point) <= -Part.RadiusCm + Tolerance;
+				});
+				const bool bAgainstBackGlass = Part.Group == EAquariaFilterPartGroup::Cable && Point.X >= HalfDepth - 1.0;
+				Uncovered += bCovered || bAgainstBackGlass ? 0 : 1;
+			}
+			TestEqual(FString::Printf(TEXT("%s: fish avoid all of part %d in the water (points outside every obstacle)"), *Name, PartIndex), Uncovered, 0);
+		}
+		TestTrue(FString::Printf(TEXT("%s is compact (%.1f L drawn, under 2%% of the %.0f L of water)"), *Name, DrawnVolumeL, Geometry.GetWaterVolumeL()), DrawnVolumeL < 0.02 * Geometry.GetWaterVolumeL());
+
+		auto PartsOf = [&Layout](EAquariaFilterPartGroup Group)
+		{
+			TArray<const FAquariaFilterPart*> Found;
+			for (const FAquariaFilterPart& Part : Layout.Parts)
+			{
+				if (Part.Group == Group)
+				{
+					Found.Add(&Part);
+				}
+			}
+			return Found;
+		};
+		const TArray<const FAquariaFilterPart*> Intake = PartsOf(EAquariaFilterPartGroup::Intake);
+		const TArray<const FAquariaFilterPart*> Return = PartsOf(EAquariaFilterPartGroup::Return);
+		if (!TestTrue(FString::Printf(TEXT("%s has an intake and a return"), *Name), Intake.Num() > 0 && Return.Num() > 0))
+		{
+			continue;
+		}
+		if (Type == EAquariaFilterType::Internal)
+		{
+			// Its body stands upright under the surface, clear of the substrate; the outlet points
+			// forward from near its top; the cable goes over the rim and down behind the tank.
+			const FAquariaFilterPart& Body = *Intake[0];
+			const double Top = FMath::Max(Body.Start.Z, Body.End.Z);
+			TestTrue(TEXT("Internal: the body is upright, under the surface and clear of the substrate"), Body.Start.X == Body.End.X && Body.Start.Y == Body.End.Y
+				&& Top <= Geometry.WaterLevelCm - 1.0 && FMath::Min(Body.Start.Z, Body.End.Z) >= Geometry.SubstrateDepthCm + 1.0);
+			const FAquariaFilterPart& Outlet = *Return[0];
+			TestTrue(TEXT("Internal: the outlet is level, near the body's top, and points forward"), Outlet.Start.Z == Outlet.End.Z && Outlet.End.X < Outlet.Start.X && Outlet.Start.Z < Top && Outlet.Start.Z > Top - 5.0);
+			const TArray<const FAquariaFilterPart*> Cable = PartsOf(EAquariaFilterPartGroup::Cable);
+			TestTrue(TEXT("Internal: the cable goes over the rim and down behind the tank"), Cable.ContainsByPredicate([&Geometry](const FAquariaFilterPart* Part)
+			{
+				return FMath::Min(Part->Start.Z, Part->End.Z) > Geometry.InteriorHeightCm;
+			}) && Cable.ContainsByPredicate([&Geometry, HalfDepth](const FAquariaFilterPart* Part)
+			{
+				return Part->Start.X > HalfDepth + Geometry.GlassThicknessCm && FMath::Min(Part->Start.Z, Part->End.Z) < 0.0;
+			}));
+			TestTrue(TEXT("Internal: the reported centre is the body's"), Layout.CanisterCenter.Equals(0.5 * (Body.Start + Body.End), Tolerance));
+		}
+		else if (Type == EAquariaFilterType::HangOnBack)
+		{
+			// The box hangs behind the back glass, its top above the rim; the waterfall lip stays
+			// above the water, so the only obstacle is the intake tube.
+			const TArray<const FAquariaFilterPart*> Box = PartsOf(EAquariaFilterPartGroup::HangOnBody);
+			if (TestEqual(TEXT("Hang-on-back: one box"), Box.Num(), 1))
+			{
+				const FAquariaFilterPart& Body = *Box[0];
+				TestTrue(TEXT("Hang-on-back: the box is behind the back glass"), Body.Start.X - Body.RadiusCm >= HalfDepth + Geometry.GlassThicknessCm - Tolerance);
+				TestTrue(TEXT("Hang-on-back: the box hangs on the rim, its top above it"), Body.Start.Z + Body.RadiusCm > Geometry.InteriorHeightCm && Body.Start.Z - Body.RadiusCm < Geometry.InteriorHeightCm);
+				TestTrue(TEXT("Hang-on-back: the reported centre is the box's"), Layout.CanisterCenter.Equals(0.5 * (Body.Start + Body.End), Tolerance));
+			}
+			TestTrue(TEXT("Hang-on-back: the waterfall lip stays above the water"), !Return.ContainsByPredicate([&Geometry](const FAquariaFilterPart* Part)
+			{
+				return FMath::Min(Part->Start.Z, Part->End.Z) - Part->RadiusCm <= Geometry.WaterLevelCm;
+			}));
+			TestTrue(TEXT("Hang-on-back: the intake reaches down near the substrate"), FMath::Min(Intake[0]->Start.Z, Intake[0]->End.Z) < Geometry.SubstrateDepthCm + 10.0);
+			TestTrue(TEXT("Hang-on-back: fish avoid only the intake tube"), Layout.ObstacleGroups == TArray<EAquariaFilterPartGroup>({ EAquariaFilterPartGroup::Intake }));
+		}
+		else
+		{
+			// The sponge sits on the substrate; its lift tube rises above the surface, where the
+			// airline goes in, and an elbow under the surface points forward.
+			const FAquariaFilterPart& Sponge = *Intake[0];
+			TestEqual(TEXT("Sponge: it sits on the substrate"), FMath::Min(Sponge.Start.Z, Sponge.End.Z), Geometry.SubstrateDepthCm);
+			TestTrue(TEXT("Sponge: the air goes in at the top of the lift tube, above the water"), Layout.AirInlet.Z > Geometry.WaterLevelCm
+				&& Return.ContainsByPredicate([&Layout](const FAquariaFilterPart* Part) { return Part->End.Equals(Layout.AirInlet, Tolerance); }));
+			TestTrue(TEXT("Sponge: the airline goes in above the sponge"), FVector2D(Layout.AirInlet).Equals(FVector2D(Sponge.Start), Tolerance));
+			TestTrue(TEXT("Sponge: the elbow is under the surface and points forward"), Return.ContainsByPredicate([&Geometry](const FAquariaFilterPart* Part)
+			{
+				return Part->Start.Z == Part->End.Z && Part->End.X < Part->Start.X && Part->Start.Z < Geometry.WaterLevelCm;
+			}));
+			TestTrue(TEXT("Sponge: fish avoid the sponge, the lift tube and the elbow"),
+				Layout.ObstacleGroups == TArray<EAquariaFilterPartGroup>({ EAquariaFilterPartGroup::Intake, EAquariaFilterPartGroup::Return, EAquariaFilterPartGroup::Return }));
+		}
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFilterTypeFitTest, "Aquaria.Content.FilterTypeFits", AquariaTest::Flags)
+
+bool FAquariaFilterTypeFitTest::RunTest(const FString& Parameters)
+{
+	using AquariaTankFit::FormatCm;
+	using AquariaTankFit::RoundUpForMessage;
+
+	// Each other filter type (M14) checks its own fit: water deep enough where it stands, and room
+	// across and front to back. The canister's stand and pipe checks do not apply to it.
+	struct FCase
+	{
+		EAquariaFilterType Type;
+		double MinWaterDepthCm;
+		const TCHAR* Axis;
+		double MinSizeCm;
+	};
+	// Internal: 2 cm above the substrate + 18 cm body + 2 cm under the surface; 2 x (7 + 2) cm wide.
+	// Hang-on-back: the canister's intake strainer covered; 2 x (22 + 2) cm wide for the box.
+	// Sponge: 14 cm sponge + 3 cm of lift tube + 1.5 cm for the elbow; 2 x (10 + 2) cm wide.
+	const FCase Cases[] = {
+		{ EAquariaFilterType::Internal, 22.0, TEXT("wide"), 18.0 },
+		{ EAquariaFilterType::HangOnBack, 20.0, TEXT("wide"), 48.0 },
+		{ EAquariaFilterType::Sponge, 18.5, TEXT("wide"), 24.0 },
+		{ EAquariaFilterType::Internal, 22.0, TEXT("deep"), 14.5 },
+		{ EAquariaFilterType::Sponge, 18.5, TEXT("deep"), 12.0 },
+	};
+	for (const FCase& Case : Cases)
+	{
+		const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModelOfType(Case.Type);
+		const FString Name = Model->DisplayName.ToString();
+		TestEqual(FString::Printf(TEXT("%s needs %g cm of water above the substrate"), *Name, Case.MinWaterDepthCm), UAquariaFilterComponent::GetMinWaterDepthCm(*Model), Case.MinWaterDepthCm);
+
+		TArray<FString> Errors;
+		FAquariaTankGeometry Shallow;
+		Shallow.WaterLevelCm = Shallow.SubstrateDepthCm + Case.MinWaterDepthCm;
+		TestTrue(FString::Printf(TEXT("%s fits at exactly its water depth (%s)"), *Name, *FString::Join(Errors, TEXT(" | "))), UAquariaFilterComponent::CheckFits(Shallow, *Model, Errors));
+		Shallow.WaterLevelCm -= 0.5;
+		Errors.Reset();
+		const FString DepthText = FString::Printf(TEXT("Filter %s needs at least %s cm of water above the substrate"), *Model->GetName(), *FormatCm(RoundUpForMessage(Case.MinWaterDepthCm)));
+		TestTrue(FString::Printf(TEXT("%s: half a centimetre shallower, the only error is '%s' (errors: %s)"), *Name, *DepthText, *FString::Join(Errors, TEXT(" | "))),
+			!UAquariaFilterComponent::CheckFits(Shallow, *Model, Errors) && Errors.Num() == 1 && Errors[0].StartsWith(DepthText));
+
+		FAquariaTankGeometry Small;
+		double& Size = FCString::Strcmp(Case.Axis, TEXT("wide")) == 0 ? Small.InteriorWidthCm : Small.InteriorDepthCm;
+		Size = Case.MinSizeCm;
+		Errors.Reset();
+		TestTrue(FString::Printf(TEXT("%s fits a tank exactly %g cm %s (%s)"), *Name, Case.MinSizeCm, Case.Axis, *FString::Join(Errors, TEXT(" | "))), UAquariaFilterComponent::CheckFits(Small, *Model, Errors));
+		Size -= 0.5;
+		Errors.Reset();
+		const FString SizeText = FString::Printf(TEXT("needs a tank at least %s cm %s inside"), *FormatCm(Case.MinSizeCm), Case.Axis);
+		TestTrue(FString::Printf(TEXT("%s: half a centimetre less %s, the only error is '%s' (errors: %s)"), *Name, Case.Axis, *SizeText, *FString::Join(Errors, TEXT(" | "))),
+			!UAquariaFilterComponent::CheckFits(Small, *Model, Errors) && Errors.Num() == 1 && Errors[0].Contains(SizeText));
+
+		// The canister-only checks pass it: it does not stand in the stand or run pipes over the rim.
+		FAquariaTankGeometry LowStand;
+		LowStand.StandHeightCm = 30.0;
+		Errors.Reset();
+		TestTrue(FString::Printf(TEXT("%s does not need the stand's height"), *Name), UAquariaFilterComponent::CheckFits(LowStand, *Model, Errors));
+		TestEqual(FString::Printf(TEXT("%s: no canister-only rule"), *Name), UAquariaFilterComponent::GetMinTankWidthForPipesCm(*Model) + UAquariaFilterComponent::GetMinWaterDepthForPipesCm(*Model), 0.0);
+	}
+
+	// A hang-on-back's box hangs at the rim: a tank too short for half of it fails.
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> HangOnBack = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::HangOnBack);
+	HangOnBack->FootprintCm = FVector(30.0, 40.0, 30.0);
+	// It reaches 2 cm above the rim, so a tank must be at least 30 - 2 = 28 cm tall inside.
+	FAquariaTankGeometry Short;
+	Short.InteriorHeightCm = 28.0;
+	Short.WaterLevelCm = 27.0;
+	TArray<FString> Errors;
+	const bool bFitsShort = UAquariaFilterComponent::CheckFits(Short, *HangOnBack, Errors);
+	TestTrue(FString::Printf(TEXT("A hang-on-back box 30 cm tall hangs on a tank 28 cm tall (%s)"), *FString::Join(Errors, TEXT(" | "))), bFitsShort);
+	Short.InteriorHeightCm = 27.0;
+	Short.WaterLevelCm = 26.0;
+	Errors.Reset();
+	const bool bFitsShorter = UAquariaFilterComponent::CheckFits(Short, *HangOnBack, Errors);
+	TestTrue(FString::Printf(TEXT("...but not on one 27 cm tall (errors: %s)"), *FString::Join(Errors, TEXT(" | "))),
+		!bFitsShorter && Errors.Num() == 1 && Errors[0].Contains(TEXT("needs a tank at least 28 cm tall inside")));
 	return true;
 }
 
@@ -1165,6 +1427,61 @@ bool FAquariaLightAirLayoutTest::RunTest(const FString& Parameters)
 	Errors.Reset();
 	TestTrue(TEXT("A canister crowding the pump on the shelf is named"), !AquariaAirPumpLayout::CheckFits(Geometry, Pump, CanisterBeside, {}, Errors)
 		&& Errors.Num() == 1 && Errors[0].Contains(TEXT("within 1 cm of the filter's canister")));
+
+	// With an air-driven sponge filter (M14) the pump drives the filter: its airline goes from the
+	// top of the lift tube over the rim and down to the pump; there is no stone, and nothing of it
+	// is in the water.
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> SpongeFilter = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::Sponge);
+	const FAquariaFilterLayout SpongeLayout = UAquariaFilterComponent::ComputeLayout(Geometry, SpongeFilter.Get());
+	const FAquariaAirPumpLayout Driving = AquariaAirPumpLayout::Compute(Geometry, &Pump, &SpongeLayout);
+	TestTrue(TEXT("With a sponge filter the pump drives it: no stone and no obstacle"), Driving.bDrivesFilter && Driving.Obstacles.IsEmpty()
+		&& !Driving.Parts.ContainsByPredicate([](const FAquariaLightAirPart& Part) { return Part.Kind == EAquariaLightAirPart::AirStone; }));
+	TestTrue(TEXT("...its airline starts at the top of the filter's lift tube"), !Driving.Parts.IsEmpty() && Driving.Parts[0].Kind == EAquariaLightAirPart::AirLine
+		&& Driving.Parts[0].Start.Equals(SpongeLayout.AirInlet, 1e-9));
+	TestTrue(TEXT("...the airline stays out of the water"), !Driving.Parts.ContainsByPredicate([&Water](const FAquariaLightAirPart& Part)
+	{
+		return Part.Kind == EAquariaLightAirPart::AirLine && FMath::LineBoxIntersection(Water.ExpandBy(Part.RadiusCm), Part.Start, Part.End, Part.End - Part.Start);
+	}));
+	TestTrue(TEXT("...and ends at the same pump on the shelf"), !Driving.Parts.IsEmpty() && Driving.Parts.Last().Kind == EAquariaLightAirPart::PumpBody
+		&& Driving.Parts.Last().Start.Equals(Body.Start, 1e-9) && Driving.Parts.Last().End.Equals(Body.End, 1e-9));
+	TestTrue(TEXT("Its 'stone' point marks the bottom of the lift tube"), Driving.Stone.Equals(FVector(SpongeLayout.AirInlet.X, SpongeLayout.AirInlet.Y, Geometry.SubstrateDepthCm), 1e-9));
+	Errors.Reset();
+	TestTrue(FString::Printf(TEXT("The slice air pump drives the sponge filter beside the heater (%s)"), *FString::Join(Errors, TEXT(" | "))),
+		AquariaAirPumpLayout::CheckFits(Geometry, Pump, SpongeLayout, HeaterObstacles, Errors));
+
+	// A hang-on-back filter's box hangs behind the tank: the airline down the back must clear it.
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> HangOnBack = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::HangOnBack);
+	Errors.Reset();
+	TestTrue(FString::Printf(TEXT("The slice air pump fits beside a hang-on-back filter (%s)"), *FString::Join(Errors, TEXT(" | "))),
+		AquariaAirPumpLayout::CheckFits(Geometry, Pump, UAquariaFilterComponent::ComputeLayout(Geometry, HangOnBack.Get()), HeaterObstacles, Errors));
+	// 48 cm wide: the box (22 cm wide, 2 cm from the right glass) reaches the middle, and the
+	// airline comes down behind the tank 2 cm right of the middle, through it.
+	FAquariaTankGeometry Narrow = Geometry;
+	Narrow.InteriorWidthCm = 48.0;
+	const FAquariaFilterLayout NarrowHangOn = UAquariaFilterComponent::ComputeLayout(Narrow, HangOnBack.Get());
+	TestTrue(TEXT("On a tank 48 cm wide the airline runs into the hang-on-back's box"), AquariaAirPumpLayout::GetFitProblems(Narrow, Pump, NarrowHangOn, {})
+		== TArray<EAquariaAirPumpFitProblem>({ EAquariaAirPumpFitProblem::FilterBody }));
+	Errors.Reset();
+	TestTrue(FString::Printf(TEXT("...and the message names it (%s)"), *FString::Join(Errors, TEXT(" | "))), !AquariaAirPumpLayout::CheckFits(Narrow, Pump, NarrowHangOn, {}, Errors)
+		&& Errors.Num() == 1 && Errors[0].Contains(TEXT("airline would run within 1 cm of the hang-on-back filter's box behind the tank")));
+	// The box is drawn with flat ends, and the airline comes down beside its left end: it is
+	// measured to that end, not to a rounded cap 6 cm further out. 57 cm wide: the airline (Y 3.1)
+	// passes 1.1 cm from the box's end (Y 4.5); 56 cm wide: 0.75 cm, too close.
+	for (const double Width : { 56.0, 57.0, 60.0, 70.0 })
+	{
+		FAquariaTankGeometry Sized = Geometry;
+		Sized.InteriorWidthCm = Width;
+		const TArray<EAquariaAirPumpFitProblem> Problems = AquariaAirPumpLayout::GetFitProblems(Sized, Pump, UAquariaFilterComponent::ComputeLayout(Sized, HangOnBack.Get()), {});
+		TestEqual(FString::Printf(TEXT("A tank %.0f cm wide: the airline %s the hang-on-back's box"), Width, Width >= 57.0 ? TEXT("clears") : TEXT("does not clear")),
+			Problems.IsEmpty(), Width >= 57.0);
+	}
+	// The gap to a flat-ended cylinder: beside its end, along it, and past its end square to it.
+	const FAquariaSwimObstacle Box{ FVector(0.0, 0.0, 0.0), FVector(0.0, 10.0, 0.0), 2.0 };
+	TestEqual(TEXT("A line square to the box, 1 cm past its end and inside its radius: 1 cm (less the line's radius)"),
+		AquariaAirPumpLayout::CylinderGapCm({ FVector(-5.0, 11.0, 1.0), FVector(5.0, 11.0, 1.0), 0.25 }, Box), 0.75, 1e-9);
+	TestEqual(TEXT("...beside the box along its length: the radial gap"), AquariaAirPumpLayout::CylinderGapCm({ FVector(3.0, 5.0, -5.0), FVector(3.0, 5.0, 5.0), 0.25 }, Box), 0.75, 1e-9);
+	TestEqual(TEXT("...past the end and outside the radius: to the end's rim"), AquariaAirPumpLayout::CylinderGapCm({ FVector(6.0, 13.0, -5.0), FVector(6.0, 13.0, 5.0), 0.0 }, Box), 5.0, 1e-9);
+	TestEqual(TEXT("A line along the box: the capsule gap"), AquariaAirPumpLayout::CylinderGapCm({ FVector(4.0, 0.0, 0.0), FVector(4.0, 10.0, 0.0), 0.0 }, Box), 2.0, 1e-9);
 	return true;
 }
 
@@ -1916,6 +2233,8 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		Same(TEXT("power_w"), Spec.PowerW == Json.GetNumberField(TEXT("power_w")));
 		Same(TEXT("rated_tank_volume_l"), Spec.RatedTankVolumeL == Json.GetNumberField(TEXT("rated_tank_volume_l")));
 		Same(TEXT("media_resistance_factor"), Spec.MediaResistanceFactor == Json.GetNumberField(TEXT("media_resistance_factor")));
+		Same(TEXT("surface_agitation"), Spec.SurfaceAgitation == Json.GetNumberField(TEXT("surface_agitation")));
+		Same(TEXT("air_lift_water_per_air"), Spec.AirLiftWaterPerAir == Json.GetNumberField(TEXT("air_lift_water_per_air")));
 
 		const TArray<TSharedPtr<FJsonValue>>& Slots = Json.GetArrayField(TEXT("media_slots"));
 		if (TestEqual(FString::Printf(TEXT("%s: number of media slots"), *Id), Spec.MediaSlots.Num(), Slots.Num()))
@@ -2117,7 +2436,24 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 		}
 		TestEqual(TEXT("The slice offers four heaters"), Catalog->GetHeaters().Num(), 4);
 		TestEqual(TEXT("...three lights"), Catalog->GetLights().Num(), 3);
-		TestEqual(TEXT("...and two air pumps"), Catalog->GetAirPumps().Num(), 2);
+		TestEqual(TEXT("...two air pumps"), Catalog->GetAirPumps().Num(), 2);
+
+		// Its filters (M14) are filter_models.json's, in order: one of each type.
+		if (const TSharedPtr<FJsonObject> FilterFile = LoadDataFile(*this, TEXT("filter_models.json")))
+		{
+			TArray<const UAquariaFilterModelDefinition*> ExpectedFilters;
+			for (const TSharedPtr<FJsonValue>& Value : FilterFile->GetArrayField(TEXT("filters")))
+			{
+				ExpectedFilters.Add(LoadContent<UAquariaFilterModelDefinition>(FilterFolder, Value->AsObject()->GetStringField(TEXT("asset_name"))));
+			}
+			TestTrue(TEXT("The equipment catalog offers every filter in filter_models.json, in order"), Catalog->GetFilters() == ExpectedFilters);
+			TSet<EAquariaFilterType> Types;
+			for (const UAquariaFilterModelDefinition* Filter : Catalog->GetFilters())
+			{
+				Types.Add(Filter ? Filter->FilterType : EAquariaFilterType::Canister);
+			}
+			TestEqual(TEXT("...and four filters, one of each type"), Types.Num(), 4);
+		}
 	}
 	for (const FString& AssetName : AssetNamesOnDisk(EquipmentFolder))
 	{

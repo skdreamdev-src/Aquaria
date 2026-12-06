@@ -103,6 +103,14 @@ struct AQUARIASIM_API FAquariaSimulation
 	bool ReplaceTankMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, const FAquariaMediaSlotSpec& Medium);
 
 	/**
+	 * Puts a filter of another model in one filter's place (FAquariaTankSimulator::ReplaceFilter,
+	 * M14: same id, new media, the bacteria moved with the biological media). Returns false,
+	 * changing nothing, if the tank or filter is not found or the model is not usable; each logs a
+	 * warning.
+	 */
+	bool ReplaceTankFilter(const FGuid& TankId, const FGuid& FilterId, const FAquariaFilterModelSpec& Model);
+
+	/**
 	 * Adds an aquascape item, or replaces the item with its id (an item put again keeps the tannins
 	 * it has left, scaled with its size: they are simulation state). Plant is the item's plant spec when
 	 * its definition is a plant, otherwise null: a new plant item is planted at
