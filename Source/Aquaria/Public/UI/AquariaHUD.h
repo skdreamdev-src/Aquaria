@@ -7,7 +7,9 @@
 #include "UI/SAquariaHud.h"
 #include "AquariaHUD.generated.h"
 
+class AAquariaTankActor;
 class UAquariaConstructionComponent;
+class UAquariaSpeciesDefinition;
 class UAquariaSimulationSubsystem;
 class UGameViewportClient;
 
@@ -21,7 +23,7 @@ class UGameViewportClient;
  * of date, so a fast simulation does not rebuild widgets every frame. The HUD also records each
  * tank's recent water readings for the trends (presentation only, never saved).
  *
- * Player actions from the panels (water changes, media cleaning, trimming) go to the simulation subsystem;
+ * Player actions from the panels (water changes, media cleaning, trimming, the heater) go to the simulation subsystem;
  * feeding, pause, speed and construction go through the player controller, as their keys do.
  * Construction mode (the controller's UAquariaConstructionComponent) marks the UI out of date when
  * it changes, and its messages (what a command did, why an item can't stand somewhere) are shown
@@ -46,7 +48,7 @@ public:
 	/** Opens a detail panel (None closes it). */
 	void OpenPanel(EAquariaHudPanel Panel);
 
-	/** Opens the next panel: none, water, filtration, fish, plants, none. */
+	/** Opens the next panel: none, water, filtration, equipment, fish, plants, algae, none. */
 	void CyclePanel();
 
 	EAquariaHudPanel GetPanel() const { return Panel; }
@@ -86,6 +88,21 @@ public:
 
 	/** Takes the dead fish out of the viewed tank. Returns how many were taken out. */
 	int32 RemoveDeadFish();
+
+	/**
+	 * Turns a heater of the viewed tank to SetpointC. Returns false, saying why, if the heater is
+	 * not there or the setting is off its dial (nothing is clamped silently).
+	 */
+	bool SetHeaterSetpoint(const FGuid& HeaterId, double SetpointC);
+
+	/** Switches a heater of the viewed tank on or off. Returns false, saying why, if nothing was done. */
+	bool ToggleHeater(const FGuid& HeaterId);
+
+	/**
+	 * Puts a heater of model ModelId from the viewed tank's equipment catalog in a heater's place
+	 * (the equipment panel's swaps; only those that fit). Returns false, saying why, if nothing was done.
+	 */
+	bool ReplaceHeater(const FGuid& HeaterId, FName ModelId);
 
 	/**
 	 * Saves the world into the quick slot and shows the result. Returns false if nothing was
@@ -131,6 +148,8 @@ private:
 	UAquariaConstructionComponent* GetConstruction() const;
 	void HandleConstructionMessage(const FText& Message);
 	FAquariaHudState BuildHudState() const;
+	/** The species with living fish in the viewed tank (they set the temperature and pH targets). */
+	TArray<const UAquariaSpeciesDefinition*> GetLivingSpecies(const AAquariaTankActor& Tank, const FAquariaTankState& State) const;
 	void MarkUIDirty() { bUIDirty = true; }
 	void HandleRefreshTimer();
 	void HandleUIStepped(const FGuid& TankId, const FAquariaStepReport& Report);

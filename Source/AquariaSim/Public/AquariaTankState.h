@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AquariaEquipmentState.h"
 #include "AquariaFilterState.h"
 #include "AquariaFishState.h"
 #include "AquariaPlantState.h"
@@ -152,6 +153,35 @@ struct AQUARIASIM_API FAquariaTankState
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank")
 	bool bScapeFromSetup = false;
 
+	/**
+	 * The room the tank stands in (M12): the water loses heat to it. The tank's actor refreshes it
+	 * from its setup (FAquariaSimulation::SetClimate).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank|Heat")
+	FAquariaRoomClimate Room;
+
+	/**
+	 * Heat the tank loses for each degC its water is warmer than the room, W/K, through its glass,
+	 * floor and water surface (FAquariaTankSimulator::GetHeatLossWPerK; the actor sets it from the
+	 * tank's size). 0 holds the temperature fixed: heaters and the room do nothing (tanks built
+	 * without a size, such as most tests, and tanks from saves made before M12 until a tank takes
+	 * them).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank|Heat")
+	double HeatLossWPerK = 0.0;
+
+	/** The tank's heaters (M12). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank|Heat")
+	TArray<FAquariaHeaterState> Heaters;
+
+	/**
+	 * True while the heaters have not been set for this state: a save made before heaters were
+	 * saved (layout version 7 or older) loads with this set and no heaters. The tank that takes
+	 * the state installs its setup's heaters (FAquariaSimulation::SetHeaters).
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank|Heat")
+	bool bHeatersFromSetup = false;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank")
 	FAquariaNitrogenLedger Ledger;
 
@@ -184,6 +214,15 @@ struct AQUARIASIM_API FAquariaTankState
 
 	FAquariaFilterState* FindFilter(const FGuid& FilterId);
 	const FAquariaFilterState* FindFilter(const FGuid& FilterId) const;
+
+	FAquariaHeaterState* FindHeater(const FGuid& HeaterId)
+	{
+		return Heaters.FindByPredicate([&HeaterId](const FAquariaHeaterState& Heater) { return Heater.HeaterId == HeaterId; });
+	}
+	const FAquariaHeaterState* FindHeater(const FGuid& HeaterId) const
+	{
+		return Heaters.FindByPredicate([&HeaterId](const FAquariaHeaterState& Heater) { return Heater.HeaterId == HeaterId; });
+	}
 
 	const FAquariaScapeItemState* FindScapeItem(const FGuid& ItemId) const
 	{
@@ -323,6 +362,25 @@ struct AQUARIASIM_API FAquariaStepReport
 	/** Ammonia nitrogen chemical media (zeolite) took up, mg N: it stays in the tank, held in the medium, until the medium is replaced. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	double AmmoniaAdsorbedMgN = 0.0;
+
+	/** Electrical energy the heaters used, Wh: all of it heated the water (M12). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double HeaterEnergyWh = 0.0;
+
+	/** Heat the filter pumps gave the water, Wh (FAquariaSimTuning::PumpHeatToWaterFraction of their power). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double PumpHeatWh = 0.0;
+
+	/**
+	 * Heat the water lost to the room, Wh (negative when the room warmed it). Heat in (heaters and
+	 * pumps) minus heat lost equals the heat stored: the water's heat capacity x its temperature change.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double HeatLostWh = 0.0;
+
+	/** Game time some heater heated, s (with several heaters, the sum of each one's). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double HeaterOnSeconds = 0.0;
 
 	/** Fish that died during the period, in order (each is now in FAquariaTankState::DeadFish). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")

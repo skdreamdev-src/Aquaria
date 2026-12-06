@@ -6,6 +6,7 @@
 #include "AquariaSimIds.h"
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
+#include "AquariaStateValidation.h"
 
 namespace AquariaTankSimulatorImpl
 {
@@ -358,6 +359,15 @@ namespace AquariaTankSimulatorImpl
 				NitrogenAdded += bHoldsNitrogen ? Added : 0.0;
 			}
 		}
+		if (!FMath::IsFinite(Water.TemperatureC))
+		{
+			Water.TemperatureC = FMath::IsFinite(Tank.Room.MeanTemperatureC) ? Tank.Room.MeanTemperatureC : 25.0;
+			++Corrections;
+		}
+		for (FAquariaHeaterState& Heater : Tank.Heaters)
+		{
+			SanitizeNonNegative(Heater.EnergyUsedWh, Corrections);
+		}
 
 		if (Corrections > 0)
 		{
@@ -369,12 +379,72 @@ namespace AquariaTankSimulatorImpl
 	}
 }
 
+namespace AquariaTankSimulatorImpl
+{
+	/**
+	 * Step 7 (M12): the water is one temperature (well mixed). Each heater's thermostat decides at
+	 * the start of the step; the heat given (heaters and pumps) is then constant through the step,
+	 * so the temperature follows T(t) = Teq + (T0 - Teq) e^(-t K / C) exactly, toward
+	 * Teq = room + heat / K (K: heat loss, W/K; C: heat capacity, J/K), with the room's temperature
+	 * at the middle of the step. A tank without heat loss keeps its temperature, and its heaters rest.
+	 */
+	void ApplyHeat(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double DtSeconds, FAquariaStepReport& Report)
+	{
+		FAquariaWaterState& Water = Tank.Water;
+		const double Loss = Tank.HeatLossWPerK;
+		const double Capacity = FAquariaTankSimulator::GetHeatCapacityJPerK(Tank, Tuning);
+		if (!(Loss > 0.0) || !FMath::IsFinite(Loss) || !(Capacity > 0.0))
+		{
+			for (FAquariaHeaterState& Heater : Tank.Heaters)
+			{
+				Heater.bHeating = false;
+			}
+			return;
+		}
+
+		const double DtHours = DtSeconds / SecondsPerHour;
+		double HeaterW = 0.0;
+		for (FAquariaHeaterState& Heater : Tank.Heaters)
+		{
+			Heater.bHeating = FAquariaTankSimulator::IsHeaterCalling(Heater, Water.TemperatureC);
+			if (Heater.bHeating)
+			{
+				const double Power = FMath::Max(Heater.PowerW, 0.0);
+				HeaterW += Power;
+				Heater.EnergyUsedWh += Power * DtHours;
+				Report.HeaterOnSeconds += DtSeconds;
+			}
+		}
+		const double PumpW = FAquariaTankSimulator::GetPumpHeatW(Tank, Tuning);
+		const double HeatW = HeaterW + PumpW;
+		const double RoomC = Tank.Room.GetTemperatureC(HourOfDay(Tank.SimTimeSeconds + 0.5 * DtSeconds));
+		const double SettlingC = RoomC + HeatW / Loss;
+		const double Remaining = FMath::Exp(-Loss * DtSeconds / Capacity);
+		const double StartC = Water.TemperatureC;
+		// The water stays within what a saved state may hold (0..AquariaStateValidation::MaxTemperatureC):
+		// a room cold enough to freeze it, or a room and heater hot enough to pass 50 degC, hold it
+		// at the limit instead (a simplification: no ice and no boiling; no sensible tank gets there).
+		// A temperature that is not a number is left for the step's validation to correct and count.
+		const double EndC = SettlingC + (StartC - SettlingC) * Remaining;
+		Water.TemperatureC = FMath::IsFinite(EndC) ? FMath::Clamp(EndC, 0.0, AquariaStateValidation::MaxTemperatureC) : EndC;
+
+		// Heat lost to the room over the step, the integral of K (T(t) - room): what came in, less
+		// what the water stored. (At a limit it also absorbs the heat the limit discards.)
+		const double LostJ = HeatW * DtSeconds - Capacity * (Water.TemperatureC - StartC);
+		Report.HeaterEnergyWh += HeaterW * DtHours;
+		Report.PumpHeatWh += PumpW * DtHours;
+		Report.HeatLostWh += LostJ / SecondsPerHour;
+	}
+}
+
 FAquariaTankState FAquariaTankSimulator::MakeTank(const FGuid& TankId, double VolumeL, double TemperatureC, double Ph, double KhDkh)
 {
 	FAquariaTankState Tank;
 	Tank.TankId = TankId.IsValid() ? TankId : FGuid::NewGuid();
 	Tank.Water.VolumeL = FMath::Max(VolumeL, 0.0);
 	Tank.Water.TemperatureC = TemperatureC;
+	// The room is as warm as the water; the temperature stays fixed until a heat loss is set (M12).
+	Tank.Room.MeanTemperatureC = TemperatureC;
 	Tank.Water.DissolvedOxygenMg = AquariaUnits::OxygenSaturationMgPerL(TemperatureC) * Tank.Water.VolumeL;
 	AquariaCarbonate::SetKhAndPh(Tank.Water, KhDkh, Ph);
 	return Tank;
@@ -764,7 +834,11 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		Report.CarbonDioxideExchangedMg += ExchangedMg;
 	}
 
-	// 7. Advance time, validate, and settle the pH on the water's new alkalinity and carbon.
+	// 7. Heat (M12): heaters, the pumps' waste heat and the room (ApplyHeat). Last, so the step's
+	//    chemistry and the fish used the temperature at its start.
+	ApplyHeat(Tank, Tuning, DtSeconds, Report);
+
+	// 8. Advance time, validate, and settle the pH on the water's new alkalinity and carbon.
 	Tank.SimTimeSeconds += DtSeconds;
 	SanitizeTank(Tank);
 	AquariaCarbonate::UpdatePh(Water);
@@ -1029,6 +1103,173 @@ bool FAquariaTankSimulator::IsUsableMedium(const FAquariaMediaSlotSpec& Medium, 
 		Fail(TEXT("Only a chemical medium may have a ChemicalTarget."));
 	}
 	return OutErrors.Num() == ErrorsBefore;
+}
+
+FAquariaHeaterState& FAquariaTankSimulator::InstallHeater(FAquariaTankState& Tank, const FAquariaHeaterSpec& Model, const FGuid& HeaterId, double SetpointC)
+{
+	FAquariaHeaterState& Heater = Tank.Heaters.AddDefaulted_GetRef();
+	Heater.HeaterId = HeaterId.IsValid() ? HeaterId : FGuid::NewGuid();
+	Heater.ModelId = Model.ModelId;
+	Heater.PowerW = FMath::Clamp(FMath::IsFinite(Model.PowerW) ? Model.PowerW : 0.0, 0.0, FAquariaHeaterSpec::MaxPowerW);
+	Heater.MinSetpointC = Model.MinSetpointC;
+	Heater.MaxSetpointC = FMath::Max(Model.MaxSetpointC, Model.MinSetpointC);
+	Heater.ThermostatBandC = FMath::Clamp(FMath::IsFinite(Model.ThermostatBandC) ? Model.ThermostatBandC : 0.0, 0.0, FAquariaHeaterSpec::MaxThermostatBandC);
+	Heater.SetpointC = FMath::Clamp(FMath::IsFinite(SetpointC) ? SetpointC : 0.5 * (Heater.MinSetpointC + Heater.MaxSetpointC), Heater.MinSetpointC, Heater.MaxSetpointC);
+	Heater.InstalledAtSimSeconds = Tank.SimTimeSeconds;
+	return Heater;
+}
+
+bool FAquariaTankSimulator::SetHeaterSetpoint(FAquariaTankState& Tank, const FGuid& HeaterId, double SetpointC)
+{
+	FAquariaHeaterState* Heater = Tank.FindHeater(HeaterId);
+	if (!Heater || !FMath::IsFinite(SetpointC))
+	{
+		return false;
+	}
+	Heater->SetpointC = FMath::Clamp(SetpointC, Heater->MinSetpointC, Heater->MaxSetpointC);
+	return true;
+}
+
+bool FAquariaTankSimulator::SetHeaterPowered(FAquariaTankState& Tank, const FGuid& HeaterId, bool bPowered)
+{
+	FAquariaHeaterState* Heater = Tank.FindHeater(HeaterId);
+	if (!Heater)
+	{
+		return false;
+	}
+	Heater->bPowered = bPowered;
+	if (!bPowered)
+	{
+		Heater->bHeating = false;
+	}
+	return true;
+}
+
+bool FAquariaTankSimulator::ReplaceHeater(FAquariaTankState& Tank, const FGuid& HeaterId, const FAquariaHeaterSpec& Model)
+{
+	FAquariaHeaterState* Heater = Tank.FindHeater(HeaterId);
+	TArray<FString> Errors;
+	if (!Heater || !IsUsableHeater(Model, TEXT("Heater"), Errors))
+	{
+		for (const FString& Error : Errors)
+		{
+			UE_LOG(LogAquariaSim, Warning, TEXT("ReplaceHeater: %s"), *Error);
+		}
+		return false;
+	}
+	FAquariaHeaterState Replacement;
+	Replacement.HeaterId = Heater->HeaterId;
+	Replacement.ModelId = Model.ModelId;
+	Replacement.PowerW = Model.PowerW;
+	Replacement.MinSetpointC = Model.MinSetpointC;
+	Replacement.MaxSetpointC = Model.MaxSetpointC;
+	Replacement.ThermostatBandC = Model.ThermostatBandC;
+	Replacement.SetpointC = FMath::Clamp(Heater->SetpointC, Model.MinSetpointC, Model.MaxSetpointC);
+	Replacement.bPowered = Heater->bPowered;
+	Replacement.InstalledAtSimSeconds = Tank.SimTimeSeconds;
+	*Heater = Replacement;
+	return true;
+}
+
+bool FAquariaTankSimulator::IsUsableHeater(const FAquariaHeaterSpec& Model, const FString& Where, TArray<FString>& OutErrors)
+{
+	const int32 ErrorsBefore = OutErrors.Num();
+	auto Within = [&](const TCHAR* Name, double Value, double Min, double Max)
+	{
+		if (!FMath::IsFinite(Value) || Value < Min || Value > Max)
+		{
+			OutErrors.Add(FString::Printf(TEXT("%s: %s must be within %g..%g (is %g)."), *Where, Name, Min, Max, Value));
+		}
+	};
+	if (Model.ModelId.IsNone())
+	{
+		OutErrors.Add(FString::Printf(TEXT("%s: ModelId is missing."), *Where));
+	}
+	Within(TEXT("PowerW"), Model.PowerW, 0.0, FAquariaHeaterSpec::MaxPowerW);
+	Within(TEXT("MinSetpointC"), Model.MinSetpointC, 0.0, AquariaStateValidation::MaxTemperatureC);
+	Within(TEXT("MaxSetpointC"), Model.MaxSetpointC, 0.0, AquariaStateValidation::MaxTemperatureC);
+	Within(TEXT("ThermostatBandC"), Model.ThermostatBandC, 0.0, FAquariaHeaterSpec::MaxThermostatBandC);
+	if (FMath::IsFinite(Model.MinSetpointC) && FMath::IsFinite(Model.MaxSetpointC) && Model.MinSetpointC > Model.MaxSetpointC)
+	{
+		OutErrors.Add(FString::Printf(TEXT("%s: MinSetpointC (%g) must not be above MaxSetpointC (%g)."), *Where, Model.MinSetpointC, Model.MaxSetpointC));
+	}
+	return OutErrors.Num() == ErrorsBefore;
+}
+
+double FAquariaTankSimulator::GetHeatLossWPerK(double WidthCm, double DepthCm, double WaterHeightCm, const FAquariaSimTuning& Tuning)
+{
+	if (!FMath::IsFinite(WidthCm) || !FMath::IsFinite(DepthCm) || !FMath::IsFinite(WaterHeightCm) || WidthCm <= 0.0 || DepthCm <= 0.0 || WaterHeightCm <= 0.0)
+	{
+		return 0.0;
+	}
+	constexpr double SquareCmPerSquareM = 10000.0;
+	const double WallsM2 = 2.0 * (WidthCm + DepthCm) * WaterHeightCm / SquareCmPerSquareM;
+	const double PlanM2 = WidthCm * DepthCm / SquareCmPerSquareM;
+	const double Loss = WallsM2 * Tuning.GlassHeatLossWPerM2K + PlanM2 * (Tuning.SurfaceHeatLossWPerM2K + Tuning.FloorHeatLossWPerM2K);
+	return FMath::IsFinite(Loss) ? FMath::Max(Loss, 0.0) : 0.0;
+}
+
+double FAquariaTankSimulator::GetHeatCapacityJPerK(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+{
+	return FMath::Max(Tank.Water.VolumeL, 0.0) * FMath::Max(Tuning.WaterHeatCapacityJPerLK, 0.0);
+}
+
+double FAquariaTankSimulator::GetRoomTemperatureC(const FAquariaTankState& Tank)
+{
+	return Tank.Room.GetTemperatureC(AquariaUnits::HourOfDay(Tank.SimTimeSeconds));
+}
+
+double FAquariaTankSimulator::GetPumpHeatW(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+{
+	double Watts = 0.0;
+	for (const FAquariaFilterState& Filter : Tank.Filters)
+	{
+		if (Filter.bPowered)
+		{
+			Watts += FMath::Max(Filter.PowerW, 0.0);
+		}
+	}
+	return Watts * FMath::Clamp(Tuning.PumpHeatToWaterFraction, 0.0, 1.0);
+}
+
+double FAquariaTankSimulator::GetHeatNeededW(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double TemperatureC, double RoomC)
+{
+	if (!(Tank.HeatLossWPerK > 0.0) || !FMath::IsFinite(TemperatureC) || !FMath::IsFinite(RoomC))
+	{
+		return 0.0;
+	}
+	return FMath::Max(Tank.HeatLossWPerK * (TemperatureC - RoomC) - GetPumpHeatW(Tank, Tuning), 0.0);
+}
+
+double FAquariaTankSimulator::GetSettlingTemperatureC(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double RoomC, double HeaterW)
+{
+	if (!(Tank.HeatLossWPerK > 0.0))
+	{
+		return Tank.Water.TemperatureC;
+	}
+	return RoomC + (FMath::Max(HeaterW, 0.0) + GetPumpHeatW(Tank, Tuning)) / Tank.HeatLossWPerK;
+}
+
+double FAquariaTankSimulator::GetThermalTimeConstantHours(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+{
+	return Tank.HeatLossWPerK > 0.0 ? GetHeatCapacityJPerK(Tank, Tuning) / Tank.HeatLossWPerK / AquariaUnits::SecondsPerHour : 0.0;
+}
+
+bool FAquariaTankSimulator::IsHeaterCalling(const FAquariaHeaterState& Heater, double WaterTemperatureC)
+{
+	if (!Heater.bPowered || !(Heater.PowerW > 0.0) || !FMath::IsFinite(WaterTemperatureC))
+	{
+		return false;
+	}
+	if (WaterTemperatureC < Heater.GetSwitchOnC())
+	{
+		return true;
+	}
+	if (WaterTemperatureC > Heater.GetSwitchOffC())
+	{
+		return false;
+	}
+	return Heater.bHeating;
 }
 
 double FAquariaTankSimulator::GetClarityPercent(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning)

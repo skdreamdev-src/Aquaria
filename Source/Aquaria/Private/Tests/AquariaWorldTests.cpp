@@ -2522,12 +2522,14 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("One speed label per speed key"), State->SpeedLabels.Num(), FAquariaInputSet::NumTimeScalePresets);
 	TestTrue(TEXT("The widget shows the same state"), Hud->GetHudWidget().IsValid() && Hud->GetHudWidget()->GetState().FishList.Num() == 8);
 
-	// Panels: Tab cycles water, filtration, fish, plants, algae, none; H hides everything.
+	// Panels: Tab cycles water, filtration, equipment, fish, plants, algae, none; H hides everything.
 	TestTrue(TEXT("No panel is open at first"), Hud->GetPanel() == EAquariaHudPanel::None);
 	Controller->CyclePanel();
 	TestTrue(TEXT("Tab opens the water panel"), Hud->GetPanel() == EAquariaHudPanel::Water && Hud->GetHudState().Panel == EAquariaHudPanel::Water);
 	Controller->CyclePanel();
 	TestTrue(TEXT("...then filtration"), Hud->GetPanel() == EAquariaHudPanel::Filtration);
+	Controller->CyclePanel();
+	TestTrue(TEXT("...then equipment"), Hud->GetPanel() == EAquariaHudPanel::Equipment);
 	Controller->CyclePanel();
 	TestTrue(TEXT("...then fish"), Hud->GetPanel() == EAquariaHudPanel::Fish);
 	Controller->CyclePanel();
@@ -2972,7 +2974,9 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 		}
 		return Instances;
 	};
-	const int32 FilterObstacles = UAquariaFilterComponent::ComputeLayout(Tank->Setup.Geometry, Content.Filter.Get()).Obstacles.Num();
+	// The filter's pipes and the heater, which the fish swim around as well.
+	const int32 EquipmentObstacles = UAquariaFilterComponent::ComputeLayout(Tank->Setup.Geometry, Content.Filter.Get()).Obstacles.Num()
+		+ AquariaHeaterLayout::Compute(Tank->Setup.Geometry, Tank->Setup.HeaterModel).Obstacles.Num();
 	auto SchoolObstacles = [&]() { return Tank->GetFishSchool()->GetSchool().GetObstacles().Num(); };
 	auto FishClear = [&]()
 	{
@@ -2990,7 +2994,7 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 	// The setup's starting aquascape is the state's, drawn and swum around.
 	TestTrue(TEXT("The tank starts with its setup's aquascape"), Items() == AquariaTankSetup::BuildScapeItems(TankId, Tank->Setup));
 	TestEqual(TEXT("One item is drawn"), Shown(), 1);
-	TestEqual(TEXT("The fish swim around it and the filter's pipes"), SchoolObstacles(), 1 + FilterObstacles);
+	TestEqual(TEXT("The fish swim around it, the filter's pipes and the heater"), SchoolObstacles(), 1 + EquipmentObstacles);
 	TestFalse(TEXT("Nothing to undo yet"), Tank->CanUndoScape() || Tank->CanRedoScape());
 	const FAquariaScapeItemState SetupStone = Items().Num() == 1 ? Items()[0] : FAquariaScapeItemState();
 
@@ -3012,7 +3016,7 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The fern rests on the substrate"), Find(Fern.ItemId).PositionCm.Z, 5.0, 1e-12);
 	TestEqual(TEXT("Two items are drawn"), Shown(), 2);
 	TestEqual(TEXT("Each definition has its own coloured mesh"), Tank->GetScapeItemMeshes().Num(), 2);
-	TestEqual(TEXT("The fish swim around the fern too"), SchoolObstacles(), 2 + FilterObstacles);
+	TestEqual(TEXT("The fish swim around the fern too"), SchoolObstacles(), 2 + EquipmentObstacles);
 	TestTrue(TEXT("The placement can be undone"), Tank->CanUndoScape());
 	TestTrue(TEXT("The fish are clear of the new obstacles"), FishClear());
 
@@ -3038,7 +3042,7 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 
 	// Removing the fern, then undo.
 	const FAquariaScapeItemState PlacedFern = Find(Fern.ItemId);
-	TestTrue(TEXT("The fern is removed"), Tank->RemoveScapeItem(Fern.ItemId) && Items().Num() == 1 && Shown() == 1 && SchoolObstacles() == 1 + FilterObstacles);
+	TestTrue(TEXT("The fern is removed"), Tank->RemoveScapeItem(Fern.ItemId) && Items().Num() == 1 && Shown() == 1 && SchoolObstacles() == 1 + EquipmentObstacles);
 	TestFalse(TEXT("Removing an item that is not there fails"), Tank->RemoveScapeItem(FGuid::NewGuid()));
 	TestTrue(TEXT("Undo brings the fern back as it was"), Tank->UndoScape() && Find(Fern.ItemId) == PlacedFern && Shown() == 2);
 	TestTrue(TEXT("The fish are still clear"), FishClear());
@@ -3138,7 +3142,7 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The saved aquascape is back"), Items() == SavedItems);
 	TestTrue(TEXT("A load forgets the undo history"), !Tank->CanUndoScape() && !Tank->CanRedoScape());
 	TestEqual(TEXT("The loaded aquascape is drawn"), Shown(), SavedItems.Num());
-	TestEqual(TEXT("...and swum around"), SchoolObstacles(), SavedItems.Num() + FilterObstacles);
+	TestEqual(TEXT("...and swum around"), SchoolObstacles(), SavedItems.Num() + EquipmentObstacles);
 
 	// A save from before aquascapes were saved (version 1): the tank takes its setup's aquascape.
 	const FString Path = FAquariaSaveStorage(Directory).GetSlotPath(Slot);
@@ -3827,6 +3831,212 @@ bool FAquariaFishDeathWorldTest::RunTest(const FString& Parameters)
 	Hud->RefreshNow();
 	TestEqual(TEXT("The chip counts the dead fish again"), Hud->GetHudState().FishSummary.Dead, 1);
 
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHeaterWorldTest, "Aquaria.World.Heater", AquariaTest::Flags)
+
+bool FAquariaHeaterWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+	const FString Slot = UAquariaSaveSubsystem::QuickSlot;
+
+	// The installed heater (the setup's, "heater.test_200w") is made thin (1 cm across), so a plant
+	// can stand where every other heater of the catalog would go. The catalog also offers one too
+	// long for the 42 cm of water.
+	const FContent Content;
+	const AquariaTest::FTestScape& Scape = Content.Scape;
+	const AquariaTest::FTestEquipment& Equipment = Scape.Equipment;
+	Equipment.Large->DiameterCm = 1.0;
+	const TStrongObjectPtr<UAquariaHeaterDefinition> TooLong = AquariaTest::MakeHeater(TEXT("heater.test_too_long"), 300.0, 45.0, 2.5, 200.0, 500.0);
+	Equipment.Catalog->Equipment.Add(TooLong.Get());
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	if (!Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	auto State = [&]() { return Simulation->FindTank(TankId); };
+	auto HeaterOf = [&]() { const FAquariaTankState* S = State(); return S && S->Heaters.Num() == 1 ? S->Heaters[0] : FAquariaHeaterState(); };
+	auto SchoolObstacles = [&]() { return Tank->GetFishSchool()->GetSchool().GetObstacles(); };
+	auto HeaterTopZ = [&]()
+	{
+		// The heater's body is the first obstacle after the aquascape's and the filter's.
+		const TArray<FAquariaSwimObstacle> Obstacles = SchoolObstacles();
+		const FVector Top = AquariaHeaterLayout::Compute(Tank->Setup.Geometry, Tank->GetInstalledHeaterModel()).Top;
+		return Obstacles.ContainsByPredicate([&Top](const FAquariaSwimObstacle& O) { return O.PointB.Equals(Top, 1e-9); }) ? Top.Z : -1.0;
+	};
+
+	// The tank's heat comes from its setup: room, heat loss from its size, and the heater.
+	const FAquariaTankState* Start = State();
+	if (!TestNotNull(TEXT("The tank is registered"), Start))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestTrue(TEXT("The room is the setup's"), Start->Room == Tank->Setup.Room);
+	TestEqual(TEXT("The heat loss comes from the tank's size"), Start->HeatLossWPerK, AquariaTankSetup::GetHeatLossWPerK(Tank->Setup.Geometry, Simulation->GetTuning()), 1e-12);
+	FAquariaHeaterState Heater = HeaterOf();
+	const FGuid HeaterId = AquariaTankSetup::MakeHeaterId(TankId);
+	TestTrue(TEXT("The setup's heater is installed, at its setpoint"), Heater.HeaterId == HeaterId && Heater.ModelId == FName(TEXT("heater.test_200w")) && Heater.SetpointC == 25.0 && Heater.bPowered);
+	TestTrue(TEXT("The heater is drawn: tube, head and three cable runs"), Tank->GetHeaterPartsMesh() && Tank->GetHeaterPartsMesh()->GetInstanceCount() == 5);
+	TestTrue(TEXT("Fish swim around it"), FMath::IsNearlyEqual(HeaterTopZ(), 38.0, 1e-9));
+	TestTrue(TEXT("It is the model drawn"), Tank->GetInstalledHeaterModel() == Equipment.Large.Get());
+
+	// A plant beside the thin heater: 4.4 cm from its axis, 1.8 cm clear. Every 2.5 cm heater
+	// would stand 3.5 cm from it, touching.
+	FAquariaScapeCheck Check;
+	const FAquariaScapeItemState Grass = Scape.MakeItem(*Scape.Grass, 10.5, -54.0);
+	const bool bGrassPlaced = Tank->PlaceScapeItem(Grass, Check);
+	TestTrue(FString::Printf(TEXT("A plant can stand beside the thin heater (%s)"), *FText::Join(FText::FromString(TEXT(" ")), Check.Reasons).ToString()), bGrassPlaced);
+	FText Reason;
+	TestFalse(TEXT("A wider heater would stand in the plant"), Tank->CanFitHeater(*Equipment.Medium, Reason));
+	TestEqual(TEXT("...and the reason names both"), Reason.ToString(), FString(TEXT("test grass stands where Test heater 100 W would go (left side glass, near the back). Move it first.")));
+	TestFalse(TEXT("So it is not swapped in"), Tank->ReplaceHeater(TEXT("heater.test_100w"), Reason));
+	TestTrue(TEXT("...and nothing changed"), HeaterOf().ModelId == FName(TEXT("heater.test_200w")));
+	TestFalse(TEXT("A heater too long for the water is refused"), Tank->ReplaceHeater(TEXT("heater.test_too_long"), Reason));
+	TestEqual(TEXT("...saying how deep the water must be"), Reason.ToString(), FString(TEXT("Test heater 300 W is too long for this tank: it needs 50 cm of water above the substrate; the tank has 42 cm.")));
+	TestFalse(TEXT("A heater the catalog does not offer is refused"), Tank->ReplaceHeater(TEXT("heater.nowhere"), Reason));
+	TestEqual(TEXT("...saying so"), Reason.ToString(), FString(TEXT("That heater is not offered for this tank.")));
+
+	// With the plant gone, the 300 W heater (35 cm long) fits and takes the heater's place.
+	TestTrue(TEXT("The plant is removed"), Tank->RemoveScapeItem(Grass.ItemId));
+	TestTrue(TEXT("The 300 W heater fits now"), Tank->CanFitHeater(*Equipment.Long, Reason));
+	Simulation->SetHeaterSetpoint(TankId, HeaterId, 26.0);
+	TestTrue(TEXT("It is swapped in"), Tank->ReplaceHeater(TEXT("heater.test_300w"), Reason));
+	Heater = HeaterOf();
+	TestTrue(TEXT("...keeping the heater's id, its switch and its setting"), Heater.HeaterId == HeaterId && Heater.ModelId == FName(TEXT("heater.test_300w")) && Heater.PowerW == 300.0
+		&& Heater.SetpointC == 26.0 && Heater.bPowered && Heater.EnergyUsedWh == 0.0);
+	TestTrue(TEXT("...drawn"), Tank->GetInstalledHeaterModel() == Equipment.Long.Get() && Tank->GetHeaterPartsMesh()->GetInstanceCount() == 5);
+	TestTrue(TEXT("...and swum around (its top is 5 cm higher)"), FMath::IsNearlyEqual(HeaterTopZ(), 43.0, 1e-9));
+	FAquariaScapeCheck Blocked;
+	TestFalse(TEXT("Construction now keeps clear of the new heater"), Tank->PlaceScapeItem(Scape.MakeItem(*Scape.Stone, 10.0, -52.0), Blocked));
+	TestTrue(TEXT("...saying why"), Blocked.Problems.Contains(EAquariaScapeProblem::BlocksHeater));
+
+	// Through the HUD: the equipment panel shows it, and its actions reach the simulation.
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	Hud->OpenPanel(EAquariaHudPanel::Equipment);
+	const FAquariaEquipmentView* Panel = &Hud->GetHudState().Equipment;
+	TestTrue(TEXT("The equipment panel shows the heater"), Panel->bHasTank && Panel->Heaters.Num() == 1 && Panel->Heaters[0].Title.ToString() == TEXT("Test heater 300 W"));
+	TestTrue(TEXT("...the room and what holding the setting takes"), Panel->Room.ToString().Contains(TEXT("19 °C to 23 °C")) && Panel->Need.ToString().Contains(TEXT("Holding 26 °C takes about")));
+	TestTrue(TEXT("Nothing stands against the heater"), Tank->GetItemsCrowdingHeater().IsEmpty() && Panel->Warnings.IsEmpty());
+	{
+		// An item against the heater, as an older save's aquascape can have one where the setup's
+		// heater is installed on load (put straight into the state, past the placement rules).
+		const FAquariaScapeItemState Crowding = Scape.MakeItem(*Scape.Stone, 10.0, -52.0);
+		TestTrue(TEXT("An item is put against the heater, past the rules"), Simulation->PutScapeItem(TankId, Crowding, nullptr));
+		const TArray<FText> Crowded = Tank->GetItemsCrowdingHeater();
+		TestTrue(TEXT("...the tank names it"), Crowded.Num() == 1 && Crowded[0].ToString() == Scape.Stone->DisplayName.ToString());
+		Hud->RefreshNow();
+		Panel = &Hud->GetHudState().Equipment;
+		TestTrue(TEXT("...and the equipment panel says to move it"), Panel->Band == EAquariaWaterBand::Caution
+			&& Panel->Warnings.ContainsByPredicate([](const FText& Warning) { return Warning.ToString().Contains(TEXT("stands against the heater: move it at least 1 cm away")); }));
+		TestTrue(TEXT("It is removed again"), Tank->RemoveScapeItem(Crowding.ItemId));
+		Hud->RefreshNow();
+		Panel = &Hud->GetHudState().Equipment;
+	}
+	if (Panel->Heaters.Num() == 1)
+	{
+		const FAquariaHeaterSwapView* LongSwap = Panel->Heaters[0].Swaps.FindByPredicate([](const FAquariaHeaterSwapView& S) { return S.ModelId == FName(TEXT("heater.test_too_long")); });
+		const FAquariaHeaterSwapView* MediumSwap = Panel->Heaters[0].Swaps.FindByPredicate([](const FAquariaHeaterSwapView& S) { return S.ModelId == FName(TEXT("heater.test_100w")); });
+		TestTrue(TEXT("...offering the heaters that fit, and greying out the one too long"), LongSwap && !LongSwap->bFits && LongSwap->Consequence.ToString().Contains(TEXT("too long"))
+			&& MediumSwap && MediumSwap->bFits);
+	}
+	TestTrue(TEXT("Turning the heater down works"), Hud->SetHeaterSetpoint(HeaterId, 25.5) && HeaterOf().SetpointC == 25.5);
+	TestTrue(TEXT("...and says so"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("Test heater 300 W set to 25.5 °C (was 26 °C).")));
+	TestFalse(TEXT("A setting off the dial is refused, not clamped"), Hud->SetHeaterSetpoint(HeaterId, 40.0));
+	Hud->RefreshNow();
+	TestTrue(TEXT("...saying the dial's range"), HeaterOf().SetpointC == 25.5 && Hud->GetHudState().Feedback.ToString().Contains(TEXT("can be set from 18 to 32 °C")));
+	TestTrue(TEXT("A setting some fish do not tolerate is allowed, with a warning"), Hud->SetHeaterSetpoint(HeaterId, 29.0)
+		&& Hud->GetHudState().Feedback.ToString().Contains(TEXT("Test fish tolerates 22 to 28 °C.")));
+	TestTrue(TEXT("...which the panel keeps showing"), Hud->GetHudState().Equipment.Band == EAquariaWaterBand::Caution);
+	Hud->SetHeaterSetpoint(HeaterId, 25.0);
+	TestTrue(TEXT("Switching the heater off works"), Hud->ToggleHeater(HeaterId) && !HeaterOf().bPowered);
+	TestTrue(TEXT("...says the water will cool"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("switched off: the water cools toward the room")));
+	TestTrue(TEXT("...and the panel warns"), Hud->GetHudState().Equipment.Band == EAquariaWaterBand::Caution);
+	TestTrue(TEXT("Switching it on again works"), Hud->ToggleHeater(HeaterId) && HeaterOf().bPowered);
+	TestFalse(TEXT("A heater that is not in the tank is refused"), Hud->ToggleHeater(FGuid(1, 2, 3, 4)));
+	TestFalse(TEXT("A swap to a heater too long is refused"), Hud->ReplaceHeater(HeaterId, TEXT("heater.test_too_long")));
+	Hud->RefreshNow();
+	TestTrue(TEXT("...saying why"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("too long for this tank")));
+	TestFalse(TEXT("A swap to the same heater is refused"), Hud->ReplaceHeater(HeaterId, TEXT("heater.test_300w")));
+	TestTrue(TEXT("A swap back to the 200 W heater works"), Hud->ReplaceHeater(HeaterId, TEXT("heater.test_200w")) && HeaterOf().ModelId == FName(TEXT("heater.test_200w")));
+	TestTrue(TEXT("...and says what was swapped"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("The test heater 300 W was swapped for the test heater 200 W, set to 25 °C.")));
+
+	// Save and load: the heater, its setting and its switch come back, and are drawn.
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The tank is saved"), Saves->SaveGame(Slot, Saved));
+	Tank->ReplaceHeater(TEXT("heater.test_300w"), Reason);
+	Simulation->SetHeaterSetpoint(TankId, HeaterId, 20.0);
+	FAquariaLoadResult Loaded;
+	TestTrue(TEXT("The save loads"), Saves->LoadGame(Slot, Loaded));
+	Heater = HeaterOf();
+	TestTrue(TEXT("The saved heater is back"), Heater.HeaterId == HeaterId && Heater.ModelId == FName(TEXT("heater.test_200w")) && Heater.SetpointC == 25.0);
+	TestTrue(TEXT("...and drawn"), Tank->GetInstalledHeaterModel() == Equipment.Large.Get() && FMath::IsNearlyEqual(HeaterTopZ(), 38.0, 1e-9));
+
+	// A save from before heaters were saved (version 7): the tank takes its setup's heater and room.
+	const FString Path = FAquariaSaveStorage(Directory).GetSlotPath(Slot);
+	FString Text;
+	TSharedPtr<FJsonObject> Root;
+	if (TestTrue(TEXT("The save can be read back"), FFileHelper::LoadFileToString(Text, *Path) && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) && Root.IsValid()))
+	{
+		Root->SetNumberField(TEXT("schema_version"), 7);
+		for (const TSharedPtr<FJsonValue>& TankValue : Root->GetArrayField(TEXT("tanks")))
+		{
+			for (const TCHAR* Field : { TEXT("room"), TEXT("heat_loss_w_per_k"), TEXT("heaters_from_setup"), TEXT("heaters") })
+			{
+				TankValue->AsObject()->RemoveField(Field);
+			}
+		}
+		FString Out;
+		FJsonSerializer::Serialize(Root.ToSharedRef(), TJsonWriterFactory<>::Create(&Out));
+		FFileHelper::SaveStringToFile(Out, *Path);
+	}
+	Tank->ReplaceHeater(TEXT("heater.test_300w"), Reason);
+	FAquariaLoadResult Old;
+	TestTrue(TEXT("A version 7 save loads"), Saves->LoadGame(Slot, Old));
+	TestTrue(TEXT("...upgraded"), ContainsText(Old.Notes, TEXT("from version 7 to 8")));
+	const FAquariaTankState* AfterOld = State();
+	if (TestNotNull(TEXT("The tank is still registered"), AfterOld))
+	{
+		TestTrue(TEXT("...with the setup's room"), AfterOld->Room == Tank->Setup.Room);
+		TestEqual(TEXT("...and its heat loss"), AfterOld->HeatLossWPerK, AquariaTankSetup::GetHeatLossWPerK(Tank->Setup.Geometry, Simulation->GetTuning()), 1e-12);
+		TestTrue(TEXT("...and the setup's heater, its own now"), AfterOld->Heaters.Num() == 1 && AfterOld->Heaters[0].HeaterId == HeaterId
+			&& AfterOld->Heaters[0].ModelId == FName(TEXT("heater.test_200w")) && AfterOld->Heaters[0].SetpointC == Tank->Setup.HeaterSetpointC && !AfterOld->bHeatersFromSetup);
+		TestTrue(TEXT("...installed when the save was made"), AfterOld->Heaters.Num() == 1 && AfterOld->Heaters[0].InstalledAtSimSeconds == AfterOld->SimTimeSeconds);
+	}
+	TestTrue(TEXT("...and drawn"), Tank->GetInstalledHeaterModel() == Equipment.Large.Get() && FMath::IsNearlyEqual(HeaterTopZ(), 38.0, 1e-9));
 	World.End(*this);
 	return true;
 }

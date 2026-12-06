@@ -4,6 +4,145 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M12: Heater and room temperature (Phase 4)
+
+### Decisions
+- **Temperature is now simulated, not an input.** The water is one well-mixed temperature. It loses heat to the room through one heat-loss figure, K in W/K, worked out from the tank's size:
+  - glass walls 6, water surface 8 and floor 2 W/(m² K);
+  - for the slice, K is 14.7 W/K.
+
+  Each step uses the exact exponential solution toward room + heat/K, so the result does not depend on the step size. Heat balances like nitrogen: heat in − heat lost = heat stored.
+- **The room is part of the tank's setup.** Its temperature follows a daily cosine around its mean. The slice's room is 21 ± 2 °C, warmest at 16:00 and coldest at 04:00.
+  - The tank gives the state its setup's room and its size's heat loss each time it starts or a save loads, so the room follows the level, not the save.
+  - A heat loss of 0 holds the temperature fixed. Tests use this for tanks built without a size, as do version 7 saves until their tank sets one.
+- **A heater is a thermostat, not a percentage.**
+  - It heats at full power below setpoint − band/2 and rests above setpoint + band/2. In between, it keeps doing what it was doing.
+  - All of its power heats the water, and its energy meter counts what it uses.
+  - A running filter pump adds half its power as heat (a *placeholder*).
+  - A heater can only warm: a room warmer than the setpoint warms the water, and the panel says so.
+- **Heaters are equipment content.**
+  - `Data/equipment.json` defines four placeholder heaters: 50, 100, 200 and 300 W.
+  - Each has a name, description, care notes, the tank volumes it suits, its power, dial (18–32 °C), switching band (0.5 °C), default setpoint and size.
+  - The import makes `UAquariaHeaterDefinition` assets and a `UAquariaEquipmentCatalog`.
+  - A heater copies its model's values when it is installed, and saves keep the copy, as filters and media do.
+  - The slice starts with the 200 W heater set to 25 °C.
+- **The heater is compact and secondary.** It stands upright against the left side glass, 12 cm in front of the back glass and 3 cm above the substrate, with its cable over the rim behind the tank. That is the back corner the filter's return pipe already uses.
+  - It needs its length + 5 cm of water above the substrate, and must stay 1 cm from the filter's pipes.
+  - Aquascape items must keep 1 cm from it (`BlocksHeater`), so the current spreads its warmth.
+  - Fish swim around its body and cable.
+- **The player controls it from an Equipment panel:**
+  - turn the setpoint down or up by 0.5 °C;
+  - switch it off (with confirmation) or on;
+  - swap it for another heater from the catalog.
+
+  The panel shows the room, the water, how slowly the water follows (the time constant), what holding the setpoint takes (average and coldest-hour watts, duty and kWh a day), each heater's status, and warnings. Swaps that do not fit are greyed out with the reason, and each swap says what that heater would do in this tank and room.
+  - The HUD refuses a setting off the dial rather than clamping it. It allows a setting some fish do not tolerate, but names them.
+  - A swap keeps the heater's id, switch and setpoint, and starts a new energy meter. The HUD swaps only to catalog heaters that fit.
+  - The water panel's temperature explanation and advice now come from the heat model: switch the heater on, turn it to a range every fish tolerates, swap a heater too weak for the room, or wait while the water follows.
+  - A Heater chip appears in the status strip only while the heater needs attention.
+- **The panel's daily figures are an estimate.** They assume the water stays at the setpoint, sampled every 15 minutes. In the slice, the estimate and the simulation agree to 0.2%. A heater that cannot hold the setpoint with the room at its mean counts as running all day.
+- **Save version 8** stores the room, heat loss and heaters.
+  - A version 7 save loads with a room as warm as its water and a fixed temperature until its tank sets the heat loss.
+  - It is marked to take its setup's heater, which the tank installs at its current game time.
+
+### Completed
+- **`AquariaSim`:**
+  - The room, heat loss and heater state (`AquariaEquipmentState.h`), with validation and sanitizing.
+  - Step 7, heat (`ApplyHeat`), and the report's heat fields.
+  - Heater actions (`InstallHeater`, `SetHeaterSetpoint`, `SetHeaterPowered`, `ReplaceHeater`, `IsUsableHeater`) and the heat queries the panels use.
+  - The host's `SetClimate`, `SetHeaters` and heater actions.
+  - Heat tuning with validation.
+- **`Aquaria`:**
+  - Equipment and heater definitions and the equipment catalog, with validation.
+  - The setup's room, heater, setpoint and catalog, validated against the dial, the fit, the coldest hour, the tank's volume and the stocked species.
+  - `AquariaHeaterLayout`.
+  - The tank actor's climate sync, setup heater for old saves, drawn heater, `CanFitHeater` and `ReplaceHeater`.
+  - The `BlocksHeater` placement rule and the heater's fish obstacles.
+  - The subsystem's heat actions.
+  - `AquariaEquipmentView`, the Equipment panel, the Heater chip and the HUD's heater actions.
+  - The water panel's temperature text and the debug overlay's heat line.
+  - Save v8 and its migration.
+  - The importer reads `equipment.json`, and the slice setup gets its room and heater.
+- **9 new automation tests, 173 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Heat, the thermostat and heater actions (`Aquaria.Sim.Heat.*`) | 3 |
+  | The host's heat actions and refusals (`Aquaria.Sim.Host.HeatersAndClimate`) | 1 |
+  | Equipment assets against the JSON, and the heater's layout (`Aquaria.Content.ImportedEquipmentMatchesJson`, `Aquaria.Content.HeaterLayoutIsCompact`) | 2 |
+  | The equipment panel and the water panel's temperature text (`Aquaria.UI.Panels.EquipmentView`) | 1 |
+  | The heater in the world: drawn, fit, swaps, HUD actions, saves (`Aquaria.World.Heater`) | 1 |
+  | The slice's heater on, off and on again (`Aquaria.Scenario.SliceTankHeater`) | 1 |
+
+  Existing tests now also cover:
+  - the setup's room, heater and their validation;
+  - the startup map's room, heater and catalog against the JSON;
+  - the heater blocking aquascape placement;
+  - the heater's obstacles in the fish and aquascape tests;
+  - the HUD's equipment chip, panel and buttons, and the panel cycle;
+  - the save round trip;
+  - the v7→v8 migration;
+  - heater ids in the bad-file cases.
+- **Docs:**
+  - `SIMULATION_MODEL.md`: units, state, the new step 7, heater actions, the new §7.5 with figures and a balancing note, simplifications, deferred items and tests.
+  - `TECHNICAL_ARCHITECTURE.md` §11: heat in the class map, the equipment content and panel, the heater layout, save v8 and heater ids.
+
+### Review
+An independent review read the M12 changes. It found these sound:
+- the heat step's physics, units and energy balance;
+- the thermostat;
+- behaviour at any step size and with values that are not numbers;
+- the save codec and the 7→8 migration;
+- the host's heater actions and id checks;
+- the layout and fit checks, and the HUD's routing;
+- the importer.
+
+It recomputed the §7.5 figures, and they match. Its findings, each confirmed in the code and fixed:
+- **A valid setup could make the game refuse to save.** A saved state holds water at 0–50 °C, but rooms may range from −20 to 50 °C and dials go up to 50 °C with a 5 °C band. Nothing kept the water inside that range. The heat step now keeps it within 0–50 °C. A value that is not a number is still left for validation to correct and count. New cases: a −5 °C room, and a heater set to 50 °C in a 48 °C room, both still valid to save.
+- **The water panel told the player that warm water was "cooling toward the setpoint" with the heater off or with no heater.** It now says the water is cooling toward the room. If the switched-off heater is set too high, it also says to turn it down before switching it on (new panel cases).
+- **An older save's aquascape item could stand where the setup's heater is installed on load.** Version 7 had no heater clearance. The tank now names such items (`GetItemsCrowdingHeater`), the load logs a warning, and the equipment panel tells the player to move the item. New panel and world cases.
+- **The too-weak test read the average need**, which counts the hours the room is warmer than the setpoint as needing nothing. A 50 W heater in a 22 ± 8 °C room was said to be too weak and to "settle near 25.7 °C", above its 25 °C setpoint. A heater is now too weak only if it cannot hold the setpoint with the room at its mean (`FAquariaHeatNeed::bTooWeak`). That heater now gets the night-time warning (new panel case). §8 now says the estimate undercounts a weak heater's morning recovery in a room with a wide swing.
+- **Swap descriptions ignored the switch.** A swap keeps a heater switched off, and the description now says so (new panel case).
+- **Several heaters** (the simulation allows them, though the game installs one):
+  - With another heater still on, the switched-off warning said the water would "settle near 35 °C". It now says the heaters still on hold the water near the setpoint.
+  - Swaps were offered on every heater card, but the HUD swaps only the first. Only the first card offers swaps now, and the HUD's refusal says why (new panel case).
+- **Docs and comments:**
+  - The slice's 14.7 W/K uses the 47 cm water level, substrate included, not 42 cm.
+  - The heater is drawn as five cylinders, not three.
+  - The widget's panel list now includes the equipment panel.
+  - Water changes at the tank's temperature are now listed among the simplifications.
+  - The view header's example texts did not match the real ones.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, before and after the review fixes.
+- Full automation suite: **173 of 173 passed with no warnings** after the review fixes, and no declared test was missing.
+  - Before the fixes, it passed 173 of 173. One of those tests logged a warning: the engine's internet check timed out (`LogHttp`, in `Aquaria.Fish.School.DeadFishSinkRollAndStayContained`), which is not from the project.
+- Found and fixed while writing the tests:
+  - The save codec did not refuse a heater id shared by two tanks. It now checks heater ids with every other id.
+  - The swim test's "every fish moves" check could fail when a fish hovered at the moment it was measured. Hover pauses became more likely once the heater added obstacles. The check now takes each fish's farthest distance over 15 s.
+- `ImportContent.py` ran OK after the review fixes. Every file under `Content` hashed the same before and after, so the import is idempotent.
+- Figures from the slice with its heater (`SIMULATION_MODEL.md` §7.5):
+  - With the heater on, the water stays at 24.75–25.26 °C. The heater runs 26.9% of the time and uses 1.290 kWh a day; the panel estimates 1.292 kWh and 26.9%.
+  - Switched off, the water drops below the pearl gouramis' 24 °C within a day. It is at 21.99 °C after one day and 21.20 °C after two.
+  - The gouramis' lowest health is 0.95 after two days and 0.90 a few hours after switching the heater back on, because stress lags. They are fully healthy by the third day, and the neons are never harmed.
+  - Back on, the water is at 25.12 °C within a day.
+  - The thermal time constant is 17.9 h.
+- Not verified: anything on screen, including the drawn heater (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified**, including the drawn heater. This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+- **The 75% framing** holds at 21:9 only (61% at 16:9, 55% at 16:10, 46% at 4:3).
+- **Pellet rounding has no fixed bound** once meals change between feedings (`SIMULATION_MODEL.md` §6.1).
+- **Heater scope:**
+  - a heater cannot yet be installed in a tank without one (Phase 5, with purchasing);
+  - in the game, only a tank's first heater is drawn and swappable, though the simulation runs any number;
+  - nothing cools the water;
+  - heaters have no condition, wear or faults yet (M15).
+- **Not modelled:** temperature layers, lids, evaporation's water loss, seasons, and heater lag. See `SIMULATION_MODEL.md` §8.
+
+---
+
 ## 2026-12-06 — M11: Filter media and chemical filtration (Phase 4)
 
 ### Phase 4 plan

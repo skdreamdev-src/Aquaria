@@ -5,6 +5,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
 #include "Data/AquariaScapeItemDefinition.h"
@@ -12,6 +13,7 @@
 #include "Fish/AquariaFishSchoolSim.h"
 #include "Scape/AquariaScapePlacement.h"
 #include "Tank/AquariaFilterComponent.h"
+#include "Tank/AquariaHeaterLayout.h"
 #include "Tank/AquariaTankGeometry.h"
 #include "Tank/AquariaTankSetup.h"
 #include "Tests/AutomationCommon.h"
@@ -145,6 +147,42 @@ namespace AquariaTest
 		}
 	};
 
+	/** A valid heater definition (placeholder values: dial 18..32 degC, 0.5 degC band), rooted for the lifetime of the pointer. Public, like MakeSpecies. */
+	inline TStrongObjectPtr<UAquariaHeaterDefinition> MakeHeater(FName ModelId, double PowerW, double LengthCm, double DiameterCm, double MinTankVolumeL, double MaxTankVolumeL)
+	{
+		TStrongObjectPtr<UAquariaHeaterDefinition> Heater(NewObject<UAquariaHeaterDefinition>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
+		Heater->Spec.ModelId = ModelId;
+		Heater->Spec.PowerW = PowerW;
+		Heater->DisplayName = FText::FromString(FString::Printf(TEXT("Test heater %g W"), PowerW));
+		Heater->Description = FText::FromString(TEXT("A test heater."));
+		Heater->CareNotes = FText::FromString(TEXT("Test notes."));
+		Heater->MinTankVolumeL = MinTankVolumeL;
+		Heater->MaxTankVolumeL = MaxTankVolumeL;
+		Heater->LengthCm = LengthCm;
+		Heater->DiameterCm = DiameterCm;
+		return Heater;
+	}
+
+	/**
+	 * Test heaters of the slice's sizes (Data/equipment.json: 50, 100, 200 and 300 W, 20 to 35 cm
+	 * long) and a catalog of all four. Large has the slice heater's size, so FSliceSwimSpace can
+	 * rebuild the startup tank's obstacles.
+	 */
+	struct FTestEquipment
+	{
+		TStrongObjectPtr<UAquariaHeaterDefinition> Small = MakeHeater(TEXT("heater.test_50w"), 50.0, 20.0, 2.2, 20.0, 60.0);
+		TStrongObjectPtr<UAquariaHeaterDefinition> Medium = MakeHeater(TEXT("heater.test_100w"), 100.0, 25.0, 2.5, 50.0, 150.0);
+		TStrongObjectPtr<UAquariaHeaterDefinition> Large = MakeHeater(TEXT("heater.test_200w"), 200.0, 30.0, 2.5, 120.0, 300.0);
+		TStrongObjectPtr<UAquariaHeaterDefinition> Long = MakeHeater(TEXT("heater.test_300w"), 300.0, 35.0, 2.8, 200.0, 500.0);
+		TStrongObjectPtr<UAquariaEquipmentCatalog> Catalog;
+
+		FTestEquipment()
+		{
+			Catalog.Reset(NewObject<UAquariaEquipmentCatalog>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
+			Catalog->Equipment = { Small.Get(), Medium.Get(), Large.Get(), Long.Get() };
+		}
+	};
+
 	/** A valid aquascape item definition, rooted for the lifetime of the pointer. Public, like MakeSpecies. */
 	inline TStrongObjectPtr<UAquariaScapeItemDefinition> MakeScapeItem(FName ItemId, EAquariaScapeCategory Category, EAquariaScapeShape Shape, const FVector& BaseSizeCm,
 		double SinkFraction, EAquariaPlantZone Zone = EAquariaPlantZone::None, double MinScale = 0.5, double MaxScale = 2.5)
@@ -186,6 +224,8 @@ namespace AquariaTest
 		TStrongObjectPtr<UAquariaScapeCatalog> Catalog;
 		/** The test filters' media, so setups made from this fixture can swap them (MakeSetup assigns the catalog). */
 		FTestMedia Media;
+		/** The test heaters (MakeSetup installs Large and assigns the catalog). */
+		FTestEquipment Equipment;
 
 		FTestScape()
 		{
@@ -207,13 +247,14 @@ namespace AquariaTest
 	};
 
 	/**
-	 * The slice tank's water (tank-local cm) with its aquascape and filter pipes, what its fish swim
-	 * in. The water and the pipes come from the game's own code (the default geometry is the
-	 * slice's, and the test canister has the slice's pipe sizes); the aquascape is the slice's
+	 * The slice tank's water (tank-local cm) with its aquascape, filter pipes and heater, what its fish
+	 * swim in. The water, the pipes and the heater come from the game's own code (the default geometry
+	 * is the slice's, the test canister has the slice's pipe sizes and the large test heater the slice
+	 * heater's size); the aquascape is the slice's
 	 * (items, positions, turns and scales from Data/tank_setup.json, in its order) and its obstacles
 	 * come from the placement rules. Aquaria.Content.StartupMapHasConfiguredTank checks all of it
-	 * against the startup tank, which the import builds from Data/tank_setup.json, scape_items.json
-	 * and filter_models.json.
+	 * against the startup tank, which the import builds from Data/tank_setup.json, scape_items.json,
+	 * filter_models.json and equipment.json.
 	 */
 	struct FSliceSwimSpace
 	{
@@ -255,13 +296,23 @@ namespace AquariaTest
 				AquariaScapePlacement::AppendObstacles(*Entry.Item, Scape.MakeItem(*Entry.Item, Entry.X, Entry.Y, Entry.Scale, Entry.YawDeg), Obstacles);
 			}
 			Obstacles.Append(UAquariaFilterComponent::ComputeLayout(FAquariaTankGeometry(), MakeFilterModel().Get()).Obstacles);
+			Obstacles.Append(AquariaHeaterLayout::Compute(FAquariaTankGeometry(), Scape.Equipment.Large.Get()).Obstacles);
 		}
 	};
 
-	/** The slice geometry with two species (6 + 2 fish), the test catalog and one stone (scale 1.6 at (5, -30)). */
+	/**
+	 * The slice geometry with two species (6 + 2 fish), the test catalog, one stone (scale 1.6 at
+	 * (5, -30)), the slice's room (21 degC, +/- 2) and the large test heater set to 25 degC.
+	 */
 	inline FAquariaTankSetup MakeSetup(UAquariaSpeciesDefinition* SmallFish, UAquariaSpeciesDefinition* LargeFish, const FTestScape& Scape)
 	{
 		FAquariaTankSetup Setup;
+		Setup.Room.MeanTemperatureC = 21.0;
+		Setup.Room.DailySwingC = 2.0;
+		Setup.Room.WarmestHour = 16.0;
+		Setup.HeaterModel = Scape.Equipment.Large.Get();
+		Setup.HeaterSetpointC = 25.0;
+		Setup.EquipmentCatalog = Scape.Equipment.Catalog.Get();
 		Setup.Stocking.Add({ SmallFish, 6 });
 		Setup.Stocking.Add({ LargeFish, 2 });
 		Setup.ScapeCatalog = Scape.Catalog.Get();

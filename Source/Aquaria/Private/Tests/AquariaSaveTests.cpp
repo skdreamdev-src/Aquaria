@@ -36,6 +36,16 @@ namespace AquariaSaveTests
 		FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(TankId, 226.8, 25.3, 7.1, 1.5);
 		FAquariaFilterState& Filter = FAquariaTankSimulator::InstallFilter(Tank, Model->Spec, AquariaIds::Derive(TankId, TEXT("filter")));
 		FAquariaTankSimulator::SetBacterialMaturity(Filter, 0.37, 0.19);
+		// A cool room with a daily swing, and a heater that holds the water above it.
+		Tank.Room.MeanTemperatureC = 21.0 + 1.0 / 3.0;
+		Tank.Room.DailySwingC = 1.75;
+		Tank.Room.WarmestHour = 15.5;
+		Tank.HeatLossWPerK = FAquariaTankSimulator::GetHeatLossWPerK(120.0, 45.0, 47.0, Tuning) + 0.1 / 7.0;
+		FAquariaHeaterSpec HeaterSpec;
+		HeaterSpec.ModelId = TEXT("heater.test");
+		HeaterSpec.PowerW = 150.0 + 1.0 / 3.0;
+		HeaterSpec.ThermostatBandC = 0.4;
+		FAquariaTankSimulator::InstallHeater(Tank, HeaterSpec, AquariaIds::Derive(TankId, TEXT("heater")), 25.25);
 		for (int32 Index = 0; Index < 7; ++Index)
 		{
 			FAquariaTankSimulator::AddFish(Tank, AquariaIds::Derive(TankId, TEXT("fish/species.test"), Index), TEXT("species.test"), 0.4 + 0.013 * Index, 0.3 + 0.07 * Index);
@@ -134,6 +144,15 @@ namespace AquariaSaveTests
 	FJsonObject& FirstTank(FJsonObject& Root)
 	{
 		return *Root.GetArrayField(TEXT("tanks"))[0]->AsObject();
+	}
+
+	/** Takes out what version 8 added (the room, the heat loss and heaters), as a version 7 or older save holds no such fields. */
+	void RemoveHeatFields(FJsonObject& Tank)
+	{
+		for (const TCHAR* Field : { TEXT("room"), TEXT("heat_loss_w_per_k"), TEXT("heaters_from_setup"), TEXT("heaters") })
+		{
+			Tank.RemoveField(Field);
+		}
 	}
 
 	/**
@@ -249,6 +268,18 @@ bool FAquariaSaveRoundTripTest::RunTest(const FString& Parameters)
 		&& ReadCarbon.ChemicalLoad == SavedCarbon.ChemicalLoad && ReadCarbon.ChemicalTarget == EAquariaChemicalTarget::DissolvedOrganics
 		&& ReadCarbon.ChemicalEfficiency == SavedCarbon.ChemicalEfficiency && ReadCarbon.CaptureEfficiency == SavedCarbon.CaptureEfficiency);
 	TestTrue(TEXT("The chemical target is written as words"), Text.Contains(TEXT("\"chemical_target\": \"dissolved_organics\"")));
+	if (TestTrue(TEXT("The lived-in tank has a heater that has run"), Data.Tanks[0].Heaters.Num() == 1 && Data.Tanks[0].Heaters[0].EnergyUsedWh > 0.0 && Data.Tanks[0].HeatLossWPerK > 0.0)
+		&& TestEqual(TEXT("Every heater survives"), Read.Tanks[0].Heaters.Num(), 1))
+	{
+		const FAquariaHeaterState& Original = Data.Tanks[0].Heaters[0];
+		const FAquariaHeaterState& Copy = Read.Tanks[0].Heaters[0];
+		TestTrue(TEXT("...exactly, its model's values, switch and energy included"), Copy.HeaterId == Original.HeaterId && Copy.ModelId == Original.ModelId
+			&& Copy.PowerW == Original.PowerW && Copy.MinSetpointC == Original.MinSetpointC && Copy.MaxSetpointC == Original.MaxSetpointC
+			&& Copy.ThermostatBandC == Original.ThermostatBandC && Copy.SetpointC == Original.SetpointC && Copy.bPowered == Original.bPowered
+			&& Copy.bHeating == Original.bHeating && Copy.EnergyUsedWh == Original.EnergyUsedWh && Copy.InstalledAtSimSeconds == Original.InstalledAtSimSeconds);
+	}
+	TestTrue(TEXT("The room and the heat loss survive exactly"), Read.Tanks[0].Room == Data.Tanks[0].Room && Read.Tanks[0].HeatLossWPerK == Data.Tanks[0].HeatLossWPerK
+		&& !Read.Tanks[0].bHeatersFromSetup);
 	const FAquariaNitrogenLedger& SavedLedger = Data.Tanks[0].Ledger;
 	const FAquariaNitrogenLedger& ReadLedger = Read.Tanks[0].Ledger;
 	TestTrue(TEXT("The fixture exercises every plant ledger entry"), SavedLedger.AddedWithPlantsMgN > 0.0 && SavedLedger.RemovedWithPlantsMgN > 0.0 && SavedLedger.RemovedByTrimmingMgN > 0.0);
@@ -400,6 +431,19 @@ bool FAquariaSaveRejectsBadFilesTest::RunTest(const FString& Parameters)
 				FirstTank(Root).SetArrayField(TEXT("species"), Species);
 			}, TEXT("The species is listed twice.") },
 		{ TEXT("species range missing"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("species"))[0]->AsObject()->RemoveField(TEXT("ph")); }, TEXT("tanks[0].species[0].ph: is missing.") },
+		{ TEXT("missing room"), [](FJsonObject& Root) { FirstTank(Root).RemoveField(TEXT("room")); }, TEXT("tanks[0].room: is missing.") },
+		{ TEXT("room swinging too far"), [](FJsonObject& Root) { FirstTank(Root).GetObjectField(TEXT("room"))->SetNumberField(TEXT("daily_swing_c"), 25.0); }, TEXT("DailySwingC must be within 0..20") },
+		{ TEXT("negative heat loss"), [](FJsonObject& Root) { FirstTank(Root).SetNumberField(TEXT("heat_loss_w_per_k"), -1.0); }, TEXT("HeatLossWPerK") },
+		{ TEXT("heater set off its dial"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("heaters"))[0]->AsObject()->SetNumberField(TEXT("setpoint_c"), 40.0); }, TEXT("SetpointC must be within 18..32") },
+		{ TEXT("heater of negative power"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("heaters"))[0]->AsObject()->SetNumberField(TEXT("power_w"), -5.0); }, TEXT("PowerW must be within 0..5000") },
+		{ TEXT("missing heater field"), [](FJsonObject& Root) { FirstTank(Root).GetArrayField(TEXT("heaters"))[0]->AsObject()->RemoveField(TEXT("energy_used_wh")); }, TEXT("tanks[0].heaters[0].energy_used_wh: is missing.") },
+		{ TEXT("heaters while marked to come from the setup"), [](FJsonObject& Root) { FirstTank(Root).SetBoolField(TEXT("heaters_from_setup"), true); }, TEXT("marked to take its heaters from its setup") },
+		{ TEXT("heater id shared by two tanks"), [](FJsonObject& Root)
+			{
+				const TArray<TSharedPtr<FJsonValue>>& Tanks = Root.GetArrayField(TEXT("tanks"));
+				const FString HeaterId = Tanks[0]->AsObject()->GetArrayField(TEXT("heaters"))[0]->AsObject()->GetStringField(TEXT("heater_id"));
+				Tanks[1]->AsObject()->GetArrayField(TEXT("heaters"))[0]->AsObject()->SetStringField(TEXT("heater_id"), HeaterId);
+			}, TEXT("is used by tanks[0] and by tanks[1]") },
 		{ TEXT("dead fish id shared by two tanks"), [](FJsonObject& Root)
 			{
 				const TArray<TSharedPtr<FJsonValue>>& Tanks = Root.GetArrayField(TEXT("tanks"));
@@ -525,6 +569,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		V1->SetNumberField(TEXT("schema_version"), 1);
 		for (const TSharedPtr<FJsonValue>& Tank : V1->GetArrayField(TEXT("tanks")))
 		{
+			RemoveHeatFields(*Tank->AsObject());
 			RemoveOrganicsFields(*Tank->AsObject());
 			Tank->AsObject()->RemoveField(TEXT("scape"));
 			Tank->AsObject()->RemoveField(TEXT("scape_from_setup"));
@@ -548,7 +593,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		if (TestTrue(TEXT("A version 1 save loads"), AquariaSaveCodec::FromJsonString(V1Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
 			TestTrue(TEXT("...upgraded, and the upgrades are reported"), Loaded.SchemaVersion == AquariaSave::CurrentSchemaVersion && AnyContains(Notes, TEXT("from version 1 to 2")) && AnyContains(Notes, TEXT("from version 2 to 3")) && AnyContains(Notes, TEXT("from version 3 to 4")) && AnyContains(Notes, TEXT("from version 4 to 5"))
-				&& AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7")));
+				&& AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7")) && AnyContains(Notes, TEXT("from version 7 to 8")));
 			TestTrue(TEXT("...each tank taking its aquascape from its setup"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].bScapeFromSetup && Loaded.Tanks[0].ScapeItems.IsEmpty() && Loaded.Tanks[1].bScapeFromSetup);
 			TestTrue(TEXT("...with no plants yet"), Loaded.Tanks[0].Plants.IsEmpty() && Loaded.Tanks[0].Ledger.AddedWithPlantsMgN == 0.0);
 			TestEqual(TEXT("...with everything else as saved"), Loaded.Tanks[0].Water.NitrateMgN, MakeSave().Tanks[0].Water.NitrateMgN);
@@ -572,6 +617,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		V2->SetNumberField(TEXT("schema_version"), 2);
 		for (const TSharedPtr<FJsonValue>& Tank : V2->GetArrayField(TEXT("tanks")))
 		{
+			RemoveHeatFields(*Tank->AsObject());
 			RemoveOrganicsFields(*Tank->AsObject());
 			RemoveCarbonateFields(*Tank->AsObject());
 			RemoveHealthFields(*Tank->AsObject());
@@ -591,8 +637,9 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 2 save loads"), AquariaSaveCodec::FromJsonString(V2Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded five times, and the upgrades are reported"), Notes.Num() == 5 && AnyContains(Notes, TEXT("from version 2 to 3")) && AnyContains(Notes, TEXT("from version 3 to 4"))
-				&& AnyContains(Notes, TEXT("from version 4 to 5")) && AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7")));
+			TestTrue(TEXT("...upgraded six times, and the upgrades are reported"), Notes.Num() == 6 && AnyContains(Notes, TEXT("from version 2 to 3")) && AnyContains(Notes, TEXT("from version 3 to 4"))
+				&& AnyContains(Notes, TEXT("from version 4 to 5")) && AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7"))
+				&& AnyContains(Notes, TEXT("from version 7 to 8")));
 			TestTrue(TEXT("...keeping its aquascape"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].ScapeItems == Saved.Tanks[0].ScapeItems && !Loaded.Tanks[0].bScapeFromSetup);
 			TestTrue(TEXT("...with no plants and no plant nitrogen in its ledger yet"), Loaded.Tanks[0].Plants.IsEmpty()
 				&& Loaded.Tanks[0].Ledger.AddedWithPlantsMgN == 0.0 && Loaded.Tanks[0].Ledger.RemovedWithPlantsMgN == 0.0 && Loaded.Tanks[0].Ledger.RemovedByTrimmingMgN == 0.0
@@ -611,6 +658,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		V3->SetNumberField(TEXT("schema_version"), 3);
 		for (const TSharedPtr<FJsonValue>& Tank : V3->GetArrayField(TEXT("tanks")))
 		{
+			RemoveHeatFields(*Tank->AsObject());
 			RemoveOrganicsFields(*Tank->AsObject());
 			RemoveCarbonateFields(*Tank->AsObject());
 			RemoveHealthFields(*Tank->AsObject());
@@ -623,8 +671,8 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 3 save loads"), AquariaSaveCodec::FromJsonString(V3Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded four times, and the upgrades are reported"), Notes.Num() == 4 && AnyContains(Notes, TEXT("from version 3 to 4")) && AnyContains(Notes, TEXT("from version 4 to 5"))
-				&& AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7")));
+			TestTrue(TEXT("...upgraded five times, and the upgrades are reported"), Notes.Num() == 5 && AnyContains(Notes, TEXT("from version 3 to 4")) && AnyContains(Notes, TEXT("from version 4 to 5"))
+				&& AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7")) && AnyContains(Notes, TEXT("from version 7 to 8")));
 			TestTrue(TEXT("...with clean glass and no floating algae"), Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].AlgaeFilmMg == 0.0 && Loaded.Tanks[0].AlgaeFilmNMgN == 0.0
 				&& Loaded.Tanks[0].Water.SuspendedAlgaeMg == 0.0 && Loaded.Tanks[0].Water.SuspendedAlgaeNMgN == 0.0);
 			TestTrue(TEXT("...keeping its plants and water"), Loaded.Tanks[0].Plants.Num() == Saved.Tanks[0].Plants.Num()
@@ -644,6 +692,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		V4->SetNumberField(TEXT("schema_version"), 4);
 		for (const TSharedPtr<FJsonValue>& Tank : V4->GetArrayField(TEXT("tanks")))
 		{
+			RemoveHeatFields(*Tank->AsObject());
 			RemoveOrganicsFields(*Tank->AsObject());
 			RemoveCarbonateFields(*Tank->AsObject());
 			RemoveHealthFields(*Tank->AsObject());
@@ -655,8 +704,8 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 4 save loads"), AquariaSaveCodec::FromJsonString(V4Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded three times, and the upgrades are reported"), Notes.Num() == 3 && AnyContains(Notes, TEXT("from version 4 to 5")) && AnyContains(Notes, TEXT("from version 5 to 6"))
-				&& AnyContains(Notes, TEXT("from version 6 to 7")));
+			TestTrue(TEXT("...upgraded four times, and the upgrades are reported"), Notes.Num() == 4 && AnyContains(Notes, TEXT("from version 4 to 5")) && AnyContains(Notes, TEXT("from version 5 to 6"))
+				&& AnyContains(Notes, TEXT("from version 6 to 7")) && AnyContains(Notes, TEXT("from version 7 to 8")));
 			const bool bAllWell = Loaded.Tanks.Num() == 2 && Loaded.Tanks[0].Fish.Num() == Saved.Tanks[0].Fish.Num()
 				&& !Loaded.Tanks[0].Fish.ContainsByPredicate([](const FAquariaFishState& Fish) { return Fish.Health != 1.0 || Fish.Stress != 0.0; });
 			TestTrue(TEXT("...every fish healthy and calm"), bAllWell);
@@ -679,6 +728,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		V5->SetNumberField(TEXT("schema_version"), 5);
 		for (const TSharedPtr<FJsonValue>& Tank : V5->GetArrayField(TEXT("tanks")))
 		{
+			RemoveHeatFields(*Tank->AsObject());
 			RemoveOrganicsFields(*Tank->AsObject());
 			RemoveCarbonateFields(*Tank->AsObject());
 		}
@@ -689,7 +739,8 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 5 save loads"), AquariaSaveCodec::FromJsonString(V5Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded twice, and the upgrades are reported"), Notes.Num() == 2 && AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7")));
+			TestTrue(TEXT("...upgraded three times, and the upgrades are reported"), Notes.Num() == 3 && AnyContains(Notes, TEXT("from version 5 to 6")) && AnyContains(Notes, TEXT("from version 6 to 7"))
+				&& AnyContains(Notes, TEXT("from version 7 to 8")));
 			if (TestEqual(TEXT("...both tanks"), Loaded.Tanks.Num(), 2))
 			{
 				const FAquariaWaterState& Water = Loaded.Tanks[0].Water;
@@ -720,6 +771,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		V6->SetNumberField(TEXT("schema_version"), 6);
 		for (const TSharedPtr<FJsonValue>& Tank : V6->GetArrayField(TEXT("tanks")))
 		{
+			RemoveHeatFields(*Tank->AsObject());
 			RemoveOrganicsFields(*Tank->AsObject());
 		}
 		FString V6Text;
@@ -729,7 +781,7 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 		Errors.Reset();
 		if (TestTrue(TEXT("A version 6 save loads"), AquariaSaveCodec::FromJsonString(V6Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
 		{
-			TestTrue(TEXT("...upgraded once, and the upgrade is reported"), Notes.Num() == 1 && AnyContains(Notes, TEXT("from version 6 to 7")));
+			TestTrue(TEXT("...upgraded twice, and the upgrades are reported"), Notes.Num() == 2 && AnyContains(Notes, TEXT("from version 6 to 7")) && AnyContains(Notes, TEXT("from version 7 to 8")));
 			if (TestEqual(TEXT("...both tanks"), Loaded.Tanks.Num(), 2))
 			{
 				const FAquariaTankState& Tank = Loaded.Tanks[0];
@@ -745,6 +797,49 @@ bool FAquariaSaveMigrationTest::RunTest(const FString& Parameters)
 				FAquariaTankSimulator::Step(Stepped, FAquariaSimTuning(), 60.0);
 				TArray<FString> StepErrors;
 				TestTrue(TEXT("...and it runs: one step later the state is valid"), AquariaStateValidation::ValidateTank(Stepped, StepErrors));
+			}
+		}
+		else
+		{
+			AddInfo(FString::Join(Errors, TEXT(" | ")));
+		}
+	}
+
+	// A version 7 save (no heat) loads with a room as warm as its water, no heat loss (so the
+	// temperature stays where it was) and no heaters, marked to take its heaters from its setup;
+	// the tank gives it the setup's room and heater when it takes the state (Aquaria.World tests).
+	{
+		const FAquariaSaveData Saved = MakeSave();
+		const TSharedRef<FJsonObject> V7 = AquariaSaveCodec::ToJson(Saved);
+		V7->SetNumberField(TEXT("schema_version"), 7);
+		for (const TSharedPtr<FJsonValue>& Tank : V7->GetArrayField(TEXT("tanks")))
+		{
+			RemoveHeatFields(*Tank->AsObject());
+		}
+		FString V7Text;
+		FJsonSerializer::Serialize(V7, TJsonWriterFactory<>::Create(&V7Text));
+		FAquariaSaveData Loaded;
+		TArray<FString> Notes;
+		Errors.Reset();
+		if (TestTrue(TEXT("A version 7 save loads"), AquariaSaveCodec::FromJsonString(V7Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
+		{
+			TestTrue(TEXT("...upgraded once, and the upgrade is reported"), Notes.Num() == 1 && AnyContains(Notes, TEXT("from version 7 to 8")));
+			if (TestEqual(TEXT("...both tanks"), Loaded.Tanks.Num(), 2))
+			{
+				const FAquariaTankState& Tank = Loaded.Tanks[0];
+				TestTrue(TEXT("...the room as warm as the saved water, without a daily swing"), Tank.Room.MeanTemperatureC == Saved.Tanks[0].Water.TemperatureC
+					&& Tank.Room.DailySwingC == 0.0 && Tank.Room.WarmestHour == AquariaSave::MigratedWarmestHour);
+				TestTrue(TEXT("...no heat loss and no heaters, marked to take them from its setup"), Tank.HeatLossWPerK == 0.0 && Tank.Heaters.IsEmpty() && Tank.bHeatersFromSetup);
+				TestTrue(TEXT("...keeping its water and aquascape"), Tank.Water.TemperatureC == Saved.Tanks[0].Water.TemperatureC && Tank.Water.NitrateMgN == Saved.Tanks[0].Water.NitrateMgN
+					&& Tank.ScapeItems == Saved.Tanks[0].ScapeItems);
+				FAquariaTankState Stepped = Tank;
+				for (int32 Step = 0; Step < 60; ++Step)
+				{
+					FAquariaTankSimulator::Step(Stepped, FAquariaSimTuning(), 60.0);
+				}
+				TArray<FString> StepErrors;
+				TestTrue(TEXT("...and it runs: an hour later the state is valid"), AquariaStateValidation::ValidateTank(Stepped, StepErrors));
+				TestEqual(TEXT("...and its temperature has not moved"), Stepped.Water.TemperatureC, Tank.Water.TemperatureC);
 			}
 		}
 		else

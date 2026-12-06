@@ -20,6 +20,7 @@
 #include "UI/AquariaAlgaeView.h"
 #include "UI/AquariaConfirmGate.h"
 #include "UI/AquariaConstructionView.h"
+#include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFilterView.h"
 #include "UI/AquariaFishView.h"
 #include "UI/AquariaPlantView.h"
@@ -151,6 +152,300 @@ bool FAquariaWaterHistoryTest::RunTest(const FString& Parameters)
 	FAquariaWaterSample Broken = MakeSample(2.0, 0.2);
 	Broken.SimSeconds = std::numeric_limits<double>::quiet_NaN();
 	TestFalse(TEXT("A sample without a valid time is refused"), History.Record(Broken));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEquipmentViewTest, "Aquaria.UI.Panels.EquipmentView", AquariaTest::Flags)
+
+bool FAquariaEquipmentViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	const FAquariaSimTuning Tuning;
+	const AquariaTest::FTestEquipment Equipment;
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Species = AquariaTest::MakeSpecies(TEXT("species.test_fish"), 3.0, 0.4, 0.3, 0.7);
+
+	FAquariaEquipmentViewInput Input;
+	FAquariaEquipmentView View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("Without a tank there is nothing to show, and the panel says so"), !View.bHasTank && Contains(View.Empty, TEXT("No running aquarium")));
+
+	// The slice tank's heat loss (120 x 45 cm, water 47 cm high: about 14.7 W per degC) in 200 L,
+	// its filter's pump giving 5 W, in a room of 19..23 degC (coldest at 04:00), at 09:00 (20.5 degC).
+	FAquariaTankState Tank = MakeCleanTank(*Model);
+	Tank.HeatLossWPerK = FAquariaTankSimulator::GetHeatLossWPerK(120.0, 45.0, 47.0, Tuning);
+	Tank.Room.MeanTemperatureC = 21.0;
+	Tank.Room.DailySwingC = 2.0;
+	Tank.Room.WarmestHour = 16.0;
+	const FGuid HeaterId(9, 9, 9, 9);
+	FAquariaTankSimulator::InstallHeater(Tank, Equipment.Large->Spec, HeaterId, 25.0);
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.HeaterModels = { Equipment.Large.Get() };
+	Input.Catalog = Equipment.Catalog.Get();
+	Input.Species = { Species.Get() };
+
+	// Holding 25 degC takes 14.7 x 4 - 5 = 54 W on average and 14.7 x 6 - 5 = 83 W at 19 degC:
+	// 27% of the time for 200 W, 1.3 kWh a day. The water closes most of a gap in 200 x 4186 / 14.7 s.
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("A tank with a heater that suits it needs no attention"), View.bHasTank && View.Band == EAquariaWaterBand::Safe && View.Warnings.IsEmpty());
+	TestTrue(FString::Printf(TEXT("The room's day is shown (%s)"), *View.Room.ToString()), Contains(View.Room, TEXT("20.5 °C now, 19 °C to 23 °C over the day (coldest around 04:00)")));
+	TestTrue(FString::Printf(TEXT("The water follows slowly (%s)"), *View.Water.ToString()), Contains(View.Water, TEXT("25.0 °C")) && Contains(View.Water, TEXT("about 16 h")));
+	TestTrue(FString::Printf(TEXT("What holding the setpoint takes (%s)"), *View.Need.ToString()), Contains(View.Need, TEXT("Holding 25 °C takes about 54 W on average and 83 W when the room is coldest"))
+		&& Contains(View.Need, TEXT("runs about 27% of the time")) && Contains(View.Need, TEXT("about 1.3 kWh a day")));
+	if (!TestEqual(TEXT("One heater card"), View.Heaters.Num(), 1))
+	{
+		return false;
+	}
+	const FAquariaHeaterView* Card = View.FindHeater(HeaterId);
+	TestTrue(TEXT("The card is found by the heater's id"), Card == &View.Heaters[0]);
+	TestTrue(TEXT("It is named by its definition"), View.Heaters[0].Title.ToString() == TEXT("Test heater 200 W"));
+	TestTrue(FString::Printf(TEXT("Resting at the setpoint (%s)"), *View.Heaters[0].Status.ToString()), Contains(View.Heaters[0].Status, TEXT("Resting: it heats again when the water falls below")));
+	TestTrue(TEXT("Its setting and dial"), View.Heaters[0].Setpoint.ToString() == TEXT("Set to 25 °C (dial 18 to 32 °C).") && View.Heaters[0].bCanRaise && View.Heaters[0].bCanLower);
+	TestTrue(FString::Printf(TEXT("Its power and energy (%s)"), *View.Heaters[0].Power.ToString()), View.Heaters[0].Power.ToString() == TEXT("200 W · 0.00 kWh used"));
+	TestTrue(TEXT("...and its care notes"), Contains(View.Heaters[0].Notes, TEXT("Test notes")));
+	{
+		const TArray<FAquariaHeaterSwapView>& Swaps = View.Heaters[0].Swaps;
+		if (TestEqual(TEXT("The catalog's three other heaters are offered, in order"), Swaps.Num(), 3))
+		{
+			TestTrue(TEXT("...by model id"), Swaps[0].ModelId == FName(TEXT("heater.test_50w")) && Swaps[1].ModelId == FName(TEXT("heater.test_100w")) && Swaps[2].ModelId == FName(TEXT("heater.test_300w")));
+			TestTrue(FString::Printf(TEXT("50 W is too weak here, and made for small tanks (%s)"), *Swaps[0].Consequence.ToString()),
+				Swaps[0].bFits && Contains(Swaps[0].Label, TEXT("Swap for: Test heater 50 W")) && Contains(Swaps[0].Consequence, TEXT("50 W: too weak for this tank in this room"))
+				&& Contains(Swaps[0].Consequence, TEXT("settle near 24.7 °C")) && Contains(Swaps[0].Consequence, TEXT("made for tanks of 20 to 60 L; this one holds 200 L")));
+			TestTrue(FString::Printf(TEXT("100 W is enough, though made for smaller tanks (%s)"), *Swaps[1].Consequence.ToString()),
+				Contains(Swaps[1].Consequence, TEXT("100 W: enough here, even when the room is coldest (holding 25 °C then takes about 83 W)")) && Contains(Swaps[1].Consequence, TEXT("about 54% of the time"))
+				&& Contains(Swaps[1].Consequence, TEXT("made for tanks of 50 to 150 L")));
+			TestTrue(FString::Printf(TEXT("300 W is enough and suits the tank (%s)"), *Swaps[2].Consequence.ToString()),
+				Contains(Swaps[2].Consequence, TEXT("300 W: enough here")) && !Contains(Swaps[2].Consequence, TEXT("made for tanks")));
+		}
+		Input.HeaterFitProblems.Add(TEXT("heater.test_300w"), FText::FromString(TEXT("Too long for this water.")));
+		const TArray<FAquariaHeaterSwapView> Refused = AquariaEquipmentView::Build(Input).Heaters[0].Swaps;
+		TestTrue(TEXT("A heater that does not fit is shown disabled, saying why"), Refused.Num() == 3 && !Refused[2].bFits && Refused[2].Consequence.ToString() == TEXT("Too long for this water.") && Refused[0].bFits);
+		Input.HeaterFitProblems.Reset();
+		FAquariaEquipmentViewInput NoCatalog = Input;
+		NoCatalog.Catalog = nullptr;
+		const FAquariaEquipmentView Uncatalogued = AquariaEquipmentView::Build(NoCatalog);
+		TestTrue(TEXT("Without a catalog nothing is offered, and the card is still named"), Uncatalogued.Heaters[0].Swaps.IsEmpty() && Uncatalogued.Heaters[0].Title.ToString() == TEXT("Test heater 200 W"));
+	}
+
+	// The heater's own state.
+	FAquariaHeaterState& Heater = Tank.Heaters[0];
+	Heater.bHeating = true;
+	TestTrue(TEXT("Heating, until the switch-off point"), Contains(AquariaEquipmentView::Build(Input).Heaters[0].Status, TEXT("Heating until the water reaches")));
+	Heater.bHeating = false;
+	Heater.SetpointC = 32.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("At the dial's top it cannot be turned up"), !View.Heaters[0].bCanRaise && View.Heaters[0].bCanLower);
+	Heater.SetpointC = 18.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("At the dial's bottom it cannot be turned down"), View.Heaters[0].bCanRaise && !View.Heaters[0].bCanLower);
+
+	// A setpoint some fish do not tolerate.
+	Heater.SetpointC = 29.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("A setpoint above a species' range is a warning, with the range that suits every fish (%s)"), View.Warnings.IsEmpty() ? TEXT("") : *View.Warnings[0].ToString()),
+		View.Band == EAquariaWaterBand::Caution && View.Warnings.Num() == 1
+		&& Contains(View.Warnings[0], TEXT("Test fish tolerates 22 to 28 °C; the heater is set to 29 °C. Set it between 22 and 28 °C, which suits every fish here.")));
+	TestTrue(TEXT("...and marks the heater's card"), View.Heaters[0].Band == EAquariaWaterBand::Caution);
+	{
+		const TStrongObjectPtr<UAquariaSpeciesDefinition> Coldwater = AquariaTest::MakeSpecies(TEXT("species.test_coldwater"), 3.0, 0.4, 0.3, 0.7);
+		Coldwater->CommonName = FText::FromString(TEXT("Cold fish"));
+		Coldwater->Sim.TemperatureC = FAquariaToleranceRange(10.0, 20.0, 16.0);
+		FAquariaEquipmentViewInput Mixed = Input;
+		Mixed.Species.Add(Coldwater.Get());
+		Heater.SetpointC = 25.0;
+		const FAquariaEquipmentView MixedView = AquariaEquipmentView::Build(Mixed);
+		// The room (up to 23 degC) also warms the water past what the cold fish tolerate.
+		TestTrue(TEXT("When no setting suits every fish, the panel says so"), MixedView.Warnings.Num() == 2 && Contains(MixedView.Warnings[0], TEXT("Cold fish tolerates 10 to 20 °C"))
+			&& Contains(MixedView.Warnings[0], TEXT("No setting suits every fish here.")) && Contains(MixedView.Warnings[1], TEXT("warmer than Cold fish tolerates")));
+	}
+	Heater.SetpointC = 25.0;
+
+	// Switched off: the water drifts toward the room, 21 + 5 / 14.7 = 21.3 degC on average.
+	Heater.bPowered = false;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("A heater switched off is a warning, naming where the water settles (%s)"), View.Warnings.IsEmpty() ? TEXT("") : *View.Warnings[0].ToString()),
+		View.Band == EAquariaWaterBand::Caution && View.Warnings.Num() == 1 && Contains(View.Warnings[0], TEXT("Test heater 200 W is switched off: the water drifts toward the room and settles near 21.3 °C.")));
+	TestTrue(TEXT("...its card says it is off"), View.Heaters[0].Band == EAquariaWaterBand::Caution && Contains(View.Heaters[0].Status, TEXT("Off:")) && Contains(View.Heaters[0].Power, TEXT("Off")));
+	TestTrue(FString::Printf(TEXT("...and what it would take (%s)"), *View.Need.ToString()), Contains(View.Need, TEXT("Holding 25 °C would take about 54 W on average and 83 W")));
+	TestTrue(FString::Printf(TEXT("...and a swap says it stays off, as the swap keeps the switch (%s)"), View.Heaters[0].Swaps.IsEmpty() ? TEXT("") : *View.Heaters[0].Swaps[1].Consequence.ToString()),
+		View.Heaters[0].Swaps.Num() == 3 && Contains(View.Heaters[0].Swaps[1].Consequence, TEXT("about 54% of the time. It is made for"))
+		&& Contains(View.Heaters[0].Swaps[1].Consequence, TEXT("Like the heater it replaces, it stays switched off until you switch it on.")));
+	Heater.bPowered = true;
+
+	// Two heaters, one switched off: the one still on holds the setpoint. Only the first heater
+	// (the one the tank draws and swaps) offers swaps.
+	{
+		FAquariaTankState TwoHeaters = Tank;
+		FAquariaTankSimulator::InstallHeater(TwoHeaters, Equipment.Large->Spec, FGuid(8, 8, 8, 8), 25.0);
+		TwoHeaters.Heaters[0].bPowered = false;
+		FAquariaEquipmentViewInput TwoInput = Input;
+		TwoInput.Tank = &TwoHeaters;
+		const FAquariaEquipmentView Two = AquariaEquipmentView::Build(TwoInput);
+		TestTrue(FString::Printf(TEXT("With another heater on, one switched off leaves the water held near the setpoint (%s)"), Two.Warnings.IsEmpty() ? TEXT("") : *Two.Warnings[0].ToString()),
+			Two.Warnings.Num() == 1 && Contains(Two.Warnings[0], TEXT("Test heater 200 W is switched off: the heaters still on hold the water near 25 °C.")));
+		TestTrue(TEXT("...and only the first heater offers swaps"), Two.Heaters.Num() == 2 && Two.Heaters[0].Swaps.Num() == 3 && Two.Heaters[1].Swaps.IsEmpty());
+	}
+
+	// An aquascape item against the heater (an older save's, given the heater on load).
+	Input.ItemsCrowdingHeater = { FText::FromString(TEXT("Test stone")) };
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("An item against the heater is a warning (%s)"), View.Warnings.IsEmpty() ? TEXT("") : *View.Warnings[0].ToString()), View.Band == EAquariaWaterBand::Caution
+		&& View.Warnings.Num() == 1 && View.Warnings[0].ToString() == TEXT("Test stone stands against the heater: move it at least 1 cm away, so the current spreads the heater's warmth."));
+	Input.ItemsCrowdingHeater.Reset();
+
+	// Too weak: 70 W is enough on average (54) but not when the room is coldest (83); 50 W is not
+	// even enough on average: the water settles near 21 + 55 / 14.7 = 24.7 degC.
+	FAquariaHeaterSpec Seventy = Equipment.Small->Spec;
+	Seventy.PowerW = 70.0;
+	FAquariaTankSimulator::ReplaceHeater(Tank, HeaterId, Seventy);
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("A heater too weak at night (%s)"), View.Warnings.IsEmpty() ? TEXT("") : *View.Warnings[0].ToString()), View.Warnings.Num() == 1
+		&& Contains(View.Warnings[0], TEXT("When the room is coldest (19 °C) holding 25 °C takes about 83 W and the heater gives 70 W, so the water cools below its setpoint at night.")));
+	FAquariaTankSimulator::ReplaceHeater(Tank, HeaterId, Equipment.Small->Spec);
+	Input.HeaterModels = { Equipment.Small.Get() };
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("A heater too weak for the tank (%s)"), View.Warnings.IsEmpty() ? TEXT("") : *View.Warnings[0].ToString()), View.Warnings.Num() == 1
+		&& Contains(View.Warnings[0], TEXT("too weak for this tank in this room: holding 25 °C takes about 54 W on average and it gives 50 W, so the water settles near 24.7 °C. Swap it for a stronger one.")));
+	TestTrue(TEXT("...it runs all the time"), Contains(View.Need, TEXT("runs about 100% of the time")) && View.Heaters[0].Band == EAquariaWaterBand::Caution);
+	TestTrue(TEXT("...and the 200 W heater is offered in its place"), View.Heaters[0].Swaps.ContainsByPredicate([](const FAquariaHeaterSwapView& Swap) { return Swap.ModelId == FName(TEXT("heater.test_200w")); }));
+	// A room whose day crosses the setpoint (22 +/- 8 degC): 50 W holds 25 degC while the room is
+	// near its mean (it would settle at 22 + 55 / 14.7 = 25.7 degC), though the average need over the
+	// day (counting the warm hours as needing nothing) is above 50 W. It is weak at night only.
+	// (Without fish, so the 30 degC afternoon warns of nothing else.)
+	Tank.Room.MeanTemperatureC = 22.0;
+	Tank.Room.DailySwingC = 8.0;
+	FAquariaEquipmentViewInput NoFish = Input;
+	NoFish.Species.Reset();
+	View = AquariaEquipmentView::Build(NoFish);
+	const FAquariaHeatNeed Swinging = AquariaEquipmentView::GetHeatNeed(Tank, Tuning, 25.0, 50.0);
+	TestTrue(FString::Printf(TEXT("A room that crosses the setpoint: the average need is above 50 W (%.1f), yet 50 W is not too weak"), Swinging.AverageW), Swinging.AverageW > 50.0 && !Swinging.bTooWeak && Swinging.Duty < 1.0);
+	TestTrue(FString::Printf(TEXT("...so the warning is about the night, not a settling point above the setpoint (%s)"), View.Warnings.IsEmpty() ? TEXT("") : *View.Warnings[0].ToString()),
+		View.Warnings.Num() == 1 && Contains(View.Warnings[0], TEXT("cools below its setpoint at night")));
+	Tank.Room.MeanTemperatureC = 21.0;
+	Tank.Room.DailySwingC = 2.0;
+	FAquariaTankSimulator::ReplaceHeater(Tank, HeaterId, Equipment.Large->Spec);
+	Input.HeaterModels = { Equipment.Large.Get() };
+
+	// A room warmer than the setpoint, and warmer than the fish like: a heater cannot cool.
+	Tank.Room.MeanTemperatureC = 29.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("A room that keeps the water warm leaves the heater nothing to do (%s)"), *View.Need.ToString()), Contains(View.Need, TEXT("keep the water at 25 °C or warmer all day")));
+	TestTrue(FString::Printf(TEXT("A room that warms the water past what the fish tolerate is a warning (%s)"), View.Warnings.IsEmpty() ? TEXT("") : *View.Warnings[0].ToString()),
+		View.Warnings.Num() == 1 && Contains(View.Warnings[0], TEXT("When the room is warmest (31 °C) it warms the water toward 31.3 °C: warmer than Test fish tolerates. A heater can only warm, not cool.")));
+	Tank.Room.MeanTemperatureC = 21.0;
+
+	// No heater: the water follows the room, 19.3..23.3 degC, too cold for the fish at night.
+	TArray<FAquariaHeaterState> Saved = Tank.Heaters;
+	Tank.Heaters.Reset();
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(FString::Printf(TEXT("No heater: the panel says where the water goes (%s)"), *View.Empty.ToString()),
+		View.Heaters.IsEmpty() && View.Need.IsEmpty() && Contains(View.Empty, TEXT("No heater installed: the water follows the room, between about 19.3 °C and 23.3 °C.")));
+	TestTrue(FString::Printf(TEXT("...and that it is too cold for the fish (%s)"), View.Warnings.IsEmpty() ? TEXT("") : *View.Warnings[0].ToString()),
+		View.Warnings.Num() == 1 && Contains(View.Warnings[0], TEXT("With no heater the water cools toward 19.3 °C when the room is coldest: colder than Test fish tolerates (22 to 28 °C).")));
+	Tank.Heaters = Saved;
+
+	// A tank whose temperature is held fixed (a state without a heat model).
+	Tank.HeatLossWPerK = 0.0;
+	View = AquariaEquipmentView::Build(Input);
+	TestTrue(TEXT("A fixed tank says so and needs nothing"), Contains(View.Water, TEXT("held fixed")) && View.Need.IsEmpty() && View.Warnings.IsEmpty()
+		&& Contains(View.Heaters[0].Status, TEXT("held fixed")));
+	Tank.HeatLossWPerK = FAquariaTankSimulator::GetHeatLossWPerK(120.0, 45.0, 47.0, Tuning);
+
+	// The day's need directly.
+	{
+		const FAquariaHeatNeed Need = AquariaEquipmentView::GetHeatNeed(Tank, Tuning, 25.0, 200.0);
+		const double K = Tank.HeatLossWPerK;
+		TestEqual(TEXT("The average need is the loss at the room's mean, less the pump"), Need.AverageW, K * 4.0 - 5.0, 1e-9);
+		TestEqual(TEXT("The coldest-hour need is the loss at 19 degC, less the pump"), Need.ColdestW, K * 6.0 - 5.0, 1e-9);
+		TestTrue(TEXT("A strong heater delivers the average need, part of the time"), FMath::IsNearlyEqual(Need.DeliveredW, Need.AverageW, 1e-9) && FMath::IsNearlyEqual(Need.Duty, Need.AverageW / 200.0, 1e-9));
+		TestEqual(TEXT("...using its energy over the day"), Need.KWhPerDay, Need.AverageW * 24.0 / 1000.0, 1e-9);
+		const FAquariaHeatNeed Weak = AquariaEquipmentView::GetHeatNeed(Tank, Tuning, 25.0, 50.0);
+		TestTrue(TEXT("A weak heater runs all the time and delivers its power"), Weak.bTooWeak && FMath::IsNearlyEqual(Weak.Duty, 1.0, 1e-9) && FMath::IsNearlyEqual(Weak.DeliveredW, 50.0, 1e-9));
+		TestFalse(TEXT("...a strong one is not too weak"), Need.bTooWeak);
+		const FAquariaHeatNeed None = AquariaEquipmentView::GetHeatNeed(Tank, Tuning, 25.0, 0.0);
+		TestTrue(TEXT("No power delivers nothing"), None.Duty == 0.0 && None.DeliveredW == 0.0 && None.KWhPerDay == 0.0 && None.AverageW > 0.0);
+		FAquariaTankState Fixed = Tank;
+		Fixed.HeatLossWPerK = 0.0;
+		const FAquariaHeatNeed FixedNeed = AquariaEquipmentView::GetHeatNeed(Fixed, Tuning, 25.0, 200.0);
+		TestTrue(TEXT("A fixed tank needs nothing"), FixedNeed.AverageW == 0.0 && FixedNeed.ColdestW == 0.0 && FixedNeed.Duty == 0.0);
+	}
+
+	// The water panel's temperature advice.
+	{
+		FText Explanation;
+		FText Action;
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 22.0, 28.0, EAquariaWaterBand::Safe, Explanation, Action);
+		TestTrue(FString::Printf(TEXT("A good temperature: where it comes from, nothing to do (%s)"), *Explanation.ToString()),
+			Contains(Explanation, TEXT("The heater holds the water near 25 °C; the room (20.5 °C now) draws warmth out of it")) && Action.IsEmpty());
+		Tank.Water.TemperatureC = 20.0;
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 22.0, 28.0, EAquariaWaterBand::Danger, Explanation, Action);
+		TestTrue(FString::Printf(TEXT("Cold while the heater warms it: wait (%s)"), *Action.ToString()),
+			Action.ToString() == TEXT("This temperature is harmful to some fish here. The heater is warming the water toward 25 °C; that takes some hours."));
+		Tank.Heaters[0].SetpointC = 21.0;
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(FString::Printf(TEXT("Cold because it is set too low: turn it up (%s)"), *Action.ToString()), Action.ToString() == TEXT("Turn the heater up to between 22 and 28 °C (Equipment panel)."));
+		Tank.Heaters[0].SetpointC = 25.0;
+		Tank.Heaters[0].bPowered = false;
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(TEXT("Cold because it is off: switch it on"), Action.ToString() == TEXT("Switch the heater on (Equipment panel).") && Contains(Explanation, TEXT("switched off")));
+		Tank.Heaters[0].bPowered = true;
+		FAquariaTankSimulator::ReplaceHeater(Tank, HeaterId, Seventy);
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(FString::Printf(TEXT("Cold because it is too weak: swap it (%s)"), *Action.ToString()), Contains(Action, TEXT("too weak for this tank in this room: swap it for a stronger one")));
+		FAquariaTankSimulator::ReplaceHeater(Tank, HeaterId, Equipment.Large->Spec);
+		Saved = Tank.Heaters;
+		Tank.Heaters.Reset();
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(TEXT("Cold with no heater"), Contains(Action, TEXT("This tank has no heater")) && Contains(Explanation, TEXT("With no heater the water slowly follows the room")));
+		Tank.Heaters = Saved;
+
+		Tank.Water.TemperatureC = 29.5;
+		Tank.Heaters[0].SetpointC = 29.0;
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(FString::Printf(TEXT("Warm because it is set too high: turn it down (%s)"), *Action.ToString()), Action.ToString() == TEXT("Turn the heater down to between 22 and 28 °C (Equipment panel)."));
+		Tank.Heaters[0].SetpointC = 25.0;
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(TEXT("Warm after turning it down: wait"), Contains(Action, TEXT("cooling toward the setpoint")));
+		Tank.Heaters[0].bPowered = false;
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(FString::Printf(TEXT("Warm with the heater off: the water cools toward the room, not a setpoint (%s)"), *Action.ToString()),
+			Action.ToString() == TEXT("The water is cooling toward the room; that takes some hours."));
+		Tank.Heaters[0].SetpointC = 30.0;
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(FString::Printf(TEXT("...and if it is set too high, turn it down before switching it on (%s)"), *Action.ToString()),
+			Contains(Action, TEXT("cooling toward the room")) && Contains(Action, TEXT("Before switching the heater on again, turn it down to between 22 and 28 °C")));
+		Tank.Heaters[0].SetpointC = 25.0;
+		Tank.Heaters[0].bPowered = true;
+		Saved = Tank.Heaters;
+		Tank.Heaters.Reset();
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(TEXT("Warm with no heater: the water cools toward the room"), Action.ToString() == TEXT("The water is cooling toward the room; that takes some hours."));
+		Tank.Heaters = Saved;
+		Tank.Room.MeanTemperatureC = 29.0;
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(TEXT("Warm because of the room: a heater cannot cool"), Contains(Action, TEXT("a heater cannot cool it")));
+		Tank.Room.MeanTemperatureC = 21.0;
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, 28.0, 22.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(TEXT("No shared range: keep species that suit the same temperatures"), Contains(Action, TEXT("No temperature suits every fish here")));
+		FAquariaTankState Fixed = Tank;
+		Fixed.HeatLossWPerK = 0.0;
+		AquariaEquipmentView::ExplainTemperature(Fixed, Tuning, 22.0, 28.0, EAquariaWaterBand::Caution, Explanation, Action);
+		TestTrue(TEXT("A fixed tank: keep species that suit it"), Contains(Explanation, TEXT("held fixed")) && Action.ToString() == TEXT("Keep species that suit this temperature."));
+
+		// The water panel uses it, with the range of the fish living in the tank.
+		Tank.Water.TemperatureC = 20.0;
+		const FAquariaWaterGuidance Guidance;
+		FAquariaWaterViewInput WaterInput;
+		WaterInput.Tank = &Tank;
+		WaterInput.Tuning = &Tuning;
+		WaterInput.Guidance = &Guidance;
+		WaterInput.Species = { Species.Get() };
+		const FAquariaWaterView Water = AquariaWaterView::Build(WaterInput);
+		const FAquariaWaterParameterView* Temperature = Water.Find(EAquariaWaterReading::Temperature);
+		TestTrue(TEXT("The water panel's temperature explains the heater and says to wait"), Temperature && Contains(Temperature->Explanation, TEXT("The heater holds the water near 25 °C"))
+			&& Contains(Temperature->Action, TEXT("warming the water toward 25 °C")));
+		Tank.Water.TemperatureC = 25.0;
+	}
 	return true;
 }
 

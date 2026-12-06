@@ -316,8 +316,9 @@ bool FAquariaFishContainmentTest::RunTest(const FString& Parameters)
 
 	const FSliceTank Tank;
 	// 17 aquascape items: 3 stones, a branch, 7 Vallisneria and 3 ferns are one capsule each; the
-	// slab and the 2 carpets are rows of 4. Then the filter's intake, return pipe and nozzle.
-	TestEqual(TEXT("The slice tank has 26 aquascape capsules and three filter pipe runs"), Tank.Obstacles.Num(), 29);
+	// slab and the 2 carpets are rows of 4. Then the filter's intake, return pipe and nozzle, and
+	// the heater (its body, and its cable up through the surface).
+	TestEqual(TEXT("The slice tank has 26 aquascape capsules, three filter pipe runs and the heater's two"), Tank.Obstacles.Num(), 31);
 	FAquariaFishSchoolSim School;
 	StockSliceSchool(School, 2024);
 	TestEqual(TEXT("All 20 fish were added"), School.GetFish().Num(), 20);

@@ -5,6 +5,7 @@
 #include "AquariaTankState.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
@@ -499,6 +500,7 @@ AAquariaTankActor::AAquariaTankActor()
 	Filter = CreateDefaultSubobject<UAquariaFilterComponent>(TEXT("Filter"));
 	Filter->SetupAttachment(TankRoot);
 	FilterPartsMesh = CreateInstancedMesh(this, Filter, TEXT("FilterParts"), CylinderMesh, ShapeMaterial);
+	HeaterPartsMesh = CreateInstancedMesh(this, TankRoot, TEXT("HeaterParts"), CylinderMesh, ShapeMaterial);
 
 	FishSchool = CreateDefaultSubobject<UAquariaFishSchoolComponent>(TEXT("FishSchool"));
 	FishSchool->SetupAttachment(TankRoot);
@@ -751,7 +753,8 @@ void AAquariaTankActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 bool AAquariaTankActor::ValidateConfiguration(TArray<FString>& OutErrors, TArray<FString>& OutWarnings) const
 {
-	const bool bValid = AquariaTankSetup::Validate(Setup, Filter ? Filter->FilterModel.Get() : nullptr, OutErrors, OutWarnings);
+	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const bool bValid = AquariaTankSetup::Validate(Setup, Filter ? Filter->FilterModel.Get() : nullptr, OutErrors, OutWarnings, Simulation ? &Simulation->GetTuning() : nullptr);
 	if (!GetActorScale3D().Equals(FVector::OneVector, 1e-3))
 	{
 		OutWarnings.Add(FString::Printf(TEXT("The tank actor is scaled (%s). Size tanks with Setup.Geometry and keep the scale at 1: the camera limits ignore the scale."), *GetActorScale3D().ToString()));
@@ -793,8 +796,9 @@ void AAquariaTankActor::StartSimulation()
 	}
 
 	const UAquariaFilterModelDefinition& Model = *Filter->FilterModel;
+	const FAquariaSimTuning* Tuning = &Simulation->GetTuning();
 	FGuid Id = TankId;
-	const FAquariaTankState* State = Simulation->AcquireTank(Id, this, [this, &Id, &Model]() { return AquariaTankSetup::BuildInitialState(Id, Setup, Model); });
+	const FAquariaTankState* State = Simulation->AcquireTank(Id, this, [this, &Id, &Model, Tuning]() { return AquariaTankSetup::BuildInitialState(Id, Setup, Model, Tuning); });
 	if (!State)
 	{
 		// Another tank in this world already uses the id (e.g. a copy made outside the editor).
@@ -802,7 +806,7 @@ void AAquariaTankActor::StartSimulation()
 		const FString Message = FString::Printf(TEXT("Tank id %s is already in use; this tank runs under a temporary id this session and will not be saved."), *TankId.ToString());
 		UE_LOG(LogAquaria, Error, TEXT("%s: %s"), *GetName(), *Message);
 		ConfigurationWarnings.Add(Message);
-		State = Simulation->AcquireTank(Id, this, [this, &Id, &Model]() { return AquariaTankSetup::BuildInitialState(Id, Setup, Model); }, false);
+		State = Simulation->AcquireTank(Id, this, [this, &Id, &Model, Tuning]() { return AquariaTankSetup::BuildInitialState(Id, Setup, Model, Tuning); }, false);
 		bUsingSessionId = State != nullptr;
 	}
 	if (!State)
@@ -820,6 +824,9 @@ void AAquariaTankActor::StartSimulation()
 	TakeScapeFromSetupIfNeeded();
 	SyncPlantsWithCatalog();
 	SyncSpeciesWithContent();
+	SyncClimateWithSetup();
+	TakeHeatersFromSetupIfNeeded();
+	DrawHeater();
 	if (const FAquariaTankState* Current = Simulation->FindTank(ActiveTankId))
 	{
 		StartFishSchool(*Current);
@@ -898,6 +905,197 @@ void AAquariaTankActor::SyncSpeciesWithContent()
 	}
 }
 
+void AAquariaTankActor::SyncClimateWithSetup()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	if (!Simulation || !ActiveTankId.IsValid())
+	{
+		return;
+	}
+	const double LossWPerK = AquariaTankSetup::GetHeatLossWPerK(Setup.Geometry, Simulation->GetTuning());
+	if (Simulation->SetClimate(ActiveTankId, Setup.Room, LossWPerK))
+	{
+		UE_LOG(LogAquaria, Verbose, TEXT("%s: the tank took the setup's room (%g degC, +/- %g) and a heat loss of %.1f W/K."), *GetName(), Setup.Room.MeanTemperatureC, Setup.Room.DailySwingC, LossWPerK);
+	}
+}
+
+void AAquariaTankActor::TakeHeatersFromSetupIfNeeded()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State || !State->bHeatersFromSetup)
+	{
+		return;
+	}
+	TArray<FAquariaHeaterState> Heaters;
+	if (Setup.HeaterModel)
+	{
+		FAquariaHeaterState Heater = AquariaTankSetup::BuildHeater(ActiveTankId, Setup);
+		Heater.InstalledAtSimSeconds = State->SimTimeSeconds;
+		Heaters.Add(Heater);
+	}
+	if (Simulation->SetHeaters(ActiveTankId, Heaters))
+	{
+		UE_LOG(LogAquaria, Log, TEXT("%s: the loaded tank had no heaters saved (an older save), so it gets the setup's (%d)."), *GetName(), Heaters.Num());
+		// Older saves had no heater to keep clear of: the equipment panel names what is in its way.
+		for (const FText& ItemName : GetItemsCrowdingHeater())
+		{
+			UE_LOG(LogAquaria, Warning, TEXT("%s: the loaded aquascape's %s stands within %g cm of the heater given to it."), *GetName(), *ItemName.ToString(), AquariaHeaterLayout::ClearanceCm);
+		}
+	}
+	else
+	{
+		UE_LOG(LogAquaria, Error, TEXT("%s: the setup's heater could not be given to the loaded tank."), *GetName());
+	}
+}
+
+const UAquariaHeaterDefinition* AAquariaTankActor::FindHeaterDefinition(FName ModelId) const
+{
+	if (ModelId.IsNone())
+	{
+		return nullptr;
+	}
+	if (const UAquariaHeaterDefinition* Found = Setup.EquipmentCatalog ? Setup.EquipmentCatalog->FindHeater(ModelId) : nullptr)
+	{
+		return Found;
+	}
+	return Setup.HeaterModel && Setup.HeaterModel->GetEquipmentId() == ModelId ? Setup.HeaterModel.Get() : nullptr;
+}
+
+FName AAquariaTankActor::GetInstalledHeaterModelId() const
+{
+	const FAquariaTankState* State = GetSimulationState();
+	if (State && !State->bHeatersFromSetup)
+	{
+		return State->Heaters.IsEmpty() ? NAME_None : State->Heaters[0].ModelId;
+	}
+	return Setup.HeaterModel ? Setup.HeaterModel->GetEquipmentId() : NAME_None;
+}
+
+const UAquariaHeaterDefinition* AAquariaTankActor::GetInstalledHeaterModel() const
+{
+	return FindHeaterDefinition(GetInstalledHeaterModelId());
+}
+
+FAquariaHeaterLayout AAquariaTankActor::GetHeaterLayout() const
+{
+	return AquariaHeaterLayout::Compute(Setup.Geometry, GetInstalledHeaterModel());
+}
+
+void AAquariaTankActor::DrawHeater()
+{
+	using namespace AquariaTankActorImpl;
+
+	DrawnHeaterModelId = GetInstalledHeaterModelId();
+	const UAquariaHeaterDefinition* Model = FindHeaterDefinition(DrawnHeaterModelId);
+	TArray<FTransform> Parts;
+	for (const FAquariaHeaterPart& Part : AquariaHeaterLayout::Compute(Setup.Geometry, Model).Parts)
+	{
+		Parts.Add(Part.ToCylinderTransform());
+	}
+	if (HeaterPartsMesh)
+	{
+		SetInstances(HeaterPartsMesh, Parts);
+		const UWorld* World = GetWorld();
+		if (Model && World && World->IsGameWorld())
+		{
+			// One material instance, made on first use; a swap only recolours it.
+			if (Cast<UMaterialInstanceDynamic>(HeaterPartsMesh->GetMaterial(0)))
+			{
+				UpdateColor(HeaterPartsMesh, Model->BodyColor);
+			}
+			else
+			{
+				SetColor(HeaterPartsMesh, ShapeMaterial, Model->BodyColor);
+			}
+		}
+	}
+}
+
+bool AAquariaTankActor::CanFitHeater(const UAquariaHeaterDefinition& Model, FText& OutReason) const
+{
+	const FAquariaTankGeometry& Geometry = Setup.Geometry;
+	const double WaterDepth = Geometry.WaterLevelCm - Geometry.SubstrateDepthCm;
+	const double NeededDepth = AquariaHeaterLayout::GetMinWaterDepthCm(Model);
+	if (WaterDepth < NeededDepth - AquariaTankFit::ToleranceCm)
+	{
+		OutReason = FText::Format(LOCTEXT("HeaterTooLong", "{0} is too long for this tank: it needs {1} cm of water above the substrate; the tank has {2} cm."),
+			Model.DisplayName, FText::AsNumber(FMath::CeilToInt(NeededDepth)), FText::AsNumber(FMath::FloorToInt(WaterDepth)));
+		return false;
+	}
+	TArray<FString> Problems;
+	if (!AquariaHeaterLayout::CheckFits(Geometry, Model, UAquariaFilterComponent::ComputeLayout(Geometry, Filter ? Filter->FilterModel.Get() : nullptr), Problems))
+	{
+		OutReason = FText::Format(LOCTEXT("HeaterDoesNotFit", "{0} does not fit this tank beside the filter's pipes."), Model.DisplayName);
+		return false;
+	}
+	const TArray<FText> Crowding = GetItemsCrowding(AquariaHeaterLayout::Compute(Geometry, &Model).Obstacles);
+	if (!Crowding.IsEmpty())
+	{
+		OutReason = FText::Format(LOCTEXT("HeaterBlocked", "{0} stands where {1} would go (left side glass, near the back). Move it first."), Crowding[0], Model.DisplayName);
+		return false;
+	}
+	return true;
+}
+
+TArray<FText> AAquariaTankActor::GetItemsCrowdingHeater() const
+{
+	return GetItemsCrowding(GetHeaterLayout().Obstacles);
+}
+
+TArray<FText> AAquariaTankActor::GetItemsCrowding(const TArray<FAquariaSwimObstacle>& HeaterObstacles) const
+{
+	TArray<FText> Names;
+	if (HeaterObstacles.IsEmpty())
+	{
+		return Names;
+	}
+	for (const FAquariaScapeItemState& Item : GetScapeItems())
+	{
+		const UAquariaScapeItemDefinition* Definition = Setup.ScapeCatalog ? Setup.ScapeCatalog->FindItem(Item.DefinitionId) : nullptr;
+		if (!Definition)
+		{
+			continue;
+		}
+		TArray<FAquariaSwimObstacle> ItemObstacles;
+		AquariaScapePlacement::AppendObstacles(*Definition, Item, ItemObstacles);
+		if (!AquariaHeaterLayout::IsClearOf(HeaterObstacles, ItemObstacles))
+		{
+			Names.Add(Definition->DisplayName);
+		}
+	}
+	return Names;
+}
+
+bool AAquariaTankActor::ReplaceHeater(FName ModelId, FText& OutReason)
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State || State->Heaters.IsEmpty())
+	{
+		OutReason = LOCTEXT("NoHeaterToReplace", "This tank has no heater to replace.");
+		return false;
+	}
+	const UAquariaHeaterDefinition* Model = Setup.EquipmentCatalog ? Setup.EquipmentCatalog->FindHeater(ModelId) : nullptr;
+	if (!Model)
+	{
+		OutReason = LOCTEXT("HeaterNotOffered", "That heater is not offered for this tank.");
+		return false;
+	}
+	if (!CanFitHeater(*Model, OutReason))
+	{
+		return false;
+	}
+	const FGuid HeaterId = State->Heaters[0].HeaterId;
+	if (!Simulation->ReplaceHeater(ActiveTankId, HeaterId, Model->Spec))
+	{
+		OutReason = FText::Format(LOCTEXT("HeaterRefused", "The tank could not take {0}."), Model->DisplayName);
+		return false;
+	}
+	// OnTankChanged redrew the heater and moved the fish's obstacles (HandleTankChanged).
+	return true;
+}
+
 void AAquariaTankActor::StartFishSchool(const FAquariaTankState& State)
 {
 	// The fish come from the live state (which a save may have provided), not from Setup.
@@ -956,6 +1154,9 @@ void AAquariaTankActor::HandleTankReplaced(const FGuid& ReplacedTankId)
 	TakeScapeFromSetupIfNeeded();
 	SyncPlantsWithCatalog();
 	SyncSpeciesWithContent();
+	SyncClimateWithSetup();
+	TakeHeatersFromSetupIfNeeded();
+	DrawHeater();
 	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
 	if (const FAquariaTankState* State = Simulation ? Simulation->FindTank(ActiveTankId) : nullptr)
 	{
@@ -993,6 +1194,14 @@ void AAquariaTankActor::HandleTankChanged(const FGuid& ChangedTankId)
 	if (FishSchool)
 	{
 		FishSchool->SyncWithTank(*State);
+	}
+	if (GetInstalledHeaterModelId() != DrawnHeaterModelId)
+	{
+		DrawHeater();
+		if (FishSchool && FishSchool->IsRunning())
+		{
+			FishSchool->SetObstacles(BuildSwimObstacles());
+		}
 	}
 	if (!Setup.ScapeCatalog)
 	{
@@ -1125,6 +1334,7 @@ TArray<FAquariaSwimObstacle> AAquariaTankActor::BuildSwimObstacles() const
 {
 	TArray<FAquariaSwimObstacle> Obstacles = AquariaScapePlacement::GetObstacles(Setup.ScapeCatalog, GetScapeItems());
 	Obstacles.Append(UAquariaFilterComponent::ComputeLayout(Setup.Geometry, Filter ? Filter->FilterModel.Get() : nullptr).Obstacles);
+	Obstacles.Append(GetHeaterLayout().Obstacles);
 	return Obstacles;
 }
 
@@ -1146,6 +1356,7 @@ FAquariaScapeContext AAquariaTankActor::MakeScapeContext() const
 	FAquariaScapeContext Context;
 	Context.Geometry = Setup.Geometry;
 	Context.FilterLayout = UAquariaFilterComponent::ComputeLayout(Setup.Geometry, Filter ? Filter->FilterModel.Get() : nullptr);
+	Context.HeaterObstacles = GetHeaterLayout().Obstacles;
 	Context.Catalog = Setup.ScapeCatalog;
 	Context.Items = GetScapeItems();
 	return Context;
@@ -1673,6 +1884,7 @@ void AAquariaTankActor::UpdateLayout()
 		FilterParts.Add(Part.ToCylinderTransform());
 	}
 	SetInstances(FilterPartsMesh, FilterParts);
+	DrawHeater();
 }
 
 void AAquariaTankActor::ApplyRuntimeMaterials()

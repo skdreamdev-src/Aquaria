@@ -477,6 +477,34 @@ struct AQUARIASIM_API FAquariaSimTuning
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Fish health")
 	double DeadFishGoneFraction = 0.05;
 
+	// ---------------------------------------------------------------- Heat (M12)
+	/** Heat to warm 1 L of water by 1 degC, J/(L K) (factual: water's specific heat, 1 L taken as 1 kg). Glass and substrate are left out. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Heat")
+	double WaterHeatCapacityJPerLK = 4186.0;
+
+	/**
+	 * Heat lost through the wetted glass walls per m2 and degC of difference to the room, W/(m2 K)
+	 * (approximate: glass with still room air outside, radiation included).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Heat")
+	double GlassHeatLossWPerM2K = 6.0;
+
+	/**
+	 * Heat lost through the water surface under a cover per m2 and degC, W/(m2 K). Evaporation is
+	 * folded in, as if it grew with the difference to the room (a simplification: the water level
+	 * does not fall).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Heat")
+	double SurfaceHeatLossWPerM2K = 8.0;
+
+	/** Heat lost through the bottom pane into the stand per m2 and degC, W/(m2 K) (approximate). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Heat")
+	double FloorHeatLossWPerM2K = 2.0;
+
+	/** Share of a running filter pump's power that ends up as heat in the water, 0..1 (placeholder: a canister outside the tank gives part of it to the room). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Heat")
+	double PumpHeatToWaterFraction = 0.5;
+
 	/** Returns true when every value is usable; otherwise appends one message per problem. */
 	bool Validate(TArray<FString>& OutErrors) const;
 };

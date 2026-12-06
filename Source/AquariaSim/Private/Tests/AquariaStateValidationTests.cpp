@@ -24,12 +24,19 @@ namespace AquariaStateValidationTest
 		return Item;
 	}
 
-	/** A tank that has lived a little: filter, fish, food, debris, bacteria and an aquascape. */
+	/** A tank that has lived a little: filter, heater in a cool room, fish, food, debris, bacteria and an aquascape. */
 	FAquariaTankState MakeLivedInTank()
 	{
 		using namespace AquariaSimTest;
 		const FAquariaSimTuning Tuning;
 		FAquariaTankState Tank = MakeTankWithFilter();
+		Tank.Room.MeanTemperatureC = 21.0;
+		Tank.Room.DailySwingC = 2.0;
+		Tank.HeatLossWPerK = 15.0;
+		FAquariaHeaterSpec Heater;
+		Heater.ModelId = TEXT("heater.example");
+		Heater.PowerW = 200.0;
+		FAquariaTankSimulator::InstallHeater(Tank, Heater, FGuid::NewGuid(), 25.0);
 		AddFishSchool(Tank, 6, 0.5, 0.6);
 		SetMaturity(Tank, 0.4, 0.2);
 		FAquariaTankSimulator::Feed(Tank, Tuning, 30.0);
@@ -113,6 +120,17 @@ bool FAquariaStateValidationTest::RunTest(const FString& Parameters)
 		{ TEXT("aquascape item of size 0"), [](FAquariaTankState& T) { T.ScapeItems[1].Scale = 0.0; }, TEXT("Scale must be greater than 0") },
 		{ TEXT("two aquascape items with one id"), [](FAquariaTankState& T) { T.ScapeItems[1].ItemId = T.ScapeItems[0].ItemId; }, TEXT("Aquascape item id") },
 		{ TEXT("items while marked to come from the setup"), [](FAquariaTankState& T) { T.bScapeFromSetup = true; }, TEXT("marked to take its aquascape from its setup") },
+		{ TEXT("a room with a negative swing"), [](FAquariaTankState& T) { T.Room.DailySwingC = -1.0; }, TEXT("room: DailySwingC must be within") },
+		{ TEXT("a room warmest at no hour"), [NaN](FAquariaTankState& T) { T.Room.WarmestHour = NaN; }, TEXT("WarmestHour must be within") },
+		{ TEXT("a negative heat loss"), [](FAquariaTankState& T) { T.HeatLossWPerK = -1.0; }, TEXT("HeatLossWPerK must be within") },
+		{ TEXT("a heater without id"), [](FAquariaTankState& T) { T.Heaters[0].HeaterId.Invalidate(); }, TEXT("HeaterId is missing") },
+		{ TEXT("two heaters with one id"), [](FAquariaTankState& T) { const FAquariaHeaterState Copy = T.Heaters[0]; T.Heaters.Add(Copy); }, TEXT("Heater id") },
+		{ TEXT("a heater without model"), [](FAquariaTankState& T) { T.Heaters[0].ModelId = NAME_None; }, TEXT("ModelId is missing") },
+		{ TEXT("a heater of no power"), [NaN](FAquariaTankState& T) { T.Heaters[0].PowerW = NaN; }, TEXT("PowerW must be within") },
+		{ TEXT("a heater set off its dial"), [](FAquariaTankState& T) { T.Heaters[0].SetpointC = 40.0; }, TEXT("SetpointC must be within") },
+		{ TEXT("a heater whose dial runs backwards"), [](FAquariaTankState& T) { T.Heaters[0].MinSetpointC = 30.0; T.Heaters[0].MaxSetpointC = 20.0; }, TEXT("must not be above MaxSetpointC") },
+		{ TEXT("a heater with a negative meter"), [](FAquariaTankState& T) { T.Heaters[0].EnergyUsedWh = -1.0; }, TEXT("EnergyUsedWh must be a number of at least 0") },
+		{ TEXT("heaters while marked to come from the setup"), [](FAquariaTankState& T) { T.bHeatersFromSetup = true; }, TEXT("marked to take its heaters from its setup") },
 	};
 	for (const FCase& Case : Cases)
 	{

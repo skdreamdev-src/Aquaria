@@ -5,6 +5,8 @@
 #include "AquariaTankState.h"
 #include "AquariaWaterGuidance.h"
 #include "Core/AquariaPlayerController.h"
+#include "AquariaTankSimulator.h"
+#include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Engine/GameViewportClient.h"
@@ -19,10 +21,21 @@
 #include "Tank/AquariaTankActor.h"
 #include "TimerManager.h"
 #include "UI/AquariaDebugText.h"
+#include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaUIFormat.h"
 
 #define LOCTEXT_NAMESPACE "AquariaHUD"
+
+namespace AquariaEquipmentViewImplHud
+{
+	/** A heater's name: its definition's, or one made from its model id. */
+	FText HeaterName(const AAquariaTankActor& Tank, FName ModelId)
+	{
+		const UAquariaHeaterDefinition* Model = Tank.FindHeaterDefinition(ModelId);
+		return Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : AquariaUIFormat::NameFromId(ModelId);
+	}
+}
 
 AAquariaHUD::AAquariaHUD()
 {
@@ -208,6 +221,18 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.AddBuffer = [WeakThis]()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->AddBuffer(); }
+	};
+	Callbacks.SetHeaterSetpoint = [WeakThis](const FGuid& HeaterId, double SetpointC)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->SetHeaterSetpoint(HeaterId, SetpointC); }
+	};
+	Callbacks.ToggleHeater = [WeakThis](const FGuid& HeaterId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ToggleHeater(HeaterId); }
+	};
+	Callbacks.ReplaceHeater = [WeakThis](const FGuid& HeaterId, FName ModelId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ReplaceHeater(HeaterId, ModelId); }
 	};
 
 	HudWidget = SNew(SAquariaHud, MoveTemp(Callbacks));
@@ -553,7 +578,8 @@ void AAquariaHUD::CyclePanel()
 	{
 	case EAquariaHudPanel::None:       OpenPanel(EAquariaHudPanel::Water); break;
 	case EAquariaHudPanel::Water:      OpenPanel(EAquariaHudPanel::Filtration); break;
-	case EAquariaHudPanel::Filtration: OpenPanel(EAquariaHudPanel::Fish); break;
+	case EAquariaHudPanel::Filtration: OpenPanel(EAquariaHudPanel::Equipment); break;
+	case EAquariaHudPanel::Equipment:  OpenPanel(EAquariaHudPanel::Fish); break;
 	case EAquariaHudPanel::Fish:       OpenPanel(EAquariaHudPanel::Plants); break;
 	case EAquariaHudPanel::Plants:     OpenPanel(EAquariaHudPanel::Algae); break;
 	default:                           OpenPanel(EAquariaHudPanel::None); break;
@@ -664,6 +690,122 @@ bool AAquariaHUD::ReplaceMedia(const FGuid& FilterId, const FGuid& SlotId, FName
 	ShowFeedback(bSameMedium
 		? FText::Format(LOCTEXT("SwappedFresh", "Fresh {0} put in. {1}"), MidSentence(NewName), Medium->Description)
 		: FText::Format(LOCTEXT("Swapped", "The {0} was swapped for {1}. {2}"), OldName, MidSentence(NewName), Medium->Description));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::SetHeaterSetpoint(const FGuid& HeaterId, double SetpointC)
+{
+	using namespace AquariaUIFormat;
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Simulation && Tank && Tank->IsRunningInSimulation() ? Simulation->FindTank(Tank->GetActiveTankId()) : nullptr;
+	const FAquariaHeaterState* Heater = State ? State->FindHeater(HeaterId) : nullptr;
+	if (!Heater)
+	{
+		ShowFeedback(LOCTEXT("HeaterNotFound", "That heater is not in the aquarium in view."));
+		return false;
+	}
+	const FText Name = AquariaEquipmentViewImplHud::HeaterName(*Tank, Heater->ModelId);
+	if (!FMath::IsFinite(SetpointC) || SetpointC < Heater->MinSetpointC || SetpointC > Heater->MaxSetpointC)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SetpointOffDial", "{0} can be set from {1} to {2} °C."), Name, Compact(Heater->MinSetpointC, 1), Compact(Heater->MaxSetpointC, 1)));
+		return false;
+	}
+	const double Before = Heater->SetpointC;
+	if (!Simulation->SetHeaterSetpoint(Tank->GetActiveTankId(), HeaterId, SetpointC))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SetpointFailed", "{0} could not be set."), Name));
+		return false;
+	}
+	FText Result = FText::Format(LOCTEXT("SetpointSet", "{0} set to {1} °C (was {2} °C). The water follows over some hours."), Name, Compact(SetpointC, 1), Compact(Before, 1));
+	if (const FAquariaTankState* After = Simulation->FindTank(Tank->GetActiveTankId()))
+	{
+		for (const UAquariaSpeciesDefinition* Species : GetLivingSpecies(*Tank, *After))
+		{
+			const FAquariaToleranceRange& Range = Species->Sim.TemperatureC;
+			if (!Range.Contains(SetpointC))
+			{
+				Result = FText::Format(LOCTEXT("SetpointSpecies", "{0} {1} tolerates {2} to {3} °C."), Result,
+					Species->CommonName.IsEmpty() ? NameFromId(Species->SpeciesId) : Species->CommonName, Compact(Range.Min, 1), Compact(Range.Max, 1));
+			}
+		}
+	}
+	ShowFeedback(Result);
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::ToggleHeater(const FGuid& HeaterId)
+{
+	using namespace AquariaUIFormat;
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Simulation && Tank && Tank->IsRunningInSimulation() ? Simulation->FindTank(Tank->GetActiveTankId()) : nullptr;
+	const FAquariaHeaterState* Heater = State ? State->FindHeater(HeaterId) : nullptr;
+	if (!Heater)
+	{
+		ShowFeedback(LOCTEXT("ToggleNotFound", "That heater is not in the aquarium in view."));
+		return false;
+	}
+	const FText Name = AquariaEquipmentViewImplHud::HeaterName(*Tank, Heater->ModelId);
+	const bool bOn = !Heater->bPowered;
+	const double SwitchOnC = Heater->GetSwitchOnC();
+	if (!Simulation->SetHeaterPowered(Tank->GetActiveTankId(), HeaterId, bOn))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("ToggleFailed", "{0} could not be switched."), Name));
+		return false;
+	}
+	ShowFeedback(bOn
+		? FText::Format(LOCTEXT("HeaterSwitchedOn", "{0} switched on: it heats whenever the water falls below {1} °C."), Name, Compact(SwitchOnC, 1))
+		: FText::Format(LOCTEXT("HeaterSwitchedOff", "{0} switched off: the water cools toward the room ({1} °C now) over some hours."),
+			Name, Compact(FAquariaTankSimulator::GetRoomTemperatureC(*State), 1)));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::ReplaceHeater(const FGuid& HeaterId, FName ModelId)
+{
+	using namespace AquariaUIFormat;
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Simulation && Tank && Tank->IsRunningInSimulation() ? Simulation->FindTank(Tank->GetActiveTankId()) : nullptr;
+	const FAquariaHeaterState* Heater = State ? State->FindHeater(HeaterId) : nullptr;
+	if (!Heater)
+	{
+		ShowFeedback(LOCTEXT("SwapHeaterNotFound", "That heater is not in the aquarium in view."));
+		return false;
+	}
+	// The tank swaps its first heater (the one its layout draws); the panel offers swaps on it only.
+	if (Heater != &State->Heaters[0])
+	{
+		ShowFeedback(LOCTEXT("SwapHeaterNotFirst", "Only the tank's first heater can be swapped."));
+		return false;
+	}
+	const UAquariaEquipmentCatalog* Catalog = Tank->GetEquipmentCatalog();
+	const UAquariaHeaterDefinition* Model = Catalog ? Catalog->FindHeater(ModelId) : nullptr;
+	if (!Model)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapHeaterUnknown", "{0} is not among this aquarium's equipment."), NameFromId(ModelId)));
+		return false;
+	}
+	const FText NewName = Model->DisplayName.IsEmpty() ? NameFromId(ModelId) : Model->DisplayName;
+	const FText OldName = MidSentence(AquariaEquipmentViewImplHud::HeaterName(*Tank, Heater->ModelId));
+	if (Heater->ModelId == ModelId)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapHeaterSame", "That is the {0} already in the tank."), OldName));
+		return false;
+	}
+	FText Reason;
+	if (!Tank->ReplaceHeater(ModelId, Reason))
+	{
+		ShowFeedback(Reason);
+		return false;
+	}
+	const FAquariaTankState* After = Simulation->FindTank(Tank->GetActiveTankId());
+	const FAquariaHeaterState* Installed = After ? After->FindHeater(HeaterId) : nullptr;
+	ShowFeedback(FText::Format(LOCTEXT("SwappedHeater", "The {0} was swapped for the {1}, set to {2} °C. {3}"), OldName, MidSentence(NewName),
+		Compact(Installed ? Installed->SetpointC : Model->DefaultSetpointC, 1), Model->Description));
 	RefreshNow();
 	return true;
 }
@@ -794,6 +936,23 @@ bool AAquariaHUD::ScrubGlass()
 	return true;
 }
 
+TArray<const UAquariaSpeciesDefinition*> AAquariaHUD::GetLivingSpecies(const AAquariaTankActor& Tank, const FAquariaTankState& State) const
+{
+	TArray<const UAquariaSpeciesDefinition*> Living;
+	if (const UAquariaFishSchoolComponent* School = Tank.GetFishSchool())
+	{
+		for (int32 Index = 0; Index < School->GetSpeciesCount(); ++Index)
+		{
+			const UAquariaSpeciesDefinition* Definition = School->GetSpecies(Index);
+			if (Definition && State.Fish.ContainsByPredicate([Definition](const FAquariaFishState& Fish) { return Fish.SpeciesId == Definition->SpeciesId; }))
+			{
+				Living.AddUnique(Definition);
+			}
+		}
+	}
+	return Living;
+}
+
 FAquariaHudState AAquariaHUD::BuildHudState() const
 {
 	FAquariaHudState State;
@@ -846,6 +1005,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 
 	FAquariaWaterViewInput WaterInput;
 	FAquariaFiltrationViewInput FilterInput;
+	FAquariaEquipmentViewInput EquipmentInput;
 	FAquariaFishViewInput FishInput;
 	FAquariaPlantViewInput PlantInput;
 	FAquariaAlgaeViewInput AlgaeInput;
@@ -861,11 +1021,26 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		WaterInput.History = WaterHistories.Find(Tank->GetActiveTankId());
 		WaterInput.MediaCatalog = Tank->GetMediaCatalog();
 		// Only species with fish in the tank set the temperature and pH targets.
-		for (const UAquariaSpeciesDefinition* Definition : Species)
+		WaterInput.Species = GetLivingSpecies(*Tank, *TankState);
+
+		EquipmentInput.Tank = TankState;
+		EquipmentInput.Tuning = &Simulation->GetTuning();
+		EquipmentInput.Catalog = Tank->GetEquipmentCatalog();
+		EquipmentInput.Species = WaterInput.Species;
+		for (const FAquariaHeaterState& Heater : TankState->Heaters)
 		{
-			if (TankState->Fish.ContainsByPredicate([Definition](const FAquariaFishState& Fish) { return Fish.SpeciesId == Definition->SpeciesId; }))
+			EquipmentInput.HeaterModels.Add(Tank->FindHeaterDefinition(Heater.ModelId));
+		}
+		EquipmentInput.ItemsCrowdingHeater = Tank->GetItemsCrowdingHeater();
+		if (EquipmentInput.Catalog && !TankState->Heaters.IsEmpty())
+		{
+			for (const UAquariaHeaterDefinition* Model : EquipmentInput.Catalog->GetHeaters())
 			{
-				WaterInput.Species.Add(Definition);
+				FText Reason;
+				if (Model->GetEquipmentId() != TankState->Heaters[0].ModelId && !Tank->CanFitHeater(*Model, Reason))
+				{
+					EquipmentInput.HeaterFitProblems.Add(Model->GetEquipmentId(), Reason);
+				}
 			}
 		}
 
@@ -895,6 +1070,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	}
 	State.Water = AquariaWaterView::Build(WaterInput);
 	State.Filtration = AquariaFilterView::Build(FilterInput);
+	State.Equipment = AquariaEquipmentView::Build(EquipmentInput);
 	State.FishList = AquariaFishView::BuildList(FishInput);
 	State.FishDetail = AquariaFishView::BuildDetail(FishInput, SelectedFish);
 	State.FishSummary = AquariaFishView::BuildSummary(FishInput);

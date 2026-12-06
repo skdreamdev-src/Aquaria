@@ -120,6 +120,79 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	 */
 	static bool IsUsableMedium(const FAquariaMediaSlotSpec& Medium, const FString& Where, TArray<FString>& OutErrors);
 
+	// ---------------------------------------------------------------- Heat and heaters (M12)
+
+	/**
+	 * Installs a heater of a model, its thermostat set to SetpointC (kept within the model's dial).
+	 * An invalid HeaterId gets a new random id. The returned reference is valid until Heaters changes.
+	 */
+	static FAquariaHeaterState& InstallHeater(FAquariaTankState& Tank, const FAquariaHeaterSpec& Model, const FGuid& HeaterId, double SetpointC);
+
+	/**
+	 * Sets a heater's thermostat, kept within its dial (MinSetpointC..MaxSetpointC). Returns false,
+	 * changing nothing, if the heater does not exist or SetpointC is not a number.
+	 */
+	static bool SetHeaterSetpoint(FAquariaTankState& Tank, const FGuid& HeaterId, double SetpointC);
+
+	/** Switches a heater on or off. Returns false if the heater does not exist. */
+	static bool SetHeaterPowered(FAquariaTankState& Tank, const FGuid& HeaterId, bool bPowered);
+
+	/**
+	 * Puts a heater of another model in a heater's place: it keeps the id, the switch and the
+	 * setpoint (kept within the new model's dial); its energy meter starts at 0. Returns false,
+	 * changing nothing, if the heater does not exist or Model is not usable (IsUsableHeater).
+	 */
+	static bool ReplaceHeater(FAquariaTankState& Tank, const FGuid& HeaterId, const FAquariaHeaterSpec& Model);
+
+	/**
+	 * True when Model is usable: a model id, power within 0..MaxPowerW, a dial within 0..50 degC
+	 * whose low end is not above its high end, and a switching band within 0..MaxThermostatBandC.
+	 * Otherwise appends one message per problem, each starting with Where.
+	 */
+	static bool IsUsableHeater(const FAquariaHeaterSpec& Model, const FString& Where, TArray<FString>& OutErrors);
+
+	/**
+	 * Heat a tank of these inside dimensions loses per degC its water is warmer than the room,
+	 * W/K: the wetted glass walls (water height x perimeter), the water surface and the floor,
+	 * each at its tuning coefficient. Not a number or negative sizes give 0.
+	 */
+	static double GetHeatLossWPerK(double WidthCm, double DepthCm, double WaterHeightCm, const FAquariaSimTuning& Tuning);
+
+	/** Heat to warm the tank's water by 1 degC, J/K. */
+	static double GetHeatCapacityJPerK(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
+
+	/** The room's temperature now (at the tank's game time), degC. */
+	static double GetRoomTemperatureC(const FAquariaTankState& Tank);
+
+	/** Heat the running filter pumps give the water, W. */
+	static double GetPumpHeatW(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
+
+	/**
+	 * Heat the heaters must give to hold the water at TemperatureC in a room at RoomC, W: what the
+	 * tank loses there, less the pumps' heat. 0 when the room and the pumps keep it that warm, and
+	 * for a tank whose temperature is fixed (HeatLossWPerK 0).
+	 */
+	static double GetHeatNeededW(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double TemperatureC, double RoomC);
+
+	/**
+	 * Where the water settles in a room held at RoomC with HeaterW of heaters running without
+	 * pause (and the pumps), degC. A tank whose temperature is fixed stays where it is.
+	 */
+	static double GetSettlingTemperatureC(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double RoomC, double HeaterW);
+
+	/**
+	 * Hours the water takes to close 63% of the gap to where it settles (heat capacity / heat
+	 * loss). 0 for a tank whose temperature is fixed.
+	 */
+	static double GetThermalTimeConstantHours(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
+
+	/**
+	 * The thermostat's decision at a water temperature: a heater switched on and with power heats
+	 * below its switch-on point, rests above its switch-off point, and in between keeps doing what
+	 * it did (bHeating).
+	 */
+	static bool IsHeaterCalling(const FAquariaHeaterState& Heater, double WaterTemperatureC);
+
 	/**
 	 * Water clarity for display, 0..100 %, from suspended particulates, floating algae and the tint
 	 * of dissolved organics (not dissolved chemistry otherwise). Equals GetParticleClarityPercent x

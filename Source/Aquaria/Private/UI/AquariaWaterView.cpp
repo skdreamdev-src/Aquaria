@@ -9,6 +9,7 @@
 #include "AquariaWaterGuidance.h"
 #include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
+#include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFilterView.h"
 
 #define LOCTEXT_NAMESPACE "AquariaWaterView"
@@ -268,10 +269,15 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		P.Value = FText::Format(LOCTEXT("TemperatureValue", "{0} °C"), NumberForBand(Water.TemperatureC, 1,
 			[&](double Value) { return FAquariaWaterAssessment::RateTemperature(Value, Guidance, Specs); }));
 		P.Target = RangeTarget(Species, Guidance.DefaultTemperatureC, [](const FAquariaSpeciesSimSpec& S) -> const FAquariaToleranceRange& { return S.TemperatureC; }, DegreesC, 1);
-		P.Explanation = LOCTEXT("TemperatureExplanation", "Each species tolerates a temperature range. The temperature is fixed in this version; heaters arrive with more equipment.");
-		P.Action = LowerAction(P.Band,
-			LOCTEXT("TemperatureCaution", "Keep species that suit this temperature."),
-			LOCTEXT("TemperatureDanger", "This temperature is harmful to some fish here: keep species that suit it."));
+		// The range every fish tolerates (the guidance's general range with no fish), for the advice.
+		double SafeMinC = Specs.IsEmpty() ? Guidance.DefaultTemperatureC.Min : -UE_DOUBLE_BIG_NUMBER;
+		double SafeMaxC = Specs.IsEmpty() ? Guidance.DefaultTemperatureC.Max : UE_DOUBLE_BIG_NUMBER;
+		for (const FAquariaSpeciesSimSpec* Spec : Specs)
+		{
+			SafeMinC = FMath::Max(SafeMinC, Spec->TemperatureC.Min);
+			SafeMaxC = FMath::Min(SafeMaxC, Spec->TemperatureC.Max);
+		}
+		AquariaEquipmentView::ExplainTemperature(Tank, Tuning, SafeMinC, SafeMaxC, P.Band, P.Explanation, P.Action);
 		View.Parameters.Add(MoveTemp(P));
 	}
 

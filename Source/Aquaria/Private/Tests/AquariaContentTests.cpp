@@ -9,6 +9,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AquariaFiltration.h"
+#include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -37,6 +38,7 @@ namespace AquariaContentTests
 	const TCHAR* const FilterFolder = TEXT("/Game/Aquaria/Data/Filters");
 	const TCHAR* const ScapeFolder = TEXT("/Game/Aquaria/Data/Scape");
 	const TCHAR* const MediaFolder = TEXT("/Game/Aquaria/Data/Media");
+	const TCHAR* const EquipmentFolder = TEXT("/Game/Aquaria/Data/Equipment");
 
 	/** Whether a medium spec holds the values of a filter_media.json entry. */
 	bool SameMedium(const FJsonObject& Json, const FAquariaMediaSlotSpec& Spec);
@@ -403,6 +405,29 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Water KH comes from the setup"), State.Water.GetKhDkh(), Setup.KhDkh, 1e-9);
 	TestEqual(TEXT("Every stocked fish exists (6 + 2 + 3)"), State.Fish.Num(), 11);
 
+	// Heat (M12): the setup's room, the geometry's heat loss and the setup's heater.
+	TestTrue(TEXT("The room comes from the setup"), State.Room == Setup.Room);
+	TestEqual(TEXT("The heat loss comes from the geometry (glass to the water level, surface and floor)"), State.HeatLossWPerK,
+		FAquariaTankSimulator::GetHeatLossWPerK(120.0, 45.0, 47.0, FAquariaSimTuning()), 1e-12);
+	TestTrue(TEXT("...about 14.7 W per degC for the slice tank"), FMath::IsNearlyEqual(State.HeatLossWPerK, 14.7, 0.05));
+	TestFalse(TEXT("A new state does not wait for its setup's heaters"), State.bHeatersFromSetup);
+	if (TestEqual(TEXT("The tank has the setup's heater"), State.Heaters.Num(), 1))
+	{
+		const FAquariaHeaterState& Heater = State.Heaters[0];
+		TestEqual(TEXT("The heater id derives from the tank id"), Heater.HeaterId, AquariaTankSetup::MakeHeaterId(TankId));
+		TestTrue(TEXT("...of the setup's model, at its setpoint, switched on"), Heater.ModelId == FName(TEXT("heater.test_200w")) && Heater.PowerW == 200.0
+			&& Heater.SetpointC == 25.0 && Heater.bPowered && Heater.EnergyUsedWh == 0.0);
+	}
+	{
+		FAquariaSimTuning Warmer;
+		Warmer.SurfaceHeatLossWPerM2K *= 2.0;
+		const FAquariaTankState Tuned = AquariaTankSetup::BuildInitialState(TankId, Setup, *Model, &Warmer);
+		TestTrue(TEXT("The heat loss follows the tuning it is built with"), Tuned.HeatLossWPerK > State.HeatLossWPerK);
+		FAquariaTankSetup NoHeater = Setup;
+		NoHeater.HeaterModel = nullptr;
+		TestTrue(TEXT("Without a heater model the tank starts without a heater"), AquariaTankSetup::BuildInitialState(TankId, NoHeater, *Model).Heaters.IsEmpty());
+	}
+
 	if (TestEqual(TEXT("The tank has exactly one filter (filtration is mandatory)"), State.Filters.Num(), 1))
 	{
 		const FAquariaFilterState& Filter = State.Filters[0];
@@ -446,8 +471,12 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	{
 		Ids.Add(Item.ItemId);
 	}
-	const int32 IdCount = State.Fish.Num() + (State.Filters.Num() > 0 ? 1 + State.Filters[0].MediaSlots.Num() : 0) + State.ScapeItems.Num();
-	TestEqual(TEXT("Every fish, filter, medium and aquascape item has its own id"), Ids.Num(), IdCount);
+	for (const FAquariaHeaterState& Heater : State.Heaters)
+	{
+		Ids.Add(Heater.HeaterId);
+	}
+	const int32 IdCount = State.Fish.Num() + (State.Filters.Num() > 0 ? 1 + State.Filters[0].MediaSlots.Num() : 0) + State.ScapeItems.Num() + State.Heaters.Num();
+	TestEqual(TEXT("Every fish, filter, medium, aquascape item and heater has its own id"), Ids.Num(), IdCount);
 
 	// The starting aquascape: in setup order, resting on the substrate, ids per definition.
 	if (TestEqual(TEXT("Every placed aquascape item is in the state"), State.ScapeItems.Num(), 3))
@@ -491,6 +520,7 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Building the state again gives the same ids (stable save identity)"),
 		bSameIds && Again.Filters.Num() == 1 && State.Filters.Num() == 1 && Again.Filters[0].FilterId == State.Filters[0].FilterId);
 	TestTrue(TEXT("Building the state again gives the same aquascape"), Again.ScapeItems == State.ScapeItems);
+	TestTrue(TEXT("Building the state again gives the same heater"), Again.Heaters.Num() == 1 && State.Heaters.Num() == 1 && Again.Heaters[0].HeaterId == State.Heaters[0].HeaterId);
 
 	const FAquariaTankState Other = AquariaTankSetup::BuildInitialState(FGuid(0x5E, 0x6F, 0x70, 0x81), Setup, *Model);
 	bool bShared = false;
@@ -506,7 +536,11 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	{
 		bShared |= Ids.Contains(Item.ItemId);
 	}
-	TestFalse(TEXT("Another tank's fish, filter and aquascape get other ids"), bShared);
+	for (const FAquariaHeaterState& Heater : Other.Heaters)
+	{
+		bShared |= Ids.Contains(Heater.HeaterId);
+	}
+	TestFalse(TEXT("Another tank's fish, filter, aquascape and heater get other ids"), bShared);
 
 	// Problems that keep a tank from running, and problems that are only warnings.
 	auto Check = [&](const FAquariaTankSetup& Candidate, const UAquariaFilterModelDefinition* CandidateModel, bool bExpectValid, const TCHAR* Fragment, bool bInWarnings)
@@ -678,6 +712,63 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 	FAquariaTankSetup Lonely = Setup;
 	Lonely.Stocking.Add({ Shoaler.Get(), 2 });
 	Check(Lonely, Model.Get(), true, TEXT("groups of at least 6"), true);
+
+	// Heat (M12): the room, the heater and the equipment catalog.
+	{
+		FAquariaTankSetup NoHeater = Setup;
+		NoHeater.HeaterModel = nullptr;
+		Check(NoHeater, Model.Get(), true, TEXT("No heater (HeaterModel) is assigned, so the water follows the room (19..23 degC)"), true);
+		FAquariaTankSetup NoEquipment = Setup;
+		NoEquipment.EquipmentCatalog = nullptr;
+		Check(NoEquipment, Model.Get(), true, TEXT("No equipment catalog (EquipmentCatalog) is assigned, so the heater cannot be swapped"), true);
+		const TStrongObjectPtr<UAquariaHeaterDefinition> Unlisted = AquariaTest::MakeHeater(TEXT("heater.unlisted"), 200.0, 30.0, 2.5, 120.0, 300.0);
+		FAquariaTankSetup UnlistedHeater = Setup;
+		UnlistedHeater.HeaterModel = Unlisted.Get();
+		Check(UnlistedHeater, Model.Get(), true, TEXT("Heater heater.unlisted is not in equipment catalog"), true);
+		const TStrongObjectPtr<UAquariaEquipmentCatalog> BrokenEquipment(NewObject<UAquariaEquipmentCatalog>(GetTransientPackage()));
+		BrokenEquipment->Equipment = { Scape.Equipment.Large.Get(), nullptr };
+		FAquariaTankSetup BadEquipment = Setup;
+		BadEquipment.EquipmentCatalog = BrokenEquipment.Get();
+		CheckOnly(TEXT("An equipment catalog with an empty entry"), BadEquipment, *Model, TEXT("Catalog entry 1 is missing."));
+
+		FAquariaTankSetup OffDial = Setup;
+		OffDial.HeaterSetpointC = 35.0;
+		CheckOnly(TEXT("A setpoint off the heater's dial"), OffDial, *Model, TEXT("HeaterSetpointC must be on heater heater.test_200w's dial, 18..32 degC (is 35)"));
+		FAquariaTankSetup Stormy = Setup;
+		Stormy.Room.DailySwingC = 25.0;
+		CheckOnly(TEXT("A room that swings too far"), Stormy, *Model, TEXT("Room: DailySwingC must be within 0..20"));
+
+		// The slice tank loses about 14.7 W per degC; the canister's pump gives 0.5 x 10 W. Holding
+		// 25 degC when the room is coldest (19 degC) needs about 14.7 x 6 - 5 = 83 W.
+		const double NeededW = AquariaTankSetup::GetHeatNeededAtColdestW(Setup, Model.Get(), 25.0, FAquariaSimTuning());
+		TestTrue(FString::Printf(TEXT("Holding 25 degC at 19 degC needs about 83 W (%.2f)"), NeededW), FMath::IsNearlyEqual(NeededW, 14.73 * 6.0 - 5.0, 0.5));
+		FAquariaTankSetup Weak = Setup;
+		Weak.HeaterModel = Scape.Equipment.Small.Get();
+		Check(Weak, Model.Get(), true, TEXT("Heater heater.test_50w gives 50 W; holding 25 degC when the room is coldest (19 degC) needs about 83 W"), true);
+		Check(Weak, Model.Get(), true, TEXT("Heater heater.test_50w suits tanks of 20..60 L; the tank holds 227 L."), true);
+		FAquariaTankSetup Enough = Setup;
+		Enough.HeaterModel = Scape.Equipment.Medium.Get();
+		TArray<FString> EnoughErrors;
+		TArray<FString> EnoughWarnings;
+		AquariaTankSetup::Validate(Enough, Model.Get(), EnoughErrors, EnoughWarnings);
+		TestFalse(TEXT("A 100 W heater is strong enough here (it is only too small for the tank's volume)"), ContainsText(EnoughWarnings, TEXT("needs about")));
+
+		FAquariaTankSetup TooWarm = Setup;
+		TooWarm.HeaterSetpointC = 29.0;
+		Check(TooWarm, Model.Get(), true, TEXT("tolerates 22..28 degC; the heater is set to 29 degC"), true);
+
+		// The 35 cm heater stands 3 cm above the substrate and stays 2 cm under the surface: it needs
+		// 40 cm of water above the substrate, and the tank has 42 - 5 = 37 at a 42 cm water level.
+		FAquariaTankSetup Shallow = Setup;
+		Shallow.HeaterModel = Scape.Equipment.Long.Get();
+		Shallow.Geometry.WaterLevelCm = 42.0;
+		CheckOnly(TEXT("A heater too long for the water"), Shallow, *Model, TEXT("needs at least 40 cm of water above the substrate to stay 2 cm under the surface; the tank has 37 cm"));
+		Shallow.Geometry.WaterLevelCm = 45.0;
+		TestTrue(FString::Printf(TEXT("At a 45 cm water level the 35 cm heater fits (%s)"), *ValidErrors), IsValidSetup(Shallow, *Model, ValidErrors));
+
+		// The heater stands at (10.5, -57.5); the starting aquascape keeps 1 cm from it.
+		CheckOnly(TEXT("A stone against the heater"), WithItem(Place(Scape.Stone.Get(), 10.0, -52.0)), *Model, TEXT("test stone would be in the way of the heater (left side glass, near the back)"));
+	}
 	return true;
 }
 
@@ -795,6 +886,87 @@ bool FAquariaFilterLayoutTest::RunTest(const FString& Parameters)
 	Internal->FilterType = EAquariaFilterType::Internal;
 	const FAquariaFilterLayout InternalLayout = UAquariaFilterComponent::ComputeLayout(Geometry, Internal.Get());
 	TestTrue(TEXT("A non-canister filter has no layout"), InternalLayout.Parts.Num() == 0 && InternalLayout.Obstacles.Num() == 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHeaterLayoutTest, "Aquaria.Content.HeaterLayoutIsCompact", AquariaTest::Flags)
+
+bool FAquariaHeaterLayoutTest::RunTest(const FString& Parameters)
+{
+	const FAquariaTankGeometry Geometry;
+	const AquariaTest::FTestEquipment Equipment;
+	const UAquariaHeaterDefinition& Model = *Equipment.Large;
+	const FAquariaHeaterLayout Layout = AquariaHeaterLayout::Compute(Geometry, &Model);
+	TestTrue(TEXT("No model, no heater"), AquariaHeaterLayout::Compute(Geometry, nullptr).IsEmpty());
+	if (!TestEqual(TEXT("A tube, a head and a cable of three runs"), Layout.Parts.Num(), 5))
+	{
+		return false;
+	}
+
+	// Upright against the left side glass, near the back: 12 cm in front of the back glass (X 22.5),
+	// 1 cm from the left glass (Y -60) plus its head's radius (1.2 x 1.25), 3 cm above the substrate.
+	const FBox Water = Geometry.GetWaterBox();
+	TestTrue(TEXT("It stands upright"), Layout.Bottom.X == Layout.Top.X && Layout.Bottom.Y == Layout.Top.Y && Layout.Top.Z > Layout.Bottom.Z);
+	TestTrue(TEXT("...12 cm in front of the back glass"), FMath::IsNearlyEqual(Layout.Bottom.X, Water.Max.X - 12.0, 1e-9));
+	TestTrue(TEXT("...against the left side glass"), FMath::IsNearlyEqual(Layout.Bottom.Y, Water.Min.Y + 1.0 + 1.5, 1e-9));
+	TestTrue(TEXT("...3 cm above the substrate"), FMath::IsNearlyEqual(Layout.Bottom.Z, Geometry.SubstrateDepthCm + 3.0, 1e-9));
+	TestTrue(TEXT("...its length tall"), FMath::IsNearlyEqual(Layout.Top.Z - Layout.Bottom.Z, Model.LengthCm, 1e-9));
+	TestTrue(TEXT("Its head stays under the water"), Layout.Top.Z + AquariaHeaterLayout::MinCoverCm <= Water.Max.Z);
+
+	// Compact and secondary: about 0.2 L at its head's width, a sliver of the tank's 227 L, in the back corner.
+	const double VolumeL = UE_DOUBLE_PI * FMath::Square(0.5 * 1.2 * Model.DiameterCm) * Model.LengthCm / 1000.0;
+	TestTrue(FString::Printf(TEXT("The heater is compact (%.2f L, under 0.1%% of the water)"), VolumeL), VolumeL < 0.001 * Geometry.GetWaterVolumeL());
+	TestTrue(TEXT("It stands in the back half of the tank"), Layout.Bottom.X > 0.0);
+	for (const FAquariaHeaterPart& Part : Layout.Parts)
+	{
+		if (Part.Kind != EAquariaHeaterPart::Cable)
+		{
+			TestTrue(TEXT("The tube and head stay inside the water"), Water.IsInside(Part.Start) && Water.IsInside(Part.End)
+				&& FMath::Abs(Part.Start.Y) + Part.RadiusCm <= Water.Max.Y);
+		}
+	}
+	const FAquariaHeaterPart& Cable = Layout.Parts.Last();
+	TestTrue(TEXT("The cable runs down behind the tank"), Cable.Kind == EAquariaHeaterPart::Cable && Cable.Start.X > Water.Max.X + Geometry.GlassThicknessCm && Cable.End.Z < 0.0);
+
+	// Fish avoid all of it: the body at the head's radius, and the cable up through the surface.
+	if (TestEqual(TEXT("Two obstacles: the body and the cable"), Layout.Obstacles.Num(), 2))
+	{
+		TestTrue(TEXT("The body's obstacle covers the tube and the head"), Layout.Obstacles[0].PointA == Layout.Bottom && Layout.Obstacles[0].PointB == Layout.Top
+			&& FMath::IsNearlyEqual(Layout.Obstacles[0].RadiusCm, 1.5, 1e-9));
+		TestTrue(TEXT("The cable's obstacle reaches above the water"), Layout.Obstacles[1].PointB.Z > Water.Max.Z);
+	}
+
+	// It stays clear of the filter's return pipe in the same back-left corner.
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Filter = AquariaTest::MakeFilterModel();
+	const FAquariaFilterLayout FilterLayout = UAquariaFilterComponent::ComputeLayout(Geometry, Filter.Get());
+	TArray<FString> Errors;
+	TestTrue(TEXT("The slice heater fits the slice tank beside the filter"), AquariaHeaterLayout::CheckFits(Geometry, Model, FilterLayout, Errors) && Errors.IsEmpty());
+	for (const FAquariaSwimObstacle& Pipe : FilterLayout.Obstacles)
+	{
+		for (const FAquariaSwimObstacle& Part : Layout.Obstacles)
+		{
+			TestTrue(TEXT("It keeps 1 cm from each filter pipe"), AquariaHeaterLayout::CapsuleGapCm(Part, Pipe) >= AquariaHeaterLayout::ClearanceCm - 1e-9);
+		}
+	}
+	TestEqual(TEXT("Every slice heater needs its length + 5 cm of water"), AquariaHeaterLayout::GetMinWaterDepthCm(*Equipment.Long), 40.0, 1e-12);
+
+	// Too shallow, too shallow a tank, too close to the pipes: each named.
+	FAquariaTankGeometry Shallow = Geometry;
+	Shallow.WaterLevelCm = 30.0;
+	Errors.Reset();
+	TestTrue(TEXT("A heater in water too shallow is refused, naming the depth"), !AquariaHeaterLayout::CheckFits(Shallow, Model, FilterLayout, Errors)
+		&& Errors.Num() == 1 && Errors[0].Contains(TEXT("needs at least 35 cm of water above the substrate")) && Errors[0].Contains(TEXT("the tank has 25 cm")));
+	FAquariaTankGeometry Thin = Geometry;
+	Thin.InteriorDepthCm = 13.0;
+	Errors.Reset();
+	TestTrue(TEXT("A tank too shallow front to back is refused"), !AquariaHeaterLayout::CheckFits(Thin, Model, FAquariaFilterLayout(), Errors)
+		&& Errors.Num() == 1 && Errors[0].Contains(TEXT("needs a tank at least 13.5 cm deep inside")));
+	FAquariaFilterLayout Crowded;
+	Crowded.Obstacles.Add({ Layout.Bottom + FVector(0.0, 2.0, 0.0), Layout.Top + FVector(0.0, 2.0, 0.0), 0.8 });
+	Crowded.ObstacleGroups.Add(EAquariaFilterPartGroup::Return);
+	Errors.Reset();
+	TestTrue(TEXT("A filter pipe in its way is named"), !AquariaHeaterLayout::CheckFits(Geometry, Model, Crowded, Errors)
+		&& Errors.Num() == 1 && Errors[0].Contains(TEXT("would stand 0 cm from the filter's return pipe and nozzle; it needs 1 cm")));
 	return true;
 }
 
@@ -1653,6 +1825,83 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaImportedEquipmentTest, "Aquaria.Content.ImportedEquipmentMatchesJson", AquariaTest::Flags)
+
+bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaContentTests;
+
+	const TSharedPtr<FJsonObject> EquipmentFile = LoadDataFile(*this, TEXT("equipment.json"));
+	if (!EquipmentFile)
+	{
+		return false;
+	}
+	TSet<FString> ExpectedAssets;
+	TArray<const UAquariaEquipmentDefinition*> ExpectedCatalog;
+	for (const TSharedPtr<FJsonValue>& Value : EquipmentFile->GetArrayField(TEXT("equipment")))
+	{
+		const FJsonObject& Json = *Value->AsObject();
+		const FString AssetName = Json.GetStringField(TEXT("asset_name"));
+		const FString Id = Json.GetStringField(TEXT("id"));
+		ExpectedAssets.Add(AssetName);
+		TestEqual(FString::Printf(TEXT("%s: the slice's equipment is heaters"), *Id), Json.GetStringField(TEXT("kind")), FString(TEXT("heater")));
+
+		const UAquariaHeaterDefinition* Heater = LoadContent<UAquariaHeaterDefinition>(EquipmentFolder, AssetName);
+		ExpectedCatalog.Add(Heater);
+		if (!TestNotNull(FString::Printf(TEXT("%s is imported (%s/%s)"), *Id, EquipmentFolder, *AssetName), Heater))
+		{
+			continue;
+		}
+		auto Same = [this, &Id](const TCHAR* Field, bool bSame)
+		{
+			TestTrue(FString::Printf(TEXT("%s: %s matches equipment.json"), *Id, Field), bSame);
+		};
+		Same(TEXT("id"), Heater->GetEquipmentId() == FName(*Id));
+		Same(TEXT("display_name"), Heater->DisplayName.ToString() == Json.GetStringField(TEXT("display_name")));
+		Same(TEXT("data_status"), SameEnum(Json.GetStringField(TEXT("data_status")), Heater->DataStatus));
+		Same(TEXT("description"), Heater->Description.ToString() == Json.GetStringField(TEXT("description")));
+		Same(TEXT("care_notes"), Heater->CareNotes.ToString() == Json.GetStringField(TEXT("care_notes")));
+		Same(TEXT("tank volumes"), Heater->MinTankVolumeL == Json.GetNumberField(TEXT("min_tank_volume_l")) && Heater->MaxTankVolumeL == Json.GetNumberField(TEXT("max_tank_volume_l")));
+		const TArray<TSharedPtr<FJsonValue>>& Color = Json.GetArrayField(TEXT("body_color"));
+		Same(TEXT("body_color"), Color.Num() == 3 && Heater->BodyColor.Equals(FLinearColor(Color[0]->AsNumber(), Color[1]->AsNumber(), Color[2]->AsNumber()), 1e-6f));
+		const FJsonObject& Values = *Json.GetObjectField(TEXT("heater"));
+		Same(TEXT("power, dial, band and default setpoint"), Heater->Spec.PowerW == Values.GetNumberField(TEXT("power_w"))
+			&& Heater->Spec.MinSetpointC == Values.GetNumberField(TEXT("min_setpoint_c")) && Heater->Spec.MaxSetpointC == Values.GetNumberField(TEXT("max_setpoint_c"))
+			&& Heater->Spec.ThermostatBandC == Values.GetNumberField(TEXT("thermostat_band_c")) && Heater->DefaultSetpointC == Values.GetNumberField(TEXT("default_setpoint_c")));
+		Same(TEXT("size"), Heater->LengthCm == Values.GetNumberField(TEXT("length_cm")) && Heater->DiameterCm == Values.GetNumberField(TEXT("diameter_cm")));
+
+		TArray<FString> Errors;
+		TestTrue(FString::Printf(TEXT("%s is valid"), *Id), Heater->Validate(Errors));
+		for (const FString& Error : Errors)
+		{
+			AddError(FString::Printf(TEXT("%s: %s"), *Id, *Error));
+		}
+	}
+	const FString CatalogName = EquipmentFile->GetStringField(TEXT("catalog_asset_name"));
+	ExpectedAssets.Add(CatalogName);
+	if (const UAquariaEquipmentCatalog* Catalog = LoadContent<UAquariaEquipmentCatalog>(EquipmentFolder, CatalogName); TestNotNull(TEXT("The equipment catalog is imported"), Catalog))
+	{
+		bool bSame = Catalog->Equipment.Num() == ExpectedCatalog.Num();
+		for (int32 Index = 0; bSame && Index < ExpectedCatalog.Num(); ++Index)
+		{
+			bSame = Catalog->Equipment[Index] == ExpectedCatalog[Index];
+		}
+		TestTrue(TEXT("The equipment catalog lists everything in equipment.json, in order"), bSame);
+		TArray<FString> Errors;
+		TestTrue(TEXT("The equipment catalog is valid"), Catalog->Validate(Errors));
+		for (const FString& Error : Errors)
+		{
+			AddError(FString::Printf(TEXT("Equipment catalog: %s"), *Error));
+		}
+		TestEqual(TEXT("The slice offers four heaters"), Catalog->GetHeaters().Num(), 4);
+	}
+	for (const FString& AssetName : AssetNamesOnDisk(EquipmentFolder))
+	{
+		TestTrue(FString::Printf(TEXT("%s/%s comes from equipment.json"), EquipmentFolder, *AssetName), ExpectedAssets.Contains(AssetName));
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaImportedSpeciesSwimTest, "Aquaria.Content.ImportedSpeciesSwimInATank", AquariaTest::Flags)
 
 bool FAquariaImportedSpeciesSwimTest::RunTest(const FString& Parameters)
@@ -1723,6 +1972,19 @@ bool FAquariaImportedSpeciesSwimTest::RunTest(const FString& Parameters)
 	const TSharedPtr<FJsonObject> MediaFile = LoadDataFile(*this, TEXT("filter_media.json"));
 	Tank->Setup.MediaCatalog = MediaFile ? LoadContent<UAquariaFilterMediaCatalog>(MediaFolder, MediaFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
 	TestNotNull(TEXT("The filter media catalog is imported"), Tank->Setup.MediaCatalog.Get());
+	// ...its equipment catalog, heater and room.
+	const TSharedPtr<FJsonObject> EquipmentFile = LoadDataFile(*this, TEXT("equipment.json"));
+	Tank->Setup.EquipmentCatalog = EquipmentFile ? LoadContent<UAquariaEquipmentCatalog>(EquipmentFolder, EquipmentFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
+	if (TestNotNull(TEXT("The equipment catalog is imported"), Tank->Setup.EquipmentCatalog.Get()))
+	{
+		const FName HeaterId(*SetupFile->GetObjectField(TEXT("heater"))->GetStringField(TEXT("model")));
+		Tank->Setup.HeaterModel = const_cast<UAquariaHeaterDefinition*>(Tank->Setup.EquipmentCatalog->FindHeater(HeaterId));
+		TestNotNull(TEXT("The setup's heater is in the equipment catalog"), Tank->Setup.HeaterModel.Get());
+	}
+	const TSharedPtr<FJsonObject> Room = SetupFile->GetObjectField(TEXT("room"));
+	Tank->Setup.Room.MeanTemperatureC = Room->GetNumberField(TEXT("mean_temperature_c"));
+	Tank->Setup.Room.DailySwingC = Room->GetNumberField(TEXT("daily_swing_c"));
+	Tank->Setup.Room.WarmestHour = Room->GetNumberField(TEXT("warmest_hour"));
 	Tank->Setup.Scape.Reset();
 	for (const TSharedPtr<FJsonValue>& Value : SetupFile->GetArrayField(TEXT("scape")))
 	{
@@ -1760,13 +2022,26 @@ bool FAquariaImportedSpeciesSwimTest::RunTest(const FString& Parameters)
 	{
 		Start.Add(Fish.Position);
 	}
-	World.Tick(5.0);
-	int32 Moved = 0;
-	for (int32 Index = 0; Index < Start.Num() && Index < School->GetSchool().GetFish().Num(); ++Index)
+	// Every fish leaves its starting spot. Gouramis and corydoras hover for up to 5 s after reaching
+	// a target, so the farthest each gets over 15 s counts, not where it is after a 5 s window.
+	TArray<double> Farthest;
+	Farthest.Init(0.0, Start.Num());
+	for (int32 Second = 0; Second < 15; ++Second)
 	{
-		Moved += FVector::Dist(Start[Index], School->GetSchool().GetFish()[Index].Position) > 1.0 ? 1 : 0;
+		World.Tick(1.0);
+		for (int32 Index = 0; Index < Start.Num() && Index < School->GetSchool().GetFish().Num(); ++Index)
+		{
+			Farthest[Index] = FMath::Max(Farthest[Index], FVector::Dist(Start[Index], School->GetSchool().GetFish()[Index].Position));
+		}
 	}
-	TestEqual(TEXT("Every fish moves"), Moved, FishCount);
+	int32 Moved = 0;
+	FString Still;
+	for (int32 Index = 0; Index < Farthest.Num(); ++Index)
+	{
+		Moved += Farthest[Index] > 1.0 ? 1 : 0;
+		Still += Farthest[Index] > 1.0 ? FString() : FString::Printf(TEXT(" fish %d at (%.1f, %.1f, %.1f)"), Index, Start[Index].X, Start[Index].Y, Start[Index].Z);
+	}
+	TestEqual(FString::Printf(TEXT("Every fish moves (still:%s)"), *Still), Moved, FishCount);
 	const FAquariaFishSchoolSim::FStats& Stats = School->GetSchool().GetStats();
 	TestEqual(TEXT("No fish needed recovery from invalid values"), Stats.InvalidStateRecoveries, int64(0));
 	const double ClampShare = Stats.FishSubsteps > 0 ? double(Stats.ConstraintClamps) / double(Stats.FishSubsteps) : 1.0;
@@ -1851,6 +2126,18 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("The tank's media catalog is the imported one"), Setup.MediaCatalog.Get(),
 			LoadContent<UAquariaFilterMediaCatalog>(MediaFolder, MediaFile->GetStringField(TEXT("catalog_asset_name"))));
 	}
+	const FJsonObject& Room = *Json.GetObjectField(TEXT("room"));
+	TestTrue(TEXT("Room matches tank_setup.json"), Setup.Room.MeanTemperatureC == Room.GetNumberField(TEXT("mean_temperature_c"))
+		&& Setup.Room.DailySwingC == Room.GetNumberField(TEXT("daily_swing_c")) && Setup.Room.WarmestHour == Room.GetNumberField(TEXT("warmest_hour")));
+	const FJsonObject& Heater = *Json.GetObjectField(TEXT("heater"));
+	TestTrue(TEXT("Heater model matches tank_setup.json"), Setup.HeaterModel && Setup.HeaterModel->GetEquipmentId() == FName(*Heater.GetStringField(TEXT("model"))));
+	TestEqual(TEXT("Heater setpoint matches tank_setup.json"), Setup.HeaterSetpointC, Heater.GetNumberField(TEXT("setpoint_c")), 0.0);
+	if (const TSharedPtr<FJsonObject> EquipmentFile = LoadDataFile(*this, TEXT("equipment.json")))
+	{
+		const UAquariaEquipmentCatalog* Equipment = LoadContent<UAquariaEquipmentCatalog>(EquipmentFolder, EquipmentFile->GetStringField(TEXT("catalog_asset_name")));
+		TestTrue(TEXT("The tank's equipment catalog is the imported one"), Equipment && Setup.EquipmentCatalog.Get() == Equipment);
+		TestTrue(TEXT("The tank's heater is the catalog's"), Equipment && Setup.HeaterModel && Equipment->FindHeater(Setup.HeaterModel->GetEquipmentId()) == Setup.HeaterModel.Get());
+	}
 
 	const TArray<TSharedPtr<FJsonValue>>& Stocking = Json.GetArrayField(TEXT("stocking"));
 	if (TestEqual(TEXT("Number of stocking entries matches tank_setup.json"), Setup.Stocking.Num(), Stocking.Num()))
@@ -1904,7 +2191,7 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The startup tank holds 226.8 L"), Setup.Geometry.GetWaterVolumeL(), 226.8, 1e-9);
 
 	// The fish tests' slice fixture is what the startup tank's fish swim in: the same water, and
-	// the same stones and filter pipes in the same order.
+	// the same stones, filter pipes and heater in the same order.
 	const AquariaTest::FSliceSwimSpace Fixture;
 	const TArray<FAquariaSwimObstacle> Obstacles = Tank.BuildSwimObstacles();
 	bool bSameObstacles = Obstacles.Num() == Fixture.Obstacles.Num();
@@ -1915,7 +2202,7 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 		bSameObstacles = Game.PointA.Equals(Fixed.PointA, 1e-9) && Game.PointB.Equals(Fixed.PointB, 1e-9) && FMath::IsNearlyEqual(Game.RadiusCm, Fixed.RadiusCm, 1e-9);
 	}
 	TestTrue(TEXT("The fish tests' slice fixture has the startup tank's water"), AquariaContentTests::SameBox(Setup.Geometry.GetWaterBox(), Fixture.Water));
-	TestTrue(FString::Printf(TEXT("The fish tests' slice fixture has the startup tank's %d obstacles (stones and filter pipes), in order"), Obstacles.Num()), bSameObstacles);
+	TestTrue(FString::Printf(TEXT("The fish tests' slice fixture has the startup tank's %d obstacles (aquascape, filter pipes and heater), in order"), Obstacles.Num()), bSameObstacles);
 	return true;
 }
 

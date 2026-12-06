@@ -5,6 +5,7 @@
 #include "UI/AquariaAlgaeView.h"
 #include "UI/AquariaConfirmGate.h"
 #include "UI/AquariaConstructionView.h"
+#include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFilterView.h"
 #include "UI/AquariaFishView.h"
 #include "UI/AquariaPlantView.h"
@@ -20,7 +21,9 @@ enum class EAquariaHudPanel : uint8
 	Filtration,
 	Fish,
 	Plants,
-	Algae
+	Algae,
+	/** The room, the heater and what keeping the water warm takes (M12). */
+	Equipment
 };
 
 /** Everything the HUD widget shows. Built by AAquariaHUD from simulation state on events. */
@@ -40,6 +43,7 @@ struct AQUARIA_API FAquariaHudState
 
 	FAquariaWaterView Water;
 	FAquariaFiltrationView Filtration;
+	FAquariaEquipmentView Equipment;
 	TArray<FAquariaFishListEntry> FishList;
 	/** The selected fish (bFound false when none is selected). */
 	FAquariaFishDetailView FishDetail;
@@ -97,7 +101,13 @@ struct AQUARIA_API FAquariaHudAction
 		/** Dose the water with buffer (raises the KH). */
 		AddBuffer,
 		/** Put medium DefinitionId (a media id) into filter FilterId's slot SlotId. */
-		ReplaceMedia
+		ReplaceMedia,
+		/** Turn heater HeaterId's thermostat to SetpointC. */
+		SetHeaterSetpoint,
+		/** Switch heater HeaterId on or off. */
+		ToggleHeater,
+		/** Put a heater of model DefinitionId in heater HeaterId's place. */
+		ReplaceHeater
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -112,6 +122,10 @@ struct AQUARIA_API FAquariaHudAction
 	EAquariaBuildCommand Command = EAquariaBuildCommand::Count;
 	/** The aquascape item (TrimPlant). */
 	FGuid ItemId;
+	/** The heater (SetHeaterSetpoint, ToggleHeater, ReplaceHeater). */
+	FGuid HeaterId;
+	/** The thermostat setting to turn to, degC (SetHeaterSetpoint). */
+	double SetpointC = 0.0;
 	/** Destructive: the first request only asks for confirmation. */
 	bool bNeedsConfirmation = false;
 
@@ -130,6 +144,10 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeScrubGlass();
 	static FAquariaHudAction MakeRemoveDeadFish();
 	static FAquariaHudAction MakeAddBuffer();
+	static FAquariaHudAction MakeSetHeaterSetpoint(const FGuid& HeaterId, double SetpointC);
+	/** Switching a heater off asks for confirmation (bNeedsConfirmation): the water then cools toward the room. */
+	static FAquariaHudAction MakeToggleHeater(const FGuid& HeaterId, bool bNeedsConfirmation);
+	static FAquariaHudAction MakeReplaceHeater(const FGuid& HeaterId, FName ModelId);
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -154,15 +172,19 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void()> ScrubGlass;
 	TFunction<void()> RemoveDeadFish;
 	TFunction<void()> AddBuffer;
+	TFunction<void(const FGuid& /*HeaterId*/, double /*SetpointC*/)> SetHeaterSetpoint;
+	TFunction<void(const FGuid& /*HeaterId*/)> ToggleHeater;
+	TFunction<void(const FGuid& /*HeaterId*/, FName /*ModelId*/)> ReplaceHeater;
 };
 
 /**
  * The game's UI over the aquarium, in Slate (no assets needed, so it builds and tests headless):
  *  - a compact status strip (top left): water, filter, fish and plant chips, and an algae chip
- *    while algae need attention, each opening its panel, then the clock and the tank light;
+ *    and a heater chip while they need attention, each opening its panel, then the clock and the
+ *    tank light;
  *  - a toolbar (bottom): panels, construction, feeding, pause, speed, save, load and hide-UI;
- *  - one detail panel at a time on the right (water quality, filtration, fish, plants or algae), closed
- *    by default so the aquarium stays dominant;
+ *  - one detail panel at a time on the right (water quality, filtration, equipment, fish, plants or
+ *    algae), closed by default so the aquarium stays dominant;
  *  - in construction mode: the aquascape items on the left, the item in hand or selected on the
  *    right (unless a detail panel is open) and the construction toolbar in place of the toolbar;
  *  - a feedback line for the result of the last action.
@@ -240,6 +262,7 @@ private:
 	TSharedRef<SWidget> BuildPanel();
 	TSharedRef<SWidget> BuildWaterPanel();
 	TSharedRef<SWidget> BuildFiltrationPanel();
+	TSharedRef<SWidget> BuildEquipmentPanel();
 	TSharedRef<SWidget> BuildFishPanel();
 	TSharedRef<SWidget> BuildPlantsPanel();
 	TSharedRef<SWidget> BuildAlgaePanel();

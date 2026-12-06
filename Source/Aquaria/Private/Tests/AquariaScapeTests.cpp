@@ -226,6 +226,7 @@ bool FAquariaScapePlacementRulesTest::RunTest(const FString& Parameters)
 	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
 	FAquariaScapeContext Context;
 	Context.FilterLayout = UAquariaFilterComponent::ComputeLayout(Context.Geometry, Model.Get());
+	Context.HeaterObstacles = AquariaHeaterLayout::Compute(Context.Geometry, Scape.Equipment.Large.Get()).Obstacles;
 	Context.Catalog = Scape.Catalog.Get();
 	const FGuid StoneId(1, 0, 0, 1);
 	const FGuid FernId(1, 0, 0, 2);
@@ -284,6 +285,18 @@ bool FAquariaScapePlacementRulesTest::RunTest(const FString& Parameters)
 	Expect(TEXT("A stone beside the strainer is fine"), Scape.MakeItem(*Scape.Stone, 12.0, 40.0, 1.6), {});
 	Expect(TEXT("Tall grass under the nozzle reports every problem, in order"), Scape.MakeItem(*Scape.Grass, 14.0, -52.0, 2.0),
 		{ EAquariaScapeProblem::AboveWater, EAquariaScapeProblem::BlocksReturn });
+
+	// The heater stands upright at (10.5, -57.5), its head 1.5 cm in radius, from 3 cm above the
+	// substrate to 2 cm under the surface's reach; items keep 1 cm from it. A stone 10 cm across at
+	// (10, -52) comes within 5.5 cm of its axis; at (10, -47) it is 10.5 cm away, 4 cm clear.
+	Expect(TEXT("A stone against the heater"), Scape.MakeItem(*Scape.Stone, 10.0, -52.0), { EAquariaScapeProblem::BlocksHeater },
+		TEXT("test stone would be in the way of the heater (left side glass, near the back). Keep it 1 cm away so its warmth spreads."));
+	Expect(TEXT("A stone clear of the heater is fine"), Scape.MakeItem(*Scape.Stone, 10.0, -47.0), {});
+	{
+		FAquariaScapeContext NoHeater = Context;
+		NoHeater.HeaterObstacles.Reset();
+		TestTrue(TEXT("Without a heater the same place is fine"), Check(NoHeater, Scape.MakeItem(*Scape.Stone, 10.0, -52.0)).IsValid());
+	}
 
 	const FAquariaScapeCheck OnStone = Expect(TEXT("A stone on another stone"), Scape.MakeItem(*Scape.Stone, 5.0, -20.0), { EAquariaScapeProblem::OverlapsHardscape }, TEXT("test stone would overlap test stone."));
 	TestEqual(TEXT("The overlap names the other item"), OnStone.OtherItemId, StoneId);

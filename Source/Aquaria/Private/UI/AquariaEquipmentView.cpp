@@ -1,0 +1,496 @@
+#include "UI/AquariaEquipmentView.h"
+
+#include "AquariaSimTuning.h"
+#include "AquariaSimUnits.h"
+#include "AquariaTankSimulator.h"
+#include "AquariaTankState.h"
+#include "Data/AquariaEquipmentDefinition.h"
+#include "Data/AquariaSpeciesDefinition.h"
+#include "Tank/AquariaHeaterLayout.h"
+
+#define LOCTEXT_NAMESPACE "AquariaEquipmentView"
+
+namespace AquariaEquipmentViewImpl
+{
+	using namespace AquariaUIFormat;
+
+	/** Samples of the room over one day for GetHeatNeed (every 15 game minutes). */
+	constexpr int32 DaySamples = 96;
+
+	/** A temperature as the panels show it: "25 °C", "24.8 °C". */
+	FText Degrees(double TemperatureC)
+	{
+		return FText::Format(LOCTEXT("Degrees", "{0} °C"), Compact(TemperatureC, 1));
+	}
+
+	/** An hour of the day as a clock time: 4.0 -> "04:00". */
+	FText ClockTime(double HourOfDay)
+	{
+		const double Hour = FMath::IsFinite(HourOfDay) ? FMath::Fmod(FMath::Fmod(HourOfDay, 24.0) + 24.0, 24.0) : 0.0;
+		const int32 Minutes = FMath::RoundToInt32(Hour * 60.0) % (24 * 60);
+		return FText::FromString(FString::Printf(TEXT("%02d:%02d"), Minutes / 60, Minutes % 60));
+	}
+
+	const UAquariaHeaterDefinition* FindModel(const TArray<const UAquariaHeaterDefinition*>& Models, const UAquariaEquipmentCatalog* Catalog, FName ModelId)
+	{
+		for (const UAquariaHeaterDefinition* Model : Models)
+		{
+			if (Model && Model->GetEquipmentId() == ModelId)
+			{
+				return Model;
+			}
+		}
+		return Catalog ? Catalog->FindHeater(ModelId) : nullptr;
+	}
+
+	FText HeaterName(const UAquariaHeaterDefinition* Model, FName ModelId)
+	{
+		return Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : NameFromId(ModelId);
+	}
+
+	FText SpeciesName(const UAquariaSpeciesDefinition& Species)
+	{
+		return Species.CommonName.IsEmpty() ? NameFromId(Species.SpeciesId) : Species.CommonName;
+	}
+
+	/** Power of the heaters that are switched on, W. */
+	double PoweredHeaterW(const FAquariaTankState& Tank)
+	{
+		double Watts = 0.0;
+		for (const FAquariaHeaterState& Heater : Tank.Heaters)
+		{
+			Watts += Heater.bPowered ? FMath::Max(Heater.PowerW, 0.0) : 0.0;
+		}
+		return Watts;
+	}
+
+	/** The setpoint the tank is held at: the first heater switched on, else the first heater. */
+	const FAquariaHeaterState* LeadHeater(const FAquariaTankState& Tank)
+	{
+		const FAquariaHeaterState* On = Tank.Heaters.FindByPredicate([](const FAquariaHeaterState& Heater) { return Heater.bPowered; });
+		return On ? On : (Tank.Heaters.IsEmpty() ? nullptr : &Tank.Heaters[0]);
+	}
+
+	/** The range every species tolerates (Min > Max when there is none); -big..+big without species. */
+	void SharedRange(const TArray<const UAquariaSpeciesDefinition*>& Species, double& OutMin, double& OutMax)
+	{
+		OutMin = -UE_DOUBLE_BIG_NUMBER;
+		OutMax = UE_DOUBLE_BIG_NUMBER;
+		for (const UAquariaSpeciesDefinition* Definition : Species)
+		{
+			OutMin = FMath::Max(OutMin, Definition->Sim.TemperatureC.Min);
+			OutMax = FMath::Min(OutMax, Definition->Sim.TemperatureC.Max);
+		}
+	}
+}
+
+const FAquariaHeaterView* FAquariaEquipmentView::FindHeater(const FGuid& HeaterId) const
+{
+	return Heaters.FindByPredicate([&HeaterId](const FAquariaHeaterView& Heater) { return Heater.HeaterId == HeaterId; });
+}
+
+FAquariaHeatNeed AquariaEquipmentView::GetHeatNeed(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double SetpointC, double HeaterW)
+{
+	using namespace AquariaEquipmentViewImpl;
+
+	FAquariaHeatNeed Need;
+	Need.ColdestRoomC = Tank.Room.GetColdestC();
+	if (!(Tank.HeatLossWPerK > 0.0) || !FMath::IsFinite(SetpointC))
+	{
+		return Need;
+	}
+	const double Power = FMath::IsFinite(HeaterW) ? FMath::Max(HeaterW, 0.0) : 0.0;
+	double Total = 0.0;
+	double Delivered = 0.0;
+	for (int32 Sample = 0; Sample < DaySamples; ++Sample)
+	{
+		const double Watts = FAquariaTankSimulator::GetHeatNeededW(Tank, Tuning, SetpointC, Tank.Room.GetTemperatureC(24.0 * Sample / DaySamples));
+		Total += Watts;
+		Delivered += FMath::Min(Watts, Power);
+	}
+	Need.AverageW = Total / DaySamples;
+	Need.ColdestW = FAquariaTankSimulator::GetHeatNeededW(Tank, Tuning, SetpointC, Need.ColdestRoomC);
+	// Heaters that cannot hold the setpoint with the room at its mean never bring the water up to
+	// it: they run all day. (Not the average need: hours when the room is warmer than the setpoint
+	// need nothing, but they do not make up for the hours that need more than the heaters give.)
+	Need.bTooWeak = Power > 0.0 && FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Tank.Room.MeanTemperatureC, Power) < SetpointC;
+	Need.DeliveredW = Need.bTooWeak ? Power : Delivered / DaySamples;
+	Need.Duty = Power > 0.0 ? FMath::Clamp(Need.DeliveredW / Power, 0.0, 1.0) : 0.0;
+	Need.KWhPerDay = Need.DeliveredW * AquariaUnits::SecondsPerDay / AquariaUnits::SecondsPerHour / 1000.0;
+	return Need;
+}
+
+TArray<FAquariaHeaterSwapView> AquariaEquipmentView::GetHeaterSwaps(const FAquariaHeaterState& Heater, const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning,
+	const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems)
+{
+	using namespace AquariaEquipmentViewImpl;
+
+	TArray<FAquariaHeaterSwapView> Swaps;
+	if (!Catalog)
+	{
+		return Swaps;
+	}
+	for (const UAquariaHeaterDefinition* Model : Catalog->GetHeaters())
+	{
+		const FName ModelId = Model->GetEquipmentId();
+		if (ModelId == Heater.ModelId)
+		{
+			continue;
+		}
+		FAquariaHeaterSwapView Swap;
+		Swap.ModelId = ModelId;
+		Swap.Label = FText::Format(LOCTEXT("SwapHeater", "Swap for: {0}"), HeaterName(Model, ModelId));
+		if (const FText* Problem = FitProblems.Find(ModelId))
+		{
+			Swap.bFits = false;
+			Swap.Consequence = *Problem;
+			Swaps.Add(MoveTemp(Swap));
+			continue;
+		}
+		// The new heater keeps the setpoint, within its own dial (FAquariaTankSimulator::ReplaceHeater).
+		const double SetpointC = FMath::Clamp(Heater.SetpointC, Model->Spec.MinSetpointC, Model->Spec.MaxSetpointC);
+		const double PowerW = FMath::Max(Model->Spec.PowerW, 0.0);
+		const FAquariaHeatNeed Need = GetHeatNeed(Tank, Tuning, SetpointC, PowerW);
+		const FText Watts = Number(PowerW, 0);
+		FText Strength;
+		if (!(Tank.HeatLossWPerK > 0.0))
+		{
+			Strength = FText::Format(LOCTEXT("SwapStrengthFixed", "{0} W."), Watts);
+		}
+		else if (PowerW >= Need.ColdestW)
+		{
+			Strength = FText::Format(LOCTEXT("SwapStrengthEnough", "{0} W: enough here, even when the room is coldest (holding {1} then takes about {2} W). It would heat about {3} of the time."),
+				Watts, Degrees(SetpointC), Number(Need.ColdestW, 0), Percent(Need.Duty));
+		}
+		else if (!Need.bTooWeak)
+		{
+			Strength = FText::Format(LOCTEXT("SwapStrengthNight", "{0} W: too weak when the room is coldest (holding {1} then takes about {2} W), so the water would cool below the setpoint at night."),
+				Watts, Degrees(SetpointC), Number(Need.ColdestW, 0));
+		}
+		else
+		{
+			const double SettlesC = FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Tank.Room.MeanTemperatureC, PowerW);
+			Strength = FText::Format(LOCTEXT("SwapStrengthWeak", "{0} W: too weak for this tank in this room (holding {1} takes about {2} W on average), so the water would settle near {3}."),
+				Watts, Degrees(SetpointC), Number(Need.AverageW, 0), Degrees(SettlesC));
+		}
+		if (!Model->SuitsTankVolume(Tank.Water.VolumeL))
+		{
+			Strength = FText::Format(LOCTEXT("SwapVolume", "{0} It is made for tanks of {1} to {2} L; this one holds {3} L."),
+				Strength, Compact(Model->MinTankVolumeL, 0), Compact(Model->MaxTankVolumeL, 0), Number(Tank.Water.VolumeL, 0));
+		}
+		// The swap keeps the switch (FAquariaTankSimulator::ReplaceHeater).
+		Swap.Consequence = Heater.bPowered
+			? Strength
+			: FText::Format(LOCTEXT("SwapStaysOff", "{0} Like the heater it replaces, it stays switched off until you switch it on."), Strength);
+		Swaps.Add(MoveTemp(Swap));
+	}
+	return Swaps;
+}
+
+FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInput& Input)
+{
+	using namespace AquariaEquipmentViewImpl;
+
+	FAquariaEquipmentView View;
+	if (!Input.Tank || !Input.Tuning)
+	{
+		View.Empty = LOCTEXT("NoTank", "No running aquarium in view.");
+		return View;
+	}
+	View.bHasTank = true;
+	const FAquariaTankState& Tank = *Input.Tank;
+	const FAquariaSimTuning& Tuning = *Input.Tuning;
+	const FAquariaRoomClimate& Room = Tank.Room;
+	const bool bFixed = !(Tank.HeatLossWPerK > 0.0);
+	const double WaterC = Tank.Water.TemperatureC;
+
+	TArray<const UAquariaSpeciesDefinition*> Species;
+	for (const UAquariaSpeciesDefinition* Definition : Input.Species)
+	{
+		if (Definition)
+		{
+			Species.AddUnique(Definition);
+		}
+	}
+	double SafeMinC = 0.0;
+	double SafeMaxC = 0.0;
+	SharedRange(Species, SafeMinC, SafeMaxC);
+
+	// The room and the water.
+	View.Room = FMath::Abs(Room.DailySwingC) > 0.0
+		? FText::Format(LOCTEXT("Room", "Room: {0} now, {1} to {2} over the day (coldest around {3})."),
+			Degrees(FAquariaTankSimulator::GetRoomTemperatureC(Tank)), Degrees(Room.GetColdestC()), Degrees(Room.GetWarmestC()), ClockTime(Room.GetColdestHour()))
+		: FText::Format(LOCTEXT("RoomSteady", "Room: {0}, the same all day."), Degrees(Room.MeanTemperatureC));
+	View.Water = bFixed
+		? FText::Format(LOCTEXT("WaterFixed", "Water: {0} °C. This tank's temperature is held fixed."), Number(WaterC, 1))
+		: FText::Format(LOCTEXT("Water", "Water: {0} °C. It follows the heater and the room slowly: about {1} to close most of a gap."),
+			Number(WaterC, 1), Duration(FAquariaTankSimulator::GetThermalTimeConstantHours(Tank, Tuning) * AquariaUnits::SecondsPerHour));
+
+	// What holding the setpoint takes, with the heaters that are on.
+	const FAquariaHeaterState* Lead = LeadHeater(Tank);
+	const double PowerW = PoweredHeaterW(Tank);
+	const FAquariaHeatNeed Need = Lead ? GetHeatNeed(Tank, Tuning, Lead->SetpointC, PowerW) : FAquariaHeatNeed();
+	const bool bWeakAtColdest = Lead && !bFixed && PowerW > 0.0 && Need.ColdestW > PowerW;
+	if (Lead && !bFixed)
+	{
+		const FText Setpoint = Degrees(Lead->SetpointC);
+		if (Need.ColdestW <= 0.0)
+		{
+			View.Need = FText::Format(LOCTEXT("NeedNothing", "The room and the filter's pump keep the water at {0} or warmer all day: the heater has nothing to do."), Setpoint);
+		}
+		else if (PowerW <= 0.0)
+		{
+			View.Need = FText::Format(LOCTEXT("NeedOff", "Holding {0} would take about {1} W on average and {2} W when the room is coldest."),
+				Setpoint, Number(Need.AverageW, 0), Number(Need.ColdestW, 0));
+		}
+		else
+		{
+			View.Need = FText::Format(LOCTEXT("Need", "Holding {0} takes about {1} W on average and {2} W when the room is coldest: the heater runs about {3} of the time and uses about {4} kWh a day."),
+				Setpoint, Number(Need.AverageW, 0), Number(Need.ColdestW, 0), Percent(Need.Duty), Number(Need.KWhPerDay, 1));
+		}
+	}
+
+	// Warnings, most serious first: a heater switched off, heaters too weak, a setpoint some fish
+	// do not tolerate, a room that warms the water too far, no heater in a room too cold.
+	TArray<FText> Warnings;
+	for (const FAquariaHeaterState& Heater : Tank.Heaters)
+	{
+		if (!Heater.bPowered)
+		{
+			const FText Name = HeaterName(FindModel(Input.HeaterModels, Input.Catalog, Heater.ModelId), Heater.ModelId);
+			if (bFixed)
+			{
+				Warnings.Add(FText::Format(LOCTEXT("WarnOffFixed", "{0} is switched off."), Name));
+			}
+			else if (PowerW > 0.0)
+			{
+				// The heaters still on hold their setpoint if they can; the room may keep it warmer.
+				const double HeldC = FMath::Max(FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Room.MeanTemperatureC, 0.0),
+					FMath::Min(FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Room.MeanTemperatureC, PowerW), Lead->SetpointC));
+				Warnings.Add(FText::Format(LOCTEXT("WarnOffOthersOn", "{0} is switched off: the heaters still on hold the water near {1}."), Name, Degrees(HeldC)));
+			}
+			else
+			{
+				Warnings.Add(FText::Format(LOCTEXT("WarnOff", "{0} is switched off: the water drifts toward the room and settles near {1}."),
+					Name, Degrees(FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Room.MeanTemperatureC, 0.0))));
+			}
+		}
+	}
+	if (bWeakAtColdest)
+	{
+		Warnings.Add(Need.bTooWeak
+			? FText::Format(LOCTEXT("WarnTooWeak", "The heater is too weak for this tank in this room: holding {0} takes about {1} W on average and it gives {2} W, so the water settles near {3}. Swap it for a stronger one."),
+				Degrees(Lead->SetpointC), Number(Need.AverageW, 0), Number(PowerW, 0), Degrees(FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Room.MeanTemperatureC, PowerW)))
+			: FText::Format(LOCTEXT("WarnWeakAtNight", "When the room is coldest ({0}) holding {1} takes about {2} W and the heater gives {3} W, so the water cools below its setpoint at night. A stronger heater keeps it steady."),
+				Degrees(Need.ColdestRoomC), Degrees(Lead->SetpointC), Number(Need.ColdestW, 0), Number(PowerW, 0)));
+	}
+	TSet<FGuid> HeatersOffRange;
+	for (const FAquariaHeaterState& Heater : Tank.Heaters)
+	{
+		for (const UAquariaSpeciesDefinition* Definition : Species)
+		{
+			const FAquariaToleranceRange& Range = Definition->Sim.TemperatureC;
+			if (Range.Contains(Heater.SetpointC))
+			{
+				continue;
+			}
+			HeatersOffRange.Add(Heater.HeaterId);
+			const FText Problem = FText::Format(LOCTEXT("WarnSetpoint", "{0} tolerates {1} to {2}; the heater is set to {3}."),
+				SpeciesName(*Definition), Compact(Range.Min, 1), Degrees(Range.Max), Degrees(Heater.SetpointC));
+			Warnings.Add(SafeMinC <= SafeMaxC
+				? FText::Format(LOCTEXT("WarnSetpointFix", "{0} Set it between {1} and {2}, which suits every fish here."), Problem, Compact(SafeMinC, 1), Degrees(SafeMaxC))
+				: FText::Format(LOCTEXT("WarnSetpointNoFix", "{0} No setting suits every fish here."), Problem));
+		}
+	}
+	for (const FText& ItemName : Input.ItemsCrowdingHeater)
+	{
+		Warnings.Add(FText::Format(LOCTEXT("WarnCrowded", "{0} stands against the heater: move it at least {1} cm away, so the current spreads the heater's warmth."),
+			ItemName, Compact(AquariaHeaterLayout::ClearanceCm, 1)));
+	}
+	if (!bFixed)
+	{
+		// The pump's heat alone, with the room at its warmest: a heater cannot take warmth away.
+		const double WarmC = FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Room.GetWarmestC(), 0.0);
+		const UAquariaSpeciesDefinition* TooWarm = nullptr;
+		for (const UAquariaSpeciesDefinition* Definition : Species)
+		{
+			TooWarm = !TooWarm && WarmC > Definition->Sim.TemperatureC.Max ? Definition : TooWarm;
+		}
+		if (TooWarm)
+		{
+			Warnings.Add(FText::Format(LOCTEXT("WarnRoomWarm", "When the room is warmest ({0}) it warms the water toward {1}: warmer than {2} tolerates. A heater can only warm, not cool."),
+				Degrees(Room.GetWarmestC()), Degrees(WarmC), SpeciesName(*TooWarm)));
+		}
+	}
+	if (Tank.Heaters.IsEmpty())
+	{
+		const double LowC = bFixed ? WaterC : FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Room.GetColdestC(), 0.0);
+		const double HighC = bFixed ? WaterC : FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Room.GetWarmestC(), 0.0);
+		View.Empty = bFixed
+			? LOCTEXT("NoHeaterFixed", "No heater installed. This tank's temperature is held fixed.")
+			: FText::Format(LOCTEXT("NoHeater", "No heater installed: the water follows the room, between about {0} and {1}."), Degrees(LowC), Degrees(HighC));
+		const UAquariaSpeciesDefinition* TooCold = nullptr;
+		for (const UAquariaSpeciesDefinition* Definition : Species)
+		{
+			TooCold = !TooCold && LowC < Definition->Sim.TemperatureC.Min ? Definition : TooCold;
+		}
+		if (TooCold && !bFixed)
+		{
+			Warnings.Add(FText::Format(LOCTEXT("WarnNoHeater", "With no heater the water cools toward {0} when the room is coldest: colder than {1} tolerates ({2} to {3})."),
+				Degrees(LowC), SpeciesName(*TooCold), Compact(TooCold->Sim.TemperatureC.Min, 1), Degrees(TooCold->Sim.TemperatureC.Max)));
+		}
+	}
+
+	// The heater cards.
+	for (const FAquariaHeaterState& Heater : Tank.Heaters)
+	{
+		const UAquariaHeaterDefinition* Model = FindModel(Input.HeaterModels, Input.Catalog, Heater.ModelId);
+		FAquariaHeaterView Card;
+		Card.HeaterId = Heater.HeaterId;
+		Card.ModelId = Heater.ModelId;
+		Card.Title = HeaterName(Model, Heater.ModelId);
+		Card.Notes = Model ? Model->CareNotes : FText::GetEmpty();
+		Card.SetpointC = Heater.SetpointC;
+		Card.bPowered = Heater.bPowered;
+		constexpr double Tolerance = 1e-9;
+		Card.bCanRaise = Heater.SetpointC + SetpointStepC <= Heater.MaxSetpointC + Tolerance;
+		Card.bCanLower = Heater.SetpointC - SetpointStepC >= Heater.MinSetpointC - Tolerance;
+		Card.Setpoint = FText::Format(LOCTEXT("Setpoint", "Set to {0} (dial {1} to {2})."), Degrees(Heater.SetpointC), Compact(Heater.MinSetpointC, 1), Degrees(Heater.MaxSetpointC));
+		Card.Power = FText::Format(Heater.bPowered ? LOCTEXT("Power", "{0} W · {1} kWh used") : LOCTEXT("PowerOff", "Off · {1} kWh used"),
+			Number(Heater.PowerW, 0), Number(Heater.EnergyUsedWh / 1000.0, 2));
+		if (!Heater.bPowered)
+		{
+			Card.Status = LOCTEXT("StatusOff", "Off: it does not heat, and the water drifts toward the room.");
+		}
+		else if (bFixed)
+		{
+			Card.Status = LOCTEXT("StatusFixed", "On (this tank's temperature is held fixed).");
+		}
+		else if (Heater.bHeating)
+		{
+			Card.Status = FText::Format(LOCTEXT("StatusHeating", "Heating until the water reaches {0}."), Degrees(Heater.GetSwitchOffC()));
+		}
+		else
+		{
+			Card.Status = FText::Format(LOCTEXT("StatusResting", "Resting: it heats again when the water falls below {0}."), Degrees(Heater.GetSwitchOnC()));
+		}
+		Card.Band = !Heater.bPowered || (bWeakAtColdest && Heater.bPowered) || HeatersOffRange.Contains(Heater.HeaterId) ? EAquariaWaterBand::Caution : EAquariaWaterBand::Safe;
+		if (&Heater == &Tank.Heaters[0])
+		{
+			Card.Swaps = GetHeaterSwaps(Heater, Tank, Tuning, Input.Catalog, Input.HeaterFitProblems);
+		}
+		View.Heaters.Add(MoveTemp(Card));
+	}
+
+	View.Warnings = MoveTemp(Warnings);
+	View.Band = View.Warnings.IsEmpty() ? EAquariaWaterBand::Safe : EAquariaWaterBand::Caution;
+	return View;
+}
+
+void AquariaEquipmentView::ExplainTemperature(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double SafeMinC, double SafeMaxC, EAquariaWaterBand Band,
+	FText& OutExplanation, FText& OutAction)
+{
+	using namespace AquariaEquipmentViewImpl;
+
+	const FAquariaRoomClimate& Room = Tank.Room;
+	const double WaterC = Tank.Water.TemperatureC;
+	const FAquariaHeaterState* Lead = LeadHeater(Tank);
+	const double PowerW = PoweredHeaterW(Tank);
+	OutAction = FText::GetEmpty();
+	if (!(Tank.HeatLossWPerK > 0.0))
+	{
+		OutExplanation = LOCTEXT("ExplainFixed", "Each species tolerates a temperature range. This tank's temperature is held fixed.");
+		if (Band == EAquariaWaterBand::Caution || Band == EAquariaWaterBand::Danger)
+		{
+			OutAction = LOCTEXT("ActionFixed", "Keep species that suit this temperature.");
+		}
+		return;
+	}
+
+	const FText RoomNow = Degrees(FAquariaTankSimulator::GetRoomTemperatureC(Tank));
+	if (!Lead)
+	{
+		OutExplanation = FText::Format(LOCTEXT("ExplainNoHeater", "Each species tolerates a temperature range. With no heater the water slowly follows the room ({0} now, {1} to {2} over the day)."),
+			RoomNow, Compact(Room.GetColdestC(), 1), Degrees(Room.GetWarmestC()));
+	}
+	else if (PowerW <= 0.0)
+	{
+		OutExplanation = FText::Format(LOCTEXT("ExplainHeaterOff", "Each species tolerates a temperature range. The heater is switched off, so the water slowly drifts toward the room ({0} now)."), RoomNow);
+	}
+	else
+	{
+		OutExplanation = FText::Format(LOCTEXT("ExplainHeater", "Each species tolerates a temperature range. The heater holds the water near {0}; the room ({1} now) draws warmth out of it, and the water follows changes slowly."),
+			Degrees(Lead->SetpointC), RoomNow);
+	}
+	if (Band != EAquariaWaterBand::Caution && Band != EAquariaWaterBand::Danger)
+	{
+		return;
+	}
+
+	const bool bShared = SafeMinC <= SafeMaxC;
+	FText Action;
+	if (!bShared)
+	{
+		Action = LOCTEXT("ActionNoShared", "No temperature suits every fish here: keep species that suit the same temperatures.");
+	}
+	else if (WaterC < SafeMinC)
+	{
+		// Too cold: no heater, a heater switched off, set too low, too weak, or still warming.
+		const FAquariaHeatNeed Need = Lead ? GetHeatNeed(Tank, Tuning, Lead->SetpointC, PowerW) : FAquariaHeatNeed();
+		if (!Lead)
+		{
+			Action = LOCTEXT("ActionNoHeater", "This tank has no heater: keep species that suit the room's temperature.");
+		}
+		else if (PowerW <= 0.0)
+		{
+			Action = LOCTEXT("ActionSwitchOn", "Switch the heater on (Equipment panel).");
+		}
+		else if (Lead->SetpointC < SafeMinC)
+		{
+			Action = FText::Format(LOCTEXT("ActionRaise", "Turn the heater up to between {0} and {1} (Equipment panel)."), Compact(SafeMinC, 1), Degrees(SafeMaxC));
+		}
+		else if (Need.ColdestW > PowerW)
+		{
+			Action = LOCTEXT("ActionStronger", "The heater is too weak for this tank in this room: swap it for a stronger one (Equipment panel).");
+		}
+		else
+		{
+			Action = FText::Format(LOCTEXT("ActionWarming", "The heater is warming the water toward {0}; that takes some hours."), Degrees(Lead->SetpointC));
+		}
+	}
+	else if (WaterC > SafeMaxC)
+	{
+		// Too warm: set too high, or the room (a heater cannot cool), or still cooling.
+		const double WarmC = FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Room.GetWarmestC(), 0.0);
+		if (Lead && PowerW > 0.0 && Lead->SetpointC > SafeMaxC)
+		{
+			Action = FText::Format(LOCTEXT("ActionLower", "Turn the heater down to between {0} and {1} (Equipment panel)."), Compact(SafeMinC, 1), Degrees(SafeMaxC));
+		}
+		else if (WarmC > SafeMaxC)
+		{
+			Action = LOCTEXT("ActionRoomWarm", "The room warms the water, and a heater cannot cool it: keep species that suit this temperature.");
+		}
+		else if (Lead && PowerW > 0.0)
+		{
+			Action = LOCTEXT("ActionCooling", "The water is cooling toward the setpoint; that takes some hours.");
+		}
+		else if (Lead && Lead->SetpointC > SafeMaxC)
+		{
+			Action = FText::Format(LOCTEXT("ActionCoolingOffHigh", "The water is cooling toward the room; that takes some hours. Before switching the heater on again, turn it down to between {0} and {1} (Equipment panel)."),
+				Compact(SafeMinC, 1), Degrees(SafeMaxC));
+		}
+		else
+		{
+			Action = LOCTEXT("ActionCoolingRoom", "The water is cooling toward the room; that takes some hours.");
+		}
+	}
+	else
+	{
+		Action = LOCTEXT("ActionKeep", "Keep species that suit this temperature.");
+	}
+	OutAction = Band == EAquariaWaterBand::Danger
+		? FText::Format(LOCTEXT("ActionDanger", "This temperature is harmful to some fish here. {0}"), Action)
+		: Action;
+}
+
+#undef LOCTEXT_NAMESPACE

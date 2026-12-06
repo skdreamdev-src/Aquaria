@@ -254,6 +254,23 @@ namespace AquariaSaveCodecImpl
 		return Json;
 	}
 
+	TSharedRef<FJsonObject> WriteHeater(const FAquariaHeaterState& Heater)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("heater_id"), IdText(Heater.HeaterId));
+		Json->SetStringField(TEXT("model_id"), Heater.ModelId.ToString());
+		Json->SetNumberField(TEXT("power_w"), Heater.PowerW);
+		Json->SetNumberField(TEXT("min_setpoint_c"), Heater.MinSetpointC);
+		Json->SetNumberField(TEXT("max_setpoint_c"), Heater.MaxSetpointC);
+		Json->SetNumberField(TEXT("thermostat_band_c"), Heater.ThermostatBandC);
+		Json->SetNumberField(TEXT("setpoint_c"), Heater.SetpointC);
+		Json->SetBoolField(TEXT("powered"), Heater.bPowered);
+		Json->SetBoolField(TEXT("heating"), Heater.bHeating);
+		Json->SetNumberField(TEXT("energy_used_wh"), Heater.EnergyUsedWh);
+		Json->SetNumberField(TEXT("installed_at_sim_seconds"), Heater.InstalledAtSimSeconds);
+		return Json;
+	}
+
 	TSharedRef<FJsonObject> WriteTank(const FAquariaTankState& Tank)
 	{
 		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
@@ -286,6 +303,19 @@ namespace AquariaSaveCodecImpl
 			Filters.Add(ObjectValue(WriteFilter(Filter)));
 		}
 		Json->SetArrayField(TEXT("filters"), MoveTemp(Filters));
+		TSharedRef<FJsonObject> Room = MakeShared<FJsonObject>();
+		Room->SetNumberField(TEXT("mean_temperature_c"), Tank.Room.MeanTemperatureC);
+		Room->SetNumberField(TEXT("daily_swing_c"), Tank.Room.DailySwingC);
+		Room->SetNumberField(TEXT("warmest_hour"), Tank.Room.WarmestHour);
+		Json->SetObjectField(TEXT("room"), Room);
+		Json->SetNumberField(TEXT("heat_loss_w_per_k"), Tank.HeatLossWPerK);
+		Json->SetBoolField(TEXT("heaters_from_setup"), Tank.bHeatersFromSetup);
+		TArray<TSharedPtr<FJsonValue>> Heaters;
+		for (const FAquariaHeaterState& Heater : Tank.Heaters)
+		{
+			Heaters.Add(ObjectValue(WriteHeater(Heater)));
+		}
+		Json->SetArrayField(TEXT("heaters"), MoveTemp(Heaters));
 		Json->SetBoolField(TEXT("scape_from_setup"), Tank.bScapeFromSetup);
 		TArray<TSharedPtr<FJsonValue>> Scape;
 		for (const FAquariaScapeItemState& Item : Tank.ScapeItems)
@@ -622,6 +652,29 @@ namespace AquariaSaveCodecImpl
 		In.Each(TEXT("dead_fish"), [&Tank](const FReader& Item) { ReadDeadFish(Item, Tank.DeadFish.AddDefaulted_GetRef()); });
 		In.Each(TEXT("species"), [&Tank](const FReader& Item) { ReadSpecies(Item, Tank.Species.AddDefaulted_GetRef()); });
 		In.Each(TEXT("filters"), [&Tank](const FReader& Item) { ReadFilter(Item, Tank.TankId, Tank.Filters.AddDefaulted_GetRef()); });
+		In.Child(TEXT("room"), [&Tank](const FReader& Child)
+		{
+			Tank.Room.MeanTemperatureC = Child.Number(TEXT("mean_temperature_c"));
+			Tank.Room.DailySwingC = Child.Number(TEXT("daily_swing_c"));
+			Tank.Room.WarmestHour = Child.Number(TEXT("warmest_hour"));
+		});
+		Tank.HeatLossWPerK = In.Number(TEXT("heat_loss_w_per_k"));
+		Tank.bHeatersFromSetup = In.Bool(TEXT("heaters_from_setup"));
+		In.Each(TEXT("heaters"), [&Tank](const FReader& Item)
+		{
+			FAquariaHeaterState& Heater = Tank.Heaters.AddDefaulted_GetRef();
+			Heater.HeaterId = Item.Id(TEXT("heater_id"));
+			Heater.ModelId = Item.Name(TEXT("model_id"));
+			Heater.PowerW = Item.Number(TEXT("power_w"));
+			Heater.MinSetpointC = Item.Number(TEXT("min_setpoint_c"));
+			Heater.MaxSetpointC = Item.Number(TEXT("max_setpoint_c"));
+			Heater.ThermostatBandC = Item.Number(TEXT("thermostat_band_c"));
+			Heater.SetpointC = Item.Number(TEXT("setpoint_c"));
+			Heater.bPowered = Item.Bool(TEXT("powered"));
+			Heater.bHeating = Item.Bool(TEXT("heating"));
+			Heater.EnergyUsedWh = Item.Number(TEXT("energy_used_wh"));
+			Heater.InstalledAtSimSeconds = Item.Number(TEXT("installed_at_sim_seconds"));
+		});
 		Tank.bScapeFromSetup = In.Bool(TEXT("scape_from_setup"));
 		In.Each(TEXT("scape"), [&Tank](const FReader& Item)
 		{
@@ -685,6 +738,10 @@ namespace AquariaSaveCodecImpl
 			for (const FAquariaScapeItemState& Item : Tank.ScapeItems)
 			{
 				Claim(Item.ItemId, Where);
+			}
+			for (const FAquariaHeaterState& Heater : Tank.Heaters)
+			{
+				Claim(Heater.HeaterId, Where);
 			}
 		}
 	}
@@ -888,6 +945,45 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 				Item.SetNumberField(TEXT("tannin_remaining_mg"), 0.0);
 				Item.SetNumberField(TEXT("tannin_release_per_day"), 0.0);
 			});
+		}
+		return true;
+	} });
+	Steps.Add({ 7, TEXT("heat and heaters (version 7 saves held neither): every tank stands in a room as warm as its water, keeps its temperature until its tank "
+		"sets its heat loss, and takes its setup's heaters."), [](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			if (!Tank.IsValid() || Tank->Type != EJson::Object)
+			{
+				continue; // the reader reports what is missing
+			}
+			const TSharedPtr<FJsonObject> TankObject = Tank->AsObject();
+			// The room is as warm as the saved water (the reader checks the water's temperature;
+			// one it cannot read leaves the room at 25 degC, and the save is refused anyway).
+			double TemperatureC = 25.0;
+			const TSharedPtr<FJsonObject>* Water = nullptr;
+			if (TankObject->TryGetObjectField(TEXT("water"), Water) && Water && Water->IsValid())
+			{
+				double Saved = 0.0;
+				if ((*Water)->TryGetNumberField(TEXT("temperature_c"), Saved) && FMath::IsFinite(Saved))
+				{
+					TemperatureC = Saved;
+				}
+			}
+			TSharedRef<FJsonObject> Room = MakeShared<FJsonObject>();
+			Room->SetNumberField(TEXT("mean_temperature_c"), TemperatureC);
+			Room->SetNumberField(TEXT("daily_swing_c"), 0.0);
+			Room->SetNumberField(TEXT("warmest_hour"), AquariaSave::MigratedWarmestHour);
+			TankObject->SetObjectField(TEXT("room"), Room);
+			TankObject->SetNumberField(TEXT("heat_loss_w_per_k"), 0.0);
+			TankObject->SetBoolField(TEXT("heaters_from_setup"), true);
+			TankObject->SetArrayField(TEXT("heaters"), TArray<TSharedPtr<FJsonValue>>());
 		}
 		return true;
 	} });

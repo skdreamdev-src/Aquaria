@@ -66,6 +66,10 @@ void FAquariaStepReport::Accumulate(const FAquariaStepReport& Other)
 	DissolvedOrganicsBrokenDownMg += Other.DissolvedOrganicsBrokenDownMg;
 	DissolvedOrganicsAdsorbedMg += Other.DissolvedOrganicsAdsorbedMg;
 	AmmoniaAdsorbedMgN += Other.AmmoniaAdsorbedMgN;
+	HeaterEnergyWh += Other.HeaterEnergyWh;
+	PumpHeatWh += Other.PumpHeatWh;
+	HeatLostWh += Other.HeatLostWh;
+	HeaterOnSeconds += Other.HeaterOnSeconds;
 	Deaths.Append(Other.Deaths);
 	RottedAway.Append(Other.RottedAway);
 	Steps += Other.Steps;

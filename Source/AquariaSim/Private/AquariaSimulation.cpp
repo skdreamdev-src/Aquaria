@@ -399,6 +399,10 @@ bool FAquariaSimulation::IsIdInUse(const FGuid& Id, const FGuid& IgnoreScapeOfTa
 				return true;
 			}
 		}
+		if (Tank.FindHeater(Id))
+		{
+			return true;
+		}
 		if (Pair.Key != IgnoreScapeOfTank && Tank.ScapeItems.ContainsByPredicate([&Id](const FAquariaScapeItemState& Item) { return Item.ItemId == Id; }))
 		{
 			return true;
@@ -500,6 +504,109 @@ bool FAquariaSimulation::ReplaceTankMedia(const FGuid& TankId, const FGuid& Filt
 		return false;
 	}
 	return FAquariaTankSimulator::ReplaceMedia(*Tank, Tuning, FilterId, SlotId, Medium);
+}
+
+bool FAquariaSimulation::SetClimate(const FGuid& TankId, const FAquariaRoomClimate& Room, double HeatLossWPerK)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("SetClimate: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	TArray<FString> Errors;
+	Room.Validate(TEXT("SetClimate: the room"), Errors);
+	if (!FMath::IsFinite(HeatLossWPerK) || HeatLossWPerK < 0.0 || HeatLossWPerK > AquariaStateValidation::MaxHeatLossWPerK)
+	{
+		Errors.Add(FString::Printf(TEXT("SetClimate: the heat loss must be within 0..%g W/K (is %g)."), AquariaStateValidation::MaxHeatLossWPerK, HeatLossWPerK));
+	}
+	if (!Errors.IsEmpty())
+	{
+		for (const FString& Error : Errors)
+		{
+			UE_LOG(LogAquariaSim, Warning, TEXT("%s"), *Error);
+		}
+		return false;
+	}
+	if (Tank->Room == Room && Tank->HeatLossWPerK == HeatLossWPerK)
+	{
+		return false;
+	}
+	Tank->Room = Room;
+	Tank->HeatLossWPerK = HeatLossWPerK;
+	return true;
+}
+
+bool FAquariaSimulation::SetHeaters(const FGuid& TankId, const TArray<FAquariaHeaterState>& Heaters)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("SetHeaters: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	if (!Tank->bHeatersFromSetup)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("SetHeaters: tank %s already has its heaters; it takes its setup's only when its state has none yet."), *TankId.ToString());
+		return false;
+	}
+	// The tank with the heaters, checked as a whole (models, setpoints, unique ids), then each id against the other tanks.
+	FAquariaTankState Candidate = *Tank;
+	Candidate.Heaters = Heaters;
+	Candidate.bHeatersFromSetup = false;
+	TArray<FString> Errors;
+	AquariaStateValidation::ValidateTank(Candidate, Errors);
+	for (const FAquariaHeaterState& Heater : Heaters)
+	{
+		if (IsIdInUse(Heater.HeaterId))
+		{
+			Errors.Add(FString::Printf(TEXT("heater id %s is already used in this simulation."), *Heater.HeaterId.ToString()));
+		}
+	}
+	if (!Errors.IsEmpty())
+	{
+		for (const FString& Error : Errors)
+		{
+			UE_LOG(LogAquariaSim, Warning, TEXT("SetHeaters: %s"), *Error);
+		}
+		return false;
+	}
+	Tank->Heaters = Heaters;
+	Tank->bHeatersFromSetup = false;
+	return true;
+}
+
+bool FAquariaSimulation::SetTankHeaterSetpoint(const FGuid& TankId, const FGuid& HeaterId, double SetpointC)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("SetTankHeaterSetpoint: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	return FAquariaTankSimulator::SetHeaterSetpoint(*Tank, HeaterId, SetpointC);
+}
+
+bool FAquariaSimulation::SetTankHeaterPowered(const FGuid& TankId, const FGuid& HeaterId, bool bPowered)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("SetTankHeaterPowered: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	return FAquariaTankSimulator::SetHeaterPowered(*Tank, HeaterId, bPowered);
+}
+
+bool FAquariaSimulation::ReplaceTankHeater(const FGuid& TankId, const FGuid& HeaterId, const FAquariaHeaterSpec& Model)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("ReplaceTankHeater: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	return FAquariaTankSimulator::ReplaceHeater(*Tank, HeaterId, Model);
 }
 
 const FAquariaStepReport* FAquariaSimulation::FindLastReport(const FGuid& TankId) const

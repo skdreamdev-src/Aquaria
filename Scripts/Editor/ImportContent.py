@@ -7,16 +7,20 @@
   media slot a copy of the filter_media.json medium it names
 - Data/scape_items.json   -> /Game/Aquaria/Data/Scape/<asset_name>    (UAquariaScapeItemDefinition), and
   /Game/Aquaria/Data/Scape/<catalog_asset_name> (UAquariaScapeCatalog) listing every item in file order
+- Data/equipment.json     -> /Game/Aquaria/Data/Equipment/<asset_name> (UAquariaHeaterDefinition for kind
+  "heater"), and /Game/Aquaria/Data/Equipment/<catalog_asset_name> (UAquariaEquipmentCatalog)
+  listing every entry in file order
 - Data/tank_setup.json    -> the single AAquariaTankActor in the startup map (created if missing),
   including its TankId (tank_id), so the startup tank's identity is reproducible, its aquascape
-  catalog and starting aquascape, and its filter media catalog.
+  catalog and starting aquascape, its filter media catalog, its room, its heater and its
+  equipment catalog.
 
 The import runs in stages and writes nothing unless every stage succeeds:
-1. Check all five data files: known and required fields, value types, ids, references.
+1. Check all six data files: known and required fields, value types, ids, references.
    Every problem is listed at once.
 2. Load the map and find (or spawn) the tank.
-3. Apply species, media, filter and aquascape item values to their assets, and the media and items to
-   their catalogs, in memory.
+3. Apply species, media, filter, aquascape item and equipment values to their assets, and the media,
+   items and equipment to their catalogs, in memory.
 4. Apply tank_setup.json to the tank, in memory.
 5. Validate every asset and the tank with the editor's data validation (the same checks the
    game runs; placeholder data is a warning, not an error).
@@ -39,6 +43,7 @@ SPECIES_PATH = "/Game/Aquaria/Data/Species"
 FILTER_PATH = "/Game/Aquaria/Data/Filters"
 MEDIA_PATH = "/Game/Aquaria/Data/Media"
 SCAPE_PATH = "/Game/Aquaria/Data/Scape"
+EQUIPMENT_PATH = "/Game/Aquaria/Data/Equipment"
 SUPPORTED_SCHEMA = 1
 
 ID_PATTERN = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)+$")
@@ -228,9 +233,17 @@ SCAPE_FIELDS = ("id", "asset_name", "display_name", "data_status", "description"
                 "base_size_cm", "min_scale", "max_scale", "sink_fraction", "tannin_mg", "tannin_release_per_day", "color")
 # Plants (category "plant") also have "plant", with these fields; other items have none.
 PLANT_FIELDS = ("full_dry_mass_mg", "max_growth_per_day", "light_half_saturation", "nitrogen_fraction", "temperature_c")
+EQUIPMENT_FIELDS = ("id", "asset_name", "kind", "display_name", "data_status", "description", "care_notes",
+                    "min_tank_volume_l", "max_tank_volume_l", "body_color")
+# Each kind of equipment adds one object, named after the kind, with these fields.
+EQUIPMENT_KINDS = {
+    "heater": ("power_w", "min_setpoint_c", "max_setpoint_c", "thermostat_band_c", "default_setpoint_c", "length_cm",
+               "diameter_cm"),
+}
+ROOM_FIELDS = ("mean_temperature_c", "daily_swing_c", "warmest_hour")
 TANK_FIELDS = ("schema_version", "notes", "map", "actor_label", "tank_id", "location_cm", "yaw_deg", "filter_model",
-               "geometry", "water", "filter_start", "initial_hunger", "initial_plant_fullness", "initial_tannin_fraction",
-               "stocking", "scape")
+               "geometry", "water", "room", "heater", "filter_start", "initial_hunger", "initial_plant_fullness",
+               "initial_tannin_fraction", "stocking", "scape")
 PLACEMENT_FIELDS = ("item", "position_cm", "yaw_deg", "scale")
 
 
@@ -297,6 +310,47 @@ def check_media_file(data, problems):
     if isinstance(data, dict) and any(isinstance(entry, dict) and entry.get("asset_name") == data.get("catalog_asset_name") for entry in entries):
         checker.report("", "catalog_asset_name", "repeats a medium's asset_name")
     return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+
+
+def check_equipment_file(data, problems):
+    """Returns the ids of the heaters."""
+    checker = Checker("equipment.json", problems)
+    entries = checker.header(data, "equipment", ("catalog_asset_name",))
+    if isinstance(data, dict):
+        checker.asset_name(data, "catalog_asset_name", "")
+    heater_ids = set()
+    for index, entry in enumerate(entries):
+        where = entry_where(index, entry)
+        equipment_kind = entry.get("kind") if isinstance(entry, dict) else None
+        kind_fields = EQUIPMENT_KINDS.get(equipment_kind)
+        if isinstance(entry, dict) and kind_fields is None:
+            checker.report(where, "kind", f"must be one of {', '.join(sorted(EQUIPMENT_KINDS))} (is {equipment_kind!r})")
+        entry = checker.fields(entry, where, "", EQUIPMENT_FIELDS + ((equipment_kind,) if kind_fields else ()))
+        if entry is None:
+            continue
+        checker.identifier(entry, "id", where)
+        checker.asset_name(entry, "asset_name", where)
+        for key in ("display_name", "description", "care_notes"):
+            checker.text(entry, key, where)
+        checker.enum(entry, "data_status", where, unreal.AquariaDataStatus)
+        for key in ("min_tank_volume_l", "max_tank_volume_l"):
+            checker.number(entry, key, where)
+        checker.numbers(entry, "body_color", where, (3, 4))
+        if kind_fields is None:
+            continue
+        identifier = entry.get("id")
+        if isinstance(identifier, str) and not identifier.startswith(equipment_kind + "."):
+            checker.report(where, "id", f"must start with '{equipment_kind}.' for kind '{equipment_kind}'")
+        values = checker.fields(entry[equipment_kind], where, equipment_kind, kind_fields) if equipment_kind in entry else None
+        for key in kind_fields:
+            checker.number(values, key, where, f"{equipment_kind}.")
+        if equipment_kind == "heater" and isinstance(identifier, str):
+            heater_ids.add(identifier)
+    check_unique(checker, entries, "id", "id")
+    check_unique(checker, entries, "asset_name", "asset_name")
+    if isinstance(data, dict) and any(isinstance(entry, dict) and entry.get("asset_name") == data.get("catalog_asset_name") for entry in entries):
+        checker.report("", "catalog_asset_name", "repeats an entry's asset_name")
+    return heater_ids
 
 
 def check_filter_file(data, problems, media_ids):
@@ -372,7 +426,7 @@ def check_scape_file(data, problems):
     return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
 
 
-def check_tank_file(data, problems, species_ids, filter_ids, scape_ids):
+def check_tank_file(data, problems, species_ids, filter_ids, scape_ids, heater_ids):
     checker = Checker("tank_setup.json", problems)
     setup = checker.fields(data, "", "", TANK_FIELDS)
     if setup is None:
@@ -399,6 +453,15 @@ def check_tank_file(data, problems, species_ids, filter_ids, scape_ids):
     water = checker.fields(setup["water"], "", "water", ("temperature_c", "ph", "kh_dkh")) if "water" in setup else None
     for key in ("temperature_c", "ph", "kh_dkh"):
         checker.number(water, key, "", "water.")
+    room = checker.fields(setup["room"], "", "room", ROOM_FIELDS) if "room" in setup else None
+    for key in ROOM_FIELDS:
+        checker.number(room, key, "", "room.")
+    if setup.get("heater") is not None:
+        heater = checker.fields(setup["heater"], "", "heater", ("model", "setpoint_c"))
+        model = checker.identifier(heater, "model", "", "heater.")
+        if model is not None and model not in heater_ids:
+            checker.report("", "heater.model", f"'{model}' is not a heater in equipment.json")
+        checker.number(heater, "setpoint_c", "", "heater.")
     start = checker.fields(setup["filter_start"], "", "filter_start", ("initial_aob_maturity", "initial_nob_maturity")) if "filter_start" in setup else None
     for key in ("initial_aob_maturity", "initial_nob_maturity"):
         checker.number(start, key, "", "filter_start.")
@@ -424,24 +487,26 @@ def check_tank_file(data, problems, species_ids, filter_ids, scape_ids):
 
 
 def read_and_check_data():
-    """Stage 1: reads all five files and raises one error listing every problem."""
+    """Stage 1: reads all six files and raises one error listing every problem."""
     species_data = read_json("species.json")
     media_data = read_json("filter_media.json")
     filter_data = read_json("filter_models.json")
     scape_data = read_json("scape_items.json")
+    equipment_data = read_json("equipment.json")
     setup_data = read_json("tank_setup.json")
     problems = []
     species_ids = check_species_file(species_data, problems)
     media_ids = check_media_file(media_data, problems)
     filter_ids = check_filter_file(filter_data, problems, media_ids)
     scape_ids = check_scape_file(scape_data, problems)
-    check_tank_file(setup_data, problems, species_ids, filter_ids, scape_ids)
+    heater_ids = check_equipment_file(equipment_data, problems)
+    check_tank_file(setup_data, problems, species_ids, filter_ids, scape_ids, heater_ids)
     if problems:
         for problem in problems:
             unreal.log_error(f"[AQUARIA]   {problem}")
         raise ImportError_(f"the data files have {len(problems)} problem(s); nothing was changed.")
     unreal.log("[AQUARIA] Data files checked")
-    return species_data, media_data, filter_data, scape_data, setup_data
+    return species_data, media_data, filter_data, scape_data, equipment_data, setup_data
 
 
 # ----------------------------------------------------------------------------- value helpers
@@ -685,6 +750,37 @@ def plant_spec(plant):
         max_temperature_c=float(plant["temperature_c"]["max"]))
 
 
+def apply_heater(entry):
+    asset, created = get_or_create_asset(entry["asset_name"], EQUIPMENT_PATH, unreal.AquariaHeaterDefinition)
+    heater = entry["heater"]
+    spec = unreal.AquariaHeaterSpec(
+        model_id=unreal.Name(entry["id"]),
+        power_w=float(heater["power_w"]),
+        min_setpoint_c=float(heater["min_setpoint_c"]),
+        max_setpoint_c=float(heater["max_setpoint_c"]),
+        thermostat_band_c=float(heater["thermostat_band_c"]))
+    changed = set_properties(asset, {
+        "display_name": entry["display_name"],
+        "data_status": enum_member(unreal.AquariaDataStatus, entry["data_status"]),
+        "description": entry["description"],
+        "care_notes": entry["care_notes"],
+        "min_tank_volume_l": float(entry["min_tank_volume_l"]),
+        "max_tank_volume_l": float(entry["max_tank_volume_l"]),
+        "spec": spec,
+        "default_setpoint_c": float(heater["default_setpoint_c"]),
+        "length_cm": float(heater["length_cm"]),
+        "diameter_cm": float(heater["diameter_cm"]),
+        "body_color": linear_color(entry["body_color"]),
+    })
+    return Staged(asset, created, changed)
+
+
+def apply_equipment_catalog(asset_name, equipment):
+    asset, created = get_or_create_asset(asset_name, EQUIPMENT_PATH, unreal.AquariaEquipmentCatalog)
+    changed = set_properties(asset, {"equipment": equipment})
+    return Staged(asset, created, changed)
+
+
 def apply_scape_catalog(asset_name, items):
     asset, created = get_or_create_asset(asset_name, SCAPE_PATH, unreal.AquariaScapeCatalog)
     changed = set_properties(asset, {"items": items})
@@ -693,7 +789,8 @@ def apply_scape_catalog(asset_name, items):
 
 # ----------------------------------------------------------------------------- stage 4: the tank
 
-def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by_id, catalog, media_catalog):
+def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by_id, catalog, media_catalog, equipment_by_id,
+               equipment_catalog):
     changed = []
     label = setup_data["actor_label"]
     location = vector(setup_data["location_cm"])
@@ -731,9 +828,19 @@ def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by
                                           position_cm=unreal.Vector2D(float(placement["position_cm"][0]), float(placement["position_cm"][1])),
                                           yaw_deg=float(placement["yaw_deg"]), scale=float(placement["scale"]))
              for placement in setup_data["scape"]]
+    room_data = setup_data["room"]
+    room = unreal.AquariaRoomClimate(
+        mean_temperature_c=float(room_data["mean_temperature_c"]),
+        daily_swing_c=float(room_data["daily_swing_c"]),
+        warmest_hour=float(room_data["warmest_hour"]))
+    heater_data = setup_data["heater"]
     setup = unreal.AquariaTankSetup(
         geometry=geometry,
         temperature_c=float(setup_data["water"]["temperature_c"]),
+        room=room,
+        heater_model=equipment_by_id[heater_data["model"]] if heater_data is not None else None,
+        heater_setpoint_c=float(heater_data["setpoint_c"]) if heater_data is not None else 25.0,
+        equipment_catalog=equipment_catalog,
         ph=float(setup_data["water"]["ph"]),
         kh_dkh=float(setup_data["water"]["kh_dkh"]),
         initial_aob_maturity=float(setup_data["filter_start"]["initial_aob_maturity"]),
@@ -804,7 +911,7 @@ def save_map(staged_tank, setup_data):
 
 
 def import_content():
-    species_data, media_data, filter_data, scape_data, setup_data = read_and_check_data()
+    species_data, media_data, filter_data, scape_data, equipment_data, setup_data = read_and_check_data()
     tank, tank_created = open_map_and_find_tank(setup_data)
 
     species_by_id = {}
@@ -833,8 +940,16 @@ def import_content():
         staged_assets.append(staged)
     staged_catalog = apply_scape_catalog(scape_data["catalog_asset_name"], [scape_by_id[entry["id"]] for entry in scape_data["items"]])
     staged_assets.append(staged_catalog)
+    equipment_by_id = {}
+    for entry in equipment_data["equipment"]:
+        staged = apply_heater(entry)  # Heaters are the only kind so far (check_equipment_file).
+        equipment_by_id[entry["id"]] = staged.obj
+        staged_assets.append(staged)
+    staged_equipment_catalog = apply_equipment_catalog(equipment_data["catalog_asset_name"],
+                                                       [equipment_by_id[entry["id"]] for entry in equipment_data["equipment"]])
+    staged_assets.append(staged_equipment_catalog)
     staged_tank = apply_tank(tank, tank_created, setup_data, species_by_id, filters_by_id, scape_by_id, staged_catalog.obj,
-                             staged_media_catalog.obj)
+                             staged_media_catalog.obj, equipment_by_id, staged_equipment_catalog.obj)
 
     validate(staged_assets + [staged_tank])
     save_assets(staged_assets)

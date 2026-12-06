@@ -334,9 +334,36 @@ namespace AquariaHudImpl
 
 FString FAquariaHudAction::GetKey() const
 {
-	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
+	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
 		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction, *DefinitionId.ToString(), static_cast<int32>(Command),
-		*ItemId.ToString());
+		*ItemId.ToString(), *HeaterId.ToString(), SetpointC);
+}
+
+FAquariaHudAction FAquariaHudAction::MakeSetHeaterSetpoint(const FGuid& InHeaterId, double InSetpointC)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::SetHeaterSetpoint;
+	Action.HeaterId = InHeaterId;
+	Action.SetpointC = InSetpointC;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeToggleHeater(const FGuid& InHeaterId, bool bInNeedsConfirmation)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ToggleHeater;
+	Action.HeaterId = InHeaterId;
+	Action.bNeedsConfirmation = bInNeedsConfirmation;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeReplaceHeater(const FGuid& InHeaterId, FName InModelId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ReplaceHeater;
+	Action.HeaterId = InHeaterId;
+	Action.DefinitionId = InModelId;
+	return Action;
 }
 
 FAquariaHudAction FAquariaHudAction::MakeTrimPlant(const FGuid& InItemId)
@@ -755,6 +782,15 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 	case EKind::AddBuffer:
 		if (Callbacks.AddBuffer) { Callbacks.AddBuffer(); }
 		break;
+	case EKind::SetHeaterSetpoint:
+		if (Callbacks.SetHeaterSetpoint) { Callbacks.SetHeaterSetpoint(Action.HeaterId, Action.SetpointC); }
+		break;
+	case EKind::ToggleHeater:
+		if (Callbacks.ToggleHeater) { Callbacks.ToggleHeater(Action.HeaterId); }
+		break;
+	case EKind::ReplaceHeater:
+		if (Callbacks.ReplaceHeater) { Callbacks.ReplaceHeater(Action.HeaterId, Action.DefinitionId); }
+		break;
 	}
 	if (Action.bNeedsConfirmation)
 	{
@@ -838,6 +874,12 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 		{
 			AddChip(LOCTEXT("AlgaeChip", "Algae"), State.Algae.Band, EAquariaHudPanel::Algae, State.Algae.Summary);
 		}
+		// Equipment stays out of sight while it works: its chip shows only while it needs attention.
+		if (AquariaHudImpl::IsConcern(State.Equipment.Band))
+		{
+			AddChip(LOCTEXT("HeaterChip", "Heater"), State.Equipment.Band, EAquariaHudPanel::Equipment,
+				State.Equipment.Warnings.IsEmpty() ? State.Equipment.Need : State.Equipment.Warnings[0]);
+		}
 	}
 
 	Strip->AddSlot()
@@ -888,6 +930,8 @@ TSharedRef<SWidget> SAquariaHud::BuildToolbar()
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Water ? EAquariaHudPanel::None : EAquariaHudPanel::Water), State.Panel == EAquariaHudPanel::Water), 0.0f);
 	Add(BuildActionButton(LOCTEXT("FiltrationButton", "Filtration"), LOCTEXT("FiltrationButtonTip", "The filter: flow, media condition, bacteria and maintenance."),
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Filtration ? EAquariaHudPanel::None : EAquariaHudPanel::Filtration), State.Panel == EAquariaHudPanel::Filtration));
+	Add(BuildActionButton(LOCTEXT("EquipmentButton", "Equipment"), LOCTEXT("EquipmentButtonTip", "The heater and the room: temperature setting, power and what keeping the water warm takes."),
+		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Equipment ? EAquariaHudPanel::None : EAquariaHudPanel::Equipment), State.Panel == EAquariaHudPanel::Equipment));
 	Add(BuildActionButton(LOCTEXT("FishButton", "Fish"), LOCTEXT("FishButtonTip", "The fish in this tank and their needs."),
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Fish ? EAquariaHudPanel::None : EAquariaHudPanel::Fish), State.Panel == EAquariaHudPanel::Fish));
 	Add(BuildActionButton(LOCTEXT("PlantsButton", "Plants"), LOCTEXT("PlantsButtonTip", "The plants in this tank: growth, what holds them back, and trimming."),
@@ -966,6 +1010,10 @@ TSharedRef<SWidget> SAquariaHud::BuildPanel()
 	case EAquariaHudPanel::Filtration:
 		Title = LOCTEXT("FiltrationTitle", "Filtration");
 		Body = BuildFiltrationPanel();
+		break;
+	case EAquariaHudPanel::Equipment:
+		Title = LOCTEXT("EquipmentTitle", "Equipment");
+		Body = BuildEquipmentPanel();
 		break;
 	case EAquariaHudPanel::Plants:
 		Title = LOCTEXT("PlantsTitle", "Plants");
@@ -1170,6 +1218,102 @@ TSharedRef<SWidget> SAquariaHud::BuildFiltrationPanel()
 	for (const FText& Effect : View.Effects)
 	{
 		Add(MakeText(Effect, 9, Text), 3.0f);
+	}
+	return Box;
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
+{
+	using namespace AquariaHudStyle;
+	using namespace AquariaUIFormat;
+	const FAquariaEquipmentView& View = State.Equipment;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+
+	if (!View.bHasTank)
+	{
+		Add(MakeText(View.Empty, 10, DimText), 0.0f);
+		return Box;
+	}
+	Add(MakeText(View.Room, 10), 0.0f);
+	Add(MakeText(View.Water, 10), 3.0f);
+	for (const FText& Warning : View.Warnings)
+	{
+		Add(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top)[MakeBadge(EAquariaWaterBand::Caution, BandLabel(EAquariaWaterBand::Caution))]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Warning, 9, Advice)], 6.0f);
+	}
+	if (View.Heaters.IsEmpty())
+	{
+		Add(MakeText(View.Empty, 10, DimText), 6.0f);
+	}
+
+	for (const FAquariaHeaterView& Heater : View.Heaters)
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		auto AddToCard = [&CardBox](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+		};
+		AddToCard(MakeText(Heater.Title, 12, Text, true), 0.0f);
+		AddToCard(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top)[MakeBadge(Heater.Band, BandLabel(Heater.Band))]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Heater.Status, 10)], 6.0f);
+		AddToCard(MakeFact(LOCTEXT("SetpointLabel", "Setting"), Heater.Setpoint), 6.0f);
+		AddToCard(MakeFact(LOCTEXT("HeaterPowerLabel", "Power"), Heater.Power));
+
+		const double Down = Heater.SetpointC - AquariaEquipmentView::SetpointStepC;
+		const double Up = Heater.SetpointC + AquariaEquipmentView::SetpointStepC;
+		TSharedRef<SWrapBox> Controls = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+		Controls->AddSlot()
+		[
+			BuildActionButton(FText::Format(LOCTEXT("SetpointDown", "Turn down to {0} °C"), Compact(Down, 1)),
+				LOCTEXT("SetpointDownTip", "Set the thermostat 0.5 °C lower. The water follows over some hours."),
+				FAquariaHudAction::MakeSetHeaterSetpoint(Heater.HeaterId, Down), false, Heater.bCanLower)
+		];
+		Controls->AddSlot()
+		[
+			BuildActionButton(FText::Format(LOCTEXT("SetpointUp", "Turn up to {0} °C"), Compact(Up, 1)),
+				LOCTEXT("SetpointUpTip", "Set the thermostat 0.5 °C higher. The water follows over some hours."),
+				FAquariaHudAction::MakeSetHeaterSetpoint(Heater.HeaterId, Up), false, Heater.bCanRaise)
+		];
+		Controls->AddSlot()
+		[
+			Heater.bPowered
+				? BuildActionButton(LOCTEXT("HeaterOff", "Switch off"), LOCTEXT("HeaterOffTip", "Switch the heater off: the water cools toward the room over some hours."),
+					FAquariaHudAction::MakeToggleHeater(Heater.HeaterId, true))
+				: BuildActionButton(LOCTEXT("HeaterOn", "Switch on"), LOCTEXT("HeaterOnTip", "Switch the heater on: it holds the water near its setting."),
+					FAquariaHudAction::MakeToggleHeater(Heater.HeaterId, false), true)
+		];
+		AddToCard(Controls, 6.0f);
+
+		if (!Heater.Swaps.IsEmpty())
+		{
+			AddToCard(MakeSectionTitle(LOCTEXT("OtherHeatersTitle", "Other heaters")));
+			TSharedRef<SWrapBox> Swaps = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+			for (const FAquariaHeaterSwapView& Swap : Heater.Swaps)
+			{
+				Swaps->AddSlot()
+				[
+					BuildActionButton(Swap.Label, Swap.Consequence, FAquariaHudAction::MakeReplaceHeater(Heater.HeaterId, Swap.ModelId), false, Swap.bFits)
+				];
+			}
+			AddToCard(Swaps, 4.0f);
+		}
+		if (!Heater.Notes.IsEmpty())
+		{
+			AddToCard(MakeText(Heater.Notes, 9, DimText), 6.0f);
+		}
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CardBox], 6.0f);
+	}
+
+	if (!View.Need.IsEmpty())
+	{
+		Add(MakeSectionTitle(LOCTEXT("HeatTitle", "Keeping the water warm")), 6.0f);
+		Add(MakeText(View.Need, 9, Text), 3.0f);
 	}
 	return Box;
 }

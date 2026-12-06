@@ -3,12 +3,14 @@
 #include "AquariaCarbonate.h"
 #include "AquariaSimIds.h"
 #include "AquariaTankSimulator.h"
+#include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Scape/AquariaScapePlacement.h"
 #include "Tank/AquariaFilterComponent.h"
+#include "Tank/AquariaHeaterLayout.h"
 
 namespace AquariaTankSetupImpl
 {
@@ -27,6 +29,11 @@ namespace AquariaTankSetupImpl
 		return Item.ItemId.IsNone() ? Item.GetName() : Item.ItemId.ToString();
 	}
 
+	FString DescribeHeater(const UAquariaHeaterDefinition& Heater)
+	{
+		return Heater.GetEquipmentId().IsNone() ? Heater.GetName() : Heater.GetEquipmentId().ToString();
+	}
+
 	/** The placement as an item state, before it settles on the substrate. */
 	FAquariaScapeItemState ToItemState(const FGuid& ItemId, const FAquariaScapePlacement& Placement)
 	{
@@ -40,10 +47,12 @@ namespace AquariaTankSetupImpl
 	}
 }
 
-bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition* FilterModel, TArray<FString>& OutErrors, TArray<FString>& OutWarnings)
+bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition* FilterModel, TArray<FString>& OutErrors, TArray<FString>& OutWarnings, const FAquariaSimTuning* Tuning)
 {
 	using namespace AquariaTankSetupImpl;
 
+	const FAquariaSimTuning DefaultTuning;
+	const FAquariaSimTuning& HeatTuning = Tuning ? *Tuning : DefaultTuning;
 	const int32 ErrorsBefore = OutErrors.Num();
 	const FAquariaTankGeometry& Geometry = Setup.Geometry;
 	Geometry.Validate(OutErrors);
@@ -154,6 +163,64 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 		}
 	}
 
+	// Heat: the room, and the heater that holds the water warmer than it.
+	const bool bRoomValid = Setup.Room.Validate(TEXT("Room"), OutErrors);
+	const UAquariaHeaterDefinition* Heater = Setup.HeaterModel;
+	bool bHeaterValid = false;
+	if (!Heater)
+	{
+		OutWarnings.Add(FString::Printf(TEXT("No heater (HeaterModel) is assigned, so the water follows the room (%g..%g degC)."), Setup.Room.GetColdestC(), Setup.Room.GetWarmestC()));
+	}
+	else
+	{
+		const FString HeaterName = DescribeHeater(*Heater);
+		TArray<FString> HeaterErrors;
+		bHeaterValid = Heater->Validate(HeaterErrors);
+		for (const FString& Error : HeaterErrors)
+		{
+			OutErrors.Add(FString::Printf(TEXT("Heater %s: %s"), *HeaterName, *Error));
+		}
+		if (!IsWithin(Setup.HeaterSetpointC, Heater->Spec.MinSetpointC, Heater->Spec.MaxSetpointC))
+		{
+			OutErrors.Add(FString::Printf(TEXT("HeaterSetpointC must be on heater %s's dial, %g..%g degC (is %g)."), *HeaterName, Heater->Spec.MinSetpointC, Heater->Spec.MaxSetpointC, Setup.HeaterSetpointC));
+			bHeaterValid = false;
+		}
+		AquariaHeaterLayout::CheckFits(Geometry, *Heater, UAquariaFilterComponent::ComputeLayout(Geometry, FilterModel), OutErrors);
+		const double VolumeL = Geometry.GetWaterVolumeL();
+		if (bHeaterValid && !Heater->SuitsTankVolume(VolumeL))
+		{
+			OutWarnings.Add(FString::Printf(TEXT("Heater %s suits tanks of %g..%g L; the tank holds %.0f L."), *HeaterName, Heater->MinTankVolumeL, Heater->MaxTankVolumeL, VolumeL));
+		}
+		if (bHeaterValid && bRoomValid)
+		{
+			const double NeededW = GetHeatNeededAtColdestW(Setup, FilterModel, Setup.HeaterSetpointC, HeatTuning);
+			if (NeededW > Heater->Spec.PowerW)
+			{
+				OutWarnings.Add(FString::Printf(TEXT("Heater %s gives %g W; holding %g degC when the room is coldest (%g degC) needs about %.0f W, so the water will cool below its setpoint."),
+					*HeaterName, Heater->Spec.PowerW, Setup.HeaterSetpointC, Setup.Room.GetColdestC(), NeededW));
+			}
+		}
+		if (Setup.EquipmentCatalog && Setup.EquipmentCatalog->FindHeater(Heater->GetEquipmentId()) != Heater)
+		{
+			OutWarnings.Add(FString::Printf(TEXT("Heater %s is not in equipment catalog %s, so once replaced it cannot be put back."), *HeaterName, *Setup.EquipmentCatalog->GetName()));
+		}
+	}
+	if (!Setup.EquipmentCatalog)
+	{
+		OutWarnings.Add(TEXT("No equipment catalog (EquipmentCatalog) is assigned, so the heater cannot be swapped."));
+	}
+	else
+	{
+		TArray<FString> CatalogErrors;
+		if (!Setup.EquipmentCatalog->Validate(CatalogErrors))
+		{
+			for (const FString& Error : CatalogErrors)
+			{
+				OutErrors.Add(FString::Printf(TEXT("Equipment catalog %s: %s"), *Setup.EquipmentCatalog->GetName(), *Error));
+			}
+		}
+	}
+
 	int32 TotalFish = 0;
 	for (int32 Index = 0; Index < Setup.Stocking.Num(); ++Index)
 	{
@@ -190,6 +257,10 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 		if (!Sim.TemperatureC.Contains(Setup.TemperatureC))
 		{
 			OutWarnings.Add(FString::Printf(TEXT("%s tolerates %g..%g degC; the tank starts at %g degC."), *Name, Sim.TemperatureC.Min, Sim.TemperatureC.Max, Setup.TemperatureC));
+		}
+		if (bHeaterValid && !Sim.TemperatureC.Contains(Setup.HeaterSetpointC))
+		{
+			OutWarnings.Add(FString::Printf(TEXT("%s tolerates %g..%g degC; the heater is set to %g degC."), *Name, Sim.TemperatureC.Min, Sim.TemperatureC.Max, Setup.HeaterSetpointC));
 		}
 		if (!Sim.Ph.Contains(Setup.Ph))
 		{
@@ -229,6 +300,7 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 	FAquariaScapeContext Context;
 	Context.Geometry = Geometry;
 	Context.FilterLayout = UAquariaFilterComponent::ComputeLayout(Geometry, FilterModel);
+	Context.HeaterObstacles = AquariaHeaterLayout::Compute(Geometry, Heater).Obstacles;
 	Context.Catalog = Setup.ScapeCatalog;
 	for (int32 Index = 0; Index < Setup.Scape.Num(); ++Index)
 	{
@@ -268,6 +340,34 @@ FGuid AquariaTankSetup::MakeFilterId(const FGuid& TankId)
 	return AquariaIds::Derive(TankId, TEXT("filter"), 0);
 }
 
+FGuid AquariaTankSetup::MakeHeaterId(const FGuid& TankId)
+{
+	return AquariaIds::Derive(TankId, TEXT("heater"), 0);
+}
+
+double AquariaTankSetup::GetHeatLossWPerK(const FAquariaTankGeometry& Geometry, const FAquariaSimTuning& Tuning)
+{
+	return FAquariaTankSimulator::GetHeatLossWPerK(Geometry.InteriorWidthCm, Geometry.InteriorDepthCm, Geometry.WaterLevelCm, Tuning);
+}
+
+double AquariaTankSetup::GetHeatNeededAtColdestW(const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition* FilterModel, double SetpointC, const FAquariaSimTuning& Tuning)
+{
+	const double LossW = GetHeatLossWPerK(Setup.Geometry, Tuning) * (SetpointC - Setup.Room.GetColdestC());
+	const double PumpW = FilterModel ? FMath::Max(FilterModel->Spec.PowerW, 0.0) * FMath::Clamp(Tuning.PumpHeatToWaterFraction, 0.0, 1.0) : 0.0;
+	const double NeededW = LossW - PumpW;
+	return FMath::IsFinite(NeededW) ? FMath::Max(NeededW, 0.0) : 0.0;
+}
+
+FAquariaHeaterState AquariaTankSetup::BuildHeater(const FGuid& TankId, const FAquariaTankSetup& Setup)
+{
+	FAquariaTankState Scratch;
+	if (!Setup.HeaterModel)
+	{
+		return FAquariaHeaterState();
+	}
+	return FAquariaTankSimulator::InstallHeater(Scratch, Setup.HeaterModel->Spec, MakeHeaterId(TankId), Setup.HeaterSetpointC);
+}
+
 FGuid AquariaTankSetup::MakeFishId(const FGuid& TankId, FName SpeciesId, int32 Ordinal)
 {
 	return AquariaIds::Derive(TankId, FString(TEXT("fish/")) + SpeciesId.ToString(), Ordinal);
@@ -302,9 +402,17 @@ TArray<FAquariaScapeItemState> AquariaTankSetup::BuildScapeItems(const FGuid& Ta
 	return Items;
 }
 
-FAquariaTankState AquariaTankSetup::BuildInitialState(const FGuid& TankId, const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition& FilterModel)
+FAquariaTankState AquariaTankSetup::BuildInitialState(const FGuid& TankId, const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition& FilterModel, const FAquariaSimTuning* Tuning)
 {
+	const FAquariaSimTuning DefaultTuning;
 	FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(TankId, Setup.Geometry.GetWaterVolumeL(), Setup.TemperatureC, Setup.Ph, Setup.KhDkh);
+	Tank.Room = Setup.Room;
+	Tank.HeatLossWPerK = GetHeatLossWPerK(Setup.Geometry, Tuning ? *Tuning : DefaultTuning);
+	Tank.bHeatersFromSetup = false;
+	if (Setup.HeaterModel)
+	{
+		Tank.Heaters.Add(BuildHeater(TankId, Setup));
+	}
 
 	FAquariaFilterState& Filter = FAquariaTankSimulator::InstallFilter(Tank, FilterModel.Spec, MakeFilterId(TankId));
 	FAquariaTankSimulator::SetBacterialMaturity(Filter, Setup.InitialAobMaturity, Setup.InitialNobMaturity);

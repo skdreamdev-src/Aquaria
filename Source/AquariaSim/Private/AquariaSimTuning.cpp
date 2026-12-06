@@ -210,5 +210,11 @@ bool FAquariaSimTuning::Validate(TArray<FString>& OutErrors) const
 	CheckNonNegative(OutErrors, TEXT("DeadFishDecayPerDay"), DeadFishDecayPerDay);
 	CheckFraction(OutErrors, TEXT("DeadFishGoneFraction"), DeadFishGoneFraction);
 
+	CheckPositive(OutErrors, TEXT("WaterHeatCapacityJPerLK"), WaterHeatCapacityJPerLK);
+	CheckNonNegative(OutErrors, TEXT("GlassHeatLossWPerM2K"), GlassHeatLossWPerM2K);
+	CheckNonNegative(OutErrors, TEXT("SurfaceHeatLossWPerM2K"), SurfaceHeatLossWPerM2K);
+	CheckNonNegative(OutErrors, TEXT("FloorHeatLossWPerM2K"), FloorHeatLossWPerM2K);
+	CheckFraction(OutErrors, TEXT("PumpHeatToWaterFraction"), PumpHeatToWaterFraction);
+
 	return OutErrors.Num() == ErrorsBefore;
 }

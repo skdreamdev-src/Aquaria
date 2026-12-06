@@ -6,10 +6,12 @@
 #include "Fish/AquariaFishSchoolSim.h"
 #include "Scape/AquariaScapeHistory.h"
 #include "Scape/AquariaScapePlacement.h"
+#include "Tank/AquariaHeaterLayout.h"
 #include "Tank/AquariaTankSetup.h"
 #include "AquariaTankActor.generated.h"
 
 class UAquariaFilterComponent;
+class UAquariaHeaterDefinition;
 class UAquariaFishSchoolComponent;
 class UAquariaSimulationSubsystem;
 class UInstancedStaticMeshComponent;
@@ -35,6 +37,11 @@ struct FAquariaTankState;
  * AquariaScapePlacement's rules and can be undone. It gives the simulation each plant's spec
  * from its definition when it is placed, and brings the state's plants in line with the catalog
  * when it starts and when a save is loaded. In the editor it previews Setup's starting aquascape.
+ *
+ * Heat (M12): it gives the state its setup's room and heat loss each time it starts or a save is
+ * loaded, gives an older save the setup's heater, draws the installed heater (looked up by model
+ * id in Setup.EquipmentCatalog), makes fish and the aquascape keep clear of it, and swaps it for
+ * another model that fits.
  */
 UCLASS()
 class AQUARIA_API AAquariaTankActor : public AActor
@@ -101,7 +108,7 @@ public:
 	const TArray<FString>& GetConfigurationErrors() const { return ConfigurationErrors; }
 	const TArray<FString>& GetConfigurationWarnings() const { return ConfigurationWarnings; }
 
-	/** Aquascape items and in-water filter parts, tank-local cm: what fish swim around. */
+	/** Aquascape items, in-water filter parts and the heater, tank-local cm: what fish swim around. */
 	TArray<FAquariaSwimObstacle> BuildSwimObstacles() const;
 
 	/** The aquascape: the live state's while the tank runs, otherwise Setup's starting aquascape. */
@@ -112,6 +119,42 @@ public:
 
 	/** The filter media the player can swap in (Setup.MediaCatalog), or null. */
 	const UAquariaFilterMediaCatalog* GetMediaCatalog() const { return Setup.MediaCatalog; }
+
+	/** The equipment the player can swap in (Setup.EquipmentCatalog), or null. */
+	const UAquariaEquipmentCatalog* GetEquipmentCatalog() const { return Setup.EquipmentCatalog; }
+
+	/** The heater definition with this model id: the equipment catalog's, else Setup.HeaterModel if it is that model; or null. */
+	const UAquariaHeaterDefinition* FindHeaterDefinition(FName ModelId) const;
+
+	/**
+	 * The heater drawn: the live state's first heater while the tank runs (null if it has none, or
+	 * its model has no definition), otherwise Setup.HeaterModel.
+	 */
+	const UAquariaHeaterDefinition* GetInstalledHeaterModel() const;
+
+	/** Where the installed heater stands (empty without one). */
+	FAquariaHeaterLayout GetHeaterLayout() const;
+
+	/**
+	 * Whether a heater of this model could take the installed heater's place: it fits the water and
+	 * the filter's pipes (AquariaHeaterLayout::CheckFits) and no aquascape item stands within
+	 * AquariaHeaterLayout::ClearanceCm of where it would stand. OutReason says why not, for the player.
+	 */
+	bool CanFitHeater(const UAquariaHeaterDefinition& Model, FText& OutReason) const;
+
+	/**
+	 * The names of the aquascape items within AquariaHeaterLayout::ClearanceCm of the installed
+	 * heater, one per item (empty when it stands clear). Placement keeps items clear of it, but an
+	 * older save's item can stand where the setup's heater is installed on load.
+	 */
+	TArray<FText> GetItemsCrowdingHeater() const;
+
+	/**
+	 * Swaps the installed heater for one of this model (see FAquariaTankSimulator::ReplaceHeater:
+	 * same id, switch and setpoint). Returns false, changing nothing, if the tank is not running or
+	 * has no heater, the model is not in the equipment catalog, or it does not fit (OutReason says why).
+	 */
+	bool ReplaceHeater(FName ModelId, FText& OutReason);
 
 	/**
 	 * The algae the tank is drawn with (placeholder look): how coated the glass and back panel are
@@ -172,6 +215,9 @@ public:
 
 	/** The runtime meshes of the aquascape, one per item definition shown (tests, diagnostics). */
 	const TMap<FName, TObjectPtr<UInstancedStaticMeshComponent>>& GetScapeItemMeshes() const { return ScapeItemMeshes; }
+
+	/** The heater's drawn parts (tube, head and cable), one instance per part. */
+	const UInstancedStaticMeshComponent* GetHeaterPartsMesh() const { return HeaterPartsMesh; }
 
 	/**
 	 * A world-space ray in tank-local cm (the aquascape's and the fish's space). OutRay spans
@@ -259,6 +305,16 @@ private:
 	void SyncPlantsWithCatalog();
 	/** Gives the state the stocking's species values (ranges, group size, aggression), so fish health follows the content. */
 	void SyncSpeciesWithContent();
+	/** Gives the state the setup's room and the heat loss of its geometry. */
+	void SyncClimateWithSetup();
+	/** A state that still takes its heaters from the setup (an old save) gets Setup's heater. */
+	void TakeHeatersFromSetupIfNeeded();
+	/** Draws the installed heater's placeholder parts and remembers which model it drew. */
+	void DrawHeater();
+	/** The names of the aquascape items within AquariaHeaterLayout::ClearanceCm of a heater with these obstacles. */
+	TArray<FText> GetItemsCrowding(const TArray<FAquariaSwimObstacle>& HeaterObstacles) const;
+	/** The model id of the heater that should be drawn now (NAME_None for none). */
+	FName GetInstalledHeaterModelId() const;
 	/** Draws the aquascape, gives the fish its obstacles and updates the selection marker. */
 	void RefreshScape();
 	/** Draws the aquascape's items only (plants at their grown height). */
@@ -361,6 +417,10 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UInstancedStaticMeshComponent> FilterPartsMesh;
 
+	/** The heater's tube, head and cable, as cylinders. */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UInstancedStaticMeshComponent> HeaterPartsMesh;
+
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UAquariaFishSchoolComponent> FishSchool;
 
@@ -397,6 +457,8 @@ private:
 	double DrawnGreenWater = 0.0;
 	/** See GetDrawnTint. */
 	double DrawnTint = 0.0;
+	/** The heater model last drawn (NAME_None for none), so a swap or a load redraws it. */
+	FName DrawnHeaterModelId;
 	FAquariaScapeHistory ScapeHistory;
 	/** How many unknown aquascape items the last warning was logged for, so it is logged once per change. */
 	int32 LoggedUnknownScapeItems = 0;

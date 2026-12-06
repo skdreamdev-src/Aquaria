@@ -26,6 +26,8 @@ enum class EAquariaScapeProblem : uint8
 	BlocksIntake,
 	/** It is in the way of the filter's return pipe and nozzle. */
 	BlocksReturn,
+	/** It is in the way of the heater (M12). */
+	BlocksHeater,
 	/** Hardscape on hardscape: rocks, wood and decorations stand on the substrate, side by side. */
 	OverlapsHardscape,
 	/** A plant where hardscape stands. */
@@ -62,6 +64,8 @@ struct AQUARIA_API FAquariaScapeContext
 {
 	FAquariaTankGeometry Geometry;
 	FAquariaFilterLayout FilterLayout;
+	/** The installed heater's obstacles (AquariaHeaterLayout), kept clear like the filter's pipes. */
+	TArray<FAquariaSwimObstacle> HeaterObstacles;
 	const UAquariaScapeCatalog* Catalog = nullptr;
 	/** The items already placed. */
 	TArray<FAquariaScapeItemState> Items;
@@ -91,7 +95,8 @@ struct AQUARIA_API FAquariaScapeCheck
  * SinkFraction of its height below the substrate's top. Simplified rules (no stacking yet):
  * - it stays inside the glass, GlassClearanceCm from it, and under the water, SurfaceClearanceCm
  *   below the surface;
- * - it keeps FilterClearanceCm from the filter's intake and return, for flow and servicing;
+ * - it keeps FilterClearanceCm from the filter's intake and return, for flow and servicing, and
+ *   AquariaHeaterLayout::ClearanceCm from the heater, so the heater's warmth spreads;
  * - hardscape (rocks, driftwood, decorations) doesn't overlap other hardscape or plants, and a plant
  *   doesn't grow where hardscape stands; plants may overlap each other;
  * - a tank holds at most MaxItemsPerTank items.

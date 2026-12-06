@@ -138,6 +138,24 @@ TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextIn
 			Add(Filter.bPowered ? EAquariaDebugLineKind::Normal : EAquariaDebugLineKind::Warning, MoveTemp(FilterLine));
 		}
 
+		// Heat (M12): the room now, the heat loss, and each heater's switch, thermostat and setting.
+		if (Tank.HeatLossWPerK > 0.0)
+		{
+			FString HeatLine = FString::Printf(TEXT("Room %.1f°C | heat loss %.1f W/K"), FAquariaTankSimulator::GetRoomTemperatureC(Tank), Tank.HeatLossWPerK);
+			bool bAnyOff = false;
+			for (const FAquariaHeaterState& Heater : Tank.Heaters)
+			{
+				HeatLine += FString::Printf(TEXT(" | heater %s %.0f W %s, set %.1f°C, %.2f kWh"), *Heater.ModelId.ToString(), Heater.PowerW,
+					!Heater.bPowered ? TEXT("OFF") : Heater.bHeating ? TEXT("heating") : TEXT("resting"), Heater.SetpointC, Heater.EnergyUsedWh / 1000.0);
+				bAnyOff |= !Heater.bPowered;
+			}
+			if (Tank.Heaters.IsEmpty())
+			{
+				HeatLine += TEXT(" | no heater");
+			}
+			Add(bAnyOff ? EAquariaDebugLineKind::Warning : EAquariaDebugLineKind::Normal, MoveTemp(HeatLine));
+		}
+
 		double HungerSum = 0.0;
 		double LowestHealth = 1.0;
 		double HighestStress = 0.0;

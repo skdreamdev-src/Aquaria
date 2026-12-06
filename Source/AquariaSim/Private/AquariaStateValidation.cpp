@@ -1,6 +1,7 @@
 #include "AquariaStateValidation.h"
 
 #include "AquariaScapeState.h"
+#include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
 
 namespace AquariaStateValidationImpl
@@ -243,6 +244,36 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 			SlotCheck.Within(TEXT("NobMaturity"), Slot.NobMaturity, 0.0, 1.0);
 			SlotCheck.NonNegative(TEXT("InstalledAtSimSeconds"), Slot.InstalledAtSimSeconds);
 		}
+	}
+
+	// Heat (M12): the room, the heat loss and the heaters.
+	Tank.Room.Validate(TankWhere + TEXT(", room"), OutErrors);
+	TankCheck.Within(TEXT("HeatLossWPerK"), Tank.HeatLossWPerK, 0.0, MaxHeatLossWPerK);
+	if (Tank.bHeatersFromSetup && Tank.Heaters.Num() > 0)
+	{
+		TankCheck.Fail(FString::Printf(TEXT("has %d heaters but is marked to take its heaters from its setup."), Tank.Heaters.Num()));
+	}
+	TSet<FGuid> HeaterIds;
+	for (int32 Index = 0; Index < Tank.Heaters.Num(); ++Index)
+	{
+		const FAquariaHeaterState& Heater = Tank.Heaters[Index];
+		const FString HeaterWhere = FString::Printf(TEXT("%s, heater %d (%s)"), *TankWhere, Index + 1, *ShortId(Heater.HeaterId));
+		const FChecker HeaterCheck{ OutErrors, HeaterWhere };
+		HeaterCheck.Id(TEXT("HeaterId"), Heater.HeaterId);
+		HeaterCheck.Unique(TEXT("Heater"), Heater.HeaterId, HeaterIds);
+		FAquariaHeaterSpec Model;
+		Model.ModelId = Heater.ModelId;
+		Model.PowerW = Heater.PowerW;
+		Model.MinSetpointC = Heater.MinSetpointC;
+		Model.MaxSetpointC = Heater.MaxSetpointC;
+		Model.ThermostatBandC = Heater.ThermostatBandC;
+		FAquariaTankSimulator::IsUsableHeater(Model, HeaterWhere, OutErrors);
+		if (FMath::IsFinite(Heater.MinSetpointC) && FMath::IsFinite(Heater.MaxSetpointC) && Heater.MinSetpointC <= Heater.MaxSetpointC)
+		{
+			HeaterCheck.Within(TEXT("SetpointC"), Heater.SetpointC, Heater.MinSetpointC, Heater.MaxSetpointC);
+		}
+		HeaterCheck.NonNegative(TEXT("EnergyUsedWh"), Heater.EnergyUsedWh);
+		HeaterCheck.NonNegative(TEXT("InstalledAtSimSeconds"), Heater.InstalledAtSimSeconds);
 	}
 
 	TSet<FGuid> ItemIds;

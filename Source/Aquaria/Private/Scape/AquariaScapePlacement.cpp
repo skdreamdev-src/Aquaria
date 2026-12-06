@@ -1,6 +1,7 @@
 #include "Scape/AquariaScapePlacement.h"
 
 #include "Data/AquariaScapeItemDefinition.h"
+#include "Tank/AquariaHeaterLayout.h"
 #include "UI/AquariaUIFormat.h"
 
 #define LOCTEXT_NAMESPACE "AquariaScapePlacement"
@@ -359,6 +360,12 @@ FAquariaScapeCheck AquariaScapePlacement::Check(const FAquariaScapeContext& Cont
 		{
 			AddProblem(EAquariaScapeProblem::BlocksReturn,
 				FText::Format(LOCTEXT("BlocksReturn", "{0} would be in the way of the filter's return pipe and nozzle (back left). Keep it {1} cm away for flow and cleaning."), Name, Clearance));
+		}
+		if (!AquariaHeaterLayout::IsClearOf(Context.HeaterObstacles, Capsules))
+		{
+			AddProblem(EAquariaScapeProblem::BlocksHeater,
+				FText::Format(LOCTEXT("BlocksHeater", "{0} would be in the way of the heater (left side glass, near the back). Keep it {1} cm away so its warmth spreads."),
+					Name, AquariaUIFormat::Compact(AquariaHeaterLayout::ClearanceCm, 1)));
 		}
 	}
 

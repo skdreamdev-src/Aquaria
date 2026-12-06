@@ -1,0 +1,32 @@
+#include "AquariaEquipmentState.h"
+
+double FAquariaRoomClimate::GetTemperatureC(double HourOfDay) const
+{
+	const double Hour = FMath::IsFinite(HourOfDay) ? HourOfDay : WarmestHour;
+	return MeanTemperatureC + DailySwingC * FMath::Cos(UE_DOUBLE_TWO_PI * (Hour - WarmestHour) / 24.0);
+}
+
+double FAquariaRoomClimate::GetColdestHour() const
+{
+	return FMath::Fmod(FMath::Fmod(WarmestHour + 12.0, 24.0) + 24.0, 24.0);
+}
+
+bool FAquariaRoomClimate::Validate(const FString& Where, TArray<FString>& OutErrors) const
+{
+	const int32 ErrorsBefore = OutErrors.Num();
+	auto Within = [&](const TCHAR* Name, double Value, double Min, double Max)
+	{
+		if (!FMath::IsFinite(Value) || Value < Min || Value > Max)
+		{
+			OutErrors.Add(FString::Printf(TEXT("%s: %s must be within %g..%g (is %g)."), *Where, Name, Min, Max, Value));
+		}
+	};
+	Within(TEXT("MeanTemperatureC"), MeanTemperatureC, MinTemperatureC, MaxTemperatureC);
+	Within(TEXT("DailySwingC"), DailySwingC, 0.0, MaxDailySwingC);
+	Within(TEXT("WarmestHour"), WarmestHour, 0.0, 24.0);
+	if (OutErrors.Num() == ErrorsBefore && (GetColdestC() < MinTemperatureC || GetWarmestC() > MaxTemperatureC))
+	{
+		OutErrors.Add(FString::Printf(TEXT("%s: the room would range %g..%g degC, outside %g..%g."), *Where, GetColdestC(), GetWarmestC(), MinTemperatureC, MaxTemperatureC));
+	}
+	return OutErrors.Num() == ErrorsBefore;
+}

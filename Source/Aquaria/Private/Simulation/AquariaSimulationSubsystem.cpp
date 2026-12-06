@@ -388,6 +388,56 @@ int32 UAquariaSimulationSubsystem::SetSpecies(const FGuid& TankId, const TArray<
 	return Changed;
 }
 
+bool UAquariaSimulationSubsystem::SetClimate(const FGuid& TankId, const FAquariaRoomClimate& Room, double HeatLossWPerK)
+{
+	if (!Simulation.SetClimate(TankId, Room, HeatLossWPerK))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::SetHeaters(const FGuid& TankId, const TArray<FAquariaHeaterState>& Heaters)
+{
+	if (!Simulation.SetHeaters(TankId, Heaters))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::SetHeaterSetpoint(const FGuid& TankId, const FGuid& HeaterId, double SetpointC)
+{
+	if (!Simulation.SetTankHeaterSetpoint(TankId, HeaterId, SetpointC))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::SetHeaterPowered(const FGuid& TankId, const FGuid& HeaterId, bool bPowered)
+{
+	if (!Simulation.SetTankHeaterPowered(TankId, HeaterId, bPowered))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::ReplaceHeater(const FGuid& TankId, const FGuid& HeaterId, const FAquariaHeaterSpec& Model)
+{
+	if (!Simulation.ReplaceTankHeater(TankId, HeaterId, Model))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
 bool UAquariaSimulationSubsystem::CleanFilterMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
 {
 	if (!Simulation.CleanTankMedia(TankId, FilterId, SlotId, Method))

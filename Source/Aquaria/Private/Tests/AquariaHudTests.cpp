@@ -97,6 +97,9 @@ namespace AquariaHudTests
 			Callbacks.ScrubGlass = [this]() { Calls.Add(TEXT("scrub")); };
 			Callbacks.RemoveDeadFish = [this]() { Calls.Add(TEXT("remove dead")); };
 			Callbacks.AddBuffer = [this]() { Calls.Add(TEXT("buffer")); };
+			Callbacks.SetHeaterSetpoint = [this](const FGuid& HeaterId, double SetpointC) { Calls.Add(FString::Printf(TEXT("setpoint %s %.2f"), *HeaterId.ToString(), SetpointC)); };
+			Callbacks.ToggleHeater = [this](const FGuid& HeaterId) { Calls.Add(TEXT("toggle ") + HeaterId.ToString()); };
+			Callbacks.ReplaceHeater = [this](const FGuid& HeaterId, FName ModelId) { Calls.Add(FString::Printf(TEXT("heater %s %s"), *HeaterId.ToString(), *ModelId.ToString())); };
 			return Callbacks;
 		}
 
@@ -413,6 +416,76 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...and the panel its advice"), AnyContains(Texts, TEXT("Scrub the glass.")));
 	TestFalse(TEXT("With clean glass, Scrub glass is greyed out"), FindButton(Hud, TEXT("Scrub glass"))->IsEnabled());
 	State.Algae = FAquariaAlgaeView();
+
+	// Equipment panel: no chip while the heater needs no attention; its setting, switch and swaps.
+	const FGuid HeaterId(7, 7, 7, 7);
+	{
+		FAquariaEquipmentView& Equipment = State.Equipment;
+		Equipment.bHasTank = true;
+		Equipment.Band = EAquariaWaterBand::Safe;
+		Equipment.Room = FText::FromString(TEXT("Room: 20.5 °C now, 19 °C to 23 °C over the day (coldest around 04:00)."));
+		Equipment.Water = FText::FromString(TEXT("Water: 25.0 °C. It follows the heater and the room slowly."));
+		Equipment.Need = FText::FromString(TEXT("Holding 25 °C takes about 54 W on average."));
+		FAquariaHeaterView Heater;
+		Heater.HeaterId = HeaterId;
+		Heater.Title = FText::FromString(TEXT("Compact heater, 200 W"));
+		Heater.Band = EAquariaWaterBand::Safe;
+		Heater.Status = FText::FromString(TEXT("Resting: it heats again when the water falls below 24.8 °C."));
+		Heater.Setpoint = FText::FromString(TEXT("Set to 25 °C (dial 18 to 32 °C)."));
+		Heater.SetpointC = 25.0;
+		Heater.bCanRaise = true;
+		Heater.bCanLower = false;
+		Heater.bPowered = true;
+		Heater.Power = FText::FromString(TEXT("200 W · 1.42 kWh used"));
+		Heater.Notes = FText::FromString(TEXT("Leave room around it."));
+		FAquariaHeaterSwapView Fits;
+		Fits.ModelId = TEXT("heater.compact_300w");
+		Fits.Label = FText::FromString(TEXT("Swap for: Compact heater, 300 W"));
+		Fits.Consequence = FText::FromString(TEXT("300 W: enough here."));
+		FAquariaHeaterSwapView TooLong;
+		TooLong.ModelId = TEXT("heater.long");
+		TooLong.Label = FText::FromString(TEXT("Swap for: Long heater"));
+		TooLong.Consequence = FText::FromString(TEXT("Too long for this tank."));
+		TooLong.bFits = false;
+		Heater.Swaps = { Fits, TooLong };
+		Equipment.Heaters = { Heater };
+	}
+	State.Panel = EAquariaHudPanel::Equipment;
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestFalse(TEXT("The heater has no chip while it needs no attention"), Texts.ContainsByPredicate([](const FString& T) { return T.EndsWith(TEXT("  Heater")); }));
+	TestTrue(TEXT("The equipment panel shows the room, the water, the heater and what keeping warm takes"), AnyContains(Texts, TEXT("coldest around 04:00")) && AnyContains(Texts, TEXT("Water: 25.0 °C"))
+		&& AnyContains(Texts, TEXT("Compact heater, 200 W")) && AnyContains(Texts, TEXT("Set to 25 °C (dial 18 to 32 °C).")) && AnyContains(Texts, TEXT("200 W · 1.42 kWh used"))
+		&& AnyContains(Texts, TEXT("Holding 25 °C takes about 54 W")) && AnyContains(Texts, TEXT("Leave room around it.")) && AnyContains(Texts, TEXT("Other heaters")));
+	TestTrue(TEXT("The toolbar has an equipment button"), FindButton(Hud, TEXT("Equipment")).IsValid());
+	const TSharedPtr<SButton> TurnUp = FindButton(Hud, TEXT("Turn up to 25.5 °C"));
+	const TSharedPtr<SButton> TurnDown = FindButton(Hud, TEXT("Turn down to 24.5 °C"));
+	TestTrue(TEXT("Turning up is offered; turning down is greyed out at the dial's end"), TurnUp.IsValid() && TurnUp->IsEnabled() && TurnDown.IsValid() && !TurnDown->IsEnabled());
+	TestTrue(TEXT("Turning it up asks the game for the new setting"), Hud->HandleAction(FAquariaHudAction::MakeSetHeaterSetpoint(HeaterId, 25.5))
+		&& Recorder.Calls.Last() == FString::Printf(TEXT("setpoint %s 25.50"), *HeaterId.ToString()));
+	const FAquariaHudAction SwitchOff = FAquariaHudAction::MakeToggleHeater(HeaterId, true);
+	TestTrue(TEXT("A heater that is on offers Switch off"), FindButton(Hud, TEXT("Switch off")).IsValid());
+	TestFalse(TEXT("Switching it off asks first"), Hud->HandleAction(SwitchOff));
+	TestTrue(TEXT("...and the second click switches it"), Hud->HandleAction(SwitchOff) && Recorder.Calls.Last() == TEXT("toggle ") + HeaterId.ToString());
+	const TSharedPtr<SButton> SwapFits = FindButton(Hud, TEXT("Swap for: Compact heater, 300 W"));
+	const TSharedPtr<SButton> SwapTooLong = FindButton(Hud, TEXT("Swap for: Long heater"));
+	TestTrue(TEXT("A heater that fits can be swapped in; one that does not is greyed out"), SwapFits.IsValid() && SwapFits->IsEnabled() && SwapTooLong.IsValid() && !SwapTooLong->IsEnabled());
+	TestTrue(TEXT("A swap asks the game for that model"), Hud->HandleAction(FAquariaHudAction::MakeReplaceHeater(HeaterId, TEXT("heater.compact_300w")))
+		&& Recorder.Calls.Last() == FString::Printf(TEXT("heater %s heater.compact_300w"), *HeaterId.ToString()));
+	State.Equipment.Heaters[0].bPowered = false;
+	State.Equipment.Band = EAquariaWaterBand::Caution;
+	State.Equipment.Warnings = { FText::FromString(TEXT("Compact heater, 200 W is switched off: the water drifts toward the room.")) };
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("While the heater needs attention the strip shows a heater chip"), Texts.ContainsByPredicate([](const FString& T) { return T.EndsWith(TEXT("  Heater")); }));
+	TestTrue(TEXT("...and the panel its warning"), AnyContains(Texts, TEXT("is switched off: the water drifts toward the room.")));
+	TestTrue(TEXT("A heater that is off offers Switch on instead"), FindButton(Hud, TEXT("Switch on")).IsValid() && !FindButton(Hud, TEXT("Switch off")).IsValid());
+	TestTrue(TEXT("Switching it on needs no confirmation"), Hud->HandleAction(FAquariaHudAction::MakeToggleHeater(HeaterId, false)) && Recorder.Calls.Last() == TEXT("toggle ") + HeaterId.ToString());
+	State.Equipment.Heaters.Reset();
+	State.Equipment.Empty = FText::FromString(TEXT("No heater installed: the water follows the room."));
+	Hud->SetState(State);
+	TestTrue(TEXT("Without a heater the panel says so"), AnyContains(Hud->CollectTexts(), TEXT("No heater installed")));
+	State.Equipment = FAquariaEquipmentView();
 	State.Panel = EAquariaHudPanel::Water;
 
 	// Feedback, problems and showcase mode.

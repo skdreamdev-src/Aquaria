@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "notes": "Tank equipment the player can install or swap in (M12: heaters; lights, air pumps and feeders follow). All values are balancing PLACEHOLDERS, not measured product data. Every entry has the common fields (what it does, how to look after it, the tank volumes it suits, its placeholder colour) and one object for its kind. A heater: power_w (all of it heats the water while it heats), its dial (min_setpoint_c..max_setpoint_c), thermostat_band_c (it heats from half of this below the setpoint until half of it above), default_setpoint_c (how it comes set), and its size: length_cm (tube and thermostat head) and diameter_cm. It stands upright against the left side glass near the back and needs length_cm + 5 cm of water above the substrate. Imported into /Game/Aquaria/Data/Equipment by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) listing every entry in this order. Saves copy an installed heater's values: changing them here changes newly installed heaters only.",
+  "catalog_asset_name": "DA_EquipmentCatalog_Slice",
+  "equipment": [
+    {
+      "id": "heater.compact_50w",
+      "asset_name": "DA_Heater_Compact50W",
+      "kind": "heater",
+      "display_name": "Compact heater, 50 W",
+      "data_status": "placeholder",
+      "description": "A short glass heater with a thermostat, for small tanks. In a cool room it cannot keep a larger tank warm.",
+      "care_notes": "Leave room around it so the current spreads its warmth. Check the temperature now and then: a heater that runs nearly all the time is too weak for the tank and the room.",
+      "min_tank_volume_l": 20.0,
+      "max_tank_volume_l": 60.0,
+      "body_color": [0.05, 0.06, 0.07],
+      "heater": { "power_w": 50.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 20.0, "diameter_cm": 2.2 }
+    },
+    {
+      "id": "heater.compact_100w",
+      "asset_name": "DA_Heater_Compact100W",
+      "kind": "heater",
+      "display_name": "Compact heater, 100 W",
+      "data_status": "placeholder",
+      "description": "A glass heater with a thermostat for medium tanks. Enough for a larger tank in a warm room, but it runs nearly all the time when the room cools.",
+      "care_notes": "Leave room around it so the current spreads its warmth. Check the temperature now and then: a heater that runs nearly all the time is too weak for the tank and the room.",
+      "min_tank_volume_l": 50.0,
+      "max_tank_volume_l": 150.0,
+      "body_color": [0.05, 0.06, 0.07],
+      "heater": { "power_w": 100.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 25.0, "diameter_cm": 2.5 }
+    },
+    {
+      "id": "heater.compact_200w",
+      "asset_name": "DA_Heater_Compact200W",
+      "kind": "heater",
+      "display_name": "Compact heater, 200 W",
+      "data_status": "placeholder",
+      "description": "A glass heater with a thermostat for large tanks: it holds the setpoint through a cool night with power to spare.",
+      "care_notes": "Leave room around it so the current spreads its warmth. Check the temperature now and then: a heater that runs nearly all the time is too weak for the tank and the room.",
+      "min_tank_volume_l": 120.0,
+      "max_tank_volume_l": 300.0,
+      "body_color": [0.05, 0.06, 0.07],
+      "heater": { "power_w": 200.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 30.0, "diameter_cm": 2.5 }
+    },
+    {
+      "id": "heater.compact_300w",
+      "asset_name": "DA_Heater_Compact300W",
+      "kind": "heater",
+      "display_name": "Compact heater, 300 W",
+      "data_status": "placeholder",
+      "description": "A long glass heater with a thermostat for very large tanks or cold rooms. It needs deep water: the tank must hold 40 cm above the substrate.",
+      "care_notes": "Leave room around it so the current spreads its warmth. Check the temperature now and then: a heater that runs nearly all the time is too weak for the tank and the room.",
+      "min_tank_volume_l": 200.0,
+      "max_tank_volume_l": 500.0,
+      "body_color": [0.05, 0.06, 0.07],
+      "heater": { "power_w": 300.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 35.0, "diameter_cm": 2.8 }
+    }
+  ]
+}

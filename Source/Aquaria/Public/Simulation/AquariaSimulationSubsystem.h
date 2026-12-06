@@ -189,6 +189,31 @@ public:
 	 */
 	int32 SetSpecies(const FGuid& TankId, const TArray<FAquariaTankSpecies>& Entries);
 
+	/**
+	 * Gives a tank its setup's room and heat loss (see FAquariaSimulation::SetClimate) and, if
+	 * anything changed, broadcasts OnTankChanged. Returns true if anything changed.
+	 */
+	bool SetClimate(const FGuid& TankId, const FAquariaRoomClimate& Room, double HeatLossWPerK);
+
+	/**
+	 * Gives a tank marked to take its heaters from its setup those heaters (see
+	 * FAquariaSimulation::SetHeaters) and broadcasts OnTankChanged. Returns false if refused.
+	 */
+	bool SetHeaters(const FGuid& TankId, const TArray<FAquariaHeaterState>& Heaters);
+
+	/** Sets one heater's thermostat (clamped to its dial) and broadcasts OnTankChanged. False, changing nothing, for an unknown tank or heater. */
+	bool SetHeaterSetpoint(const FGuid& TankId, const FGuid& HeaterId, double SetpointC);
+
+	/** Switches one heater on or off and broadcasts OnTankChanged. False for an unknown tank or heater. */
+	bool SetHeaterPowered(const FGuid& TankId, const FGuid& HeaterId, bool bPowered);
+
+	/**
+	 * Puts a heater of another model in one heater's place (see FAquariaTankSimulator::ReplaceHeater)
+	 * and broadcasts OnTankChanged. False, changing nothing, for an unknown tank or heater or an
+	 * unusable model.
+	 */
+	bool ReplaceHeater(const FGuid& TankId, const FGuid& HeaterId, const FAquariaHeaterSpec& Model);
+
 	/** Advances the simulation by a real-time delta (what Tick does). Returns the steps run. */
 	int32 AdvanceRealTime(double RealDeltaSeconds);
 

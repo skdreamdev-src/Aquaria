@@ -170,12 +170,36 @@ struct AQUARIASIM_API FAquariaSimulation
 	 */
 	int32 SetSpecies(const FGuid& TankId, const TArray<FAquariaTankSpecies>& Entries);
 
+	/**
+	 * Sets a tank's room and heat loss (M12), from its setup and size. Refuses, changing nothing,
+	 * an unknown tank, a room that fails FAquariaRoomClimate::Validate or a heat loss outside
+	 * 0..AquariaStateValidation::MaxHeatLossWPerK, with a warning. Returns true if anything changed.
+	 */
+	bool SetClimate(const FGuid& TankId, const FAquariaRoomClimate& Room, double HeatLossWPerK);
+
+	/**
+	 * Gives a tank marked to take its heaters from its setup (FAquariaTankState::bHeatersFromSetup)
+	 * those heaters, and clears the mark. Refuses, changing nothing, an unknown tank, a tank not so
+	 * marked, a heater whose model is not usable or whose setpoint is off its dial, and an id
+	 * already in use, with a warning.
+	 */
+	bool SetHeaters(const FGuid& TankId, const TArray<FAquariaHeaterState>& Heaters);
+
+	/** Sets one heater's thermostat (FAquariaTankSimulator::SetHeaterSetpoint). False for an unknown tank or heater, or a setpoint that is not a number. */
+	bool SetTankHeaterSetpoint(const FGuid& TankId, const FGuid& HeaterId, double SetpointC);
+
+	/** Switches one heater on or off. False for an unknown tank or heater. */
+	bool SetTankHeaterPowered(const FGuid& TankId, const FGuid& HeaterId, bool bPowered);
+
+	/** Puts a heater of another model in one heater's place (FAquariaTankSimulator::ReplaceHeater). False, changing nothing, for an unknown tank or heater or an unusable model. */
+	bool ReplaceTankHeater(const FGuid& TankId, const FGuid& HeaterId, const FAquariaHeaterSpec& Model);
+
 	/** What happened to a tank during the most recent AdvanceRealTime or RunSteps call that ran steps. */
 	const FAquariaStepReport* FindLastReport(const FGuid& TankId) const;
 
 private:
 	/**
-	 * True if any registered tank uses Id: as its own id, or a fish, filter, media slot or
+	 * True if any registered tank uses Id: as its own id, or a fish, filter, media slot, heater or
 	 * aquascape item id. The aquascape items of IgnoreScapeOfTank are not counted.
 	 */
 	bool IsIdInUse(const FGuid& Id, const FGuid& IgnoreScapeOfTank = FGuid()) const;

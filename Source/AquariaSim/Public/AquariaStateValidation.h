@@ -33,13 +33,19 @@ namespace AquariaStateValidation
 	/** Largest share of full-grown a plant's state may have (a bound for damaged files; growth stops at FAquariaSimTuning::PlantMaxFullness). */
 	inline constexpr double MaxPlantFullness = 10.0;
 
+	/** Largest heat loss a tank's state may have, W/K (a bound for damaged files: a 10 m tank loses a few hundred). */
+	inline constexpr double MaxHeatLossWPerK = 100000.0;
+
 	/**
 	 * Returns true when Tank is usable: its id and every child id are valid and unique (fish,
-	 * filters, media slots across all its filters, and aquascape items), every filter is assigned
+	 * filters, media slots across all its filters, heaters and aquascape items), every filter is assigned
 	 * to this tank, every number is finite and within its range (amounts and rates not negative,
 	 * fractions within 0..1, volume positive, temperature 0..50 degC, pH 0..14, alkalinity per
 	 * litre within MinAlkalinityMgPerL..MaxAlkalinityMgPerL), every content id
-	 * is set, every aquascape item passes ValidateScapeItem, a tank marked to take its aquascape
+	 * is set, the room passes FAquariaRoomClimate::Validate, the heat loss is within
+	 * 0..MaxHeatLossWPerK, every heater has a usable model (FAquariaTankSimulator::IsUsableHeater)
+	 * with its setpoint on its dial, a tank marked to take its heaters from its setup holds none,
+	 * every aquascape item passes ValidateScapeItem, a tank marked to take its aquascape
 	 * from its setup holds no items, and every plant belongs to an aquascape item (one plant per
 	 * item), has a usable spec and a positive full-grown mass, and is no larger than
 	 * MaxPlantFullness. Otherwise appends one message per problem, each naming where it is.

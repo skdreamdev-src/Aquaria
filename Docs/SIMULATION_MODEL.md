@@ -28,6 +28,8 @@ The model is a deliberately simplified, explainable ecosystem. It is tuned for c
 | Alkalinity (KH) | **mg as CaCO3**, total in tank (M10) | Shown in dKH: mg/L ÷ 17.848 |
 | Dissolved inorganic carbon | **mg as CO2**, total in tank (M10) | CO2 + bicarbonate + carbonate, each counted as the CO2 it holds |
 | pH | derived (M10) | Solved from alkalinity, inorganic carbon and temperature at the end of each step (§5.1) |
+| Temperature | °C | Water and room (M12) |
+| Heat | W (J/s); energy in Wh | Heat loss in W/K, heat capacity in J/K (M12) |
 
 **Why nitrogen mass:** ammonia → nitrite → nitrate is then exactly 1:1, so mass balance is exact and testable. Compound units are for display only ([AquariaSimUnits.h](../Source/AquariaSim/Public/AquariaSimUnits.h)):
 - Total ammonia (NH3 + NH4+) is shown **as NH3**: × 1.2159.
@@ -42,6 +44,7 @@ These factors come from molar masses. The ammonia display basis is a one-line ch
 - **`FAquariaTankState`:**
   - Stable `TankId`, water, fish, filters, nitrogen ledger and simulated time.
   - A diagnostic counter of invalid-value corrections.
+  - Heat (M12): the room (`FAquariaRoomClimate`: mean temperature, daily swing and warmest hour), the heat loss `HeatLossWPerK`, and the heaters (`FAquariaHeaterState`). A heater holds its model's power, dial and switching band, copied when it is installed (like filters, below), plus the player's setpoint and switch, its thermostat state (`bHeating`) and its energy meter. A heat loss of 0 holds the temperature fixed: tanks built without a size, which most tests use, and version 7 saves until their tank sets it.
 - **`FAquariaWaterState`:**
   - Volume, temperature, and the masses of ammonia, nitrite, nitrate and dissolved oxygen.
   - Alkalinity and dissolved inorganic carbon (M10). The pH is derived from them, with the temperature, at the end of every step and after every player action that changes them. It is stored, and saved, so readers need no solver, but it is never set on its own.
@@ -180,7 +183,18 @@ The order follows Technical Architecture §5 and avoids double counting.
 6. **CO2** (M10).
    - Respiration and decomposition release CO2 with their oxygen demand: 44.009/31.998 mg CO2 per mg O2 × `RespiratoryQuotient` (1.0). Decomposition without oxygen still releases it.
    - Then free CO2 moves toward equilibrium with the room's air: exchanged = (Ceq − C) × V × (1 − e^(−k·Δt)), with C the free CO2 in mg/L, Ceq = Henry's constant × `AirCarbonDioxidePpm` (800 ppm, an occupied room; about 1.2 mg/L at 25 °C), and k = `CarbonDioxideExchangeRatio` (0.9) × the oxygen exchange rate of step 5, filter flow included (CO2 diffuses a little slower than O2). Only the free CO2 counts toward the gap; bicarbonate is not a gas. The exchange is clamped so it never takes more carbon than the water holds.
-7. **Validate.** Advance time, then clamp any negative or non-finite values (inorganic carbon included; alkalinity may be slightly negative, see §5.1). Each correction is logged and recorded. Then the pH is solved from the water's new alkalinity and carbon (§5.1).
+7. **Heat** (M12). The water is one temperature (well mixed).
+   - Each heater's thermostat decides at the start of the step. A switched-on heater heats below `SetpointC − band/2`, rests above `SetpointC + band/2`, and in between keeps doing what it did (the band is 0.5 °C for the slice's heaters). A heater uses its full power while it heats, and all of it warms the water.
+   - The filter pumps add `PumpHeatToWaterFraction` (0.5, a *placeholder*) of their power while they run.
+   - The heat in, H, is then constant through the step, so the water follows the exact solution T(Δt) = Teq + (T0 − Teq)·e^(−K·Δt/C) toward Teq = room + H/K, with the room's temperature at the middle of the step.
+     - K, the heat loss in W/K, is (walls × `GlassHeatLossWPerM2K` 6) + (plan × (`SurfaceHeatLossWPerM2K` 8 + `FloorHeatLossWPerM2K` 2)), over the wetted walls and the floor plan. The walls count to the water level, substrate included (the wet substrate passes heat to the glass too). The tank actor sets K from the tank's size: 14.7 W/K for the slice (120 × 45 cm, the water level 47 cm above the floor).
+     - C, the heat capacity, is the volume × `WaterHeatCapacityJPerLK` (4186, factual).
+     - The time constant C/K is the time to close 63% of a gap: about 18 h for the slice's 227 L.
+   - The room's temperature is a cosine around its mean: `DailySwingC` warmer at `WarmestHour` and as much colder twelve hours later. The slice's room is 21 ± 2 °C, warmest at 16:00.
+   - The report records the heaters' energy, the pumps' heat, the heat lost to the room and the time the heaters heated. Heat in − heat lost = heat stored (C × ΔT), so heat balances like nitrogen.
+   - The step runs last, so the step's chemistry and the fish use the temperature at its start.
+   - The water is kept within 0–50 °C, the range a saved state may hold. Only content far from a real tank reaches either end: a room around freezing with no heater, or a room near 50 °C.
+8. **Validate.** Advance time, then clamp any negative or non-finite values (inorganic carbon included; alkalinity may be slightly negative, see §5.1). Each correction is logged and recorded. Then the pH is solved from the water's new alkalinity and carbon (§5.1).
 
 Factors: T-factor = `NitrificationTemperatureCoefficient`^(T − 25 °C), clamped to 0.05..1.6. The pH factor is 1 at pH ≥ 7.0, falls linearly to 0.1 at pH 6.0 and on to 0 at `NitrificationStoppedPh` (5.0, M10): a tank whose KH has run out acidifies until its bacteria stall.
 
@@ -230,6 +244,11 @@ In the game, Replace puts in fresh media with the tank catalog's current values 
   - In the game, the filtration panel offers the tank's media catalog (`UAquariaFilterMediaCatalog`): fine floss for the sponge, zeolite for the carbon, and fresh carbon for an inert chemical slot. A swap that throws bacteria away asks the player to confirm first.
   - It goes through `FAquariaSimulation::ReplaceTankMedia` and `UAquariaSimulationSubsystem::ReplaceFilterMedia`.
 
+- **Heater actions** (M12). The equipment panel reaches them through `FAquariaSimulation` (`SetTankHeaterSetpoint`, `SetTankHeaterPowered`, `ReplaceTankHeater`), which refuses an unknown tank or heater with a warning and changes nothing.
+  - **SetHeaterSetpoint** turns the thermostat, kept on the heater's dial (18–32 °C). The panel turns it 0.5 °C a click; the HUD refuses a setting off the dial rather than clamping it, and says which fish a setting does not suit.
+  - **SetHeaterPowered** switches the heater on or off. Off, it never heats and the water drifts toward the room. The panel asks the player to confirm switching it off.
+  - **ReplaceHeater** puts a heater of another model in one's place. It keeps the heater's id, switch and setpoint (kept on the new dial) and starts a new energy meter. In the game, the tank swaps only to the catalog's heaters that fit (`AAquariaTankActor::CanFitHeater`: enough water above the substrate, clear of the filter's pipes and of the aquascape).
+  - A tank's setup installs its starting heater; a version 7 save takes the setup's heater on load. Installing a heater in a tank without one is not offered yet (Phase 5, with purchasing).
 - **RemoveDeadFish** (M9) takes every dead fish out of the tank. The nitrogen still in the bodies leaves the system (a ledger sink); the ammonia they already released stays in the water. The fish panel's "Remove dead fish" button and advice reach it through `FAquariaSimulation::RemoveDeadFish(TankId)`.
 - **SetSpecies** (M9) adds or replaces species table entries. The tank actor sends one entry per stocked species, from its content, when the tank starts and after every load. `FAquariaSimulation::SetSpecies` refuses an invalid or repeated entry, changing nothing.
 - **TrimPlant(item)** (M7) cuts a plant larger than `TrimTargetFullness` (0.8 of full-grown) back to it. The nitrogen in the cuttings leaves the tank (a ledger sink). `TrimAllPlants` does this for every plant. The plants panel offers Trim on plants more than 5% above the target and tells the player to trim overgrown plants (above 110%).
@@ -399,11 +418,26 @@ Figures come from `Aquaria.Scenario.SliceTankTannins`: the slice kept with its w
 
 **Balancing note (M7).** Shed plant leaves first became suspended particulates, like uneaten food. With 12 plants shedding, the sponge clogged 95% by day 10 and fully by day 14, and clarity fell to 31% on day 14 and 0% on day 30. Fallen leaves in a real tank mostly settle and rot where they land, so shed leaves now settle on the substrate as plant litter that rots into ammonia (§5, steps 2 and 3) and never reaches the filter. The sponge's rhythm (49% on day 10, full by day 30) and clarity (65% on day 30) are then close to the plant-less tank's again.
 
+### 7.5 Heat (M12, default tuning)
+Figures come from `Aquaria.Scenario.SliceTankHeater`: the slice (227 L, heat loss 14.7 W/K, a room of 21 ± 2 °C, the 200 W heater set to 25 °C, the 10 W filter pump) kept as in §7.1. Unit figures come from `Aquaria.Sim.Heat.*`.
+
+| Situation | Result |
+|---|---|
+| Heater on, 3 days | The water stays at 24.75–25.26 °C, its switching band. The heater heats 26.9% of the time and uses 1.29 kWh a day; the equipment panel's estimate is 1.29 kWh and 26.9% (53.8 W on average, 83.2 W at the coldest hour, 04:00). No fish is stressed. |
+| Heater switched off, 2 days | The water is below the pearl gouramis' 24 °C within a day (21.99 °C after one day) and near the room after two (21.20 °C at 09:00; it settles around 21.3 °C, the pump's 5 W of heat keeping it a third of a degree above the room's mean). The gouramis are harmed once their stress passes the harm threshold, about 2 °C below their range: their lowest health is 0.95 after two days. Neons (from 20 °C) are not harmed. The water panel says to switch the heater on. |
+| Switched on again, 3 days | The water is back at 25.12 °C within a day. Stress lags, so the gouramis go on losing health for some hours (lowest 0.90); they are fully healthy again by the third day. |
+| Thermal time constant | 17.9 h for the slice: the water closes 63% of a gap to where it is heading in that time, so a switched-off heater or a new setpoint takes most of a day to show. |
+
+**Balancing note (M12).**
+- The heat-loss coefficients (glass 6, surface 8, floor 2 W/(m² K)) are approximate figures for a covered glass tank in still room air. They make the slice's 200 W heater comfortably strong (83 W needed at the coldest hour) and a 50 W heater visibly too weak, as the equipment's descriptions say. A 100 W heater holds the slice through the night with a small margin.
+- The room's ± 2 °C swing keeps a heater's duty changing over the day, so the panel's "heats about 27% of the time" is an average the player can check against the status line.
+- The heater's switching band (0.5 °C) is the water's visible wobble; the fish's tolerance ranges are several degrees wide, so a working heater never stresses them.
+
 ## 8. Simplifications (intentional, gameplay-first)
 - The tank is well mixed, and there is no settling of particulates onto the substrate. Shed plant leaves are the exception: they settle as litter, which is not drawn, not cleanable yet (substrate vacuuming arrives with maintenance) and not removed by water changes.
 - Food is eaten instantly when offered: the simulation decides at the moment of feeding which fish eat how much. The visible pellets and the fish chasing them (M2) only show that outcome and never change the simulation.
 - Fish physiology uses shared tuning values. Species data supplies each fish's body mass, which scales its ration, waste and respiration.
-- Temperature is an input: no heater or ambient drift yet.
+- Heat (M12) is one well-mixed water temperature losing heat to the room through a single heat-loss figure (W/K). There are no layers or hot spots near the heater, no lid or cover choice, no evaporation loss of water (evaporation is folded into the surface's heat loss), and the glass, substrate and decorations store no heat. The room follows a fixed daily cosine: no seasons, weather or heating schedule. A heater has no warm-up or lag, all its power heats the water, and its thermostat reads the water exactly. Half of a running pump's power heats the water (`PumpHeatToWaterFraction`, a *placeholder*). Nothing can cool the water: a room warmer than the setpoint warms it (the panel says so). The equipment panel's daily figures assume the water stays at the setpoint (a quasi-steady estimate, sampled every 15 minutes). A heater too weak to hold the setpoint with the room at its mean counts as running all day. One that holds it at the mean but not at night is credited only for the hours it is short, not for warming the water back up afterwards, so in a room with a wide daily swing it runs more than the panel says. Water changes add water at the tank's own temperature. There is no ice or boiling: the water stays within 0–50 °C.
 - The pH (M10) comes from carbonate chemistry alone: alkalinity is all carbonate, hydroxide and protons (no phosphate, borate or humic acids, so driftwood, peat and leaves do not soften or acidify the water), activities equal concentrations (no ionic strength), and there is no general hardness (calcium and magnesium), no mineral dissolution from substrate or rocks, and no sodium from buffer. CO2 is the only gas besides oxygen, every respiration and photosynthesis trades one CO2 per O2 (`RespiratoryQuotient` 1), and the room's CO2 and the source water's KH and pH are fixed. Algae are not limited by CO2. There is no CO2 injection yet (Phase 4 equipment). Fish are not harmed by CO2 itself: the levels a tank without injection reaches (a few mg/L) are harmless, and the panel shows CO2 only in the pH's explanation.
 - Fish health (M9) is one health value and one stress value per fish, driven by the stressors of §5 step 1. There are no diseases, parasites or injuries, no growth or ageing, no breeding, no species-specific sensitivity (every species shares the stress thresholds; species differ by their tolerated ranges, group size, size and temperament) and no acclimatization. Stressors combine as independent probabilities. Harassment depends only on aggression and adult length, not on numbers, hiding places or territory. Nitrate harms slowly and late. Resilience only slows health loss, not recovery. A fish that dies sinks straight down in the view and rests on the bottom or on whatever it lands on, plants included.
 - Nitrogen leaves the tank only through water changes, cleaning, retention in fish tissue, and trimmed or removed plants. There's no denitrification.
@@ -467,7 +501,7 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
 ## 9. Deferred, and where it lands
 - Chemical media: done in M11 (activated carbon and zeolite, saturation, exhaustion warnings, replacement, swapping media of the same process), with the limits listed in §8.
 - Plants: done in M7 (growth, light schedule, nitrogen uptake including nitrate, oxygen, shedding, trimming), with the limits listed in §8. Algae: done in M8 (film and floating algae, plant competition, scrubbing, green water), with the limits listed in §8. Fish health and stress: done in M9, with the limits listed in §8. Alkalinity, CO2 and pH: done in M10 (the KH buffer used up by nitrification, CO2 from respiration, plants and the air, pH solved from both, buffer dosing), with the limits listed in §8. CO2 injection, general hardness and water conditioners: Phase 4 equipment and content.
-- Heater, lights as equipment (replacing the placeholder schedule), oxygenation, pump and media wear, equipment faults: Phase 4.
+- Heater and room temperature: done in M12 (thermostat, room cycle, pump heat, setpoint, switch and swaps, the equipment panel), with the limits listed in §8. Installing a heater in a tank without one, several heaters per tank in the game, and cooling: Phase 5 with purchasing and equipment content. Lights as equipment (replacing the placeholder schedule) and oxygenation: M13. Pump and media wear, heater and other equipment faults: M15.
 - Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
 - Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
 
@@ -519,4 +553,9 @@ Additional tests:
     - `Aquaria.Content.*` covers media assets and the catalog matching `Data/filter_media.json`, media, tannin and setup validation, and the setup's starting tannins.
   - Saves:
     - `Aquaria.Save.*`: version 7 saves organics, media and tannins; version 6 saves load with clear water, media as they were, and no tannins.
+- Heat (M12):
+  - Simulation: `Aquaria.Sim.Heat.WaterFollowsTheRoom` (the exact solution against small steps, the time constant, pump heat, the room's daily cycle, heat balancing, fixed temperature without a heat loss), `Aquaria.Sim.Heat.ThermostatHoldsTheSetpoint` (the switching band, duty, energy against the loss, switching off and on, a weak heater, a warm room, two heaters), `Aquaria.Sim.Heat.HeaterActions` (setpoint, switch, swap, validation, the heat loss of a tank's size) and `Aquaria.Sim.Host.HeatersAndClimate` (the host's refusals). `Aquaria.Scenario.SliceTankHeater` gives the figures in §7.5.
+  - In the game: `Aquaria.UI.Panels.EquipmentView` (the room, water and need texts, heater cards, swaps, every warning, and the water panel's temperature explanation and advice), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (the heater chip, the equipment panel's buttons and confirmation), `Aquaria.World.Heater` (the drawn heater, fit and placement checks, swaps, the HUD's actions and refusals, save and load, and a version 7 save) and `Aquaria.World.HudPanelsAndPicking` (the panel cycle).
+  - Content: `Aquaria.Content.ImportedEquipmentMatchesJson` (the heaters and their catalog against `Data/equipment.json`), `Aquaria.Content.HeaterLayoutIsCompact` (where it stands, its size and its clearances), and `Aquaria.Content.TankStartingState` (the setup's room, heat loss and heater, and their validation).
+  - Saves: `Aquaria.Save.*`: version 8 saves the room, heat loss and heaters; version 7 saves load with a room as warm as their water, a fixed temperature until the tank sets its heat loss, and the setup's heater.
 - Algae (M8), `Aquaria.Sim.Algae.*`: growth needs light and nitrogen; plants compete; capacity, seed and die-off; nitrogen balance with algae growing, dying and scrubbed; scrubbing; floating algae pass the filter, are diluted by water changes and cloud the water; tuning validation. `Aquaria.Scenario.SliceTankAlgae` gives the figures above. In the game: `Aquaria.UI.Panels.AlgaeView` (the algae panel and the water panel's clarity cause), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget, chip and scrub action), `Aquaria.World.Plants` (algae drawn on load, scrubbing through the HUD) and `Aquaria.Save.*` (version 4 saves algae; version 3 saves load with clean glass).

@@ -1,11 +1,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AquariaSimTuning.h"
 #include "AquariaTankState.h"
 #include "Tank/AquariaTankGeometry.h"
 #include "AquariaTankSetup.generated.h"
 
+class UAquariaEquipmentCatalog;
 class UAquariaFilterMediaCatalog;
+class UAquariaHeaterDefinition;
 class UAquariaFilterModelDefinition;
 class UAquariaScapeCatalog;
 class UAquariaScapeItemDefinition;
@@ -66,6 +69,29 @@ struct AQUARIA_API FAquariaTankSetup
 	/** Starting water temperature, degC. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Water", meta = (ClampMin = "0", ClampMax = "40"))
 	double TemperatureC = 25.0;
+
+	/**
+	 * The room the tank stands in: its temperature through the day (M12). The water drifts towards
+	 * it; a heater holds it warmer. Applied to the tank's state every time the tank starts, so a
+	 * change here reaches saved games too.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Heat")
+	FAquariaRoomClimate Room;
+
+	/**
+	 * The heater the tank starts with (M12). Without one the water follows the room. A new game, and
+	 * a save made before heaters (version 7 or older), gets it.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Heat")
+	TObjectPtr<UAquariaHeaterDefinition> HeaterModel;
+
+	/** The heater's starting setpoint, degC; must be on its dial. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Heat", meta = (ClampMin = "0", ClampMax = "40"))
+	double HeaterSetpointC = 25.0;
+
+	/** The equipment the player can swap in (heaters so far). Without a catalog the heater cannot be swapped. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Heat")
+	TObjectPtr<UAquariaEquipmentCatalog> EquipmentCatalog;
 
 	/** Starting pH; with KhDkh it sets the water's starting inorganic carbon (afterwards the pH follows the simulation). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Water", meta = (ClampMin = "0", ClampMax = "14"))
@@ -133,12 +159,31 @@ namespace AquariaTankSetup
 
 	/**
 	 * Checks the setup and its content. Errors make the setup unusable; warnings are shown but
-	 * do not stop the tank (e.g. a species outside its preferred water range).
+	 * do not stop the tank (e.g. a species outside its preferred water range). Tuning (default
+	 * values when null) sizes the heat a heater must give.
 	 */
-	AQUARIA_API bool Validate(const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition* FilterModel, TArray<FString>& OutErrors, TArray<FString>& OutWarnings);
+	AQUARIA_API bool Validate(const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition* FilterModel, TArray<FString>& OutErrors, TArray<FString>& OutWarnings, const FAquariaSimTuning* Tuning = nullptr);
 
 	/** Stable filter id of a tank's (single) filter. */
 	AQUARIA_API FGuid MakeFilterId(const FGuid& TankId);
+
+	/** Stable id of a tank's (single) heater. */
+	AQUARIA_API FGuid MakeHeaterId(const FGuid& TankId);
+
+	/**
+	 * Heat the tank loses per degC its water is warmer than the room, W/K, from the geometry: the
+	 * glass up to the water level, the surface and the floor (FAquariaTankSimulator::GetHeatLossWPerK).
+	 */
+	AQUARIA_API double GetHeatLossWPerK(const FAquariaTankGeometry& Geometry, const FAquariaSimTuning& Tuning);
+
+	/**
+	 * Heat a heater must give to hold the water at SetpointC when the room is coldest, W: what the
+	 * tank loses then, less what the filter's pump gives while it runs (never below 0).
+	 */
+	AQUARIA_API double GetHeatNeededAtColdestW(const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition* FilterModel, double SetpointC, const FAquariaSimTuning& Tuning);
+
+	/** The setup's heater as the tank starts with it (HeaterModel at HeaterSetpointC), or an invalid id without a model. */
+	AQUARIA_API FAquariaHeaterState BuildHeater(const FGuid& TankId, const FAquariaTankSetup& Setup);
 
 	/** Stable id of the Ordinal-th starting fish of a species in a tank. */
 	AQUARIA_API FGuid MakeFishId(const FGuid& TankId, FName SpeciesId, int32 Ordinal);
@@ -155,8 +200,9 @@ namespace AquariaTankSetup
 
 	/**
 	 * Builds the tank's starting simulation state, with the starting aquascape's plants at
-	 * InitialPlantFullness. Every id derives from TankId, so building twice gives identical
-	 * states. Call only with a setup that passed Validate().
+	 * InitialPlantFullness, the room and the heater. Every id derives from TankId, so building twice
+	 * gives identical states. Tuning (default values when null) sizes the tank's heat loss. Call
+	 * only with a setup that passed Validate().
 	 */
-	AQUARIA_API FAquariaTankState BuildInitialState(const FGuid& TankId, const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition& FilterModel);
+	AQUARIA_API FAquariaTankState BuildInitialState(const FGuid& TankId, const FAquariaTankSetup& Setup, const UAquariaFilterModelDefinition& FilterModel, const FAquariaSimTuning* Tuning = nullptr);
 }

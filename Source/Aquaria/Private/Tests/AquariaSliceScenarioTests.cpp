@@ -21,6 +21,7 @@
 #include "Engine/World.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankActor.h"
+#include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFilterView.h"
 #include "UI/AquariaWaterHistory.h"
 #include "UI/AquariaWaterView.h"
@@ -136,6 +137,8 @@ namespace AquariaSliceScenario
 	struct FReading
 	{
 		double Day = 0.0;
+		/** The water's temperature, degC. */
+		double TemperatureC = 0.0;
 		double AmmoniaNH3 = 0.0;
 		double NitriteNO2 = 0.0;
 		double NitrateNO3 = 0.0;
@@ -170,6 +173,7 @@ namespace AquariaSliceScenario
 	{
 		FReading Reading;
 		Reading.Day = Tank.SimTimeSeconds / Day;
+		Reading.TemperatureC = Tank.Water.TemperatureC;
 		Reading.AmmoniaNH3 = AmmoniaNH3(Tank.Water);
 		Reading.NitriteNO2 = NitriteNO2(Tank.Water);
 		Reading.NitrateNO3 = NitrateNO3(Tank.Water);
@@ -209,8 +213,8 @@ namespace AquariaSliceScenario
 
 	FString Describe(const FReading& Reading)
 	{
-		return FString::Printf(TEXT("Day %4.1f: ammonia %.3f, nitrite %.3f, nitrate %.1f mg/L | O2 %.2f mg/L | pH %.2f, KH %.2f, CO2 %.2f mg/L | clarity %.0f%% | flow %.0f L/h, clogging %.0f%% | bacteria %.0f%% mature | glass algae %.0f%%, floating algae %.2f mg/L (%.0f%% clear) | organics %.2f mg/L (tint %.1f%% clear)%s | fish %d alive, %d dead, health >= %.2f, stress <= %.2f"),
-			Reading.Day, Reading.AmmoniaNH3, Reading.NitriteNO2, Reading.NitrateNO3, Reading.OxygenMgPerL, Reading.Ph, Reading.KhDkh, Reading.CarbonDioxideMgPerL,
+		return FString::Printf(TEXT("Day %4.1f: water %.2f C | ammonia %.3f, nitrite %.3f, nitrate %.1f mg/L | O2 %.2f mg/L | pH %.2f, KH %.2f, CO2 %.2f mg/L | clarity %.0f%% | flow %.0f L/h, clogging %.0f%% | bacteria %.0f%% mature | glass algae %.0f%%, floating algae %.2f mg/L (%.0f%% clear) | organics %.2f mg/L (tint %.1f%% clear)%s | fish %d alive, %d dead, health >= %.2f, stress <= %.2f"),
+			Reading.Day, Reading.TemperatureC, Reading.AmmoniaNH3, Reading.NitriteNO2, Reading.NitrateNO3, Reading.OxygenMgPerL, Reading.Ph, Reading.KhDkh, Reading.CarbonDioxideMgPerL,
 			Reading.ClarityPercent, Reading.FlowLph, Reading.CloggingPercent, Reading.MaturityPercent,
 			Reading.GlassAlgaePercent, Reading.GreenAlgaeMgPerL, Reading.GreenClarityPercent,
 			Reading.OrganicsMgPerL, Reading.TintClarityPercent,
@@ -231,6 +235,9 @@ namespace AquariaSliceScenario
 		double MinPh = 14.0;
 		double MaxPh = 0.0;
 		double MinKhDkh = std::numeric_limits<double>::max();
+		/** The water temperature's range at the ends of the steps, degC. */
+		double MinTemperatureC = std::numeric_limits<double>::max();
+		double MaxTemperatureC = std::numeric_limits<double>::lowest();
 		/** The lowest health and highest stress any living fish had at the end of a step. */
 		double LowestHealth = 1.0;
 		double HighestStress = 0.0;
@@ -363,6 +370,8 @@ namespace AquariaSliceScenario
 					Run.MinPh = FMath::Min(Run.MinPh, Tank.Water.Ph);
 					Run.MaxPh = FMath::Max(Run.MaxPh, Tank.Water.Ph);
 					Run.MinKhDkh = FMath::Min(Run.MinKhDkh, Tank.Water.GetKhDkh());
+					Run.MinTemperatureC = FMath::Min(Run.MinTemperatureC, Tank.Water.TemperatureC);
+					Run.MaxTemperatureC = FMath::Max(Run.MaxTemperatureC, Tank.Water.TemperatureC);
 					if (Tank.Water.GetDissolvedOxygenMgPerL() < Run.MinOxygenMgPerL)
 					{
 						Run.MinOxygenMgPerL = Tank.Water.GetDissolvedOxygenMgPerL();
@@ -396,8 +405,8 @@ namespace AquariaSliceScenario
 				Test.AddInfo(FString::Printf(TEXT("%s %s"), Label, *Describe(Run.Daily[DayNumber])));
 			}
 		}
-		Test.AddInfo(FString::Printf(TEXT("%s peaks: ammonia %.3f mg/L (day %.2f), nitrite %.3f mg/L (day %.2f), lowest O2 %.2f mg/L (day %.2f), pH %.2f-%.2f, lowest KH %.2f; %d feedings, %.0f of %.0f mg eaten; fish: lowest health %.3f, highest stress %.3f, %d died"),
-			Label, Run.MaxAmmoniaNH3, Run.MaxAmmoniaDay, Run.MaxNitriteNO2, Run.MaxNitriteDay, Run.MinOxygenMgPerL, Run.MinOxygenDay, Run.MinPh, Run.MaxPh, Run.MinKhDkh,
+		Test.AddInfo(FString::Printf(TEXT("%s peaks: water %.2f..%.2f C, ammonia %.3f mg/L (day %.2f), nitrite %.3f mg/L (day %.2f), lowest O2 %.2f mg/L (day %.2f), pH %.2f-%.2f, lowest KH %.2f; %d feedings, %.0f of %.0f mg eaten; fish: lowest health %.3f, highest stress %.3f, %d died"),
+			Label, Run.MinTemperatureC, Run.MaxTemperatureC, Run.MaxAmmoniaNH3, Run.MaxAmmoniaDay, Run.MaxNitriteNO2, Run.MaxNitriteDay, Run.MinOxygenMgPerL, Run.MinOxygenDay, Run.MinPh, Run.MaxPh, Run.MinKhDkh,
 			Run.Feedings, Run.EatenMg, Run.FoodMg, Run.LowestHealth, Run.HighestStress, Run.Report.Deaths.Num()));
 	}
 
@@ -586,6 +595,103 @@ bool FAquariaSliceFilterOutageTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("After power returns, ammonia is safe again within 4 days"), RecoveryEnd.AmmoniaNH3 < SafeAmmoniaNH3MgPerL);
 	TestTrue(TEXT("After power returns, nitrite is safe again within 4 days"), RecoveryEnd.NitriteNO2 < SafeNitriteNO2MgPerL);
 	TestModelHealthy(*this, TEXT("Recovery"), RecoveryRun, Outage);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSliceHeaterTest, "Aquaria.Scenario.SliceTankHeater", AquariaTest::Flags)
+
+bool FAquariaSliceHeaterTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSliceScenario;
+	FSliceTank Slice;
+	if (!LoadSliceTank(*this, Slice))
+	{
+		return false;
+	}
+	const FAquariaSimTuning Tuning;
+	FAquariaTankState Tank = Slice.Start;
+	if (!TestEqual(TEXT("The slice tank has one heater"), Tank.Heaters.Num(), 1) || !TestTrue(TEXT("...switched on"), Tank.Heaters[0].bPowered))
+	{
+		return false;
+	}
+	const FGuid HeaterId = Tank.Heaters[0].HeaterId;
+	const double SetpointC = Tank.Heaters[0].SetpointC;
+	const FName Gourami(TEXT("species.pearl_gourami"));
+	const FName Neon(TEXT("species.neon_tetra"));
+	const FAquariaTankSpecies* GouramiSpecies = Tank.FindSpecies(Gourami);
+	if (!TestNotNull(TEXT("The slice tank keeps pearl gouramis"), GouramiSpecies) || !TestNotNull(TEXT("...and neon tetras"), Tank.FindSpecies(Neon)))
+	{
+		return false;
+	}
+	const double GouramiMinC = GouramiSpecies->Sim.TemperatureC.Min;
+	const auto LowestHealthOf = [&Tank](FName SpeciesId)
+	{
+		double Lowest = 1.0;
+		for (const FAquariaFishState& Fish : Tank.Fish)
+		{
+			Lowest = Fish.SpeciesId == SpeciesId ? FMath::Min(Lowest, Fish.Health) : Lowest;
+		}
+		return Lowest;
+	};
+	const auto HarmedByTemperature = [&Tank](FName SpeciesId)
+	{
+		return Tank.Fish.ContainsByPredicate([SpeciesId](const FAquariaFishState& Fish) { return Fish.SpeciesId == SpeciesId && Fish.HarmCause == EAquariaStressor::Temperature; });
+	};
+
+	// Heater on: the thermostat holds the water in its band through the room's cool nights, and
+	// the energy it uses matches what the equipment panel estimates.
+	const int32 OnDays = 3;
+	const FRun OnRun = RunDays(Tank, Tuning, Slice, OnDays);
+	LogDays(*this, TEXT("Heater on:"), OnRun, { 1, 3 });
+	const FAquariaHeaterState& Held = Tank.Heaters[0];
+	TestTrue(FString::Printf(TEXT("The heater holds the water within its thermostat's band (%.2f..%.2f C)"), OnRun.MinTemperatureC, OnRun.MaxTemperatureC),
+		OnRun.MinTemperatureC >= Held.GetSwitchOnC() - 0.05 && OnRun.MaxTemperatureC <= Held.GetSwitchOffC() + 0.05);
+	const FAquariaHeatNeed Estimate = AquariaEquipmentView::GetHeatNeed(Tank, Tuning, SetpointC, Held.PowerW);
+	const double KWhPerDay = Held.EnergyUsedWh / 1000.0 / OnDays;
+	AddInfo(FString::Printf(TEXT("Heater on: %.3f kWh a day, heating %.1f%% of the time (the panel estimates %.3f kWh, %.1f%%: %.1f W on average, %.1f W at the coldest hour); thermal time constant %.1f h"),
+		KWhPerDay, 100.0 * OnRun.Report.HeaterOnSeconds / (OnDays * Day), Estimate.KWhPerDay, 100.0 * Estimate.Duty, Estimate.AverageW, Estimate.ColdestW,
+		FAquariaTankSimulator::GetThermalTimeConstantHours(Tank, Tuning)));
+	TestTrue(FString::Printf(TEXT("It uses about the energy the equipment panel estimates (%.2f kWh a day; estimate %.2f)"), KWhPerDay, Estimate.KWhPerDay),
+		Estimate.KWhPerDay > 0.0 && FMath::Abs(KWhPerDay - Estimate.KWhPerDay) <= 0.1 * Estimate.KWhPerDay);
+	TestFalse(TEXT("No fish is harmed by the temperature"), HarmedByTemperature(Gourami) || HarmedByTemperature(Neon));
+	TestModelHealthy(*this, TEXT("Heater on"), OnRun, Tank);
+
+	// Switched off: the water cools toward the room. Within two days the pearl gouramis (the
+	// warmest-water fish) are being harmed; the neons, which tolerate cooler water, are not. Harm
+	// starts only once the cold stresses them past the harm threshold (about 2 degC below their
+	// range), so after two days it has just begun; stress lags, so it goes on a while after the
+	// heater is back on.
+	const double EnergyBeforeWh = Tank.Heaters[0].EnergyUsedWh;
+	TestTrue(TEXT("The heater switches off"), FAquariaTankSimulator::SetHeaterPowered(Tank, HeaterId, false));
+	const FRun OffRun = RunDays(Tank, Tuning, Slice, 2);
+	LogDays(*this, TEXT("Heater off:"), OffRun, { 1, 2 });
+	const double SettleC = FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Tank.Room.MeanTemperatureC, 0.0);
+	TestEqual(TEXT("A switched-off heater uses no energy"), Tank.Heaters[0].EnergyUsedWh, EnergyBeforeWh, 1e-9);
+	TestTrue(FString::Printf(TEXT("Within a day the water is colder than the gouramis tolerate (%.2f C, below %.1f C)"), OffRun.Daily[1].TemperatureC, GouramiMinC),
+		OffRun.Daily[1].TemperatureC < GouramiMinC);
+	TestTrue(FString::Printf(TEXT("It settles near what the room and the pump keep it at (%.2f C; about %.2f C)"), OffRun.Daily.Last().TemperatureC, SettleC),
+		FMath::Abs(OffRun.Daily.Last().TemperatureC - SettleC) <= 1.0);
+	TestTrue(FString::Printf(TEXT("It never gets colder than the room at its coldest (lowest %.2f C)"), OffRun.MinTemperatureC), OffRun.MinTemperatureC >= Tank.Room.GetColdestC());
+	const double GouramiHealthOff = LowestHealthOf(Gourami);
+	TestTrue(FString::Printf(TEXT("The cold is harming the gouramis (lowest health %.3f)"), GouramiHealthOff), HarmedByTemperature(Gourami) && GouramiHealthOff < 0.99);
+	TestFalse(TEXT("...but not the neons"), HarmedByTemperature(Neon));
+	TestEqual(TEXT("No fish dies in two days"), OffRun.Report.Deaths.Num(), 0);
+	FText Explanation;
+	FText Action;
+	AquariaEquipmentView::ExplainTemperature(Tank, Tuning, GouramiMinC, 26.0, EAquariaWaterBand::Danger, Explanation, Action);
+	TestTrue(FString::Printf(TEXT("The water panel says to switch the heater on (\"%s\")"), *Action.ToString()), Action.ToString().Contains(TEXT("Switch the heater on")));
+	TestModelHealthy(*this, TEXT("Heater off"), OffRun, Tank);
+
+	// Switched on again: the water warms back into the band within a day and the gouramis recover.
+	TestTrue(TEXT("The heater switches on again"), FAquariaTankSimulator::SetHeaterPowered(Tank, HeaterId, true));
+	const FRun BackRun = RunDays(Tank, Tuning, Slice, 3);
+	LogDays(*this, TEXT("Heater back on:"), BackRun, { 1, 3 });
+	TestTrue(FString::Printf(TEXT("Within a day the water is back at the setpoint (%.2f C)"), BackRun.Daily[1].TemperatureC),
+		FMath::Abs(BackRun.Daily[1].TemperatureC - SetpointC) <= 0.5 * Tank.Heaters[0].ThermostatBandC + 0.05);
+	TestFalse(TEXT("The cold no longer harms the gouramis"), HarmedByTemperature(Gourami));
+	TestTrue(FString::Printf(TEXT("...and they recover (lowest health %.2f, was %.2f)"), LowestHealthOf(Gourami), GouramiHealthOff), LowestHealthOf(Gourami) > GouramiHealthOff);
+	TestEqual(TEXT("No fish died"), BackRun.Report.Deaths.Num(), 0);
+	TestModelHealthy(*this, TEXT("Heater back on"), BackRun, Tank);
 	return true;
 }
 
