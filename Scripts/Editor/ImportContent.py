@@ -12,17 +12,20 @@
   UAquariaFeederDefinition for "feeder"), and
   /Game/Aquaria/Data/Equipment/<catalog_asset_name> (UAquariaEquipmentCatalog) listing every entry
   in file order, and every filter model of filter_models.json (its Filters, in that file's order)
+- Data/objectives.json    -> /Game/Aquaria/Data/Objectives/<asset_name> (UAquariaObjectiveDefinition), and
+  /Game/Aquaria/Data/Objectives/<catalog_asset_name> (UAquariaObjectiveCatalog) listing every objective
+  in file order
 - Data/tank_setup.json    -> the single AAquariaTankActor in the startup map (created if missing),
   including its TankId (tank_id), so the startup tank's identity is reproducible, its aquascape
   catalog and starting aquascape, its filter media catalog, its room, its heater, light, air
-  pump and feeder, and its equipment catalog.
+  pump and feeder, its equipment catalog and the objective catalog.
 
 The import runs in stages and writes nothing unless every stage succeeds:
-1. Check all six data files: known and required fields, value types, ids, references.
+1. Check all seven data files: known and required fields, value types, ids, references.
    Every problem is listed at once.
 2. Load the map and find (or spawn) the tank.
-3. Apply species, media, filter, aquascape item and equipment values to their assets, and the media,
-   items and equipment to their catalogs, in memory.
+3. Apply species, media, filter, aquascape item, equipment and objective values to their assets, and
+   the media, items, equipment and objectives to their catalogs, in memory.
 4. Apply tank_setup.json to the tank, in memory.
 5. Validate every asset and the tank with the editor's data validation (the same checks the
    game runs; placeholder data is a warning, not an error).
@@ -46,6 +49,7 @@ FILTER_PATH = "/Game/Aquaria/Data/Filters"
 MEDIA_PATH = "/Game/Aquaria/Data/Media"
 SCAPE_PATH = "/Game/Aquaria/Data/Scape"
 EQUIPMENT_PATH = "/Game/Aquaria/Data/Equipment"
+OBJECTIVES_PATH = "/Game/Aquaria/Data/Objectives"
 SUPPORTED_SCHEMA = 1
 
 ID_PATTERN = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)+$")
@@ -267,6 +271,21 @@ EQUIPMENT_KIND_INTEGERS = {"feeder": ("max_feedings_per_day", "life_feedings")}
 EQUIPMENT_KIND_NUMBER_LISTS = {"feeder": ("default_feeding_hours",)}
 EQUIPMENT_KIND_COLORS = {"light": ("light_color",)}
 EQUIPMENT_KIND_ENUMS = {"air_pump": {"default_mode": "AquariaAirPumpMode"}}
+OBJECTIVE_FIELDS = ("id", "asset_name", "display_name", "data_status", "description", "hint", "kind", "requires", "condition", "reward")
+# Each kind of objective (M19) reads these values from its "condition" object, and no others
+# (AquariaObjectiveKind; the C++ validation checks their ranges).
+OBJECTIVE_KIND_FIELDS = {
+    "steady_water": ("hold_hours",),
+    "nitrogen_cycle": ("min_bio_maturity", "hold_hours"),
+    "school_kept": ("min_health", "hold_hours"),
+    "planted_community": ("min_plants", "min_plant_fullness", "min_species", "hold_hours"),
+    "clear_water": ("min_bio_maturity", "hold_hours"),
+    "cleared_clog": ("clog_load_fraction", "clean_load_fraction", "min_bio_maturity"),
+    "care_days": ("days", "min_care"),
+    "reputation": ("min_reputation",),
+}
+OBJECTIVE_INTEGER_FIELDS = ("min_plants", "min_species", "days")
+REWARD_FIELDS = ("coins", "reputation", "label")
 ROOM_FIELDS = ("mean_temperature_c", "daily_swing_c", "warmest_hour")
 TANK_FIELDS = ("schema_version", "notes", "map", "actor_label", "tank_id", "location_cm", "yaw_deg", "filter_model",
                "geometry", "water", "room", "heater", "light", "air_pump", "feeder", "filter_start", "initial_hunger", "initial_plant_fullness",
@@ -476,6 +495,53 @@ def check_scape_file(data, problems):
     return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
 
 
+def check_objectives_file(data, problems):
+    checker = Checker("objectives.json", problems)
+    entries = checker.header(data, "objectives", ("catalog_asset_name",))
+    if isinstance(data, dict):
+        checker.asset_name(data, "catalog_asset_name", "")
+    ids = {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+    for index, entry in enumerate(entries):
+        where = entry_where(index, entry)
+        entry = checker.fields(entry, where, "", OBJECTIVE_FIELDS)
+        if entry is None:
+            continue
+        objective_id = checker.identifier(entry, "id", where)
+        if objective_id is not None and not objective_id.startswith("objective."):
+            checker.report(where, "id", f"must start with 'objective.' (is {objective_id!r})")
+        checker.asset_name(entry, "asset_name", where)
+        for key in ("display_name", "description", "hint"):
+            checker.text(entry, key, where)
+        checker.enum(entry, "data_status", where, unreal.AquariaDataStatus)
+        kind_name = checker.enum(entry, "kind", where, unreal.AquariaObjectiveKind)
+        for required_index, required in enumerate(checker.items(entry, "requires", where)):
+            field = f"requires[{required_index}]"
+            if not isinstance(required, str) or ID_PATTERN.match(required) is None:
+                checker.report(where, field, f"must be an objective id (is {kind(required)}: {required!r})")
+            elif required not in ids:
+                checker.report(where, field, f"'{required}' is not an objective in this file")
+            elif required == objective_id:
+                checker.report(where, field, "names the objective itself")
+        wanted = OBJECTIVE_KIND_FIELDS.get(str(kind_name).lower()) if kind_name is not None else None
+        if wanted is not None and "condition" in entry:
+            condition = checker.fields(entry["condition"], where, "condition", wanted)
+            for key in wanted:
+                if key in OBJECTIVE_INTEGER_FIELDS:
+                    checker.integer(condition, key, where, "condition.")
+                else:
+                    checker.number(condition, key, where, "condition.")
+        if "reward" in entry:
+            reward = checker.fields(entry["reward"], where, "reward", REWARD_FIELDS)
+            check_price(checker, reward, "coins", where, "reward.")
+            checker.number(reward, "reputation", where, "reward.")
+            checker.text(reward, "label", where, "reward.")
+    check_unique(checker, entries, "id", "id")
+    check_unique(checker, entries, "asset_name", "asset_name")
+    if isinstance(data, dict) and any(isinstance(entry, dict) and entry.get("asset_name") == data.get("catalog_asset_name") for entry in entries):
+        checker.report("", "catalog_asset_name", "repeats an objective's asset_name")
+    return ids
+
+
 def check_tank_file(data, problems, species_ids, filter_ids, scape_ids, equipment_ids):
     checker = Checker("tank_setup.json", problems)
     setup = checker.fields(data, "", "", TANK_FIELDS)
@@ -556,12 +622,13 @@ def check_tank_file(data, problems, species_ids, filter_ids, scape_ids, equipmen
 
 
 def read_and_check_data():
-    """Stage 1: reads all six files and raises one error listing every problem."""
+    """Stage 1: reads all seven files and raises one error listing every problem."""
     species_data = read_json("species.json")
     media_data = read_json("filter_media.json")
     filter_data = read_json("filter_models.json")
     scape_data = read_json("scape_items.json")
     equipment_data = read_json("equipment.json")
+    objectives_data = read_json("objectives.json")
     setup_data = read_json("tank_setup.json")
     problems = []
     species_ids = check_species_file(species_data, problems)
@@ -569,13 +636,14 @@ def read_and_check_data():
     filter_ids = check_filter_file(filter_data, problems, media_ids)
     scape_ids = check_scape_file(scape_data, problems)
     equipment_ids = check_equipment_file(equipment_data, problems)
+    check_objectives_file(objectives_data, problems)
     check_tank_file(setup_data, problems, species_ids, filter_ids, scape_ids, equipment_ids)
     if problems:
         for problem in problems:
             unreal.log_error(f"[AQUARIA]   {problem}")
         raise ImportError_(f"the data files have {len(problems)} problem(s); nothing was changed.")
     unreal.log("[AQUARIA] Data files checked")
-    return species_data, media_data, filter_data, scape_data, equipment_data, setup_data
+    return species_data, media_data, filter_data, scape_data, equipment_data, objectives_data, setup_data
 
 
 # ----------------------------------------------------------------------------- value helpers
@@ -947,6 +1015,36 @@ def apply_equipment_catalog(asset_name, equipment, filters, supplies):
     return Staged(asset, created, changed)
 
 
+def apply_objective(entry):
+    asset, created = get_or_create_asset(entry["asset_name"], OBJECTIVES_PATH, unreal.AquariaObjectiveDefinition)
+    condition = entry["condition"]
+    reward = entry["reward"]
+    spec = unreal.AquariaObjectiveSpec(
+        objective_id=unreal.Name(entry["id"]),
+        kind=enum_member(unreal.AquariaObjectiveKind, entry["kind"]),
+        requires=[unreal.Name(required) for required in entry["requires"]],
+        reward_coins=int(reward["coins"]),
+        reward_reputation=float(reward["reputation"]),
+        reward_label=reward["label"])
+    # Only the values its kind uses are in the file (check_objectives_file); the others stay 0.
+    for key, value in condition.items():
+        spec.set_editor_property(key, int(value) if key in OBJECTIVE_INTEGER_FIELDS else float(value))
+    changed = set_properties(asset, {
+        "display_name": entry["display_name"],
+        "data_status": enum_member(unreal.AquariaDataStatus, entry["data_status"]),
+        "description": entry["description"],
+        "hint": entry["hint"],
+        "spec": spec,
+    })
+    return Staged(asset, created, changed)
+
+
+def apply_objective_catalog(asset_name, objectives):
+    asset, created = get_or_create_asset(asset_name, OBJECTIVES_PATH, unreal.AquariaObjectiveCatalog)
+    changed = set_properties(asset, {"objectives": objectives})
+    return Staged(asset, created, changed)
+
+
 def apply_scape_catalog(asset_name, items):
     asset, created = get_or_create_asset(asset_name, SCAPE_PATH, unreal.AquariaScapeCatalog)
     changed = set_properties(asset, {"items": items})
@@ -956,7 +1054,7 @@ def apply_scape_catalog(asset_name, items):
 # ----------------------------------------------------------------------------- stage 4: the tank
 
 def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by_id, catalog, media_catalog, equipment_by_id,
-               equipment_catalog):
+               equipment_catalog, objective_catalog):
     changed = []
     label = setup_data["actor_label"]
     location = vector(setup_data["location_cm"])
@@ -1010,6 +1108,7 @@ def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by
         heater_model=equipment_by_id[heater_data["model"]] if heater_data is not None else None,
         heater_setpoint_c=float(heater_data["setpoint_c"]) if heater_data is not None else 25.0,
         equipment_catalog=equipment_catalog,
+        objective_catalog=objective_catalog,
         light_model=equipment_by_id[light_data["model"]] if light_data is not None else None,
         light_on_hour=float(light_data["on_hour"]) if light_data is not None else 10.0,
         light_off_hour=float(light_data["off_hour"]) if light_data is not None else 20.0,
@@ -1087,7 +1186,7 @@ def save_map(staged_tank, setup_data):
 
 
 def import_content():
-    species_data, media_data, filter_data, scape_data, equipment_data, setup_data = read_and_check_data()
+    species_data, media_data, filter_data, scape_data, equipment_data, objectives_data, setup_data = read_and_check_data()
     tank, tank_created = open_map_and_find_tank(setup_data)
 
     species_by_id = {}
@@ -1126,8 +1225,16 @@ def import_content():
                                                        [filters_by_id[entry["id"]] for entry in filter_data["filters"]],
                                                        equipment_data["supplies"])
     staged_assets.append(staged_equipment_catalog)
+    objectives_by_id = {}
+    for entry in objectives_data["objectives"]:
+        staged = apply_objective(entry)
+        objectives_by_id[entry["id"]] = staged.obj
+        staged_assets.append(staged)
+    staged_objective_catalog = apply_objective_catalog(objectives_data["catalog_asset_name"],
+                                                       [objectives_by_id[entry["id"]] for entry in objectives_data["objectives"]])
+    staged_assets.append(staged_objective_catalog)
     staged_tank = apply_tank(tank, tank_created, setup_data, species_by_id, filters_by_id, scape_by_id, staged_catalog.obj,
-                             staged_media_catalog.obj, equipment_by_id, staged_equipment_catalog.obj)
+                             staged_media_catalog.obj, equipment_by_id, staged_equipment_catalog.obj, staged_objective_catalog.obj)
 
     validate(staged_assets + [staged_tank])
     save_assets(staged_assets)

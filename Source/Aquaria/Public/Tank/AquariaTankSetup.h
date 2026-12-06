@@ -12,6 +12,7 @@ class UAquariaAirPumpDefinition;
 class UAquariaFeederDefinition;
 class UAquariaHeaterDefinition;
 class UAquariaLightDefinition;
+class UAquariaObjectiveCatalog;
 class UAquariaFilterModelDefinition;
 class UAquariaScapeCatalog;
 class UAquariaScapeItemDefinition;
@@ -95,6 +96,14 @@ struct AQUARIA_API FAquariaTankSetup
 	/** The equipment the player can swap in (heaters, lights, air pumps). Without a catalog nothing can be swapped. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Heat")
 	TObjectPtr<UAquariaEquipmentCatalog> EquipmentCatalog;
+
+	/**
+	 * The objectives the game offers (M19). They are the player's, not the tank's: the tank sends
+	 * them to the simulation when it starts (with several tanks, give them all the same catalog).
+	 * Without one there are no objectives.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Objectives")
+	TObjectPtr<UAquariaObjectiveCatalog> ObjectiveCatalog;
 
 	/**
 	 * The light the tank starts with (M13). Without one the tank is dark: plants and algae cannot

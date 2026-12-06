@@ -16,6 +16,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Scape/AquariaScapePlacement.h"
 #include "UI/AquariaFinanceView.h"
+#include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaWearView.h"
 #include "UI/SAquariaHud.h"
 #include "Widgets/Input/SButton.h"
@@ -1035,6 +1036,109 @@ bool FAquariaHudFinanceTest::RunTest(const FString& Parameters)
 	Texts = Hud->CollectTexts();
 	TestFalse(TEXT("Without a simulation there is no coins chip"), AnyContains(Texts, TEXT("Reputation")));
 	TestTrue(TEXT("...and the panel says so"), AnyContains(Texts, TEXT("No running simulation.")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHudGoalsTest, "Aquaria.UI.Hud.GoalsPanel", AquariaTest::Flags)
+
+bool FAquariaHudGoalsTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaHudTests;
+	if (!TestTrue(TEXT("Slate is running (the editor runs it even without a display)"), FSlateApplication::IsInitialized()))
+	{
+		return false;
+	}
+
+	// A clean tank with a mature filter that has held the cycle 6 h; the reputation 20.
+	const AquariaTest::FTestObjectives Objectives;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0, 2.0);
+	FAquariaTankSimulator::SetBacterialMaturity(FAquariaTankSimulator::InstallFilter(Tank, Model->Spec, FGuid(5, 6, 7, 8)), 0.9, 0.9);
+	Tank.Water.DissolvedOxygenMg = 8.0 * 200.0;
+	FAquariaObjectiveStreak& Held = Tank.ObjectiveStreaks.AddDefaulted_GetRef();
+	Held.ObjectiveId = TEXT("objective.test.cycle");
+	Held.HeldSeconds = 6.0 * AquariaUnits::SecondsPerHour;
+	FAquariaProgressionState Progression;
+	FAquariaEconomyState Economy;
+	const FAquariaSimTuning Tuning;
+	const FAquariaWaterGuidance Guidance;
+	FAquariaObjectivesViewInput Input;
+	Input.Catalog = Objectives.Catalog.Get();
+	Input.Progression = &Progression;
+	Input.Economy = &Economy;
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Guidance = &Guidance;
+
+	FRecorder Recorder;
+	const TSharedRef<SAquariaHud> Hud = SNew(SAquariaHud, Recorder.MakeCallbacks()).ConfirmDelaySeconds(0.0);
+	FAquariaHudState State;
+	State.bHasTank = true;
+	State.ControlsHint = FText::FromString(TEXT("Keys help"));
+	State.Objectives = AquariaObjectivesView::Build(Input);
+	Hud->SetState(State);
+	auto Click = [&](const FString& Label)
+	{
+		const TSharedPtr<SButton> Button = FindButton(Hud, Label);
+		if (!Button.IsValid())
+		{
+			AddError(FString::Printf(TEXT("No button \"%s\" is shown."), *Label));
+			return FString();
+		}
+		Recorder.Calls.Reset();
+		Button->SimulateClick();
+		return Recorder.Calls.IsEmpty() ? FString() : Recorder.Calls.Last();
+	};
+	const FString OpenGoals = FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::Goals));
+	const FString ClosePanel = FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::None));
+
+	TArray<FString> Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The strip shows the goals done"), AnyContains(Texts, TEXT("Goals 0/4")));
+	TestFalse(TEXT("The panel is closed"), AnyContains(Texts, TEXT("Opens after")));
+	TestEqual(TEXT("The goals chip opens the Goals panel"), Click(TEXT("Goals 0/4")), OpenGoals);
+	TestEqual(TEXT("So does the toolbar's Goals button"), Click(TEXT("Goals")), OpenGoals);
+
+	State.Panel = EAquariaHudPanel::Goals;
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The panel says how many are done"), AnyContains(Texts, TEXT("0 of 4 goals done")));
+	TestTrue(TEXT("...the open goals with their conditions, progress, hints and rewards"), AnyContains(Texts, TEXT("A cycled filter")) && AnyContains(Texts, TEXT("Filter bacteria"))
+		&& AnyContains(Texts, TEXT("OK 90%")) && AnyContains(Texts, TEXT("Held 6 h of 24 h.")) && AnyContains(Texts, TEXT("How to get A cycled filter."))
+		&& AnyContains(Texts, TEXT("Reward: 60 coins and 2 reputation")));
+	TestTrue(TEXT("...a school with no fish to keep"), AnyContains(Texts, TEXT("No living fish of a species that needs a group")));
+	TestTrue(TEXT("...the goals for later"), AnyContains(Texts, TEXT("Later")) && AnyContains(Texts, TEXT("Opens after: A cycled filter")));
+	TestTrue(TEXT("...and how goals work"), AnyContains(Texts, TEXT("Good to know")) && AnyContains(Texts, TEXT("shared by every aquarium")));
+	TestFalse(TEXT("Nothing is done yet"), AnyContains(Texts, TEXT("Done on day")));
+
+	// The progress bar's fill is redrawn as the hold goes on (a text update alone would leave it).
+	const int32 ReplacementsBefore = Hud->GetReplacementCount();
+	Tank.ObjectiveStreaks[0].HeldSeconds = 12.0 * AquariaUnits::SecondsPerHour;
+	State.Objectives = AquariaObjectivesView::Build(Input);
+	Hud->SetState(State);
+	TestTrue(TEXT("A longer hold is shown"), AnyContains(Hud->CollectTexts(), TEXT("Held 12 h of 24 h.")));
+	TestTrue(TEXT("...and rebuilds the panel, so its bar moves"), Hud->GetReplacementCount() > ReplacementsBefore);
+	TestEqual(TEXT("With the panel open, the chip closes it"), Click(TEXT("Goals 0/4")), ClosePanel);
+
+	// The cycle done.
+	FAquariaObjectiveCompletion& Done = Progression.Completed.AddDefaulted_GetRef();
+	Done.ObjectiveId = TEXT("objective.test.cycle");
+	Done.TankId = Tank.TankId;
+	Done.Day = 2;
+	Done.RewardCoins = 60.0;
+	Done.RewardReputation = 2.0;
+	State.Objectives = AquariaObjectivesView::Build(Input);
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The chip counts it"), AnyContains(Texts, TEXT("Goals 1/4")));
+	TestTrue(TEXT("The panel lists it as done, with what it paid"), AnyContains(Texts, TEXT("OK Done")) && AnyContains(Texts, TEXT("Done on day 2: paid 60 coins and 2 reputation.")));
+	TestFalse(TEXT("Nothing waits any more"), AnyContains(Texts, TEXT("Opens after")));
+
+	// No catalog: no chip, and the panel says there are no goals.
+	State.Objectives = AquariaObjectivesView::Build(FAquariaObjectivesViewInput());
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestFalse(TEXT("No goals, no chip"), AnyContains(Texts, TEXT("Goals 0/")));
+	TestTrue(TEXT("...and the panel says so"), AnyContains(Texts, TEXT("No goals are set for this game.")));
 	return true;
 }
 

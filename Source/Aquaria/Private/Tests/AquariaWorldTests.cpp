@@ -2545,6 +2545,8 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...then finance"), Hud->GetPanel() == EAquariaHudPanel::Finance);
 	TestTrue(TEXT("The finance panel shows the starting coins"), Hud->GetHudState().Finance.bHasEconomy && Hud->GetHudState().Finance.FundsCoins == 500);
 	Controller->CyclePanel();
+	TestTrue(TEXT("...then goals (M19)"), Hud->GetPanel() == EAquariaHudPanel::Goals);
+	Controller->CyclePanel();
 	TestTrue(TEXT("...then none"), Hud->GetPanel() == EAquariaHudPanel::None);
 	Controller->ToggleUI();
 	TestTrue(TEXT("H hides the UI"), Hud->IsUIHidden() && Hud->GetHudState().bHidden);
@@ -5109,6 +5111,182 @@ bool FAquariaSpendingWorldTest::RunTest(const FString& Parameters)
 	Hud->RefreshNow();
 	TestTrue(TEXT("...is the price its card shows"), Hud->GetHudState().Equipment.Feeders.Num() == 1 && Hud->GetHudState().Equipment.Feeders[0].Wear.ServicePrice.Coins == 5.0);
 	TestEqual(TEXT("A part the tank does not have costs nothing"), Tank->GetServiceCoins(FGuid(1, 2, 3, 4)), 0);
+	World.End(*this);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// M19: objectives. The tank sends its catalog's objectives to the simulation; they complete in
+// the steps, pay their rewards once, show in the Goals panel and come back from a save.
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaObjectivesWorldTest, "Aquaria.World.Objectives", AquariaTest::Flags)
+
+bool FAquariaObjectivesWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+	const FString Slot = UAquariaSaveSubsystem::QuickSlot;
+
+	// Three goals: one met from the start (the starting reputation), one at the first midnight and
+	// one that opens after it.
+	FAquariaObjectiveSpec Known;
+	Known.ObjectiveId = TEXT("objective.test.known");
+	Known.Kind = EAquariaObjectiveKind::Reputation;
+	Known.MinReputation = AquariaEconomy::StartingReputation;
+	Known.RewardCoins = 25;
+	Known.RewardReputation = 1.0;
+	Known.RewardLabel = TEXT("Goal: A known keeper");
+	FAquariaObjectiveSpec FirstDay;
+	FirstDay.ObjectiveId = TEXT("objective.test.first_day");
+	FirstDay.Kind = EAquariaObjectiveKind::CareDays;
+	FirstDay.Days = 1;
+	FirstDay.RewardCoins = 40;
+	FirstDay.RewardLabel = TEXT("Goal: A first day");
+	FAquariaObjectiveSpec Week = FirstDay;
+	Week.ObjectiveId = TEXT("objective.test.week");
+	Week.Days = 7;
+	Week.Requires = { FirstDay.ObjectiveId };
+	Week.RewardCoins = 150;
+	Week.RewardLabel = TEXT("Goal: A week");
+	const TStrongObjectPtr<UAquariaObjectiveDefinition> Definitions[] = {
+		AquariaTest::MakeObjective(Known, TEXT("A known keeper")), AquariaTest::MakeObjective(FirstDay, TEXT("A first day")), AquariaTest::MakeObjective(Week, TEXT("A week")) };
+	const TStrongObjectPtr<UAquariaObjectiveCatalog> Catalog(NewObject<UAquariaObjectiveCatalog>(GetTransientPackage(), NAME_None, RF_Transient));
+	for (const TStrongObjectPtr<UAquariaObjectiveDefinition>& Definition : Definitions)
+	{
+		Catalog->Objectives.Add(Definition.Get());
+	}
+
+	const FContent Content;
+	const FTransform Transform(FVector(0.0, 0.0, 81.0));
+	AAquariaTankActor* Tank = World.Get()->SpawnActorDeferred<AAquariaTankActor>(AAquariaTankActor::StaticClass(), Transform);
+	if (!TestNotNull(TEXT("The tank spawns"), Tank))
+	{
+		World.End(*this);
+		return false;
+	}
+	Tank->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get(), Content.Scape);
+	Tank->Setup.ObjectiveCatalog = Catalog.Get();
+	Tank->GetFilter()->FilterModel = Content.Filter.Get();
+	Tank->FinishSpawning(Transform);
+	if (!TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	TestTrue(TEXT("The tank sends its catalog's objectives to the simulation, in order"), Simulation->GetObjectives().Num() == 3
+		&& Simulation->GetObjectives()[0].ObjectiveId == Known.ObjectiveId && Simulation->GetObjectives()[2].ObjectiveId == Week.ObjectiveId);
+	TestTrue(TEXT("...and the subsystem keeps the catalog for their words, whichever tank is in view"), Simulation->GetObjectiveCatalog() == Catalog.Get());
+	TestEqual(TEXT("Nothing is complete in a new game"), Simulation->GetProgression().Completed.Num(), 0);
+
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	auto Feedback = [&]() { Hud->RefreshNow(); return Hud->GetHudState().Feedback.ToString(); };
+	Hud->OpenPanel(EAquariaHudPanel::Goals);
+
+	// A goal already met completes on the first step and pays once.
+	Simulation->RunSteps(1);
+	const FAquariaProgressionState& Progression = Simulation->GetProgression();
+	const FAquariaEconomyState& Economy = Simulation->GetEconomy();
+	if (!TestEqual(TEXT("A goal already met completes on the first step"), Progression.Completed.Num(), 1))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestTrue(TEXT("...for this tank, on day 1"), Progression.Completed[0].ObjectiveId == Known.ObjectiveId && Progression.Completed[0].TankId == TankId && Progression.Completed[0].Day == 1);
+	TestEqual(TEXT("Its coins are paid"), Economy.Funds, AquariaEconomy::StartingFunds + 25.0);
+	TestEqual(TEXT("...and its reputation"), Economy.Reputation, AquariaEconomy::StartingReputation + 1.0);
+	TestTrue(TEXT("...recorded as a reward under its label"), !Economy.Transactions.IsEmpty() && Economy.Transactions.Last().Kind == EAquariaTransactionKind::Reward
+		&& Economy.Transactions.Last().Label == Known.RewardLabel && Economy.Transactions.Last().Amount == 25.0);
+	TestTrue(FString::Printf(TEXT("The HUD says the goal is done (%s)"), *Feedback()), Feedback().Contains(TEXT("Goal done: A known keeper. You earned 25 coins and 1 reputation")));
+	{
+		const FAquariaObjectivesView& Goals = Hud->GetHudState().Objectives;
+		TestTrue(TEXT("The Goals panel has the catalog and the tank"), Goals.bHasObjectives && Goals.bHasTank);
+		TestEqual(TEXT("...counts one of three done"), Goals.Chip.ToString(), FString(TEXT("Goals 1/3")));
+		TestTrue(TEXT("...the first day open"), Goals.Open.Num() == 1 && Goals.Open[0].ObjectiveId == FirstDay.ObjectiveId);
+		TestTrue(TEXT("...the week waiting for it"), Goals.Locked.Num() == 1 && Goals.Locked[0].ObjectiveId == Week.ObjectiveId);
+		TestTrue(TEXT("...and the known keeper done"), Goals.Completed.Num() == 1 && Goals.Completed[0].ObjectiveId == Known.ObjectiveId);
+	}
+	Simulation->RunSteps(1);
+	TestEqual(TEXT("A completed goal does not pay again"), Economy.Funds, AquariaEconomy::StartingFunds + 25.0);
+
+	// The first day completes when the day closes, at midnight; the week opens then.
+	const int32 StepsToMidnight = FMath::RoundToInt32(AquariaUnits::DayEndSeconds(1) / Simulation->GetClock().StepSeconds);
+	Simulation->RunSteps(StepsToMidnight - 3);
+	TestEqual(TEXT("The first day is not done before midnight"), Progression.Completed.Num(), 1);
+	Simulation->RunSteps(1);
+	if (!TestEqual(TEXT("The first day is done at midnight"), Progression.Completed.Num(), 2) || !TestEqual(TEXT("...with the day paid"), Economy.History.Num(), 1))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestTrue(TEXT("...the first day's goal"), Progression.Completed[1].ObjectiveId == FirstDay.ObjectiveId && Progression.Completed[1].TankId == TankId);
+	TestEqual(TEXT("The funds hold both rewards and the day's income"), Economy.Funds, AquariaEconomy::StartingFunds + 25.0 + Economy.History[0].Income + 40.0, 1e-9);
+	TestTrue(FString::Printf(TEXT("The HUD says the goal is done (%s)"), *Feedback()), Feedback().Contains(TEXT("Goal done: A first day")));
+	{
+		const FAquariaObjectivesView& Goals = Hud->GetHudState().Objectives;
+		TestEqual(TEXT("The panel counts two of three done"), Goals.Chip.ToString(), FString(TEXT("Goals 2/3")));
+		TestTrue(TEXT("...the week open now"), Goals.Open.Num() == 1 && Goals.Open[0].ObjectiveId == Week.ObjectiveId && Goals.Locked.IsEmpty());
+		TestTrue(TEXT("...newest done first"), Goals.Completed.Num() == 2 && Goals.Completed[0].ObjectiveId == FirstDay.ObjectiveId);
+	}
+
+	// Saved and loaded: what is done, and the tank's streaks toward the rest, come back.
+	Simulation->RunSteps(24 * 60);
+	const FAquariaProgressionState SavedProgression = Progression;
+	const TArray<FAquariaObjectiveStreak> SavedStreaks = Simulation->FindTank(TankId)->ObjectiveStreaks;
+	const double SavedFunds = Economy.Funds;
+	TestTrue(TEXT("The tank keeps a streak toward the week"), SavedStreaks.Num() == 1 && SavedStreaks[0].ObjectiveId == Week.ObjectiveId && SavedStreaks[0].DaysInRow >= 1);
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The game is saved"), Saves->SaveGame(Slot, Saved));
+	Simulation->RunSteps(24 * 60);
+	FAquariaLoadResult Loaded;
+	TestTrue(TEXT("The save loads"), Saves->LoadGame(Slot, Loaded));
+	const FAquariaProgressionState& Restored = Simulation->GetProgression();
+	bool bSameCompleted = Restored.Completed.Num() == SavedProgression.Completed.Num();
+	for (int32 Index = 0; bSameCompleted && Index < Restored.Completed.Num(); ++Index)
+	{
+		const FAquariaObjectiveCompletion& A = Restored.Completed[Index];
+		const FAquariaObjectiveCompletion& B = SavedProgression.Completed[Index];
+		bSameCompleted = A.ObjectiveId == B.ObjectiveId && A.TankId == B.TankId && A.SimSeconds == B.SimSeconds && A.Day == B.Day && A.RewardCoins == B.RewardCoins
+			&& A.RewardReputation == B.RewardReputation;
+	}
+	TestTrue(TEXT("The completed goals come back"), bSameCompleted);
+	if (const FAquariaTankState* After = Simulation->FindTank(TankId); TestNotNull(TEXT("The tank is registered"), After))
+	{
+		const TArray<FAquariaObjectiveStreak>& Streaks = After->ObjectiveStreaks;
+		TestTrue(TEXT("...and the tank's streak"), Streaks.Num() == SavedStreaks.Num() && (Streaks.IsEmpty() || (Streaks[0].ObjectiveId == SavedStreaks[0].ObjectiveId
+			&& Streaks[0].HeldSeconds == SavedStreaks[0].HeldSeconds && Streaks[0].DaysInRow == SavedStreaks[0].DaysInRow && Streaks[0].ClogFilterId == SavedStreaks[0].ClogFilterId)));
+	}
+	TestEqual(TEXT("The objectives stay set after a load"), Simulation->GetObjectives().Num(), 3);
+	Simulation->RunSteps(1);
+	TestTrue(TEXT("...and nothing completes again"), Simulation->GetProgression().Completed.Num() == 2 && Simulation->GetEconomy().Funds == SavedFunds);
 	World.End(*this);
 	return true;
 }

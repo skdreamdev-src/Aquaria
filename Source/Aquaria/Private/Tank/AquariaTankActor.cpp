@@ -8,6 +8,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
+#include "Data/AquariaObjectiveDefinition.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Engine/StaticMesh.h"
@@ -860,6 +861,7 @@ void AAquariaTankActor::StartSimulation()
 	TakeScapeFromSetupIfNeeded();
 	SyncPlantsWithCatalog();
 	SyncSpeciesWithContent();
+	SendObjectives();
 	SyncClimateWithSetup();
 	TakeHeatersFromSetupIfNeeded();
 	TakeLightsAndAirFromSetupIfNeeded();
@@ -945,6 +947,20 @@ void AAquariaTankActor::SyncSpeciesWithContent()
 	else if (Changed > 0)
 	{
 		UE_LOG(LogAquaria, Verbose, TEXT("%s: %d species took new values from the content."), *GetName(), Changed);
+	}
+}
+
+void AAquariaTankActor::SendObjectives()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	if (!Simulation || !Setup.ObjectiveCatalog)
+	{
+		return;
+	}
+	if (!Simulation->SetObjectiveCatalog(*Setup.ObjectiveCatalog))
+	{
+		UE_LOG(LogAquaria, Error, TEXT("%s: the simulation refused objective catalog %s (the log says why); the game keeps the objectives it had."),
+			*GetName(), *Setup.ObjectiveCatalog->GetName());
 	}
 }
 

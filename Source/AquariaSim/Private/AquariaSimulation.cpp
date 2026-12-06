@@ -1,5 +1,6 @@
 #include "AquariaSimulation.h"
 #include "AquariaSim.h"
+#include "AquariaObjectives.h"
 #include "AquariaStateValidation.h"
 #include "AquariaTankSimulator.h"
 
@@ -154,6 +155,10 @@ void FAquariaSimulation::RunSteps(int32 Steps)
 	// Each tank's day carries an equal share of the reputation's daily move (M17).
 	const double ReputationWeight = Tanks.Num() > 0 ? 1.0 / Tanks.Num() : 1.0;
 	TArray<AquariaEconomy::FClosedDay> Closed;
+	// Objectives are stepped in tank id order, so which tank completes a shared one is stable (M19).
+	const TArray<FGuid> Ids = GetTankIds();
+	TArray<FAquariaCareDay> TankDays;
+	TArray<FAquariaObjectiveCompletion> Completed;
 	// Every tank takes each step before the next, so the days that close in a step are paid
 	// together: each at the reputation before any of them (the economy, M17).
 	for (int32 Step = 0; Step < Steps; ++Step)
@@ -174,7 +179,40 @@ void FAquariaSimulation::RunSteps(int32 Steps)
 		{
 			AquariaEconomy::PayDays(Economy, Closed, ReputationWeight);
 		}
+		// Objectives opened by a completion in this pass count from the next step, whatever the tanks' order.
+		const int32 CompletedBefore = Progression.Completed.Num();
+		for (const FGuid& Id : Ids)
+		{
+			FAquariaTankState& Tank = Tanks.FindChecked(Id);
+			TankDays.Reset();
+			for (const AquariaEconomy::FClosedDay& Day : Closed)
+			{
+				if (Day.Day.TankId == Id)
+				{
+					TankDays.Add(Day.Day);
+				}
+			}
+			Completed.Reset();
+			AquariaObjectives::StepTank(Objectives, Tank, Tuning, Guidance, Clock.StepSeconds, TankDays, Economy, Progression, Completed, CompletedBefore);
+			LastReports.FindChecked(Id).CompletedObjectives.Append(Completed);
+		}
 	}
+}
+
+bool FAquariaSimulation::SetObjectives(TArray<FAquariaObjectiveSpec> Specs)
+{
+	TArray<FString> Errors;
+	if (!AquariaObjectives::ValidateSpecs(Specs, Errors))
+	{
+		for (const FString& Error : Errors)
+		{
+			UE_LOG(LogAquariaSim, Warning, TEXT("SetObjectives: %s"), *Error);
+		}
+		UE_LOG(LogAquariaSim, Warning, TEXT("SetObjectives: the objectives are not valid; the current ones are kept."));
+		return false;
+	}
+	Objectives = MoveTemp(Specs);
+	return true;
 }
 
 bool FAquariaSimulation::FeedTank(const FGuid& TankId, double FoodMg, FAquariaFeedResult& OutResult)

@@ -116,6 +116,19 @@ double FAquariaWaterGuidance::GetTestKitKhDkh(const FAquariaWaterState& Water)
 	return KhDkh < 0.0 ? 0.0 : KhDkh;
 }
 
+FAquariaWaterAssessment FAquariaWaterAssessment::AssessTank(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FAquariaWaterGuidance& Guidance)
+{
+	TArray<const FAquariaSpeciesSimSpec*, TInlineAllocator<8>> Specs;
+	for (const FAquariaTankSpecies& Entry : Tank.Species)
+	{
+		if (Tank.Fish.ContainsByPredicate([&Entry](const FAquariaFishState& Fish) { return Fish.SpeciesId == Entry.SpeciesId; }))
+		{
+			Specs.Add(&Entry.Sim);
+		}
+	}
+	return Assess(Tank.Water, Tuning, Guidance, Specs);
+}
+
 FAquariaWaterAssessment FAquariaWaterAssessment::Assess(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning,
 	const FAquariaWaterGuidance& Guidance, TConstArrayView<const FAquariaSpeciesSimSpec*> Species)
 {

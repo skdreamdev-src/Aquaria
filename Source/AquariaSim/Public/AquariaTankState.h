@@ -5,6 +5,7 @@
 #include "AquariaEquipmentState.h"
 #include "AquariaFilterState.h"
 #include "AquariaFishState.h"
+#include "AquariaObjectiveState.h"
 #include "AquariaPlantState.h"
 #include "AquariaScapeState.h"
 #include "AquariaSpeciesSpec.h"
@@ -255,6 +256,10 @@ struct AQUARIASIM_API FAquariaTankState
 	/** How well the tank is kept this game day, for the day's income (M17, AquariaEconomy). Tallied by the host's steps. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank|Care")
 	FAquariaCareTally Care;
+
+	/** This tank's progress toward the objectives that are open and not complete (M19, AquariaObjectives). Moved by the host's steps. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank|Objectives")
+	TArray<FAquariaObjectiveStreak> ObjectiveStreaks;
 
 	FAquariaFeederState* FindFeeder(const FGuid& FeederId)
 	{
@@ -582,6 +587,10 @@ struct AQUARIASIM_API FAquariaStepReport
 	/** Game days that ended during the period and were paid (M17; the host's steps only, FAquariaSimulation::RunSteps). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	TArray<FAquariaCareDay> CareDays;
+
+	/** Objectives this tank completed during the period, in order (M19; the host's steps only). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	TArray<FAquariaObjectiveCompletion> CompletedObjectives;
 
 	/** Dead fish that rotted away during the period (their ids). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")

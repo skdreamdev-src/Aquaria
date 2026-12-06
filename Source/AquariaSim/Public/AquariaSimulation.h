@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Templates/Function.h"
 #include "AquariaEconomy.h"
+#include "AquariaObjectiveState.h"
 #include "AquariaSimClock.h"
 #include "AquariaSimTuning.h"
 #include "AquariaTankState.h"
@@ -41,6 +42,23 @@ struct AQUARIASIM_API FAquariaSimulation
 	 */
 	UPROPERTY()
 	FAquariaEconomyState Economy;
+
+	/**
+	 * The player's progression (M19): the objectives completed, shared by all tanks. RunSteps
+	 * steps the objectives after paying the day (AquariaObjectives); completions are in the step
+	 * report.
+	 */
+	UPROPERTY()
+	FAquariaProgressionState Progression;
+
+	/**
+	 * Sets the objectives the steps check, in order (from content; not saved). Refuses, keeping
+	 * the current ones and logging why, specs that are not valid together
+	 * (AquariaObjectives::ValidateSpecs).
+	 */
+	bool SetObjectives(TArray<FAquariaObjectiveSpec> Specs);
+
+	const TArray<FAquariaObjectiveSpec>& GetObjectives() const { return Objectives; }
 
 	/**
 	 * Pays for an action (M18): runs Action only if the funds cover Charge, and takes the coins
@@ -294,4 +312,7 @@ private:
 
 	/** Diagnostics only: rebuilt by every call that runs steps, never saved. */
 	TMap<FGuid, FAquariaStepReport> LastReports;
+
+	/** The objectives (SetObjectives). */
+	TArray<FAquariaObjectiveSpec> Objectives;
 };

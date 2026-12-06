@@ -40,6 +40,7 @@ namespace AquariaContentTests
 	const TCHAR* const ScapeFolder = TEXT("/Game/Aquaria/Data/Scape");
 	const TCHAR* const MediaFolder = TEXT("/Game/Aquaria/Data/Media");
 	const TCHAR* const EquipmentFolder = TEXT("/Game/Aquaria/Data/Equipment");
+	const TCHAR* const ObjectivesFolder = TEXT("/Game/Aquaria/Data/Objectives");
 
 	/** Whether a medium spec holds the values of a filter_media.json entry. */
 	bool SameMedium(const FJsonObject& Json, const FAquariaMediaSlotSpec& Spec);
@@ -2767,6 +2768,104 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ---------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaImportedObjectivesTest, "Aquaria.Content.ImportedObjectivesMatchJson", AquariaTest::Flags)
+
+bool FAquariaImportedObjectivesTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaContentTests;
+
+	const TSharedPtr<FJsonObject> ObjectivesFile = LoadDataFile(*this, TEXT("objectives.json"));
+	if (!ObjectivesFile)
+	{
+		return false;
+	}
+	TSet<FString> ExpectedAssets;
+	TArray<const UAquariaObjectiveDefinition*> ExpectedCatalog;
+	for (const TSharedPtr<FJsonValue>& Value : ObjectivesFile->GetArrayField(TEXT("objectives")))
+	{
+		const FJsonObject& Json = *Value->AsObject();
+		const FString AssetName = Json.GetStringField(TEXT("asset_name"));
+		const FString Id = Json.GetStringField(TEXT("id"));
+		ExpectedAssets.Add(AssetName);
+
+		const UAquariaObjectiveDefinition* Objective = LoadContent<UAquariaObjectiveDefinition>(ObjectivesFolder, AssetName);
+		ExpectedCatalog.Add(Objective);
+		if (!TestNotNull(FString::Printf(TEXT("%s is imported (%s/%s)"), *Id, ObjectivesFolder, *AssetName), Objective))
+		{
+			continue;
+		}
+		auto Same = [this, &Id](const FString& Field, bool bSame)
+		{
+			TestTrue(FString::Printf(TEXT("%s: %s matches objectives.json"), *Id, *Field), bSame);
+		};
+		const FAquariaObjectiveSpec& Spec = Objective->Spec;
+		Same(TEXT("id"), Objective->GetObjectiveId() == FName(*Id));
+		Same(TEXT("display_name"), Objective->DisplayName.ToString() == Json.GetStringField(TEXT("display_name")));
+		Same(TEXT("data_status"), SameEnum(Json.GetStringField(TEXT("data_status")), Objective->DataStatus));
+		Same(TEXT("description"), Objective->Description.ToString() == Json.GetStringField(TEXT("description")));
+		Same(TEXT("hint"), Objective->Hint.ToString() == Json.GetStringField(TEXT("hint")));
+		Same(TEXT("kind"), SameEnum(Json.GetStringField(TEXT("kind")), Spec.Kind));
+		TArray<FName> Requires;
+		for (const TSharedPtr<FJsonValue>& Required : Json.GetArrayField(TEXT("requires")))
+		{
+			Requires.Add(FName(*Required->AsString()));
+		}
+		Same(TEXT("requires"), Spec.Requires == Requires);
+
+		// The condition sets exactly its own values: every other one stays 0.
+		const FJsonObject& Condition = *Json.GetObjectField(TEXT("condition"));
+		const TPair<const TCHAR*, double> Values[] = {
+			{ TEXT("hold_hours"), Spec.HoldHours }, { TEXT("min_bio_maturity"), Spec.MinBioMaturity }, { TEXT("min_health"), Spec.MinHealth },
+			{ TEXT("min_plants"), Spec.MinPlants }, { TEXT("min_plant_fullness"), Spec.MinPlantFullness }, { TEXT("min_species"), Spec.MinSpecies },
+			{ TEXT("clog_load_fraction"), Spec.ClogLoadFraction }, { TEXT("clean_load_fraction"), Spec.CleanLoadFraction }, { TEXT("days"), Spec.Days },
+			{ TEXT("min_care"), Spec.MinCare }, { TEXT("min_reputation"), Spec.MinReputation } };
+		int32 Known = 0;
+		for (const TPair<const TCHAR*, double>& Field : Values)
+		{
+			double Expected = 0.0;
+			Known += Condition.TryGetNumberField(Field.Key, Expected) ? 1 : 0;
+			Same(FString::Printf(TEXT("condition %s (is %g)"), Field.Key, Field.Value), Field.Value == Expected);
+		}
+		Same(TEXT("condition (no unknown field)"), Known == Condition.Values.Num());
+
+		const FJsonObject& Reward = *Json.GetObjectField(TEXT("reward"));
+		Same(TEXT("reward"), Spec.RewardCoins == Reward.GetIntegerField(TEXT("coins")) && Spec.RewardReputation == Reward.GetNumberField(TEXT("reputation"))
+			&& Spec.RewardLabel == Reward.GetStringField(TEXT("label")));
+
+		TArray<FString> Errors;
+		TestTrue(FString::Printf(TEXT("%s is valid"), *Id), Objective->Validate(Errors));
+		for (const FString& Error : Errors)
+		{
+			AddError(FString::Printf(TEXT("%s: %s"), *Id, *Error));
+		}
+	}
+	const FString CatalogName = ObjectivesFile->GetStringField(TEXT("catalog_asset_name"));
+	ExpectedAssets.Add(CatalogName);
+	if (const UAquariaObjectiveCatalog* Catalog = LoadContent<UAquariaObjectiveCatalog>(ObjectivesFolder, CatalogName); TestNotNull(TEXT("The objective catalog is imported"), Catalog))
+	{
+		TestTrue(TEXT("The objective catalog lists every objective in objectives.json, in order"), Catalog->GetObjectives() == ExpectedCatalog && Catalog->Objectives.Num() == ExpectedCatalog.Num());
+		TArray<FString> Errors;
+		TestTrue(TEXT("The objective catalog is valid"), Catalog->Validate(Errors));
+		for (const FString& Error : Errors)
+		{
+			AddError(FString::Printf(TEXT("Objective catalog: %s"), *Error));
+		}
+		TestEqual(TEXT("The slice offers nine objectives"), Catalog->GetObjectives().Num(), 9);
+		int32 Unlocked = 0;
+		for (const FAquariaObjectiveSpec& Spec : Catalog->GetSpecs())
+		{
+			Unlocked += Spec.Requires.IsEmpty() ? 1 : 0;
+		}
+		TestTrue(FString::Printf(TEXT("...most of them open from the start (%d)"), Unlocked), Unlocked >= 5);
+	}
+	for (const FString& AssetName : AssetNamesOnDisk(ObjectivesFolder))
+	{
+		TestTrue(FString::Printf(TEXT("%s/%s comes from objectives.json"), ObjectivesFolder, *AssetName), ExpectedAssets.Contains(AssetName));
+	}
+	return true;
+}
+
 namespace AquariaContentTests
 {
 	/**
@@ -2839,6 +2938,10 @@ namespace AquariaContentTests
 		const TSharedPtr<FJsonObject> MediaFile = LoadDataFile(Test, TEXT("filter_media.json"));
 		Tank->Setup.MediaCatalog = MediaFile ? LoadContent<UAquariaFilterMediaCatalog>(MediaFolder, MediaFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
 		Test.TestNotNull(TEXT("The filter media catalog is imported"), Tank->Setup.MediaCatalog.Get());
+		// ...its objectives (M19).
+		const TSharedPtr<FJsonObject> ObjectivesFile = LoadDataFile(Test, TEXT("objectives.json"));
+		Tank->Setup.ObjectiveCatalog = ObjectivesFile ? LoadContent<UAquariaObjectiveCatalog>(ObjectivesFolder, ObjectivesFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
+		Test.TestNotNull(TEXT("The objective catalog is imported"), Tank->Setup.ObjectiveCatalog.Get());
 		// ...its equipment catalog, heater and room.
 		const TSharedPtr<FJsonObject> EquipmentFile = LoadDataFile(Test, TEXT("equipment.json"));
 		Tank->Setup.EquipmentCatalog = EquipmentFile ? LoadContent<UAquariaEquipmentCatalog>(EquipmentFolder, EquipmentFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
@@ -3066,6 +3169,11 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("The tank's light is the catalog's"), Equipment && Setup.LightModel && Equipment->FindLight(Setup.LightModel->GetEquipmentId()) == Setup.LightModel.Get());
 		TestTrue(TEXT("The tank's air pump is the catalog's"), Equipment && Setup.AirPumpModel && Equipment->FindAirPump(Setup.AirPumpModel->GetEquipmentId()) == Setup.AirPumpModel.Get());
 		TestTrue(TEXT("The tank's feeder is the catalog's"), Equipment && Setup.FeederModel && Equipment->FindFeeder(Setup.FeederModel->GetEquipmentId()) == Setup.FeederModel.Get());
+	}
+	if (const TSharedPtr<FJsonObject> ObjectivesFile = LoadDataFile(*this, TEXT("objectives.json")))
+	{
+		const UAquariaObjectiveCatalog* Objectives = LoadContent<UAquariaObjectiveCatalog>(ObjectivesFolder, ObjectivesFile->GetStringField(TEXT("catalog_asset_name")));
+		TestTrue(TEXT("The tank's objective catalog is the imported one (M19)"), Objectives && Setup.ObjectiveCatalog.Get() == Objectives);
 	}
 
 	const TArray<TSharedPtr<FJsonValue>>& Stocking = Json.GetArrayField(TEXT("stocking"));

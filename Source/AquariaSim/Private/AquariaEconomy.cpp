@@ -45,16 +45,8 @@ double AquariaEconomy::GetReputationFactor(double Reputation)
 
 double AquariaEconomy::GetWaterScore(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FAquariaWaterGuidance& Guidance)
 {
-	// The species table keeps species whose fish have all died: only those with living fish count.
-	TArray<const FAquariaSpeciesSimSpec*, TInlineAllocator<8>> Specs;
-	for (const FAquariaTankSpecies& Entry : Tank.Species)
-	{
-		if (Tank.Fish.ContainsByPredicate([&Entry](const FAquariaFishState& Fish) { return Fish.SpeciesId == Entry.SpeciesId; }))
-		{
-			Specs.Add(&Entry.Sim);
-		}
-	}
-	switch (FAquariaWaterAssessment::Assess(Tank.Water, Tuning, Guidance, Specs).Chemistry)
+	// Judged against the species with living fish only, as the water panel judges it.
+	switch (FAquariaWaterAssessment::AssessTank(Tank, Tuning, Guidance).Chemistry)
 	{
 	case EAquariaWaterBand::Safe:
 		return 1.0;

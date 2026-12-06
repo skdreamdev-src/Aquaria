@@ -6,6 +6,7 @@
 #include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
+#include "Data/AquariaObjectiveDefinition.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Scape/AquariaScapePlacement.h"
@@ -297,6 +298,21 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 		}
 	}
 
+	if (!Setup.ObjectiveCatalog)
+	{
+		OutWarnings.Add(TEXT("No objective catalog (ObjectiveCatalog) is assigned, so the game offers no objectives."));
+	}
+	else
+	{
+		TArray<FString> CatalogErrors;
+		if (!Setup.ObjectiveCatalog->Validate(CatalogErrors))
+		{
+			for (const FString& Error : CatalogErrors)
+			{
+				OutErrors.Add(FString::Printf(TEXT("Objective catalog %s: %s"), *Setup.ObjectiveCatalog->GetName(), *Error));
+			}
+		}
+	}
 	if (!Setup.EquipmentCatalog)
 	{
 		OutWarnings.Add(TEXT("No equipment catalog (EquipmentCatalog) is assigned, so the equipment cannot be swapped."));

@@ -129,6 +129,9 @@ public:
 	/** The equipment the player can swap in (Setup.EquipmentCatalog), or null. */
 	const UAquariaEquipmentCatalog* GetEquipmentCatalog() const { return Setup.EquipmentCatalog; }
 
+	/** The objectives the game offers (M19), or null. */
+	const UAquariaObjectiveCatalog* GetObjectiveCatalog() const { return Setup.ObjectiveCatalog; }
+
 	/** The heater definition with this model id: the equipment catalog's, else Setup.HeaterModel if it is that model; or null. */
 	const UAquariaHeaterDefinition* FindHeaterDefinition(FName ModelId) const;
 
@@ -435,6 +438,9 @@ private:
 	void SyncPlantsWithCatalog();
 	/** Gives the state the stocking's species values (ranges, group size, aggression), so fish health follows the content. */
 	void SyncSpeciesWithContent();
+
+	/** Sends the setup's objectives to the simulation (M19): they are the game's, so the tank sends them once, when it starts. */
+	void SendObjectives();
 	/** Gives the state the setup's room and the heat loss of its geometry. */
 	void SyncClimateWithSetup();
 	/** A state that still takes its heaters from the setup (an old save) gets Setup's heater. */

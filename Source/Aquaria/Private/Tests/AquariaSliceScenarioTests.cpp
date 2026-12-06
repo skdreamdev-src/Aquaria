@@ -14,6 +14,7 @@
 #include "AquariaCarbonate.h"
 #include "AquariaFiltration.h"
 #include "AquariaSimTuning.h"
+#include "AquariaSimulation.h"
 #include "AquariaSimUnits.h"
 #include "AquariaTankSimulator.h"
 #include "AquariaWaterGuidance.h"
@@ -63,6 +64,8 @@ namespace AquariaSliceScenario
 		int32 BioSlot = INDEX_NONE;
 		/** The filter media the tank offers (names media in the panels). */
 		const UAquariaFilterMediaCatalog* MediaCatalog = nullptr;
+		/** The objectives the tank sends to the simulation (M19). */
+		const UAquariaObjectiveCatalog* ObjectiveCatalog = nullptr;
 	};
 
 	/** Builds the startup map's tank from its saved setup and content, as AAquariaTankActor does in BeginPlay. */
@@ -108,6 +111,7 @@ namespace AquariaSliceScenario
 		Out.FeedPortionFraction = TankActor->FeedPortionFractionOfDailyRation;
 		Out.MinFeedPortionMg = TankActor->MinFeedPortionMg;
 		Out.MediaCatalog = TankActor->GetMediaCatalog();
+		Out.ObjectiveCatalog = TankActor->GetObjectiveCatalog();
 		if (!Test.TestEqual(TEXT("The startup tank has one filter"), Out.Start.Filters.Num(), 1) || !Test.TestTrue(TEXT("The startup tank has fish"), Out.Start.Fish.Num() > 0))
 		{
 			return false;
@@ -1074,5 +1078,103 @@ bool FAquariaSliceTanninsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-#endif // WITH_DEV_AUTOMATION_TESTS
+// M19: the slice's objectives, checked by the simulation host as the game checks them. The
+// diligent player of the other scenarios (four feedings a day, a quarter of the water every week)
+// who also rinses the sponge in tank water once the Filtration panel shows it clogged completes the
+// early goals within the first days and the week-long ones within the first two weeks. The
+// objectives' targets and rewards are placeholders (Data/objectives.json); this test states the
+// pace they are meant to give, and logs when each one completed.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSliceObjectivesTest, "Aquaria.Scenario.SliceTankObjectives", AquariaTest::Flags)
 
+bool FAquariaSliceObjectivesTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSliceScenario;
+	FSliceTank Slice;
+	if (!LoadSliceTank(*this, Slice) || !TestNotNull(TEXT("The startup tank has an objective catalog"), Slice.ObjectiveCatalog))
+	{
+		return false;
+	}
+	FAquariaSimulation Simulation;
+	const FGuid TankId = Slice.Start.TankId;
+	const FGuid FilterId = Slice.Start.Filters[0].FilterId;
+	const FGuid SpongeId = Slice.Start.Filters[0].MediaSlots[Slice.SpongeSlot].SlotId;
+	FAquariaTankState Start = Slice.Start;
+	if (!TestTrue(TEXT("The simulation takes the catalog's objectives"), Simulation.SetObjectives(Slice.ObjectiveCatalog->GetSpecs()))
+		|| !TestTrue(TEXT("The slice tank is added"), Simulation.AddTank(MoveTemp(Start))) || !TestEqual(TEXT("The clock steps a minute"), Simulation.Clock.StepSeconds, StepSeconds))
+	{
+		return false;
+	}
+
+	// The sponge is rinsed at the start of a day once it is this loaded (the panel's clogged cue).
+	constexpr double RinseAtLoad = 0.7;
+	constexpr int32 Days = 28;
+	int32 Rinses = 0;
+	int32 Deaths = 0;
+	double LowestCare = 1.0;
+	for (int32 DayIndex = 0; DayIndex < Days; ++DayIndex)
+	{
+		const FAquariaTankState& Tank = *Simulation.FindTank(TankId);
+		if (DayIndex % 7 == 6)
+		{
+			Simulation.ChangeTankWater(TankId, KeptWaterChangeFraction);
+		}
+		if (FAquariaFiltration::GetMechanicalLoadFraction(Tank.Filters[0]) >= RinseAtLoad)
+		{
+			TestTrue(TEXT("The sponge can be rinsed"), Simulation.CleanTankMedia(TankId, FilterId, SpongeId, EAquariaMediaCleaning::GentleRinseInTankWater));
+			++Rinses;
+		}
+		for (int32 HourIndex = 0; HourIndex < 24; ++HourIndex)
+		{
+			if (IsFeedingHour(Tank))
+			{
+				FAquariaFeedResult Fed;
+				Simulation.FeedTank(TankId, FeedPortionMg(Tank, Simulation.Tuning, Slice), Fed);
+			}
+			for (int32 StepIndex = 0; StepIndex < StepsPerHour; ++StepIndex)
+			{
+				Simulation.RunSteps(1);
+				const FAquariaStepReport* Report = Simulation.FindLastReport(TankId);
+				Deaths += Report ? Report->Deaths.Num() : 0;
+			}
+		}
+	}
+	for (const FAquariaCareDay& CareDay : Simulation.Economy.History)
+	{
+		LowestCare = FMath::Min(LowestCare, CareDay.Care);
+	}
+
+	const FAquariaProgressionState& Progression = Simulation.Progression;
+	auto DoneAtHour = [&Progression](const TCHAR* ObjectiveId)
+	{
+		const FAquariaObjectiveCompletion* Done = Progression.FindCompleted(FName(ObjectiveId));
+		return Done ? Done->SimSeconds / 3600.0 : std::numeric_limits<double>::infinity();
+	};
+	for (const FAquariaObjectiveSpec& Spec : Simulation.GetObjectives())
+	{
+		const FAquariaObjectiveCompletion* Done = Progression.FindCompleted(Spec.ObjectiveId);
+		AddInfo(Done ? FString::Printf(TEXT("%s: done after %.1f h (day %d), paid %.0f coins and %.1f reputation"), *Spec.ObjectiveId.ToString(), Done->SimSeconds / 3600.0, Done->Day, Done->RewardCoins, Done->RewardReputation)
+			: FString::Printf(TEXT("%s: not done in %d days"), *Spec.ObjectiveId.ToString(), Days));
+	}
+	const FAquariaTankState& Tank = *Simulation.FindTank(TankId);
+	AddInfo(FString::Printf(TEXT("After %d days: funds %.0f, reputation %.1f, lowest day's care %.3f, %d sponge rinses, %d deaths; %d plants"),
+		Days, Simulation.Economy.Funds, Simulation.Economy.Reputation, LowestCare, Rinses, Deaths, Tank.Plants.Num()));
+
+	const double FirstMidnight = AquariaUnits::DayEndSeconds(1) / 3600.0;
+	TestEqual(TEXT("A good first day: done at the first midnight"), DoneAtHour(TEXT("objective.first_day")), FirstMidnight, 1e-9);
+	TestTrue(TEXT("A cycled filter: the slice starts cycled, so done after its 24 h hold"), DoneAtHour(TEXT("objective.nitrogen_cycle")) <= 24.0 + 1e-9);
+	TestTrue(TEXT("A happy school: done after its 24 h hold"), DoneAtHour(TEXT("objective.schooling")) <= 24.0 + 1e-9);
+	TestTrue(TEXT("Crystal-clear water: done after its 48 h hold"), DoneAtHour(TEXT("objective.clear_water")) <= 48.0 + 1e-9);
+	// An objective opened by a completion counts from the next step.
+	const double StepHours = StepSeconds / 3600.0;
+	TestTrue(TEXT("A steady week: done a week after the filter is cycled (the water stays safe with weekly changes)"),
+		DoneAtHour(TEXT("objective.steady_week")) <= DoneAtHour(TEXT("objective.nitrogen_cycle")) + 168.0 + StepHours + 1e-9);
+	TestTrue(TEXT("A week of good care: done at the end of day 8 (it opens at the first midnight; days 2 to 8 count)"), DoneAtHour(TEXT("objective.care_week")) <= AquariaUnits::DayEndSeconds(8) / 3600.0 + 1e-9);
+	TestTrue(FString::Printf(TEXT("A gentle clean: done once the sponge clogs and is rinsed in tank water (%d rinses)"), Rinses), Rinses >= 1 && DoneAtHour(TEXT("objective.gentle_clean")) < Days * 24.0);
+	TestTrue(TEXT("A trusted keeper: not met the moment it opens after the steady week, but within the four weeks"),
+		DoneAtHour(TEXT("objective.trusted_keeper")) > DoneAtHour(TEXT("objective.steady_week")) && DoneAtHour(TEXT("objective.trusted_keeper")) < Days * 24.0);
+	TestEqual(TEXT("No fish dies"), Deaths, 0);
+	TestTrue(FString::Printf(TEXT("Every day of the kept slice is well kept (lowest care %.3f)"), LowestCare), LowestCare >= 0.8);
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS

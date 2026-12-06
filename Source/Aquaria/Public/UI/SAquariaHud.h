@@ -10,6 +10,7 @@
 #include "UI/AquariaFilterView.h"
 #include "UI/AquariaFinanceView.h"
 #include "UI/AquariaFishView.h"
+#include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaWaterView.h"
 
@@ -27,7 +28,9 @@ enum class EAquariaHudPanel : uint8
 	/** The room, the heater and what keeping the water warm takes (M12). */
 	Equipment,
 	/** Coins, reputation and what each day earns (M17). */
-	Finance
+	Finance,
+	/** The objectives: what is open, how far each has come, and what is done (M19). */
+	Goals
 };
 
 /** Everything the HUD widget shows. Built by AAquariaHUD from simulation state on events. */
@@ -59,6 +62,8 @@ struct AQUARIA_API FAquariaHudState
 	FAquariaAlgaeView Algae;
 	/** Coins, reputation and today's care (the coins chip and the finance panel). */
 	FAquariaFinanceView Finance;
+	/** The objectives (the goals chip and the Goals panel). */
+	FAquariaObjectivesView Objectives;
 	/** Construction mode's panels (bActive false outside it). */
 	FAquariaConstructionView Construction;
 
@@ -343,6 +348,7 @@ private:
 	TSharedRef<SWidget> BuildPlantsPanel();
 	TSharedRef<SWidget> BuildAlgaePanel();
 	TSharedRef<SWidget> BuildFinancePanel();
+	TSharedRef<SWidget> BuildGoalsPanel();
 	TSharedRef<SWidget> BuildConstructionToolbar();
 	TSharedRef<SWidget> BuildItemPanel();
 	TSharedRef<SWidget> BuildPropertiesPanel();

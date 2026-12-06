@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "AquariaEconomy.h"
+#include "AquariaObjectiveState.h"
 #include "AquariaTankState.h"
 
 /**
@@ -41,6 +42,9 @@ struct AQUARIA_API FAquariaSaveData
 
 	/** The player's coins, reputation and their records (version 13 on, M17). */
 	FAquariaEconomyState Economy;
+
+	/** The objectives the player completed (version 14 on, M19). */
+	FAquariaProgressionState Progression;
 
 	const FAquariaTankState* FindTank(const FGuid& TankId) const
 	{

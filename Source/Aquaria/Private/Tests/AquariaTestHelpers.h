@@ -8,6 +8,7 @@
 #include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
+#include "Data/AquariaObjectiveDefinition.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Fish/AquariaFishSchoolSim.h"
@@ -29,6 +30,66 @@
 namespace AquariaTest
 {
 	inline constexpr EAutomationTestFlags Flags = EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter;
+
+	/** An objective definition (M19) named Name, asking Spec, with test words. Rooted for the lifetime of the pointer. */
+	inline TStrongObjectPtr<UAquariaObjectiveDefinition> MakeObjective(const FAquariaObjectiveSpec& Spec, const TCHAR* Name)
+	{
+		TStrongObjectPtr<UAquariaObjectiveDefinition> Objective(NewObject<UAquariaObjectiveDefinition>(GetTransientPackage(), NAME_None, RF_Transient));
+		Objective->DisplayName = FText::FromString(Name);
+		Objective->Description = FText::FromString(FString::Printf(TEXT("What %s asks."), Name));
+		Objective->Hint = FText::FromString(FString::Printf(TEXT("How to get %s."), Name));
+		Objective->Spec = Spec;
+		return Objective;
+	}
+
+	/**
+	 * Test objectives (M19, placeholder values): a cycled filter (bacteria 80% for 24 h, 60 coins and
+	 * 2 reputation), a steady week after it (168 h, 150 coins), a school (health 80% for 24 h, 50
+	 * coins) and a reputation of 45 (200 coins). Rooted for the lifetime of the struct.
+	 */
+	struct FTestObjectives
+	{
+		TArray<TStrongObjectPtr<UAquariaObjectiveDefinition>> Definitions;
+		TStrongObjectPtr<UAquariaObjectiveCatalog> Catalog;
+
+		FTestObjectives()
+		{
+			FAquariaObjectiveSpec Cycle;
+			Cycle.ObjectiveId = TEXT("objective.test.cycle");
+			Cycle.Kind = EAquariaObjectiveKind::NitrogenCycle;
+			Cycle.MinBioMaturity = 0.8;
+			Cycle.HoldHours = 24.0;
+			Cycle.RewardCoins = 60;
+			Cycle.RewardReputation = 2.0;
+			Cycle.RewardLabel = TEXT("Goal: A cycled filter");
+			FAquariaObjectiveSpec Steady;
+			Steady.ObjectiveId = TEXT("objective.test.steady");
+			Steady.Kind = EAquariaObjectiveKind::SteadyWater;
+			Steady.HoldHours = 168.0;
+			Steady.Requires = { Cycle.ObjectiveId };
+			Steady.RewardCoins = 150;
+			FAquariaObjectiveSpec School;
+			School.ObjectiveId = TEXT("objective.test.school");
+			School.Kind = EAquariaObjectiveKind::SchoolKept;
+			School.MinHealth = 0.8;
+			School.HoldHours = 24.0;
+			School.RewardCoins = 50;
+			FAquariaObjectiveSpec Renowned;
+			Renowned.ObjectiveId = TEXT("objective.test.renowned");
+			Renowned.Kind = EAquariaObjectiveKind::Reputation;
+			Renowned.MinReputation = 45.0;
+			Renowned.RewardCoins = 200;
+			Definitions.Add(MakeObjective(Cycle, TEXT("A cycled filter")));
+			Definitions.Add(MakeObjective(Steady, TEXT("A steady week")));
+			Definitions.Add(MakeObjective(School, TEXT("A happy school")));
+			Definitions.Add(MakeObjective(Renowned, TEXT("A trusted keeper")));
+			Catalog.Reset(NewObject<UAquariaObjectiveCatalog>(GetTransientPackage(), NAME_None, RF_Transient));
+			for (const TStrongObjectPtr<UAquariaObjectiveDefinition>& Definition : Definitions)
+			{
+				Catalog->Objectives.Add(Definition.Get());
+			}
+		}
+	};
 
 	/**
 	 * A valid species definition (placeholder values), rooted for the lifetime of the pointer.
@@ -355,11 +416,18 @@ namespace AquariaTest
 		FTestMedia Media;
 		/** The test equipment (MakeSetup installs the Large heater, the planted light, the medium air pump and the compact feeder, and assigns the catalog). */
 		FTestEquipment Equipment;
+		/**
+		 * An empty objective catalog (M19; MakeSetup assigns it): tanks made from this fixture offer
+		 * no objectives, so rewards never move the coins other tests count. Objective tests give
+		 * their tank a catalog of their own (FTestObjectives).
+		 */
+		TStrongObjectPtr<UAquariaObjectiveCatalog> NoObjectives;
 
 		FTestScape()
 		{
 			Catalog.Reset(NewObject<UAquariaScapeCatalog>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
 			Catalog->Items = { Stone.Get(), Slab.Get(), Branch.Get(), Fern.Get(), Grass.Get(), Carpet.Get() };
+			NoObjectives.Reset(NewObject<UAquariaObjectiveCatalog>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
 		}
 
 		/** An item state of Definition at (X, Y), resting on the slice tank's substrate. */
@@ -456,6 +524,7 @@ namespace AquariaTest
 		Setup.Stocking.Add({ LargeFish, 2 });
 		Setup.ScapeCatalog = Scape.Catalog.Get();
 		Setup.MediaCatalog = Scape.Media.Catalog.Get();
+		Setup.ObjectiveCatalog = Scape.NoObjectives.Get();
 		FAquariaScapePlacement Stone;
 		Stone.Item = Scape.Stone.Get();
 		Stone.PositionCm = FVector2D(5.0, -30.0);

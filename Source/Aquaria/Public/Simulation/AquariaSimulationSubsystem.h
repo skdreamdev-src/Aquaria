@@ -7,6 +7,8 @@
 #include "Save/AquariaSaveData.h"
 #include "AquariaSimulationSubsystem.generated.h"
 
+class UAquariaObjectiveCatalog;
+
 /** A tank was fed: (TankId, what the simulation decided). Every feeding path broadcasts this. */
 DECLARE_MULTICAST_DELEGATE_TwoParams(FAquariaOnTankFed, const FGuid& /*TankId*/, const FAquariaFeedResult& /*Result*/);
 
@@ -290,6 +292,27 @@ public:
 	/** The player's coins and reputation (M17): paid as each tank's game day ends, saved with the game. */
 	const FAquariaEconomyState& GetEconomy() const;
 
+	/** The objectives the player completed (M19): saved with the game. Completions are in the step reports (OnTankStepped). */
+	const FAquariaProgressionState& GetProgression() const;
+
+	/**
+	 * Sets the objectives the steps check (M19, FAquariaSimulation::SetObjectives) as bare specs,
+	 * with no catalog for their words. Invalid specs are refused (logged), keeping the current ones.
+	 */
+	bool SetObjectives(TArray<FAquariaObjectiveSpec> Specs);
+
+	/**
+	 * Sets the objectives from a catalog (M19): its specs go to the simulation (SetObjectives) and
+	 * the panels take the objectives' words from it (GetObjectiveCatalog). The tanks send their
+	 * setup's catalog when they start. Returns false, changing nothing, if the specs are refused.
+	 */
+	bool SetObjectiveCatalog(const UAquariaObjectiveCatalog& Catalog);
+
+	const TArray<FAquariaObjectiveSpec>& GetObjectives() const;
+
+	/** The catalog the objectives the steps check came from (null when they were set as bare specs, none were set, or it is gone). */
+	const UAquariaObjectiveCatalog* GetObjectiveCatalog() const;
+
 	/**
 	 * Pays for a player's action (M18, FAquariaSimulation::Buy): runs Action, normally one of this
 	 * subsystem's own calls (which broadcast their events), only if the funds cover Charge, and takes
@@ -320,4 +343,7 @@ private:
 
 	/** Registered tanks left out of saves (running under a temporary id). */
 	TSet<FGuid> UnsavedTanks;
+
+	/** Where the objectives' words come from (a content asset the tank setups hold). */
+	TWeakObjectPtr<const UAquariaObjectiveCatalog> ObjectiveCatalog;
 };

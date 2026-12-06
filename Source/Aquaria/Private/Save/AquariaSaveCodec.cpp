@@ -2,6 +2,7 @@
 
 #include "AquariaCarbonate.h"
 #include "AquariaEconomy.h"
+#include "AquariaObjectives.h"
 #include "AquariaSimUnits.h"
 #include "AquariaStateValidation.h"
 #include "Dom/JsonObject.h"
@@ -217,6 +218,41 @@ namespace AquariaSaveCodecImpl
 		}
 		Json->SetArrayField(TEXT("transactions"), MoveTemp(Transactions));
 		return Json;
+	}
+
+	TSharedRef<FJsonObject> WriteProgression(const FAquariaProgressionState& Progression)
+	{
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		TArray<TSharedPtr<FJsonValue>> Completed;
+		for (const FAquariaObjectiveCompletion& Entry : Progression.Completed)
+		{
+			TSharedRef<FJsonObject> Item = MakeShared<FJsonObject>();
+			Item->SetStringField(TEXT("objective_id"), Entry.ObjectiveId.ToString());
+			Item->SetStringField(TEXT("tank_id"), IdText(Entry.TankId));
+			Item->SetNumberField(TEXT("sim_seconds"), Entry.SimSeconds);
+			Item->SetNumberField(TEXT("day"), Entry.Day);
+			Item->SetNumberField(TEXT("reward_coins"), Entry.RewardCoins);
+			Item->SetNumberField(TEXT("reward_reputation"), Entry.RewardReputation);
+			Completed.Add(ObjectValue(Item));
+		}
+		Json->SetArrayField(TEXT("completed"), MoveTemp(Completed));
+		return Json;
+	}
+
+	TArray<TSharedPtr<FJsonValue>> WriteStreaks(const TArray<FAquariaObjectiveStreak>& Streaks)
+	{
+		TArray<TSharedPtr<FJsonValue>> Items;
+		for (const FAquariaObjectiveStreak& Streak : Streaks)
+		{
+			TSharedRef<FJsonObject> Item = MakeShared<FJsonObject>();
+			Item->SetStringField(TEXT("objective_id"), Streak.ObjectiveId.ToString());
+			Item->SetNumberField(TEXT("held_seconds"), Streak.HeldSeconds);
+			// No clogged filter watched: an empty string.
+			Item->SetStringField(TEXT("clog_filter_id"), Streak.ClogFilterId.IsValid() ? IdText(Streak.ClogFilterId) : FString());
+			Item->SetNumberField(TEXT("days_in_row"), Streak.DaysInRow);
+			Items.Add(ObjectValue(Item));
+		}
+		return Items;
 	}
 
 	TSharedRef<FJsonObject> WriteWater(const FAquariaWaterState& Water)
@@ -510,6 +546,7 @@ namespace AquariaSaveCodecImpl
 		Json->SetArrayField(TEXT("feeders"), MoveTemp(Feeders));
 		Json->SetBoolField(TEXT("lives_from_models"), Tank.bLivesFromModels);
 		Json->SetObjectField(TEXT("care"), WriteCareTally(Tank.Care));
+		Json->SetArrayField(TEXT("objective_streaks"), WriteStreaks(Tank.ObjectiveStreaks));
 		Json->SetBoolField(TEXT("scape_from_setup"), Tank.bScapeFromSetup);
 		TArray<TSharedPtr<FJsonValue>> Scape;
 		for (const FAquariaScapeItemState& Item : Tank.ScapeItems)
@@ -958,6 +995,18 @@ namespace AquariaSaveCodecImpl
 			Tank.Care.WaterScoreSeconds = Care.Number(TEXT("water_score_seconds"));
 			Tank.Care.FishScoreSeconds = Care.Number(TEXT("fish_score_seconds"));
 			Tank.Care.Deaths = Care.Integer(TEXT("deaths"));
+		});
+		In.Each(TEXT("objective_streaks"), [&Tank](const FReader& Item)
+		{
+			FAquariaObjectiveStreak& Streak = Tank.ObjectiveStreaks.AddDefaulted_GetRef();
+			Streak.ObjectiveId = Item.Name(TEXT("objective_id"));
+			Streak.HeldSeconds = Item.Number(TEXT("held_seconds"));
+			// An empty id is no clogged filter watched.
+			if (!Item.String(TEXT("clog_filter_id")).IsEmpty())
+			{
+				Streak.ClogFilterId = Item.Id(TEXT("clog_filter_id"));
+			}
+			Streak.DaysInRow = Item.Integer(TEXT("days_in_row"));
 		});
 		Tank.bScapeFromSetup = In.Bool(TEXT("scape_from_setup"));
 		In.Each(TEXT("scape"), [&Tank](const FReader& Item)
@@ -1425,6 +1474,25 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 		Root.SetObjectField(TEXT("economy"), AquariaSaveCodecImpl::WriteEconomy(FAquariaEconomyState()));
 		return true;
 	} });
+	Steps.Add({ 13, TEXT("objectives (version 13 saves had none): no objective is complete yet, and every tank starts toward them now."),
+		[](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			if (Tank.IsValid() && Tank->Type == EJson::Object)
+			{
+				Tank->AsObject()->SetArrayField(TEXT("objective_streaks"), TArray<TSharedPtr<FJsonValue>>());
+			}
+		}
+		Root.SetObjectField(TEXT("progression"), AquariaSaveCodecImpl::WriteProgression(FAquariaProgressionState()));
+		return true;
+	} });
 	return FAquariaSaveMigrator(AquariaSave::CurrentSchemaVersion, MoveTemp(Steps));
 }
 
@@ -1523,6 +1591,7 @@ TSharedRef<FJsonObject> AquariaSaveCodec::ToJson(const FAquariaSaveData& Data)
 	}
 	Root->SetArrayField(TEXT("tanks"), MoveTemp(Tanks));
 	Root->SetObjectField(TEXT("economy"), WriteEconomy(Data.Economy));
+	Root->SetObjectField(TEXT("progression"), WriteProgression(Data.Progression));
 	return Root;
 }
 
@@ -1625,10 +1694,24 @@ bool AquariaSaveCodec::FromJson(const FJsonObject& Root, FAquariaSaveData& OutDa
 			Transaction.Label = Item.String(TEXT("label"));
 		});
 	});
+	In.Child(TEXT("progression"), [&OutData](const FReader& Progression)
+	{
+		Progression.Each(TEXT("completed"), [&OutData](const FReader& Item)
+		{
+			FAquariaObjectiveCompletion& Entry = OutData.Progression.Completed.AddDefaulted_GetRef();
+			Entry.ObjectiveId = Item.Name(TEXT("objective_id"));
+			Entry.TankId = Item.Id(TEXT("tank_id"));
+			Entry.SimSeconds = Item.Number(TEXT("sim_seconds"));
+			Entry.Day = Item.Integer(TEXT("day"));
+			Entry.RewardCoins = Item.Number(TEXT("reward_coins"));
+			Entry.RewardReputation = Item.Number(TEXT("reward_reputation"));
+		});
+	});
 
 	if (OutErrors.Num() == ErrorsBefore)
 	{
 		AquariaEconomy::Validate(OutData.Economy, OutErrors);
+		AquariaObjectives::ValidateProgression(OutData.Progression, OutErrors);
 		// The values are checked once the shape is right, so each problem is reported once.
 		for (int32 Index = 0; Index < OutData.Tanks.Num(); ++Index)
 		{

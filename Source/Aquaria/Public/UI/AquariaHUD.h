@@ -48,7 +48,7 @@ public:
 	/** Opens a detail panel (None closes it). */
 	void OpenPanel(EAquariaHudPanel Panel);
 
-	/** Opens the next panel: none, water, filtration, equipment, fish, plants, algae, none. */
+	/** Opens the next panel: none, water, filtration, equipment, fish, plants, algae, finance, goals, none. */
 	void CyclePanel();
 
 	EAquariaHudPanel GetPanel() const { return Panel; }
@@ -228,6 +228,8 @@ private:
 	void ShowDeaths(const FGuid& TankId, const FAquariaStepReport& Report);
 	/** Says what the day that just ended paid (M17), for the tank in view. */
 	void ShowCareDays(const FGuid& TankId, const FAquariaStepReport& Report);
+	/** Says which objectives were just completed and what they paid (M19), whichever tank completed them: they are the player's. */
+	void ShowCompletedObjectives(const FAquariaStepReport& Report);
 	/** Says, once at the start, that a saved game can be loaded. */
 	void ShowSaveHint();
 	void RecordWater(const FGuid& TankId);

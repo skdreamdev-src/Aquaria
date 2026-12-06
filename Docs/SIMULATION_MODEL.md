@@ -596,6 +596,46 @@ Coins buy what the tanks need. Every price is content, in whole coins: the defin
 
 `Aquaria.Sim.Economy.Spend` and `Aquaria.Sim.Economy.Buy` check the paying, and `Aquaria.World.Spending` every charge in the game.
 
+### 7.12 Objectives (M19, placeholder targets and rewards)
+Objectives give the player goals beyond the daily income. Each one is content (`Data/objectives.json`, imported as `UAquariaObjectiveDefinition` assets in a catalog the tank setup names). Its spec (`FAquariaObjectiveSpec`) holds an id, a kind with that kind's values, the objectives it requires, and a reward. The simulation checks the condition (`AquariaObjectives`, in `AquariaSim`); no condition is written in code for one objective.
+
+- **Kinds** (`EAquariaObjectiveKind`), each checked against one tank:
+  - **SteadyWater:** the water's chemistry band (§8.1, against the species with living fish, as the water panel judges it) is Safe;
+  - **NitrogenCycle:** every filter's bacteria at `MinBioMaturity` or more (the weakest filter decides), with ammonia and nitrite Safe;
+  - **SchoolKept:** a species that needs a group (`SocialGroupMinimum` of 2 or more) kept with at least its group, each of its living fish at `MinHealth` or more. The tank's best such species counts;
+  - **PlantedCommunity:** `MinPlants` plants grown to `MinPlantFullness` or more, and `MinSpecies` species of living fish, with the water Safe;
+  - **ClearWater:** clarity Safe, with every filter's bacteria at `MinBioMaturity` or more;
+  - **ClearedClog:** a filter's mechanical media clogged to `ClogLoadFraction` or more, then cleaned to `CleanLoadFraction` or less while every one of that filter's media that holds bacteria keeps `MinBioMaturity` or more (`GetWeakestMediaMaturity`: the whole filter's maturity, weighted by capacity, would hide a sponge rinsed under the tap beside well-colonized rings). The most loaded filter is watched once it clogs. The watch is lost, and waits for the next clog, if that filter is removed or is cleaned with a medium's bacteria below the minimum (a tap-water rinse or new media for any of them);
+  - **CareDays:** `Days` finished days in a row of one tank, each with care (§7.10) at `MinCare` or more. Days are counted from when the objective opens, and a poorer day starts the count again;
+  - **Reputation:** the reputation at `MinReputation` or more.
+- **Holds.** The first five kinds must hold for `HoldHours` without a break. Each step adds its length to the tank's streak while the condition is met, and any step that misses it starts the streak again from 0. Time is checked at each step's end, like the care score (§7.10). ClearedClog, CareDays and Reputation complete as soon as they are met.
+- **Order.** An objective opens once every objective it `Requires` is complete; the catalog's validation refuses unknown requirements and cycles. After each step, and after the day is paid (so a CareDays objective sees the day that just closed), the host checks each open objective for each tank, in catalog order. An objective that a completion opens during that pass counts from the next step (`IsOpenInPass`), so neither the catalog's order nor the tanks' changes what completes when. With no objectives set, the tanks' streaks are left as they are.
+- **Completion** is the player's, not a tank's: the first tank to achieve an objective completes it (`FAquariaProgressionState`, which records the tank, the game time and the day). It pays its reward once:
+  - coins, whole, up to the wallet's bound, recorded as a Reward transaction under the objective's label;
+  - reputation, within 0–100. Like the rest of the reputation, it then drifts toward the tanks' care (§7.10).
+- **Streaks are the tank's.** Each tank keeps its progress toward the open objectives (`FAquariaObjectiveStreak`: the time held, the clogged filter it watches, the days in a row). A completed objective's streaks are dropped.
+- **In the game:**
+  - the Goals chip in the status strip ("Goals 3/9") and the Goals panel. The panel shows each open objective's conditions as they stand in the tank in view (from the same check that completes it), its progress, a hint and its reward; the locked objectives with what they wait for; and the completed ones, newest first, with their day and reward;
+  - the feedback line announces a completion and what it paid.
+
+**The slice's objectives** (`Data/objectives.json`; nine, all placeholders), measured by `Aquaria.Scenario.SliceTankObjectives`. The run keeps the startup tank for 28 days as the other scenarios do: four feedings a day and a quarter of the water every week. The player also rinses the sponge in tank water at the start of a day once its load reaches 70%.
+
+| Objective | Kind and target | Requires | Reward | Completed |
+|---|---|---|---|---|
+| A good first day | CareDays: 1 day at care 0.7 | | 40 coins, 1 reputation | 15 h (the first midnight) |
+| A cycled filter | NitrogenCycle: bacteria 80%, 24 h | | 60, 2 | 24 h |
+| A happy school | SchoolKept: health 80%, 24 h | | 50, 2 | 24 h |
+| Crystal-clear water | ClearWater: bacteria 70%, 48 h | | 60, 2 | 48 h |
+| A planted community | PlantedCommunity: 4 plants at 60%, 2 species, 72 h | | 100, 3 | 72 h |
+| A steady week | SteadyWater: 168 h | A cycled filter | 150, 4 | 192 h (day 9: a week from the step after the cycle) |
+| A week of good care | CareDays: 7 days at care 0.8 | A good first day | 150, 4 | 183 h (the end of day 8: days 2 to 8) |
+| A gentle clean | ClearedClog: load 60% then 20%, bacteria 50% | | 80, 3 | 408 h (day 18, after the first rinse) |
+| A trusted keeper | Reputation: 90 | A steady week | 200 | 207 h (day 10) |
+
+The slice starts with a cycled filter, so the early goals arrive in the first days and teach the panels. The weeks follow in the second week, and the gentle clean when the sponge first clogs. With every objective done, the kept slice has 3,640 coins after 28 days (890 of them rewards), and its reputation is at the cap (100).
+
+**Balancing note (M19).** The targets, holds and rewards are placeholders, set against M17's income and M18's prices. The reputation goal was raised from 45 to 90 during the milestone: reputation follows care, so a kept tank passes 45 within days, and the goal was met the moment it opened. At 90 it completes a day after it opens. Rewards lift the reputation for a while. Unlocks (M20) will give completed objectives and reputation more to do.
+
 ## 8. Simplifications (intentional, gameplay-first)
 - The tank is well mixed, and there is no settling of particulates onto the substrate. Shed plant leaves are the exception: they settle as litter, which is not drawn, not cleanable yet (substrate vacuuming arrives with maintenance) and not removed by water changes.
 - Food is eaten instantly when offered: the simulation decides at the moment of feeding which fish eat how much. The visible pellets and the fish chasing them (M2) only show that outcome and never change the simulation.
@@ -622,6 +662,7 @@ Coins buy what the tanks need. Every price is content, in whole coins: the defin
   - There are no running costs: the energy each part uses is metered but not billed.
   - Each tank's day is tallied and paid on its own clock. Tanks whose days end in different steps are paid at the reputation each finds.
   - A step is scored once, at its end: a band crossed and recrossed within one step (a minute at the game's step) is not seen.
+  - Objectives (M19) are fixed, one-off and shared by every tank: no daily or repeatable goals, no chains other than `Requires`, and no failing an objective. A held condition is checked at each step's end, so a break shorter than a step is not seen; a held objective's streak restarts after any break, however short. SchoolKept counts the tank's best schooling species, not each species. ClearedClog watches one filter at a time: the most loaded one when it clogs. Swapping that filter for another model also counts as cleaning it, since a swap carries the bacteria over evenly and fits clean media (the filter types' simplification above). A reward's reputation is added once and then drifts with the rest. The objectives' words are content text; the panel's own texts are English until localization.
   - Spending (M18): prices are fixed, with no sales or discounts, and a swapped-out part is not sold back. A part whose model is not in the content (an old save's) is serviced free, and a medium the catalog does not know is replaced free from its saved values. A refill is rounded up to whole coins, and a dose of buffer costs its full price even when the KH limit lets it add less (at the limit it is refused before any price). There is no debt or loan: what costs more than the funds is refused. Transaction labels are stored as English text until localization.
 - Decomposition doesn't depend on oxygen.
 - Algae (M8) are two pools, a film and floating algae, with no species (no hair algae, diatoms or cyanobacteria). They depend on light, nitrogen and plant competition only: no temperature effect, no phosphate, no CO2. Film capacity scales with the water's volume, not the glass area. There is no UV clarifier, blackout or algae-eating fish yet (UV arrives with more equipment in Phase 4). Since M13 the light's timer is a player lever: algae grow only while the light is on. The film is drawn as a green tint on the side glass and back panel, and floating algae as a green water surface (quantized to 2%). The blockout tank has no front pane, so the view into the tank is never tinted. This is unverified on screen: rendering needs a GPU machine.
@@ -675,7 +716,7 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
 - Plants: done in M7 (growth, light schedule, nitrogen uptake including nitrate, oxygen, shedding, trimming), with the limits listed in §8. Algae: done in M8 (film and floating algae, plant competition, scrubbing, green water), with the limits listed in §8. Fish health and stress: done in M9, with the limits listed in §8. Alkalinity, CO2 and pH: done in M10 (the KH buffer used up by nitrification, CO2 from respiration, plants and the air, pH solved from both, buffer dosing), with the limits listed in §8. CO2 injection, general hardness and water conditioners: Phase 4 equipment and content.
 - Heater and room temperature: done in M12 (thermostat, room cycle, pump heat, setpoint, switch and swaps, the equipment panel), with the limits listed in §8. Installing a heater in a tank without one, several heaters per tank in the game, and cooling: Phase 5 with purchasing and equipment content. Lights and air pumps: done in M13 (timers, switch, modes, swaps, energy, the equipment panel and advice), with the limits listed in §8. Filter types: done in M14 (canister, internal, hang-on-back and air-driven sponge filters, surface agitation, swapping a filter with its bacteria), with the limits listed in §8. An automatic feeder: done in M15 (feeding times, portion, hopper, switch, swaps, the equipment panel and advice), with the limits listed in §8. Equipment wear: done in M16 (filter pumps, heaters, air pumps and feeder drums wear with use and fail, services, the panels' condition rows and warnings), with the limits listed in §8. Services and replacements are paid for since M18. Random faults may follow if playtests want surprises.
 - Economy: the coins, reputation, daily income from care and the finance panel are done in M17, and prices and spending in M18, with the limits listed in §8. The rest of Phase 5:
-  - M19: objectives;
+  - M19: objectives, done (§7.12), with the limits listed in §8;
   - M20: unlocks;
   - M21: content and purchasing.
 - Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
@@ -770,4 +811,18 @@ Additional tests:
     - `Aquaria.Content.*` (M18): the prices' validation and the imported prices against the JSON.
     - `Aquaria.World.HudPanelsAndPicking`: Tab reaches the finance panel.
   - Saves: `Aquaria.Save.*`: version 13 saves the economy and each tank's tally; version 12 saves load with the starting coins and reputation.
+- Objectives (M19):
+  - Simulation:
+    - `Aquaria.Sim.Objectives.Conditions`: each kind's condition and its parts, met and not, against a test tank (no filter, no schooling species).
+    - `Aquaria.Sim.Objectives.Streaks`: holds adding and restarting, care days counted and restarted, the held fraction; the clog watch armed, kept through a gentle rinse, and lost when its filter is removed or when the sponge alone is rinsed under the tap or replaced.
+    - `Aquaria.Sim.Objectives.Complete`: the reward paid once, clamped and recorded; nothing twice; an objective opened in a pass waits for the next.
+    - `Aquaria.Sim.Objectives.Validation`: the specs, the set (duplicates, unknown requirements, cycles), the progression and the streaks.
+    - `Aquaria.Sim.Objectives.Host`: the host stepping objectives for its tanks; an objective opened by a completion counting from the next step, with the same result in the reverse catalog order; care days at midnight; streaks kept with no objectives set and dropped for objectives no longer offered.
+  - In the game:
+    - `Aquaria.UI.Panels.Objectives`: the Goals panel's texts, conditions, progress, locked and completed entries, rewards and notes; values just short of their targets (bacteria, a hold, a cleaned load) never read as met; the weakest medium's bacteria.
+    - `Aquaria.UI.Hud.GoalsPanel`: the chip, the toolbar button, the panel's widgets, and its progress bar redrawn as a hold goes on.
+    - `Aquaria.World.Objectives`: a tank sending its catalog (kept by the subsystem), goals completing and paying once in the game, the HUD's feedback and panel, save and load.
+    - `Aquaria.Scenario.SliceTankObjectives`: the slice's objectives completed by a diligent player at the pace in §7.12.
+  - Content: `Aquaria.Content.ImportedObjectivesMatchJson` (the objectives and their catalog against `Data/objectives.json`) and `Aquaria.Content.StartupMapHasConfiguredTank` (the startup tank's catalog).
+  - Saves: `Aquaria.Save.*`: version 14 saves the completed objectives and each tank's streaks; version 13 saves load with none complete.
 - Algae (M8), `Aquaria.Sim.Algae.*`: growth needs light and nitrogen; plants compete; capacity, seed and die-off; nitrogen balance with algae growing, dying and scrubbed; scrubbing; floating algae pass the filter, are diluted by water changes and cloud the water; tuning validation. `Aquaria.Scenario.SliceTankAlgae` gives the figures above. In the game: `Aquaria.UI.Panels.AlgaeView` (the algae panel and the water panel's clarity cause), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget, chip and scrub action), `Aquaria.World.Plants` (algae drawn on load, scrubbing through the HUD) and `Aquaria.Save.*` (version 4 saves algae; version 3 saves load with clean glass).

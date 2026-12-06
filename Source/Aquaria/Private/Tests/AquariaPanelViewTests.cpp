@@ -25,6 +25,7 @@
 #include "UI/AquariaFilterView.h"
 #include "UI/AquariaFinanceView.h"
 #include "UI/AquariaFishView.h"
+#include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaUIFormat.h"
 #include "UI/AquariaWaterHistory.h"
@@ -2940,6 +2941,170 @@ bool FAquariaPricesViewTest::RunTest(const FString& Parameters)
 	const FAquariaFinanceView Finance = AquariaFinanceView::Build(FinanceInput);
 	TestTrue(TEXT("The finance notes say what costs coins"), Finance.Notes.ContainsByPredicate([](const FText& Note) { return Note.ToString().Contains(TEXT("Coins pay for new equipment"))
 		&& Note.ToString().Contains(TEXT("water changes")); }));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaObjectivesViewTest, "Aquaria.UI.Panels.Objectives", AquariaTest::Flags)
+
+bool FAquariaObjectivesViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const FAquariaObjectivesView None = AquariaObjectivesView::Build(FAquariaObjectivesViewInput());
+	TestFalse(TEXT("Without a catalog there are no goals"), None.bHasObjectives);
+	TestTrue(TEXT("...and the panel says so"), Contains(None.Summary, TEXT("No goals")));
+
+	// Words.
+	TestEqual(TEXT("A reward of coins and reputation"), AquariaObjectivesView::Reward(60.0, 2.0).ToString(), FString(TEXT("Reward: 60 coins and 2 reputation")));
+	TestEqual(TEXT("Coins only"), AquariaObjectivesView::Reward(60.0, 0.0).ToString(), FString(TEXT("Reward: 60 coins")));
+	TestEqual(TEXT("Reputation only"), AquariaObjectivesView::Reward(0.0, 2.5).ToString(), FString(TEXT("Reward: 2.5 reputation")));
+	TestEqual(TEXT("Nothing"), AquariaObjectivesView::Reward(0.0, 0.0).ToString(), FString(TEXT("No reward")));
+	TestEqual(TEXT("A goal done"), AquariaObjectivesView::Completed(FText::FromString(TEXT("A cycled filter")), 1, 60.0, 2.0).ToString(),
+		FString(TEXT("Goal done: A cycled filter. You earned 60 coins and 2 reputation (Goals panel).")));
+	TestEqual(TEXT("Two done, paying nothing"), AquariaObjectivesView::Completed(FText::FromString(TEXT("A, B")), 2, 0.0, 0.0).ToString(), FString(TEXT("Goals done: A, B.")));
+
+	// A clean, mature tank with five of a schooling species that needs six.
+	const AquariaTest::FTestObjectives Objectives;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Tetra = AquariaTest::MakeSpecies(TEXT("species.test.tetra"), 3.0, 0.4, 0.3, 0.8);
+	Tetra->CommonName = FText::FromString(TEXT("Test tetra"));
+	Tetra->SocialGroupMinimum = 6;
+	FAquariaTankState Tank = MakeCleanTank(*Model);
+	FAquariaTankSimulator::SetSpecies(Tank, { Tetra->MakeTankSpecies() });
+	for (int32 Index = 0; Index < 5; ++Index)
+	{
+		FAquariaTankSimulator::AddFish(Tank, FGuid(9, 9, 9, Index + 1), Tetra->SpeciesId, 0.4, 0.2);
+	}
+	FAquariaObjectiveStreak& Held = Tank.ObjectiveStreaks.AddDefaulted_GetRef();
+	Held.ObjectiveId = TEXT("objective.test.cycle");
+	Held.HeldSeconds = 6.0 * AquariaUnits::SecondsPerHour;
+	FAquariaProgressionState Progression;
+	FAquariaEconomyState Economy;
+	const FAquariaSimTuning Tuning;
+	const FAquariaWaterGuidance Guidance;
+	FAquariaObjectivesViewInput Input;
+	Input.Catalog = Objectives.Catalog.Get();
+	Input.Progression = &Progression;
+	Input.Economy = &Economy;
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Guidance = &Guidance;
+	Input.Species = { Tetra.Get() };
+
+	FAquariaObjectivesView View = AquariaObjectivesView::Build(Input);
+	TestTrue(TEXT("Goals and a tank"), View.bHasObjectives && View.bHasTank);
+	TestEqual(TEXT("None of four done"), View.Summary.ToString(), FString(TEXT("0 of 4 goals done")));
+	TestEqual(TEXT("The chip"), View.Chip.ToString(), FString(TEXT("Goals 0/4")));
+	TestTrue(TEXT("The chip's tip names the open goals"), Contains(View.ChipTooltip, TEXT("Open now: A cycled filter, A happy school, A trusted keeper")));
+	if (!TestEqual(TEXT("Three open"), View.Open.Num(), 3) || !TestEqual(TEXT("One waiting"), View.Locked.Num(), 1))
+	{
+		return false;
+	}
+	const FAquariaObjectiveView& Cycle = View.Open[0];
+	TestEqual(TEXT("In the catalog's order"), Cycle.Name.ToString(), FString(TEXT("A cycled filter")));
+	TestTrue(TEXT("Its words, hint and reward"), Contains(Cycle.Description, TEXT("What A cycled filter asks")) && Contains(Cycle.Hint, TEXT("How to get"))
+		&& Cycle.Reward.ToString() == TEXT("Reward: 60 coins and 2 reputation"));
+	if (TestEqual(TEXT("The cycle: bacteria, ammonia and nitrite"), Cycle.Conditions.Num(), 3))
+	{
+		TestTrue(TEXT("The bacteria are met"), Cycle.Conditions[0].Label.ToString() == TEXT("Filter bacteria") && Cycle.Conditions[0].Value.ToString() == TEXT("90%")
+			&& Cycle.Conditions[0].bMet && Cycle.Conditions[0].Band == EAquariaWaterBand::Safe);
+		TestTrue(TEXT("...and so is the water"), Cycle.Conditions[1].Value.ToString() == TEXT("Good") && Cycle.Conditions[2].Label.ToString() == TEXT("Nitrite"));
+	}
+	TestTrue(TEXT("It has held 6 h of 24"), Cycle.bMetNow && Cycle.Progress.ToString() == TEXT("Held 6 h of 24 h.") && FMath::IsNearlyEqual(Cycle.ProgressFraction, 0.25));
+
+	const FAquariaObjectiveView& School = View.Open[1];
+	if (TestEqual(TEXT("The school: the group and the weakest's health"), School.Conditions.Num(), 2))
+	{
+		TestEqual(TEXT("Five of six, named"), School.Conditions[0].Label.ToString() + TEXT(": ") + School.Conditions[0].Value.ToString(), FString(TEXT("Test tetra in the group: 5 (needs 6)")));
+		TestTrue(TEXT("...not met, a caution"), !School.Conditions[0].bMet && School.Conditions[0].Band == EAquariaWaterBand::Caution);
+	}
+	TestTrue(TEXT("Not held now"), !School.bMetNow && Contains(School.Progress, TEXT("Not held now")) && School.ProgressFraction == 0.0);
+
+	const FAquariaObjectiveView& Renowned = View.Open[2];
+	TestTrue(TEXT("The reputation: 20 of 45"), Renowned.Conditions.Num() == 1 && Renowned.Conditions[0].Value.ToString() == TEXT("20 (needs 45)")
+		&& Renowned.Progress.ToString() == TEXT("Reputation 20 of 45.") && FMath::IsNearlyEqual(Renowned.ProgressFraction, 20.0 / 45.0));
+	TestEqual(TEXT("The steady week waits for the cycle"), View.Locked[0].LockedBy.ToString(), FString(TEXT("Opens after: A cycled filter")));
+	TestTrue(TEXT("...with no conditions shown"), View.Locked[0].Conditions.IsEmpty() && View.Locked[0].Hint.IsEmpty());
+	TestTrue(TEXT("How goals work"), View.Notes.Num() == 3 && Contains(View.Notes[0], TEXT("shared by every aquarium")));
+
+	// Bacteria just short of the target do not read as the target.
+	FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.796, 0.796);
+	View = AquariaObjectivesView::Build(Input);
+	TestEqual(TEXT("79.6% of 80% reads 79%"), View.Open[0].Conditions[0].Value.ToString(), FString(TEXT("79% (needs 80%)")));
+	FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.9, 0.9);
+
+	// A hold just short of its end does not read as held.
+	Held.HeldSeconds = 23.5 * AquariaUnits::SecondsPerHour;
+	View = AquariaObjectivesView::Build(Input);
+	TestEqual(TEXT("23.5 h of 24 h reads 23 h"), View.Open[0].Progress.ToString(), FString(TEXT("Held 23 h of 24 h.")));
+	Held.HeldSeconds = 6.0 * AquariaUnits::SecondsPerHour;
+
+	// A gentle clean: a watched sponge just above the cleaned load reads above it; the bacteria
+	// judged are the weakest medium's (here a sponge rinsed under the tap).
+	{
+		FAquariaObjectiveSpec CleanSpec;
+		CleanSpec.ObjectiveId = TEXT("objective.test.clean");
+		CleanSpec.Kind = EAquariaObjectiveKind::ClearedClog;
+		CleanSpec.ClogLoadFraction = 0.6;
+		CleanSpec.CleanLoadFraction = 0.2;
+		CleanSpec.MinBioMaturity = 0.5;
+		const TStrongObjectPtr<UAquariaObjectiveDefinition> Clean = AquariaTest::MakeObjective(CleanSpec, TEXT("A gentle clean"));
+		const TStrongObjectPtr<UAquariaObjectiveCatalog> CleanCatalog(NewObject<UAquariaObjectiveCatalog>(GetTransientPackage(), NAME_None, RF_Transient));
+		CleanCatalog->Objectives = { Clean.Get() };
+		FAquariaTankState Clogged = Tank;
+		FAquariaObjectiveStreak& Watch = Clogged.ObjectiveStreaks.AddDefaulted_GetRef();
+		Watch.ObjectiveId = CleanSpec.ObjectiveId;
+		Watch.ClogFilterId = Clogged.Filters[0].FilterId;
+		for (FAquariaMediaSlotState& Slot : Clogged.Filters[0].MediaSlots)
+		{
+			if (Slot.Process == EAquariaFilterProcess::Mechanical)
+			{
+				Slot.DebrisInertMg = 0.204 * Slot.DebrisCapacityMg;
+				Slot.DebrisDegradableMg = 0.0;
+				Slot.AobMaturity = 0.3;
+				Slot.NobMaturity = 0.3;
+				Slot.BioCapacityMgNPerDay = FMath::Max(Slot.BioCapacityMgNPerDay, 1.0);
+			}
+		}
+		FAquariaObjectivesViewInput CleanInput = Input;
+		CleanInput.Catalog = CleanCatalog.Get();
+		CleanInput.Tank = &Clogged;
+		const FAquariaObjectivesView CleanView = AquariaObjectivesView::Build(CleanInput);
+		if (TestTrue(TEXT("The gentle clean is open with two conditions"), CleanView.Open.Num() == 1 && CleanView.Open[0].Conditions.Num() == 2))
+		{
+			const FAquariaObjectiveView& Goal = CleanView.Open[0];
+			TestEqual(TEXT("20.4% loaded reads 21%, above the 20% asked"), Goal.Conditions[0].Value.ToString(), FString(TEXT("21% loaded: clean it to 20% or less")));
+			TestEqual(TEXT("The weakest medium's bacteria"), Goal.Conditions[1].Label.ToString() + TEXT(": ") + Goal.Conditions[1].Value.ToString(),
+				FString(TEXT("Bacteria on its weakest medium: 30% (needs 50%)")));
+			TestTrue(TEXT("...watching the clogged sponge"), Contains(Goal.Progress, TEXT("rinse it gently, in tank water")) && !Goal.bMetNow);
+		}
+	}
+
+	// The cycle done: the steady week opens; the record lists it, and one the catalog no longer has.
+	FAquariaObjectiveCompletion& Done = Progression.Completed.AddDefaulted_GetRef();
+	Done.ObjectiveId = TEXT("objective.test.cycle");
+	Done.TankId = Tank.TankId;
+	Done.Day = 2;
+	Done.RewardCoins = 60.0;
+	Done.RewardReputation = 2.0;
+	FAquariaObjectiveCompletion& Retired = Progression.Completed.AddDefaulted_GetRef();
+	Retired.ObjectiveId = TEXT("objective.test.old_goal");
+	Retired.TankId = Tank.TankId;
+	Retired.Day = 3;
+	View = AquariaObjectivesView::Build(Input);
+	TestEqual(TEXT("One of four done (one no longer offered does not count)"), View.Chip.ToString(), FString(TEXT("Goals 1/4")));
+	TestTrue(TEXT("The steady week is open"), View.Locked.IsEmpty() && View.Open.ContainsByPredicate([](const FAquariaObjectiveView& Goal) { return Goal.Name.ToString() == TEXT("A steady week"); }));
+	if (TestEqual(TEXT("Both completions listed"), View.Completed.Num(), 2))
+	{
+		TestEqual(TEXT("Newest first, by its id"), View.Completed[0].Name.ToString(), FString(TEXT("Old goal")));
+		TestEqual(TEXT("...with no reward"), View.Completed[0].CompletedDetail.ToString(), FString(TEXT("Done on day 3.")));
+		TestEqual(TEXT("Then the cycle, with what it paid"), View.Completed[1].CompletedDetail.ToString(), FString(TEXT("Done on day 2: paid 60 coins and 2 reputation.")));
+	}
+
+	// No tank in view: the open goals cannot be checked.
+	Input.Tank = nullptr;
+	View = AquariaObjectivesView::Build(Input);
+	TestFalse(TEXT("No tank"), View.bHasTank);
+	TestTrue(TEXT("Open goals say where to look"), View.Open.Num() == 3 && View.Open[0].Conditions.IsEmpty() && Contains(View.Open[0].Progress, TEXT("Look at an aquarium")));
 	return true;
 }
 

@@ -4,6 +4,96 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M19: Objectives (Phase 5)
+
+### Decisions
+- **Objectives are content with generic conditions.** Each objective (`Data/objectives.json`) has a kind and that kind's values; the simulation checks the kind (`AquariaObjectives`, in `AquariaSim`). There are eight kinds:
+  - steady water, a cycled filter, a kept school, a planted community and clear water, each held for some hours;
+  - a clogged filter cleaned gently;
+  - days of good care in a row;
+  - a reputation.
+
+  No objective has code of its own. Content adds objectives without touching C++.
+- **Held means without a break.** A held condition adds each step's length while it is met at the step's end, and any miss restarts it from 0. Care days count the tank's closed days: one below the minimum care restarts the count.
+- **The player completes, a tank progresses.** Completion is recorded once for the player (`FAquariaProgressionState`, with the tank, time and day). Each tank keeps its own streaks toward the open objectives. An objective opens when the objectives it requires are complete. The catalog refuses unknown requirements and cycles. An objective opened during a step's pass counts from the next step, so neither the catalog's order nor the tanks' changes the result (after the review).
+- **Rewards pay once.** Coins (whole, up to the wallet's bound) are recorded as a Reward transaction under the objective's label. Reputation (within 0–100) then drifts with care like the rest of it.
+- **Steps, then days, then objectives.** The host checks objectives after each step and after that step's days are paid, so a care-days objective sees the day that just closed.
+- **The panel shows the simulation's own check.** The Goals panel shows each open objective's conditions from `AquariaObjectives::Check`, the call that completes it, so "met" in the panel is what counts. A value short of its target is rounded away from it, so it never reads as met. The panel takes the objectives' words from the catalog the subsystem received, not from the tank in view (after the review). The economy and objectives share `FAquariaWaterAssessment::AssessTank`, which judges the water as the water panel does.
+- **A gentle clean keeps every medium's bacteria.** "A gentle clean" judges the weakest of the cleaned filter's media that hold bacteria, so a sponge rinsed under the tap or replaced loses the goal even when the rings keep most of the filter's bacteria (after the review). Swapping the clogged filter for another model counts as cleaning it, because the swap carries the bacteria over (a labelled simplification).
+- **Save version 14.** The 13→14 migration gives an old save no completed objectives and each tank no streaks: objectives count from the load on. The specs are not saved; the tanks send their catalog's when they start.
+- **The reputation goal was raised from 45 to 90.** The slice scenario showed that reputation, which follows care, passes 45 within days. A goal of 45 that opens after the steady week (day 9) was therefore met the moment it opened. At 90 it completes on day 10, a day after it opens.
+- **Simplifications** (labelled in `SIMULATION_MODEL.md` §8): fixed, one-off objectives shared by every tank; checks at each step's end; the best schooling species counts; one clogged filter watched at a time; English panel texts until localization.
+
+### Completed
+- **`AquariaSim`:**
+  - `AquariaObjectiveState.h`: specs, kinds, streaks, completions, progression.
+  - `AquariaObjectives`: checks, streaks, completion and rewards, the tank's pass, validation.
+  - `FAquariaSimulation`: `SetObjectives` (refuses an invalid set), `GetObjectives`, `Progression`, and the pass in `RunSteps`. Step reports list completions.
+  - Tanks hold `ObjectiveStreaks`, checked by state validation.
+  - `FAquariaWaterAssessment::AssessTank`, now shared with the economy.
+- **`Aquaria`:**
+  - `UAquariaObjectiveDefinition` and `UAquariaObjectiveCatalog`, with validation and placeholder warnings.
+  - The tank setup's `ObjectiveCatalog`, validated (a warning when missing).
+  - The tank actor sends its catalog when it starts (`SendObjectives`).
+  - The subsystem's `GetProgression`, `SetObjectives`, `SetObjectiveCatalog` (keeps the catalog for the objectives' words), `GetObjectives` and `GetObjectiveCatalog`. Progression is captured, validated and applied with the save.
+  - Save version 14 with its migration.
+  - `ImportContent.py` reads and checks `objectives.json` (each kind's fields exactly, integers where needed, the reward) and makes the assets and catalog.
+  - `AquariaObjectivesView` (the panel's content).
+  - The HUD: the Goals chip, toolbar button and panel; Tab reaches it after Finance; completions announced in the feedback line.
+- **Content:** nine objectives and their catalog (`DA_ObjectiveCatalog_Slice`), set on the startup tank. The import adds the 10 assets and changes the startup map (the setup's catalog), nothing else.
+- **10 new automation tests:**
+
+  | Area | New tests |
+  |---|---|
+  | Objectives in the simulation (`Aquaria.Sim.Objectives.Conditions`, `.Streaks`, `.Complete`, `.Validation`, `.Host`) | 5 |
+  | The Goals panel (`Aquaria.UI.Panels.Objectives`, `Aquaria.UI.Hud.GoalsPanel`) | 2 |
+  | Objectives in the game: sent, completed, paid once, shown, saved and loaded (`Aquaria.World.Objectives`) | 1 |
+  | The imported objectives against the JSON (`Aquaria.Content.ImportedObjectivesMatchJson`) | 1 |
+  | The slice's objectives at a diligent player's pace (`Aquaria.Scenario.SliceTankObjectives`) | 1 |
+
+  Existing tests now also cover:
+  - the progression and streaks round trip, damaged files and the v13 migration (`Aquaria.Save.*`);
+  - the startup tank's catalog (`Aquaria.Content.StartupMapHasConfiguredTank`).
+- **Docs:**
+  - `SIMULATION_MODEL.md`: a new §7.12 Objectives with the measured pace, plus the simplifications, deferred items and tests.
+  - `TECHNICAL_ARCHITECTURE.md`: the objectives in the core, the subsystem, the tank, the HUD, the definitions and the save format (version 14).
+
+### Review
+An independent review read the M19 changes; it did not build or run anything. It found these sound:
+- `AquariaSim` still on Core and CoreUObject only, with no content ids in its code;
+- each objective paid once, its rewards clamped and NaN-safe, objectives stepped after the day is paid;
+- the save's progression and streaks: written and read alike, the 13→14 migration, and validation bounds that refuse no state the game could reach;
+- the set's cycle check, the import (every field, each kind's fields exactly, unchanged on a second run) and the view's null handling.
+
+Its findings:
+- **Bug, confirmed and fixed: "A gentle clean" completed after a harsh clean.** The bacteria condition used the whole filter's maturity, weighted by capacity. In the slice filter the rings hold 400 of 440 mg N/day, so a sponge rinsed under the tap (0.945) or replaced (0.909) still passed 0.5. It now judges the weakest medium that holds bacteria (`GetWeakestMediaMaturity`, a new condition part the panel names). `Aquaria.Sim.Objectives.Streaks` covers a tap rinse and a new sponge alone. Swapping the clogged filter also completed it; that is kept and labelled, since the swap carries the bacteria over.
+- **Bug, confirmed and fixed: the Goals panel's progress bar did not move.** Its fill widths were not part of the panel's structure signature, so a refresh that changed only texts left the bar where it was drawn. The bar's whole percent is now part of the signature; `Aquaria.UI.Hud.GoalsPanel` checks that a longer hold rebuilds the panel.
+- **Low, confirmed and fixed: rounding could show a target as reached.** A load of 20.4% read "20% loaded: clean it to 20% or less", clarity of 84.6% read "85% (needs 85%)" and a hold of 23.5 h read "Held 24 h of 24 h". Values short of their targets are now rounded away from them (`Aquaria.UI.Panels.Objectives` covers the load and the hold).
+- **Low, confirmed and fixed: an objective opened during a pass counted that step, so the result depended on the catalog's order.** With the slice's order, "A week of good care" counted the first day; listed first, it would not have. `IsOpenInPass` now opens such an objective at the next step, and `Aquaria.Sim.Objectives.Host` checks the reverse order. The week of good care now completes at the end of day 8, and the scenario and §7.12 say so.
+- **Plausible, fixed: the panel read the catalog of the tank in view.** With no tank in view it said no goals were set, and with tanks of different catalogs it could describe objectives the simulation was not checking. The subsystem now keeps the catalog the objectives came from (`SetObjectiveCatalog`, `GetObjectiveCatalog`), and the HUD reads it there.
+- **Plausible, fixed: with no objectives set, every streak was dropped.** A level whose tanks failed to start would have erased saved progress. `StepTank` now does nothing without specs (`Aquaria.Sim.Objectives.Host`).
+- **Plausible, kept:**
+  - A goal message from one tank can be replaced by another tank's later message in the same step. Day messages have behaved the same since M17, the Goals panel lists every completion, and the slice has one tank.
+  - With several filters, the watched filter is not named. The game draws and offers only the first filter.
+- **Nits, fixed:** a reputation met within the check's tolerance is shown rounded; a cleaned filter seen while the game is paused says it is cleaned; the bar of a 0 h hold fills only when met.
+- **Nit, kept:** the summary counts the goals the catalog offers, while the Done list also shows completions the catalog no longer has (by design, as the view's header says).
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors (the editor before and after the review fixes, the game after them).
+- Full automation suite:
+  - **Before the review fixes:** 230 of 235 passed. The new setup warning for a missing objective catalog failed four tests that expect a warning-free setup, and 18 more tests logged it. The panel-cycle test predated the Goals panel. The test fixtures now give their setups an empty catalog (so their tanks offer no objectives and no rewards move their coins), the imported-content swim tests take the imported catalog, and the cycle test expects Goals after Finance. A targeted run of those 9 tests passed with no warnings.
+  - **After the review fixes:** a targeted run of the objectives' simulation, panel, HUD, world and scenario tests passed 9 of 9, then **235 of 235 passed**, with no declared test missing and no warnings logged.
+- `ImportContent.py` ran twice after `objectives.json` was final. The first run added the 10 objective assets and changed the startup map (its setup's catalog), and nothing else. The second changed nothing: all 43 `.uasset` and `.umap` files hashed the same before and after it.
+- `Aquaria.Scenario.SliceTankObjectives` measured the pace in `SIMULATION_MODEL.md` §7.12 after the review fixes.
+- Not verified: anything on screen (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified.** This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver. The Goals chip and panel are tested through their widgets' texts, not on screen.
+- **The targets, holds and rewards are unbalanced placeholders.** The scenario measures them against a diligent player only. With every objective done, the kept slice reaches the reputation cap within four weeks; unlocks (M20) will give reputation more to do.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+
+---
+
 ## 2026-12-06 — M18: Prices and spending (Phase 5)
 
 ### Decisions

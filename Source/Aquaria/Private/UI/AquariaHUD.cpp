@@ -11,6 +11,7 @@
 #include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
+#include "Data/AquariaObjectiveDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
@@ -26,6 +27,7 @@
 #include "UI/AquariaDebugText.h"
 #include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFinanceView.h"
+#include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaPriceView.h"
 #include "UI/AquariaUIFormat.h"
@@ -433,10 +435,14 @@ void AAquariaHUD::HandleUIStepped(const FGuid& TankId, const FAquariaStepReport&
 {
 	RecordWater(TankId);
 	// The least pressing is said first, so what needs the player stands: a day's pay (the finance
-	// panel keeps it), then feedings, wear, and a death last.
+	// panel keeps it), a goal done (the Goals panel keeps it), then feedings, wear, and a death last.
 	if (!Report.CareDays.IsEmpty())
 	{
 		ShowCareDays(TankId, Report);
+	}
+	if (!Report.CompletedObjectives.IsEmpty())
+	{
+		ShowCompletedObjectives(Report);
 	}
 	if (!Report.FeederFeedings.IsEmpty())
 	{
@@ -688,6 +694,34 @@ void AAquariaHUD::ShowCareDays(const FGuid& TankId, const FAquariaStepReport& Re
 		AquariaFinanceView::ReputationWord(Economy.Reputation)));
 }
 
+void AAquariaHUD::ShowCompletedObjectives(const FAquariaStepReport& Report)
+{
+	const UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const UAquariaObjectiveCatalog* Catalog = Simulation ? Simulation->GetObjectiveCatalog() : nullptr;
+	auto NameOf = [Catalog](FName ObjectiveId)
+	{
+		const UAquariaObjectiveDefinition* Definition = Catalog ? Catalog->FindObjective(ObjectiveId) : nullptr;
+		return Definition && !Definition->DisplayName.IsEmpty() ? Definition->DisplayName : AquariaUIFormat::NameFromId(ObjectiveId);
+	};
+	if (Report.CompletedObjectives.Num() == 1)
+	{
+		const FAquariaObjectiveCompletion& Done = Report.CompletedObjectives[0];
+		ShowFeedback(AquariaObjectivesView::Completed(NameOf(Done.ObjectiveId), 1, Done.RewardCoins, Done.RewardReputation));
+		return;
+	}
+	// Several at once (a catch-up, or one opening another): one message for all.
+	TArray<FText> Names;
+	double Coins = 0.0;
+	double Reputation = 0.0;
+	for (const FAquariaObjectiveCompletion& Done : Report.CompletedObjectives)
+	{
+		Names.Add(NameOf(Done.ObjectiveId));
+		Coins += Done.RewardCoins;
+		Reputation += Done.RewardReputation;
+	}
+	ShowFeedback(AquariaObjectivesView::Completed(FText::Join(FText::FromString(TEXT(", ")), Names), Names.Num(), Coins, Reputation));
+}
+
 int32 AAquariaHUD::RemoveDeadFish()
 {
 	UAquariaSimulationSubsystem* Simulation = GetSimulation();
@@ -931,6 +965,7 @@ void AAquariaHUD::CyclePanel()
 	case EAquariaHudPanel::Fish:       OpenPanel(EAquariaHudPanel::Plants); break;
 	case EAquariaHudPanel::Plants:     OpenPanel(EAquariaHudPanel::Algae); break;
 	case EAquariaHudPanel::Algae:      OpenPanel(EAquariaHudPanel::Finance); break;
+	case EAquariaHudPanel::Finance:    OpenPanel(EAquariaHudPanel::Goals); break;
 	default:                           OpenPanel(EAquariaHudPanel::None); break;
 	}
 }
@@ -2085,6 +2120,19 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	State.Plants = AquariaPlantView::Build(PlantInput);
 	State.Algae = AquariaAlgaeView::Build(AlgaeInput);
 	State.Finance = AquariaFinanceView::Build(FinanceInput);
+	FAquariaObjectivesViewInput GoalsInput;
+	// The catalog the simulation's objectives came from, whichever tank is in view (or none).
+	GoalsInput.Catalog = Simulation ? Simulation->GetObjectiveCatalog() : nullptr;
+	GoalsInput.Progression = Simulation ? &Simulation->GetProgression() : nullptr;
+	GoalsInput.Economy = FinanceInput.Economy;
+	if (TankState)
+	{
+		GoalsInput.Tank = TankState;
+		GoalsInput.Tuning = &Simulation->GetTuning();
+		GoalsInput.Guidance = &Simulation->GetWaterGuidance();
+		GoalsInput.Species = Species;
+	}
+	State.Objectives = AquariaObjectivesView::Build(GoalsInput);
 	State.Construction = AquariaConstructionView::Build(AquariaConstructionView::MakeInput(GetConstruction()));
 	return State;
 }

@@ -1103,6 +1103,27 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 			]
 		];
 	}
+	// The goals (M19): information too.
+	if (State.Objectives.bHasObjectives && State.Objectives.TotalCount > 0)
+	{
+		const bool bOpen = State.Panel == EAquariaHudPanel::Goals;
+		NoteKey(FString::Printf(TEXT("goals h%d %s"), bOpen ? 1 : 0, *State.Objectives.ChipTooltip.ToString()));
+		Strip->AddSlot()
+		[
+			SNew(SButton)
+			.IsFocusable(false)
+			.ButtonStyle(&Button(bOpen))
+			.ToolTipText(State.Objectives.ChipTooltip)
+			.OnClicked_Lambda([this, bOpen]()
+			{
+				HandleAction(FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Goals));
+				return FReply::Handled();
+			})
+			[
+				MakeText(State.Objectives.Chip, 10, Text, true, false)
+			]
+		];
+	}
 
 	for (const FText& Problem : State.Problems)
 	{
@@ -1140,6 +1161,8 @@ TSharedRef<SWidget> SAquariaHud::BuildToolbar()
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Algae ? EAquariaHudPanel::None : EAquariaHudPanel::Algae), State.Panel == EAquariaHudPanel::Algae));
 	Add(BuildActionButton(LOCTEXT("FinanceButton", "Finance"), LOCTEXT("FinanceButtonTip", "Coins and reputation: what each day earns, and how well the tank was kept."),
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Finance ? EAquariaHudPanel::None : EAquariaHudPanel::Finance), State.Panel == EAquariaHudPanel::Finance));
+	Add(BuildActionButton(LOCTEXT("GoalsButton", "Goals"), LOCTEXT("GoalsButtonTip", "Goals: what to aim for, how far each has come, and their rewards."),
+		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Goals ? EAquariaHudPanel::None : EAquariaHudPanel::Goals), State.Panel == EAquariaHudPanel::Goals));
 	Add(BuildActionButton(LOCTEXT("BuildButton", "Build"), LOCTEXT("BuildButtonTip", "Construction mode (B): place, move, turn and size rocks, driftwood and plants."),
 		FAquariaHudAction::MakeToggleBuild()), 16.0f);
 
@@ -1228,6 +1251,10 @@ TSharedRef<SWidget> SAquariaHud::BuildPanel()
 	case EAquariaHudPanel::Finance:
 		Title = LOCTEXT("FinanceTitle", "Finance");
 		Body = BuildFinancePanel();
+		break;
+	case EAquariaHudPanel::Goals:
+		Title = LOCTEXT("GoalsTitle", "Goals");
+		Body = BuildGoalsPanel();
 		break;
 	case EAquariaHudPanel::Fish:
 	default:
@@ -2155,6 +2182,116 @@ TSharedRef<SWidget> SAquariaHud::BuildFinancePanel()
 	}
 
 	Add(MakeSectionTitle(LOCTEXT("FinanceNotesTitle", "Good to know")), 6.0f);
+	for (const FText& Note : View.Notes)
+	{
+		Add(MakeText(Note, 9, DimText), 3.0f);
+	}
+	return Box;
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildGoalsPanel()
+{
+	using namespace AquariaHudStyle;
+	const FAquariaObjectivesView& View = State.Objectives;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+
+	Add(MakeText(View.Summary, 11, Text, true), 0.0f);
+	if (!View.bHasObjectives)
+	{
+		return Box;
+	}
+
+	// A goal's card: its name and reward, what it asks, then what its status adds.
+	auto GoalCard = [](const FAquariaObjectiveView& Goal, const TSharedRef<SVerticalBox>& Extra)
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		CardBox->AddSlot().AutoHeight()[MakeText(Goal.Name, 10, Text, true)];
+		if (!Goal.Description.IsEmpty())
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[MakeText(Goal.Description, 9)];
+		}
+		CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[Extra];
+		return SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f, 8.0f))[CardBox];
+	};
+
+	if (!View.Open.IsEmpty())
+	{
+		Add(MakeSectionTitle(LOCTEXT("GoalsOpenTitle", "Open")), 4.0f);
+	}
+	for (const FAquariaObjectiveView& Goal : View.Open)
+	{
+		TSharedRef<SVerticalBox> Extra = SNew(SVerticalBox);
+		for (const FAquariaObjectiveConditionView& Condition : Goal.Conditions)
+		{
+			Extra->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Condition.Label, 9, DimText)]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[MakeBadge(Condition.Band, Condition.Value)]
+			];
+		}
+		if (!Goal.Progress.IsEmpty())
+		{
+			// The bar's fill is structure, not text: noting it in whole percent rebuilds the panel
+			// when the bar moves, which an in-place text update would not redraw.
+			const int32 DonePercent = FMath::IsFinite(Goal.ProgressFraction) ? FMath::Clamp(FMath::FloorToInt32(Goal.ProgressFraction * 100.0), 0, 100) : 0;
+			NoteKey(FString::Printf(TEXT("goal bar %s %d"), *Goal.ObjectiveId.ToString(), DonePercent));
+			const float Done = DonePercent / 100.0f;
+			Extra->AddSlot().AutoHeight().Padding(FMargin(0.0f, 5.0f, 0.0f, 0.0f))
+			[
+				SNew(SBox).HeightOverride(4.0f)
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().FillWidth(Done)[SNew(SBorder).BorderImage(BadgeBrush()).BorderBackgroundColor(Accent)]
+					+ SHorizontalBox::Slot().FillWidth(1.0f - Done)[SNew(SBorder).BorderImage(BadgeBrush()).BorderBackgroundColor(FLinearColor(DimText.R, DimText.G, DimText.B, 0.25f))]
+				]
+			];
+			Extra->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))[MakeText(Goal.Progress, 9, Goal.bMetNow ? Text : DimText)];
+		}
+		if (!Goal.Hint.IsEmpty())
+		{
+			Extra->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))[MakeText(Goal.Hint, 9, Advice)];
+		}
+		Extra->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))[MakeText(Goal.Reward, 9, Accent)];
+		Add(GoalCard(Goal, Extra), 4.0f);
+	}
+
+	if (!View.Locked.IsEmpty())
+	{
+		Add(MakeSectionTitle(LOCTEXT("GoalsLockedTitle", "Later")), 6.0f);
+	}
+	for (const FAquariaObjectiveView& Goal : View.Locked)
+	{
+		TSharedRef<SVerticalBox> Extra = SNew(SVerticalBox);
+		Extra->AddSlot().AutoHeight()[MakeText(Goal.LockedBy, 9, DimText)];
+		Extra->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[MakeText(Goal.Reward, 9, DimText)];
+		Add(GoalCard(Goal, Extra), 4.0f);
+	}
+
+	if (!View.Completed.IsEmpty())
+	{
+		Add(MakeSectionTitle(LOCTEXT("GoalsDoneTitle", "Done")), 6.0f);
+	}
+	for (const FAquariaObjectiveView& Goal : View.Completed)
+	{
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f, 6.0f))
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MakeBadge(EAquariaWaterBand::Safe, LOCTEXT("GoalDoneBadge", "Done"))]
+					+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Goal.Name, 10, Text, true)]
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))[MakeText(Goal.CompletedDetail, 9, DimText)]
+			], 3.0f);
+	}
+
+	Add(MakeSectionTitle(LOCTEXT("GoalsNotesTitle", "Good to know")), 6.0f);
 	for (const FText& Note : View.Notes)
 	{
 		Add(MakeText(Note, 9, DimText), 3.0f);

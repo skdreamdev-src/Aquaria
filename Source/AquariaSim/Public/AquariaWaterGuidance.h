@@ -5,6 +5,7 @@
 #include "AquariaWaterGuidance.generated.h"
 
 struct FAquariaSimTuning;
+struct FAquariaTankState;
 struct FAquariaWaterState;
 
 /**
@@ -176,6 +177,13 @@ struct AQUARIASIM_API FAquariaWaterAssessment
 	 */
 	static FAquariaWaterAssessment Assess(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning,
 		const FAquariaWaterGuidance& Guidance, TConstArrayView<const FAquariaSpeciesSimSpec*> Species);
+
+	/**
+	 * Judges a tank's water as the water panel does: temperature and pH against the species with
+	 * living fish in the tank (the species table keeps species whose fish have all died), or the
+	 * default ranges when it has none. The economy (M17) and objectives (M19) score it so.
+	 */
+	static FAquariaWaterAssessment AssessTank(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FAquariaWaterGuidance& Guidance);
 
 	/** A temperature rated as Assess rates it: against every species (the worst decides), or the default range without species. */
 	static EAquariaWaterBand RateTemperature(double TemperatureC, const FAquariaWaterGuidance& Guidance, TConstArrayView<const FAquariaSpeciesSimSpec*> Species);

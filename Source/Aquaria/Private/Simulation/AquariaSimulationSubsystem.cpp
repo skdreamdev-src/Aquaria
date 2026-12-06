@@ -1,8 +1,10 @@
 #include "Simulation/AquariaSimulationSubsystem.h"
 
 #include "Aquaria.h"
+#include "AquariaObjectives.h"
 #include "AquariaStateValidation.h"
 #include "AquariaTankSimulator.h"
+#include "Data/AquariaObjectiveDefinition.h"
 #include "Engine/World.h"
 #include "GeneralProjectSettings.h"
 #include "Save/AquariaSaveCodec.h"
@@ -140,6 +142,7 @@ FAquariaSaveData UAquariaSimulationSubsystem::CaptureSaveData() const
 	Data.bPaused = Simulation.Clock.bPaused;
 	Data.AccumulatedSeconds = Simulation.Clock.AccumulatedSeconds;
 	Data.Economy = Simulation.Economy;
+	Data.Progression = Simulation.Progression;
 	for (const FGuid& TankId : Simulation.GetTankIds())
 	{
 		if (!UnsavedTanks.Contains(TankId))
@@ -177,6 +180,7 @@ bool UAquariaSimulationSubsystem::ApplySaveData(const FAquariaSaveData& Data, FA
 		OutReport.Errors.Add(FString::Printf(TEXT("The saved clock remainder %g s is not a number of at least 0."), Data.AccumulatedSeconds));
 	}
 	AquariaEconomy::Validate(Data.Economy, OutReport.Errors);
+	AquariaObjectives::ValidateProgression(Data.Progression, OutReport.Errors);
 	if (OutReport.Errors.Num() > 0)
 	{
 		for (const FString& Error : OutReport.Errors)
@@ -218,6 +222,8 @@ bool UAquariaSimulationSubsystem::ApplySaveData(const FAquariaSaveData& Data, FA
 	Simulation.Clock.AccumulatedSeconds = FMath::Clamp(Data.AccumulatedSeconds, 0.0, FMath::Max(Simulation.Clock.StepSeconds, 0.0) * (1.0 - UE_DOUBLE_KINDA_SMALL_NUMBER));
 	// The economy is the player's, not a tank's: the save's replaces the world's (M17).
 	Simulation.Economy = Data.Economy;
+	// So is the progression (M19).
+	Simulation.Progression = Data.Progression;
 
 	for (const FGuid& TankId : Loaded)
 	{
@@ -710,6 +716,41 @@ const FAquariaWaterGuidance& UAquariaSimulationSubsystem::GetWaterGuidance() con
 const FAquariaEconomyState& UAquariaSimulationSubsystem::GetEconomy() const
 {
 	return Simulation.Economy;
+}
+
+const FAquariaProgressionState& UAquariaSimulationSubsystem::GetProgression() const
+{
+	return Simulation.Progression;
+}
+
+bool UAquariaSimulationSubsystem::SetObjectives(TArray<FAquariaObjectiveSpec> Specs)
+{
+	if (!Simulation.SetObjectives(MoveTemp(Specs)))
+	{
+		return false;
+	}
+	ObjectiveCatalog.Reset();
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::SetObjectiveCatalog(const UAquariaObjectiveCatalog& Catalog)
+{
+	if (!Simulation.SetObjectives(Catalog.GetSpecs()))
+	{
+		return false;
+	}
+	ObjectiveCatalog = &Catalog;
+	return true;
+}
+
+const TArray<FAquariaObjectiveSpec>& UAquariaSimulationSubsystem::GetObjectives() const
+{
+	return Simulation.GetObjectives();
+}
+
+const UAquariaObjectiveCatalog* UAquariaSimulationSubsystem::GetObjectiveCatalog() const
+{
+	return ObjectiveCatalog.Get();
 }
 
 EAquariaPurchaseResult UAquariaSimulationSubsystem::Buy(const FAquariaCharge& Charge, TFunctionRef<bool()> Action)

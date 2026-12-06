@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "notes": "The objectives the game offers (M19), in the Goals panel's order. Targets, holds and rewards are balancing PLACEHOLDERS. Each objective has a kind, a generic condition on the simulation's state that the simulation checks (AquariaObjectives): steady_water (the water's chemistry safe for hold_hours without a break), nitrogen_cycle (every filter's bacteria at min_bio_maturity or more, with ammonia and nitrite safe, for hold_hours), school_kept (a species that needs a group kept with at least its group, each fish at min_health or more, for hold_hours), planted_community (min_plants plants grown to min_plant_fullness or more, min_species species of living fish and safe water, for hold_hours), clear_water (clarity safe with every filter's bacteria at min_bio_maturity or more, for hold_hours), cleared_clog (a filter's mechanical media clogged to clog_load_fraction or more, then cleaned to clean_load_fraction or less with that filter's bacteria still at min_bio_maturity or more), care_days (days finished game days in a row of one tank, each with care at min_care or more) and reputation (the reputation at min_reputation or more). condition holds exactly the values its kind uses. requires lists objectives that must be complete first; an objective's hold starts when it opens. reward pays coins (whole) and reputation (clamped to 0..100) once, recorded in the finance panel under its label. Imported into /Game/Aquaria/Data/Objectives by Scripts/Editor/ImportContent.py, with a catalog asset (catalog_asset_name) listing every objective in this order; the startup tank's setup takes the catalog. Saves record completed objectives by id.",
+  "catalog_asset_name": "DA_ObjectiveCatalog_Slice",
+  "objectives": [
+    {
+      "id": "objective.first_day",
+      "asset_name": "DA_Objective_FirstDay",
+      "display_name": "A good first day",
+      "data_status": "placeholder",
+      "description": "Finish a game day with the aquarium well kept.",
+      "hint": "Feed the fish, keep the water safe and let the day end at midnight: the day's care is paid then.",
+      "kind": "care_days",
+      "requires": [],
+      "condition": { "days": 1, "min_care": 0.7 },
+      "reward": { "coins": 40, "reputation": 1.0, "label": "Goal: A good first day" }
+    },
+    {
+      "id": "objective.nitrogen_cycle",
+      "asset_name": "DA_Objective_NitrogenCycle",
+      "display_name": "A cycled filter",
+      "data_status": "placeholder",
+      "description": "Keep the filter's bacteria established, with ammonia and nitrite safe, for a whole day.",
+      "hint": "The bacteria live on the filter media: rinse media in tank water rather than under the tap, and do not replace all of it at once.",
+      "kind": "nitrogen_cycle",
+      "requires": [],
+      "condition": { "min_bio_maturity": 0.8, "hold_hours": 24 },
+      "reward": { "coins": 60, "reputation": 2.0, "label": "Goal: A cycled filter" }
+    },
+    {
+      "id": "objective.schooling",
+      "asset_name": "DA_Objective_Schooling",
+      "display_name": "A happy school",
+      "data_status": "placeholder",
+      "description": "Keep a schooling species in a full group, every fish in good health, for a whole day.",
+      "hint": "Schooling fish are stressed with fewer of their kind than their group: the Fish panel shows each species' group and health.",
+      "kind": "school_kept",
+      "requires": [],
+      "condition": { "min_health": 0.8, "hold_hours": 24 },
+      "reward": { "coins": 50, "reputation": 2.0, "label": "Goal: A happy school" }
+    },
+    {
+      "id": "objective.clear_water",
+      "asset_name": "DA_Objective_ClearWater",
+      "display_name": "Crystal-clear water",
+      "data_status": "placeholder",
+      "description": "Keep the water clear, with the filter's bacteria established, for two days.",
+      "hint": "Clarity is not chemistry: floating particles and algae cloud the water. A clean sponge catches particles; scrub the glass and keep the light hours moderate.",
+      "kind": "clear_water",
+      "requires": [],
+      "condition": { "min_bio_maturity": 0.7, "hold_hours": 48 },
+      "reward": { "coins": 60, "reputation": 2.0, "label": "Goal: Crystal-clear water" }
+    },
+    {
+      "id": "objective.gentle_clean",
+      "asset_name": "DA_Objective_GentleClean",
+      "display_name": "A gentle clean",
+      "data_status": "placeholder",
+      "description": "When the filter's sponge clogs, clean it without losing the filter's bacteria.",
+      "hint": "Watch the Filtration panel's sponge load. Once it is clogged, rinse the sponge in tank water: a tap-water rinse or new media kills the bacteria.",
+      "kind": "cleared_clog",
+      "requires": [],
+      "condition": { "clog_load_fraction": 0.6, "clean_load_fraction": 0.2, "min_bio_maturity": 0.5 },
+      "reward": { "coins": 80, "reputation": 3.0, "label": "Goal: A gentle clean" }
+    },
+    {
+      "id": "objective.planted_community",
+      "asset_name": "DA_Objective_PlantedCommunity",
+      "display_name": "A planted community",
+      "data_status": "placeholder",
+      "description": "Keep four well-grown plants and two species of fish, with safe water, for three days.",
+      "hint": "Plants grow under the light and take up ammonia and nitrate; trim them when they crowd the tank, and keep the light on long enough for them to grow.",
+      "kind": "planted_community",
+      "requires": [],
+      "condition": { "min_plants": 4, "min_plant_fullness": 0.6, "min_species": 2, "hold_hours": 72 },
+      "reward": { "coins": 100, "reputation": 3.0, "label": "Goal: A planted community" }
+    },
+    {
+      "id": "objective.steady_week",
+      "asset_name": "DA_Objective_SteadyWeek",
+      "display_name": "A steady week",
+      "data_status": "placeholder",
+      "description": "Keep the water's chemistry safe for a whole week without a break.",
+      "hint": "Nitrate builds up all the time: a weekly water change of about a quarter keeps it down. Watch the temperature, oxygen and KH in the Water panel.",
+      "kind": "steady_water",
+      "requires": [ "objective.nitrogen_cycle" ],
+      "condition": { "hold_hours": 168 },
+      "reward": { "coins": 150, "reputation": 4.0, "label": "Goal: A steady week" }
+    },
+    {
+      "id": "objective.care_week",
+      "asset_name": "DA_Objective_CareWeek",
+      "display_name": "A week of good care",
+      "data_status": "placeholder",
+      "description": "Finish seven game days in a row with the aquarium very well kept.",
+      "hint": "A day's care is its water and its fish together: safe water, fed and calm fish, no deaths. One poor day starts the count again.",
+      "kind": "care_days",
+      "requires": [ "objective.first_day" ],
+      "condition": { "days": 7, "min_care": 0.8 },
+      "reward": { "coins": 150, "reputation": 4.0, "label": "Goal: A week of good care" }
+    },
+    {
+      "id": "objective.trusted_keeper",
+      "asset_name": "DA_Objective_TrustedKeeper",
+      "display_name": "A trusted keeper",
+      "data_status": "placeholder",
+      "description": "Raise your reputation to 90.",
+      "hint": "Reputation follows the care your aquariums get, day after day: it climbs while they are well kept and slips back when they are not. Rewards lift it for a while.",
+      "kind": "reputation",
+      "requires": [ "objective.steady_week" ],
+      "condition": { "min_reputation": 90 },
+      "reward": { "coins": 200, "reputation": 0.0, "label": "Goal: A trusted keeper" }
+    }
+  ]
+}
