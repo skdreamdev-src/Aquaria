@@ -110,6 +110,9 @@ public:
 	/** The items construction offers (Setup.ScapeCatalog), or null. */
 	const UAquariaScapeCatalog* GetScapeCatalog() const { return Setup.ScapeCatalog; }
 
+	/** The filter media the player can swap in (Setup.MediaCatalog), or null. */
+	const UAquariaFilterMediaCatalog* GetMediaCatalog() const { return Setup.MediaCatalog; }
+
 	/**
 	 * The algae the tank is drawn with (placeholder look): how coated the glass and back panel are
 	 * (the film's coverage) and how green the water surface is (1 - the clarity floating algae
@@ -117,6 +120,12 @@ public:
 	 */
 	double GetDrawnGlassAlgae() const { return DrawnGlassAlgae; }
 	double GetDrawnGreenWater() const { return DrawnGreenWater; }
+
+	/**
+	 * How yellow-brown the water surface is drawn (placeholder look): 1 - the light that passes the
+	 * dissolved organics' tint, 0..1 in steps of 1/AlgaeLookSteps. Updated with the algae look.
+	 */
+	double GetDrawnTint() const { return DrawnTint; }
 
 	/** The algae look changes in steps this fine (so materials update only now and then). */
 	static constexpr double AlgaeLookSteps = 50.0;
@@ -386,6 +395,8 @@ private:
 	/** See GetDrawnGlassAlgae and GetDrawnGreenWater. */
 	double DrawnGlassAlgae = 0.0;
 	double DrawnGreenWater = 0.0;
+	/** See GetDrawnTint. */
+	double DrawnTint = 0.0;
 	FAquariaScapeHistory ScapeHistory;
 	/** How many unknown aquascape items the last warning was logged for, so it is logged once per change. */
 	int32 LoggedUnknownScapeItems = 0;

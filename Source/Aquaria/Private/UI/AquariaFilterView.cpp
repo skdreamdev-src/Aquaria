@@ -4,6 +4,7 @@
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
 #include "AquariaTankState.h"
+#include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
 
 #define LOCTEXT_NAMESPACE "AquariaFilterView"
@@ -45,6 +46,28 @@ namespace AquariaFilterViewImpl
 		return nullptr;
 	}
 
+	FText MediaName(const UAquariaFilterMediaCatalog* Catalog, FName MediaId)
+	{
+		const UAquariaFilterMediaDefinition* Medium = Catalog ? Catalog->FindMedium(MediaId) : nullptr;
+		return Medium && !Medium->DisplayName.IsEmpty() ? Medium->DisplayName : NameFromId(MediaId);
+	}
+
+	FText TargetLabel(EAquariaChemicalTarget Target)
+	{
+		switch (Target)
+		{
+		case EAquariaChemicalTarget::DissolvedOrganics: return LOCTEXT("TargetOrganics", "dissolved organics (the yellow-brown tint)");
+		case EAquariaChemicalTarget::Ammonia:           return LOCTEXT("TargetAmmonia", "ammonia");
+		default:                                        return LOCTEXT("TargetNone", "nothing");
+		}
+	}
+
+	/** Whether a medium holds bacteria that swapping it out would lose. */
+	bool HasBacteria(const FAquariaMediaSlotState& Slot)
+	{
+		return Slot.BioCapacityMgNPerDay > 0.0 && FMath::Max(Slot.AobMaturity, Slot.NobMaturity) > 0.0;
+	}
+
 	/** Rate per game day of an amount the last report accumulated, or a negative value if unknown. */
 	double PerDay(double Amount, const FAquariaStepReport* Report, double StepSeconds)
 	{
@@ -79,7 +102,7 @@ TArray<FAquariaMediaActionView> AquariaFilterView::GetActions(EAquariaFilterProc
 	TArray<FAquariaMediaActionView> Actions;
 	if (Process == EAquariaFilterProcess::Chemical)
 	{
-		// Chemical media have no simulated effect yet, so maintaining them would change nothing.
+		// Chemical media are not rinsed: rinsing does not empty them (GetChemicalActions).
 		return Actions;
 	}
 
@@ -107,6 +130,54 @@ TArray<FAquariaMediaActionView> AquariaFilterView::GetActions(EAquariaFilterProc
 	return Actions;
 }
 
+TArray<FAquariaMediaSwapView> AquariaFilterView::GetSwaps(const FAquariaMediaSlotState& Slot, const UAquariaFilterMediaCatalog* Catalog)
+{
+	TArray<FAquariaMediaSwapView> Swaps;
+	if (!Catalog)
+	{
+		return Swaps;
+	}
+	const bool bInert = Slot.Process == EAquariaFilterProcess::Chemical && !Slot.IsActiveChemical();
+	for (const UAquariaFilterMediaDefinition* Medium : Catalog->GetMediaFor(Slot.Process))
+	{
+		const bool bSameKind = Medium->GetMediaId() == Slot.MediaId;
+		if (bSameKind && !bInert)
+		{
+			continue;
+		}
+		FAquariaMediaSwapView Swap;
+		Swap.MediaId = Medium->GetMediaId();
+		Swap.Label = FText::Format(bSameKind ? LOCTEXT("SwapFresh", "Replace with fresh: {0}") : LOCTEXT("SwapFor", "Swap for: {0}"), AquariaFilterViewImpl::MediaName(Catalog, Medium->GetMediaId()));
+		Swap.bNeedsConfirmation = AquariaFilterViewImpl::HasBacteria(Slot);
+		const FText Loss = Slot.Process == EAquariaFilterProcess::Chemical
+			? LOCTEXT("SwapLossChemical", "What the old medium holds leaves with it.")
+			: Swap.bNeedsConfirmation
+			? LOCTEXT("SwapLossBacteria", "The old medium's debris and bacteria go with it: the bacteria must regrow.")
+			: LOCTEXT("SwapLossDebris", "The old medium's debris goes with it.");
+		Swap.Consequence = Medium->Description.IsEmpty() ? Loss : FText::Format(LOCTEXT("SwapConsequence", "{0} {1}"), Medium->Description, Loss);
+		Swaps.Add(MoveTemp(Swap));
+	}
+	return Swaps;
+}
+
+TArray<FAquariaMediaActionView> AquariaFilterView::GetChemicalActions(const FAquariaMediaSlotState& Slot)
+{
+	TArray<FAquariaMediaActionView> Actions;
+	if (!Slot.IsActiveChemical())
+	{
+		return Actions;
+	}
+	FAquariaMediaActionView Replace;
+	Replace.Method = EAquariaMediaCleaning::Replace;
+	Replace.Label = LOCTEXT("ActionReplaceChemical", "Replace with fresh media");
+	Replace.Consequence = Slot.ChemicalTarget == EAquariaChemicalTarget::Ammonia
+		? LOCTEXT("ActionReplaceZeoliteConsequence", "Fresh media takes up ammonia again; the ammonia the old media holds leaves with it.")
+		: LOCTEXT("ActionReplaceCarbonConsequence", "Fresh media takes up dissolved organics again; what the old media holds leaves with it.");
+	Replace.bNeedsConfirmation = AquariaFilterViewImpl::HasBacteria(Slot);
+	Actions.Add(Replace);
+	return Actions;
+}
+
 FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInput& Input)
 {
 	using namespace AquariaFilterViewImpl;
@@ -130,7 +201,10 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 
 	bool bAnyMechanical = false;
 	bool bAnyBiological = false;
-	bool bAnyChemical = false;
+	// The first chemical medium of each kind, for the effect lines (empty when there is none).
+	FText OrganicsMedium;
+	FText AmmoniaMedium;
+	FText IdleChemicalMedium;
 	EAquariaWaterBand Worst = EAquariaWaterBand::Safe;
 
 	for (const FAquariaFilterState& Filter : Tank.Filters)
@@ -147,6 +221,14 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		const double Load = FAquariaFiltration::GetMechanicalLoadFraction(Filter);
 		const bool bHasBio = FAquariaFiltration::GetBioCapacityMgNPerDay(Filter) > 0.0;
 		const double Maturity = FAquariaFiltration::GetBiologicalMaturity(Filter);
+
+		// The first chemical medium needing replacement: used up, or doing nothing at all.
+		const FAquariaMediaSlotState* SpentChemical = Filter.MediaSlots.FindByPredicate([](const FAquariaMediaSlotState& Slot)
+		{
+			return Slot.Process == EAquariaFilterProcess::Chemical && (!Slot.IsActiveChemical() || Slot.GetChemicalSaturation() >= UsedUp);
+		});
+		const FText SpentName = SpentChemical ? MidSentence(MediaName(Input.MediaCatalog, SpentChemical->MediaId)) : FText::GetEmpty();
+		const bool bSpentHasSwaps = SpentChemical && !AquariaFilterView::GetSwaps(*SpentChemical, Input.MediaCatalog).IsEmpty();
 
 		Card.Flow = FText::Format(LOCTEXT("Flow", "{0} of {1} L/h ({2})"), Number(Filter.CurrentFlowLph, 0), Number(Filter.NominalFlowLph, 0), Percent(FlowFraction));
 		Card.Turnover = Tank.Water.VolumeL > 0.0
@@ -181,6 +263,13 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 			Card.Band = EAquariaWaterBand::Caution;
 			Card.Status = FText::Format(LOCTEXT("StatusMaturing", "Running; bacteria still establishing ({0} mature)."), Percent(Maturity));
 		}
+		else if (SpentChemical)
+		{
+			Card.Band = EAquariaWaterBand::Caution;
+			Card.Status = SpentChemical->IsActiveChemical()
+				? FText::Format(LOCTEXT("StatusChemicalUsedUp", "Running; the {0} is used up."), SpentName)
+				: FText::Format(LOCTEXT("StatusChemicalIdle", "Running; the {0} does nothing."), SpentName);
+		}
 		else
 		{
 			Card.Band = EAquariaWaterBand::Safe;
@@ -191,10 +280,11 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		{
 			FAquariaMediaView Media;
 			Media.SlotId = Slot.SlotId;
-			Media.Name = NameFromId(Slot.MediaId);
+			Media.Name = MediaName(Input.MediaCatalog, Slot.MediaId);
 			Media.Process = Slot.Process;
 			Media.ProcessLabel = ProcessLabel(Slot.Process);
-			Media.Actions = GetActions(Slot.Process, Tuning);
+			Media.Actions = Slot.Process == EAquariaFilterProcess::Chemical ? GetChemicalActions(Slot) : GetActions(Slot.Process, Tuning);
+			Media.Swaps = AquariaFilterView::GetSwaps(Slot, Input.MediaCatalog);
 			const double SlotMaturity = FMath::Clamp(FMath::Min(Slot.AobMaturity, Slot.NobMaturity), 0.0, 1.0);
 			switch (Slot.Process)
 			{
@@ -216,13 +306,40 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 				break;
 			case EAquariaFilterProcess::Chemical:
 			default:
-				bAnyChemical = true;
-				Media.Band = EAquariaWaterBand::Unknown;
-				// Chemical action is not simulated, but bacteria living on the medium are.
+			{
+				FText Condition;
+				if (!Slot.IsActiveChemical())
+				{
+					// A medium that targets nothing (one from a save made before chemical filtration).
+					Media.Band = EAquariaWaterBand::Caution;
+					Condition = LOCTEXT("ChemicalIdle", "Takes up nothing (a medium from before chemical filtration): replace it");
+					IdleChemicalMedium = IdleChemicalMedium.IsEmpty() ? Media.Name : IdleChemicalMedium;
+				}
+				else
+				{
+					Media.Used = Slot.GetChemicalSaturation();
+					const FText Target = TargetLabel(Slot.ChemicalTarget);
+					if (Media.Used >= UsedUp)
+					{
+						Media.Band = EAquariaWaterBand::Caution;
+						Condition = FText::Format(LOCTEXT("ChemicalUsedUp", "Used up: it no longer takes up {0}"), Target);
+						IdleChemicalMedium = IdleChemicalMedium.IsEmpty() ? Media.Name : IdleChemicalMedium;
+					}
+					else
+					{
+						Media.Band = Media.Used >= NearlyUsedUp ? EAquariaWaterBand::Caution : EAquariaWaterBand::Safe;
+						Condition = FText::Format(Media.Used >= NearlyUsedUp ? LOCTEXT("ChemicalNearlyUsedUp", "{0} used, replace it soon · takes up {1}") : LOCTEXT("ChemicalActive", "{0} used · takes up {1}"),
+							Percent(Media.Used), Target);
+						FText& Named = Slot.ChemicalTarget == EAquariaChemicalTarget::Ammonia ? AmmoniaMedium : OrganicsMedium;
+						Named = Named.IsEmpty() ? Media.Name : Named;
+					}
+				}
+				// Bacteria living on a chemical medium are simulated like any other.
 				Media.Condition = Slot.BioCapacityMgNPerDay > 0.0
-					? FText::Format(LOCTEXT("ChemicalConditionBio", "Chemical action not simulated yet · bacteria {0} mature"), Percent(SlotMaturity))
-					: LOCTEXT("ChemicalCondition", "Not simulated yet: no effect on the water");
+					? FText::Format(LOCTEXT("ChemicalConditionBio", "{0} · bacteria {1} mature"), Condition, Percent(SlotMaturity))
+					: Condition;
 				break;
+			}
 			}
 			bAnyBiological |= Slot.BioCapacityMgNPerDay > 0.0;
 			Card.Media.Add(MoveTemp(Media));
@@ -235,6 +352,17 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		else if (Load >= CloggingLoad)
 		{
 			Card.Maintenance = FText::Format(LOCTEXT("MaintenanceRinse", "The mechanical media is {0} clogged: rinse it in tank water to restore flow without losing many bacteria."), Percent(Load));
+		}
+		else if (SpentChemical)
+		{
+			// Replacing a chemical medium costs no bacteria (unless it holds some), so it is not held back while they establish.
+			Card.Maintenance = !SpentChemical->IsActiveChemical()
+				? (bSpentHasSwaps
+					? FText::Format(LOCTEXT("MaintenanceChemicalIdle", "The {0} takes up nothing: replace it with a medium from the list."), SpentName)
+					: FText::Format(LOCTEXT("MaintenanceChemicalIdleNoList", "The {0} takes up nothing, and this aquarium offers no medium to replace it with."), SpentName))
+				: SpentChemical->ChemicalTarget == EAquariaChemicalTarget::Ammonia
+				? FText::Format(LOCTEXT("MaintenanceZeoliteUsedUp", "The {0} is used up: replace it if ammonia is still high. In the end the filter's bacteria must handle the ammonia."), SpentName)
+				: FText::Format(LOCTEXT("MaintenanceCarbonUsedUp", "The {0} is used up: replace it, or the yellow-brown tint returns."), SpentName);
 		}
 		else if (bHasBio && Maturity < EstablishedMaturity)
 		{
@@ -269,9 +397,23 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 			: LOCTEXT("EffectBiologicalWaiting", "Biological: bacteria turn ammonia into nitrite, and nitrite into nitrate."));
 		View.Effects.Add(LOCTEXT("EffectNitrate", "Nitrate stays in the water: water changes remove it, the filter does not."));
 	}
-	if (bAnyChemical)
+	const double Organics = PerDay(Report ? Report->DissolvedOrganicsAdsorbedMg : 0.0, Report, Input.StepSeconds);
+	const double HeldAmmonia = PerDay(Report ? Report->AmmoniaAdsorbedMgN : 0.0, Report, Input.StepSeconds);
+	if (!OrganicsMedium.IsEmpty())
 	{
-		View.Effects.Add(LOCTEXT("EffectChemical", "Chemical: not simulated yet, so it does not change the water."));
+		View.Effects.Add(Organics >= 0.0
+			? FText::Format(LOCTEXT("EffectCarbon", "Chemical: the {0} takes up {1} mg of dissolved organics a day, which keeps the water from tinting yellow-brown."), MidSentence(OrganicsMedium), Number(Organics, 0))
+			: FText::Format(LOCTEXT("EffectCarbonWaiting", "Chemical: the {0} takes up dissolved organics, which keeps the water from tinting yellow-brown."), MidSentence(OrganicsMedium)));
+	}
+	if (!AmmoniaMedium.IsEmpty())
+	{
+		View.Effects.Add(HeldAmmonia >= 0.0
+			? FText::Format(LOCTEXT("EffectZeolite", "Chemical: the {0} takes up {1} mg of ammonia nitrogen a day until it is used up. The bacteria get that much less food, so they grow more slowly."), MidSentence(AmmoniaMedium), Number(HeldAmmonia, 1))
+			: FText::Format(LOCTEXT("EffectZeoliteWaiting", "Chemical: the {0} takes up ammonia until it is used up. The bacteria get that much less food, so they grow more slowly."), MidSentence(AmmoniaMedium)));
+	}
+	if (!IdleChemicalMedium.IsEmpty() && OrganicsMedium.IsEmpty() && AmmoniaMedium.IsEmpty())
+	{
+		View.Effects.Add(FText::Format(LOCTEXT("EffectChemicalIdle", "Chemical: the {0} takes up nothing now."), MidSentence(IdleChemicalMedium)));
 	}
 	return View;
 }

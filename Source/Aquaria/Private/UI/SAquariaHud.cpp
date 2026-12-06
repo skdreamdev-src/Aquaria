@@ -394,6 +394,17 @@ FAquariaHudAction FAquariaHudAction::MakeCleanMedia(const FGuid& InFilterId, con
 	return Action;
 }
 
+FAquariaHudAction FAquariaHudAction::MakeReplaceMedia(const FGuid& InFilterId, const FGuid& InSlotId, FName InMediaId, bool bInNeedsConfirmation)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ReplaceMedia;
+	Action.FilterId = InFilterId;
+	Action.SlotId = InSlotId;
+	Action.DefinitionId = InMediaId;
+	Action.bNeedsConfirmation = bInNeedsConfirmation;
+	return Action;
+}
+
 FAquariaHudAction FAquariaHudAction::MakeChangeWater(double InFraction)
 {
 	FAquariaHudAction Action;
@@ -707,6 +718,9 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 		break;
 	case EKind::CleanMedia:
 		if (Callbacks.CleanMedia) { Callbacks.CleanMedia(Action.FilterId, Action.SlotId, Action.Method); }
+		break;
+	case EKind::ReplaceMedia:
+		if (Callbacks.ReplaceMedia) { Callbacks.ReplaceMedia(Action.FilterId, Action.SlotId, Action.DefinitionId); }
 		break;
 	case EKind::ChangeWater:
 		if (Callbacks.ChangeWater) { Callbacks.ChangeWater(Action.Fraction); }
@@ -1120,7 +1134,7 @@ TSharedRef<SWidget> SAquariaHud::BuildFiltrationPanel()
 				+ SHorizontalBox::Slot().FillWidth(1.0f)[MakeText(FText::Format(LOCTEXT("MediaName", "{0}  ({1})"), Media.Name, Media.ProcessLabel), 10, Text, true)]
 				+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[MakeBadge(Media.Band, BandLabel(Media.Band))], 6.0f);
 			AddToCard(MakeText(Media.Condition, 9, DimText));
-			if (!Media.Actions.IsEmpty())
+			if (!Media.Actions.IsEmpty() || !Media.Swaps.IsEmpty())
 			{
 				TSharedRef<SWrapBox> Actions = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
 				for (const FAquariaMediaActionView& Action : Media.Actions)
@@ -1129,6 +1143,14 @@ TSharedRef<SWidget> SAquariaHud::BuildFiltrationPanel()
 					[
 						BuildActionButton(Action.Label, Action.Consequence,
 							FAquariaHudAction::MakeCleanMedia(Filter.FilterId, Media.SlotId, Action.Method, Action.bNeedsConfirmation))
+					];
+				}
+				for (const FAquariaMediaSwapView& Swap : Media.Swaps)
+				{
+					Actions->AddSlot()
+					[
+						BuildActionButton(Swap.Label, Swap.Consequence,
+							FAquariaHudAction::MakeReplaceMedia(Filter.FilterId, Media.SlotId, Swap.MediaId, Swap.bNeedsConfirmation))
 					];
 				}
 				AddToCard(Actions, 4.0f);

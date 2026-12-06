@@ -7,13 +7,38 @@
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
 #include "AquariaWaterGuidance.h"
+#include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
+#include "UI/AquariaFilterView.h"
 
 #define LOCTEXT_NAMESPACE "AquariaWaterView"
 
 namespace AquariaWaterViewImpl
 {
 	using namespace AquariaUIFormat;
+
+	/** What the filters' chemical media do about one target, in rising order of what to say. */
+	enum class EChemicalMedium : uint8
+	{
+		/** No medium takes it up. */
+		None,
+		/** The only media for it are used up. */
+		UsedUp,
+		/** A medium could take it up, but its filter has no flow. */
+		Stopped,
+		/** A medium takes it up. */
+		Working
+	};
+
+	/** The media for one target: what they do, and the name of the one that says it. */
+	struct FChemicalMedia
+	{
+		EChemicalMedium State = EChemicalMedium::None;
+		/** As it reads mid-sentence ("activated carbon"). */
+		FText Name;
+		/** A medium for this target the tank offers, mid-sentence; empty when it offers none. */
+		FText Offered;
+	};
 
 	/** The filters' combined condition, for explanations. */
 	struct FFilterContext
@@ -24,9 +49,45 @@ namespace AquariaWaterViewImpl
 		double Aob = 0.0;
 		double Nob = 0.0;
 		bool bHasBioCapacity = false;
+		/** Whether any filter has a chemical slot (somewhere to put a chemical medium). */
+		bool bHasChemicalSlot = false;
+		FChemicalMedia Organics;
+		FChemicalMedia Ammonia;
 	};
 
-	FFilterContext GetFilterContext(const FAquariaTankState& Tank)
+	FText MediumName(const UAquariaFilterMediaCatalog* Catalog, FName MediaId)
+	{
+		const UAquariaFilterMediaDefinition* Medium = Catalog ? Catalog->FindMedium(MediaId) : nullptr;
+		return MidSentence(Medium && !Medium->DisplayName.IsEmpty() ? Medium->DisplayName : NameFromId(MediaId));
+	}
+
+	/** A medium's state counts if it says more than what is known (working beats stopped, beats used up). */
+	void NoteChemical(FChemicalMedia& Media, EChemicalMedium State, const UAquariaFilterMediaCatalog* Catalog, FName MediaId)
+	{
+		if (State > Media.State)
+		{
+			Media.State = State;
+			Media.Name = MediumName(Catalog, MediaId);
+		}
+	}
+
+	/** The first medium of the catalog for a target, mid-sentence; empty if there is none. */
+	FText OfferedFor(const UAquariaFilterMediaCatalog* Catalog, EAquariaChemicalTarget Target)
+	{
+		if (Catalog)
+		{
+			for (const UAquariaFilterMediaDefinition* Medium : Catalog->GetMediaFor(EAquariaFilterProcess::Chemical))
+			{
+				if (Medium->Spec.ChemicalTarget == Target)
+				{
+					return MediumName(Catalog, Medium->GetMediaId());
+				}
+			}
+		}
+		return FText::GetEmpty();
+	}
+
+	FFilterContext GetFilterContext(const FAquariaTankState& Tank, const UAquariaFilterMediaCatalog* Catalog)
 	{
 		FFilterContext Context;
 		double Nominal = 0.0;
@@ -47,16 +108,36 @@ namespace AquariaWaterViewImpl
 			BioCapacity += Capacity;
 			AobWeighted += Capacity * Aob;
 			NobWeighted += Capacity * Nob;
+			// Chemical media take up nothing without flow through their filter.
+			const bool bFlowing = Filter.bPowered && Filter.CurrentFlowLph > 0.0;
+			for (const FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+			{
+				Context.bHasChemicalSlot |= Slot.Process == EAquariaFilterProcess::Chemical;
+				if (Slot.IsActiveChemical())
+				{
+					const EChemicalMedium State = Slot.GetChemicalSaturation() >= AquariaFilterView::UsedUp ? EChemicalMedium::UsedUp
+						: bFlowing ? EChemicalMedium::Working : EChemicalMedium::Stopped;
+					NoteChemical(Slot.ChemicalTarget == EAquariaChemicalTarget::Ammonia ? Context.Ammonia : Context.Organics, State, Catalog, Slot.MediaId);
+				}
+			}
 		}
 		Context.FlowFraction = Nominal > 0.0 ? FMath::Clamp(Current / Nominal, 0.0, 1.0) : 0.0;
 		Context.bHasBioCapacity = BioCapacity > 0.0;
 		Context.Aob = Context.bHasBioCapacity ? AobWeighted / BioCapacity : 0.0;
 		Context.Nob = Context.bHasBioCapacity ? NobWeighted / BioCapacity : 0.0;
+		Context.Organics.Offered = OfferedFor(Catalog, EAquariaChemicalTarget::DissolvedOrganics);
+		Context.Ammonia.Offered = OfferedFor(Catalog, EAquariaChemicalTarget::Ammonia);
 		return Context;
 	}
 
 	/** Below this maturity the explanations say the bacteria are still establishing. */
 	constexpr double EstablishedMaturity = 0.5;
+
+	/**
+	 * When the water is hazy though no single cause would make it so, a cause counts as dimming it
+	 * if it alone leaves less than this much clarity, %.
+	 */
+	constexpr double NoticeableClarityPercent = 98.0;
 
 	/** Below this share of nominal flow the explanations call the flow low. */
 	constexpr double LowFlowFraction = 0.5;
@@ -159,7 +240,7 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 	}
 
 	const FAquariaWaterAssessment Assessment = FAquariaWaterAssessment::Assess(Water, Tuning, Guidance, Specs);
-	const FFilterContext Filter = GetFilterContext(Tank);
+	const FFilterContext Filter = GetFilterContext(Tank, Input.MediaCatalog);
 	const bool bPlants = !Tank.Plants.IsEmpty();
 	View.bHasTank = true;
 
@@ -305,6 +386,20 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		else if (Filter.Aob < EstablishedMaturity)
 		{
 			Cause = FText::Format(LOCTEXT("AmmoniaImmature", "{0}{1}"), Cause, BacteriaClause(Filter.Aob, LOCTEXT("AobGroup", "ammonia-converting bacteria")));
+			// Only when the slot has no ammonia medium at all: a used-up one is named below.
+			if (Filter.bHasChemicalSlot && Filter.Ammonia.State == EChemicalMedium::None && !Filter.Ammonia.Offered.IsEmpty())
+			{
+				Cause = FText::Format(LOCTEXT("AmmoniaZeoliteHint", "{0} Meanwhile, {1} in the filter's chemical slot can hold ammonia down, though it also slows the bacteria."), Cause, Filter.Ammonia.Offered);
+			}
+		}
+		// A stopped filter is explained above: its media take up nothing either.
+		if (Filter.Ammonia.State == EChemicalMedium::Working)
+		{
+			Cause = FText::Format(LOCTEXT("AmmoniaZeolite", "{0} The {1} in the filter takes some up until it is used up."), Cause, Filter.Ammonia.Name);
+		}
+		else if (Filter.Ammonia.State == EChemicalMedium::UsedUp)
+		{
+			Cause = FText::Format(LOCTEXT("AmmoniaZeoliteUsedUp", "{0} The {1} in the filter is used up and takes up no more."), Cause, Filter.Ammonia.Name);
 		}
 		P.Explanation = Cause;
 		P.Action = LowerAction(P.Band,
@@ -390,24 +485,69 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 	{
 		FAquariaWaterParameterView P = MakeParameter(EAquariaWaterReading::Clarity, Assessment.Clarity);
 		P.Label = LOCTEXT("ClarityLabel", "Clarity");
-		P.Help = LOCTEXT("ClarityHelp", "How clear the water looks: reduced by suspended particles and floating algae.");
+		P.Help = LOCTEXT("ClarityHelp", "How clear the water looks: reduced by suspended particles, floating algae and a yellow-brown tint.");
 		P.Value = FText::Format(LOCTEXT("ClarityValue", "{0}% clear"), NumberForBand(FAquariaTankSimulator::GetClarityPercent(Water, Tuning), 0,
 			[&](double Value) { return FAquariaWaterAssessment::RateClarity(Value, Guidance); }));
 		P.Target = FText::Format(LOCTEXT("ClarityTarget", "Looks clear from {0}%"), Compact(Guidance.ClarityHazyPercent, 1));
-		// The cause, by the same rule as the algae panel: a cause on its own below the hazy threshold
-		// is named alone; when both or neither alone would be, both are named.
-		const bool bGreen = FAquariaTankSimulator::GetAlgaeClarityPercent(Water, Tuning) < Guidance.ClarityHazyPercent;
-		const bool bCloudy = FAquariaTankSimulator::GetParticleClarityPercent(Water, Tuning) < Guidance.ClarityHazyPercent;
-		const FText How = LOCTEXT("ClarityExplanation", "Suspended particles such as uneaten food and waste cloud the water; mechanical media catch them. Floating algae tint it green and pass through filter sponges.");
+		// The cause: a cause on its own below the hazy threshold is named alone (the algae panel
+		// judges green water by the same threshold). When none alone is, every cause that dims the
+		// water noticeably is named; in hazy water at least one does (three causes at 98% each still
+		// leave 94%).
+		const double Hazy = Guidance.ClarityHazyPercent;
+		const double ParticlePercent = FAquariaTankSimulator::GetParticleClarityPercent(Water, Tuning);
+		const double AlgaePercent = FAquariaTankSimulator::GetAlgaeClarityPercent(Water, Tuning);
+		const double TintPercent = 100.0 * FAquariaTankSimulator::GetTintTransmission(Water, Tuning);
+		bool bCloudy = ParticlePercent < Hazy;
+		bool bGreen = AlgaePercent < Hazy;
+		bool bTinted = TintPercent < Hazy;
+		if (!bCloudy && !bGreen && !bTinted)
+		{
+			bCloudy = ParticlePercent < NoticeableClarityPercent;
+			bGreen = AlgaePercent < NoticeableClarityPercent;
+			bTinted = TintPercent < NoticeableClarityPercent;
+			if (!bCloudy && !bGreen && !bTinted)
+			{
+				// Clear water (its explanation is then only how clarity works).
+				bCloudy = bGreen = true;
+			}
+		}
+		const FText How = LOCTEXT("ClarityExplanation", "Suspended particles such as uneaten food and waste cloud the water; mechanical media catch them. Floating algae tint it green and pass through filter sponges. Dissolved organics, such as tannins from new driftwood, tint it yellow-brown; chemical media made for them take them up.");
 		const FText MorePlants = Tank.Plants.IsEmpty() ? LOCTEXT("ClarityAddPlants", "add plants") : LOCTEXT("ClarityAddMorePlants", "add more plants");
-		P.Explanation = P.Band != EAquariaWaterBand::Caution ? How
-			: bGreen && !bCloudy ? FText::Format(LOCTEXT("ClarityGreen", "The water is green with floating algae. {0}"), How)
-			: bCloudy && !bGreen ? FText::Format(LOCTEXT("ClarityCloudy", "The water is cloudy with suspended particles. {0}"), How)
-			: FText::Format(LOCTEXT("ClarityBoth", "Both suspended particles and floating algae cloud the water. {0}"), How);
-		P.Action = P.Band != EAquariaWaterBand::Caution ? FText::GetEmpty()
-			: bGreen && !bCloudy ? FText::Format(LOCTEXT("ClarityGreenAction", "Change some water and {0}: floating algae live on the water's nitrogen, and the filter cannot catch them."), MorePlants)
-			: bCloudy && !bGreen ? LOCTEXT("ClarityAction", "Feed less; if the mechanical media is clogging, rinse it in tank water.")
-			: FText::Format(LOCTEXT("ClarityBothAction", "Feed less and rinse clogging mechanical media for the particles; change some water and {0} for the algae."), MorePlants);
+		const FChemicalMedia& Organics = Filter.Organics;
+		const FText TintAction = Organics.State == EChemicalMedium::Working
+			? FText::Format(LOCTEXT("ClarityTintCarbonWorking", "The filter's {0} is taking the tint up; water changes speed it. It does not harm the fish."), Organics.Name)
+			: Organics.State == EChemicalMedium::Stopped
+			? FText::Format(LOCTEXT("ClarityTintCarbonStopped", "The filter is stopped, so its {0} takes nothing up: get it running (filter panel). Water changes also lighten the tint. It does not harm the fish."), Organics.Name)
+			: Organics.State == EChemicalMedium::UsedUp
+			? FText::Format(LOCTEXT("ClarityTintCarbonUsedUp", "Replace the used-up {0} in the filter (filter panel); water changes also lighten the tint. It does not harm the fish."), Organics.Name)
+			: !Filter.bHasChemicalSlot || Organics.Offered.IsEmpty()
+			? LOCTEXT("ClarityTintNoSlot", "Water changes lighten it over the weeks; new driftwood releases less and less. It does not harm the fish.")
+			: Filter.Ammonia.State == EChemicalMedium::Working
+			? FText::Format(LOCTEXT("ClarityTintSlotBusy", "The filter's chemical slot holds {0}, which does not take up the tint: once the ammonia is under control, swap it for {1} (filter panel), or let water changes lighten the tint over the weeks. It does not harm the fish."), Filter.Ammonia.Name, Organics.Offered)
+			: FText::Format(LOCTEXT("ClarityTintNoCarbon", "Put {0} in the filter's chemical slot (filter panel), or let water changes lighten it over the weeks. It does not harm the fish."), Organics.Offered);
+		FText Explanation = How;
+		FText Action;
+		if (bTinted && !bCloudy && !bGreen)
+		{
+			Explanation = FText::Format(LOCTEXT("ClarityTinted", "The water is tinted yellow-brown by dissolved organics. {0}"), How);
+			Action = TintAction;
+		}
+		else
+		{
+			Explanation = bGreen && !bCloudy ? FText::Format(LOCTEXT("ClarityGreen", "The water is green with floating algae. {0}"), How)
+				: bCloudy && !bGreen ? FText::Format(LOCTEXT("ClarityCloudy", "The water is cloudy with suspended particles. {0}"), How)
+				: FText::Format(LOCTEXT("ClarityBoth", "Both suspended particles and floating algae cloud the water. {0}"), How);
+			Action = bGreen && !bCloudy ? FText::Format(LOCTEXT("ClarityGreenAction", "Change some water and {0}: floating algae live on the water's nitrogen, and the filter cannot catch them."), MorePlants)
+				: bCloudy && !bGreen ? LOCTEXT("ClarityAction", "Feed less; if the mechanical media is clogging, rinse it in tank water.")
+				: FText::Format(LOCTEXT("ClarityBothAction", "Feed less and rinse clogging mechanical media for the particles; change some water and {0} for the algae."), MorePlants);
+			if (bTinted)
+			{
+				Explanation = FText::Format(LOCTEXT("ClarityAlsoTinted", "{0} Dissolved organics also tint it yellow-brown."), Explanation);
+				Action = FText::Format(LOCTEXT("ClarityAlsoTintAction", "{0} For the tint: {1}"), Action, TintAction);
+			}
+		}
+		P.Explanation = P.Band != EAquariaWaterBand::Caution ? How : Explanation;
+		P.Action = P.Band != EAquariaWaterBand::Caution ? FText::GetEmpty() : Action;
 		View.Clarity = MoveTemp(P);
 		View.ClarityNote = LOCTEXT("ClarityNote", "Clarity is not water quality: clear water can still hold ammonia or nitrite.");
 	}

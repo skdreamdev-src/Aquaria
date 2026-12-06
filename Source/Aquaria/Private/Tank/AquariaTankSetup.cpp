@@ -3,6 +3,7 @@
 #include "AquariaCarbonate.h"
 #include "AquariaSimIds.h"
 #include "AquariaTankSimulator.h"
+#include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
@@ -88,6 +89,10 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 	{
 		OutErrors.Add(FString::Printf(TEXT("InitialPlantFullness must be within 0.05..2 (is %g)."), Setup.InitialPlantFullness));
 	}
+	if (!IsWithin(Setup.InitialTanninFraction, 0.0, 1.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("InitialTanninFraction must be within 0..1 (is %g)."), Setup.InitialTanninFraction));
+	}
 
 	// Filtration is mandatory.
 	if (!FilterModel)
@@ -119,6 +124,33 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 		if (VolumeL > FilterModel->Spec.RatedTankVolumeL)
 		{
 			OutWarnings.Add(FString::Printf(TEXT("Filter %s is rated for %g L; the tank holds %.0f L."), *FilterModel->GetName(), FilterModel->Spec.RatedTankVolumeL, VolumeL));
+		}
+	}
+
+	// The media catalog: what the player can swap into the filter.
+	if (!Setup.MediaCatalog)
+	{
+		OutWarnings.Add(TEXT("No filter media catalog (MediaCatalog) is assigned, so the filter's media cannot be swapped."));
+	}
+	else
+	{
+		TArray<FString> CatalogErrors;
+		if (!Setup.MediaCatalog->Validate(CatalogErrors))
+		{
+			for (const FString& Error : CatalogErrors)
+			{
+				OutErrors.Add(FString::Printf(TEXT("Media catalog %s: %s"), *Setup.MediaCatalog->GetName(), *Error));
+			}
+		}
+		if (FilterModel)
+		{
+			for (const FAquariaMediaSlotSpec& Slot : FilterModel->Spec.MediaSlots)
+			{
+				if (!Setup.MediaCatalog->FindMedium(Slot.MediaId))
+				{
+					OutWarnings.Add(FString::Printf(TEXT("The filter's medium %s is not in media catalog %s, so once replaced it cannot be put back."), *Slot.MediaId.ToString(), *Setup.MediaCatalog->GetName()));
+				}
+			}
 		}
 	}
 
@@ -264,6 +296,7 @@ TArray<FAquariaScapeItemState> AquariaTankSetup::BuildScapeItems(const FGuid& Ta
 		FAquariaScapeItemState Item = ToItemState(MakeScapeItemId(TankId, DefinitionId, Ordinal++), Placement);
 		Item.PositionCm.Z = AquariaScapePlacement::GetRestingZ(Setup.Geometry, *Placement.Item, Placement.Scale);
 		Item.YawDeg = AquariaScapePlacement::NormalizeYaw(Placement.YawDeg);
+		Placement.Item->FillTannins(Item, Setup.InitialTanninFraction);
 		Items.Add(Item);
 	}
 	return Items;

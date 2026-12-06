@@ -12,10 +12,16 @@ namespace AquariaSave
 	 * The save layout the game writes. Raise it whenever the layout changes, and add the
 	 * migration from the previous version to FAquariaSaveMigrator::MakeDefault.
 	 */
-	inline constexpr int32 CurrentSchemaVersion = 6;
+	inline constexpr int32 CurrentSchemaVersion = 7;
 
 	/** Carbonate hardness the 5 -> 6 migration gives every tank's water, dKH (soft tap water). */
 	inline constexpr double MigratedKhDkh = 1.0;
+
+	/**
+	 * Capture efficiency the 6 -> 7 migration gives every medium: the single mechanical capture
+	 * efficiency version 6 tanks were simulated with (media now carry their own).
+	 */
+	inline constexpr double MigratedCaptureEfficiency = 0.6;
 
 	/** The value of every save's "format" field, so other JSON files are not mistaken for saves. */
 	inline constexpr const TCHAR* FormatTag = TEXT("aquaria.save");

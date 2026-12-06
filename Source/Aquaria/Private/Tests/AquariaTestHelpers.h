@@ -5,6 +5,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
@@ -81,6 +82,69 @@ namespace AquariaTest
 		return Model;
 	}
 
+	/** A valid filter medium definition with Spec, rooted for the lifetime of the pointer. */
+	inline TStrongObjectPtr<UAquariaFilterMediaDefinition> MakeMedium(const FAquariaMediaSlotSpec& Spec)
+	{
+		TStrongObjectPtr<UAquariaFilterMediaDefinition> Medium(NewObject<UAquariaFilterMediaDefinition>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
+		Medium->DisplayName = FText::FromString(Spec.MediaId.ToString().RightChop(6).Replace(TEXT("_"), TEXT(" ")));
+		Medium->Description = FText::FromString(TEXT("A test medium."));
+		Medium->CareNotes = FText::FromString(TEXT("Replace it when it is used up."));
+		Medium->Spec = Spec;
+		return Medium;
+	}
+
+	/** A chemical medium spec: activated carbon (dissolved organics) or zeolite (ammonia, capacity in mg N). */
+	inline FAquariaMediaSlotSpec MakeChemicalSpec(FName MediaId, EAquariaChemicalTarget Target, double Capacity, double Efficiency = 0.5)
+	{
+		FAquariaMediaSlotSpec Spec;
+		Spec.MediaId = MediaId;
+		Spec.Process = EAquariaFilterProcess::Chemical;
+		Spec.CaptureEfficiency = 0.0;
+		Spec.ChemicalTarget = Target;
+		Spec.ChemicalCapacity = Capacity;
+		Spec.ChemicalEfficiency = Efficiency;
+		return Spec;
+	}
+
+	/** MakeFilterModel's canister with a third slot of activated carbon (2000 mg, half per pass). */
+	inline TStrongObjectPtr<UAquariaFilterModelDefinition> MakeFilterModelWithCarbon()
+	{
+		TStrongObjectPtr<UAquariaFilterModelDefinition> Model = MakeFilterModel();
+		Model->Spec.MediaSlots.Add(MakeChemicalSpec(TEXT("media.carbon"), EAquariaChemicalTarget::DissolvedOrganics, 2000.0));
+		return Model;
+	}
+
+	/**
+	 * The test filters' media (MakeFilterModel's sponge and rings, MakeFilterModelWithCarbon's carbon),
+	 * fine floss and zeolite to swap in, and a catalog of all five.
+	 */
+	struct FTestMedia
+	{
+		TStrongObjectPtr<UAquariaFilterMediaDefinition> Sponge;
+		TStrongObjectPtr<UAquariaFilterMediaDefinition> Floss;
+		TStrongObjectPtr<UAquariaFilterMediaDefinition> Rings;
+		TStrongObjectPtr<UAquariaFilterMediaDefinition> Carbon;
+		TStrongObjectPtr<UAquariaFilterMediaDefinition> Zeolite;
+		TStrongObjectPtr<UAquariaFilterMediaCatalog> Catalog;
+
+		FTestMedia()
+		{
+			const TArray<FAquariaMediaSlotSpec> Slots = MakeFilterModelWithCarbon()->Spec.MediaSlots;
+			Sponge = MakeMedium(Slots[0]);
+			Rings = MakeMedium(Slots[1]);
+			Carbon = MakeMedium(Slots[2]);
+			FAquariaMediaSlotSpec FlossSpec = Slots[0];
+			FlossSpec.MediaId = TEXT("media.floss");
+			FlossSpec.CaptureEfficiency = 0.9;
+			FlossSpec.DebrisCapacityMg = 800.0;
+			FlossSpec.BioCapacityMgNPerDay = 0.0;
+			Floss = MakeMedium(FlossSpec);
+			Zeolite = MakeMedium(MakeChemicalSpec(TEXT("media.zeolite"), EAquariaChemicalTarget::Ammonia, 300.0));
+			Catalog.Reset(NewObject<UAquariaFilterMediaCatalog>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public));
+			Catalog->Media = { Sponge.Get(), Floss.Get(), Rings.Get(), Carbon.Get(), Zeolite.Get() };
+		}
+	};
+
 	/** A valid aquascape item definition, rooted for the lifetime of the pointer. Public, like MakeSpecies. */
 	inline TStrongObjectPtr<UAquariaScapeItemDefinition> MakeScapeItem(FName ItemId, EAquariaScapeCategory Category, EAquariaScapeShape Shape, const FVector& BaseSizeCm,
 		double SinkFraction, EAquariaPlantZone Zone = EAquariaPlantZone::None, double MinScale = 0.5, double MaxScale = 2.5)
@@ -120,6 +184,8 @@ namespace AquariaTest
 		/** A low carpet: 20 x 20, 2 tall. */
 		TStrongObjectPtr<UAquariaScapeItemDefinition> Carpet = MakeScapeItem(TEXT("scape.test_carpet"), EAquariaScapeCategory::Plant, EAquariaScapeShape::Block, FVector(20.0, 20.0, 2.0), 0.0, EAquariaPlantZone::Foreground);
 		TStrongObjectPtr<UAquariaScapeCatalog> Catalog;
+		/** The test filters' media, so setups made from this fixture can swap them (MakeSetup assigns the catalog). */
+		FTestMedia Media;
 
 		FTestScape()
 		{
@@ -199,6 +265,7 @@ namespace AquariaTest
 		Setup.Stocking.Add({ SmallFish, 6 });
 		Setup.Stocking.Add({ LargeFish, 2 });
 		Setup.ScapeCatalog = Scape.Catalog.Get();
+		Setup.MediaCatalog = Scape.Media.Catalog.Get();
 		FAquariaScapePlacement Stone;
 		Stone.Item = Scape.Stone.Get();
 		Stone.PositionCm = FVector2D(5.0, -30.0);

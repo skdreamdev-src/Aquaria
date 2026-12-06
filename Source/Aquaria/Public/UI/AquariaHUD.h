@@ -63,6 +63,12 @@ public:
 	/** Cleans or replaces a medium of the viewed tank's filter. Returns false if nothing was done. */
 	bool CleanMedia(const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
 
+	/**
+	 * Puts medium MediaId from the viewed tank's media catalog into one slot of its filter (the
+	 * filter panel's swaps). Returns false, saying why, if nothing was done.
+	 */
+	bool ReplaceMedia(const FGuid& FilterId, const FGuid& SlotId, FName MediaId);
+
 	/** Replaces Fraction (0..1] of the viewed tank's water. Returns false if nothing was done. */
 	bool ChangeWater(double Fraction);
 

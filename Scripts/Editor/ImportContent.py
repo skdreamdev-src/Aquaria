@@ -1,18 +1,22 @@
 """Import AQUARIA content from Data/*.json into the project. Safe to run repeatedly.
 
 - Data/species.json       -> /Game/Aquaria/Data/Species/<asset_name>  (UAquariaSpeciesDefinition)
-- Data/filter_models.json -> /Game/Aquaria/Data/Filters/<asset_name>  (UAquariaFilterModelDefinition)
+- Data/filter_media.json  -> /Game/Aquaria/Data/Media/<asset_name>    (UAquariaFilterMediaDefinition), and
+  /Game/Aquaria/Data/Media/<catalog_asset_name> (UAquariaFilterMediaCatalog) listing every medium in file order
+- Data/filter_models.json -> /Game/Aquaria/Data/Filters/<asset_name>  (UAquariaFilterModelDefinition), each
+  media slot a copy of the filter_media.json medium it names
 - Data/scape_items.json   -> /Game/Aquaria/Data/Scape/<asset_name>    (UAquariaScapeItemDefinition), and
   /Game/Aquaria/Data/Scape/<catalog_asset_name> (UAquariaScapeCatalog) listing every item in file order
 - Data/tank_setup.json    -> the single AAquariaTankActor in the startup map (created if missing),
   including its TankId (tank_id), so the startup tank's identity is reproducible, its aquascape
-  catalog and its starting aquascape.
+  catalog and starting aquascape, and its filter media catalog.
 
 The import runs in stages and writes nothing unless every stage succeeds:
-1. Check all four data files: known and required fields, value types, ids, references.
+1. Check all five data files: known and required fields, value types, ids, references.
    Every problem is listed at once.
 2. Load the map and find (or spawn) the tank.
-3. Apply species, filter and aquascape item values to their assets, and the items to the catalog, in memory.
+3. Apply species, media, filter and aquascape item values to their assets, and the media and items to
+   their catalogs, in memory.
 4. Apply tank_setup.json to the tank, in memory.
 5. Validate every asset and the tank with the editor's data validation (the same checks the
    game runs; placeholder data is a warning, not an error).
@@ -33,6 +37,7 @@ import unreal
 
 SPECIES_PATH = "/Game/Aquaria/Data/Species"
 FILTER_PATH = "/Game/Aquaria/Data/Filters"
+MEDIA_PATH = "/Game/Aquaria/Data/Media"
 SCAPE_PATH = "/Game/Aquaria/Data/Scape"
 SUPPORTED_SCHEMA = 1
 
@@ -212,15 +217,20 @@ ANIMATION_NUMBERS = ("tail_beat_hz", "tail_swing_deg")
 FILTER_FIELDS = ("id", "asset_name", "display_name", "data_status", "source_notes", "type", "nominal_flow_lph", "power_w",
                  "rated_tank_volume_l", "media_resistance_factor", "media_slots", "footprint_cm", "intake_pipe_radius_cm",
                  "outlet_pipe_radius_cm", "body_color", "maintenance_notes")
-SLOT_FIELDS = ("media_id", "process", "debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_capacity")
+MEDIA_FIELDS = ("id", "asset_name", "display_name", "data_status", "description", "care_notes", "process",
+                "capture_efficiency", "debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_target",
+                "chemical_capacity_mg", "chemical_efficiency")
+MEDIA_NUMBERS = ("capture_efficiency", "debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_capacity_mg",
+                 "chemical_efficiency")
 GEOMETRY_FIELDS = ("interior_width_cm", "interior_depth_cm", "interior_height_cm", "water_level_cm", "substrate_depth_cm",
                    "glass_thickness_cm", "stand_height_cm")
 SCAPE_FIELDS = ("id", "asset_name", "display_name", "data_status", "description", "category", "plant_zone", "shape",
-                "base_size_cm", "min_scale", "max_scale", "sink_fraction", "color")
+                "base_size_cm", "min_scale", "max_scale", "sink_fraction", "tannin_mg", "tannin_release_per_day", "color")
 # Plants (category "plant") also have "plant", with these fields; other items have none.
 PLANT_FIELDS = ("full_dry_mass_mg", "max_growth_per_day", "light_half_saturation", "nitrogen_fraction", "temperature_c")
 TANK_FIELDS = ("schema_version", "notes", "map", "actor_label", "tank_id", "location_cm", "yaw_deg", "filter_model",
-               "geometry", "water", "filter_start", "initial_hunger", "initial_plant_fullness", "stocking", "scape")
+               "geometry", "water", "filter_start", "initial_hunger", "initial_plant_fullness", "initial_tannin_fraction",
+               "stocking", "scape")
 PLACEMENT_FIELDS = ("item", "position_cm", "yaw_deg", "scale")
 
 
@@ -263,7 +273,33 @@ def check_species_file(data, problems):
     return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
 
 
-def check_filter_file(data, problems):
+def check_media_file(data, problems):
+    checker = Checker("filter_media.json", problems)
+    entries = checker.header(data, "media", ("catalog_asset_name",))
+    if isinstance(data, dict):
+        checker.asset_name(data, "catalog_asset_name", "")
+    for index, entry in enumerate(entries):
+        where = entry_where(index, entry)
+        entry = checker.fields(entry, where, "", MEDIA_FIELDS)
+        if entry is None:
+            continue
+        checker.identifier(entry, "id", where)
+        checker.asset_name(entry, "asset_name", where)
+        for key in ("display_name", "description", "care_notes"):
+            checker.text(entry, key, where)
+        checker.enum(entry, "data_status", where, unreal.AquariaDataStatus)
+        checker.enum(entry, "process", where, unreal.AquariaFilterProcess)
+        checker.enum(entry, "chemical_target", where, unreal.AquariaChemicalTarget)
+        for key in MEDIA_NUMBERS:
+            checker.number(entry, key, where)
+    check_unique(checker, entries, "id", "id")
+    check_unique(checker, entries, "asset_name", "asset_name")
+    if isinstance(data, dict) and any(isinstance(entry, dict) and entry.get("asset_name") == data.get("catalog_asset_name") for entry in entries):
+        checker.report("", "catalog_asset_name", "repeats a medium's asset_name")
+    return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+
+
+def check_filter_file(data, problems, media_ids):
     checker = Checker("filter_models.json", problems)
     entries = checker.header(data, "filters")
     for index, entry in enumerate(entries):
@@ -284,13 +320,15 @@ def check_filter_file(data, problems):
         footprint = checker.fields(entry["footprint_cm"], where, "footprint_cm", ("depth", "width", "height")) if "footprint_cm" in entry else None
         for key in ("depth", "width", "height"):
             checker.number(footprint, key, where, "footprint_cm.")
-        for slot_index, slot in enumerate(checker.items(entry, "media_slots", where)):
-            prefix = f"media_slots[{slot_index}]"
-            slot = checker.fields(slot, where, prefix, SLOT_FIELDS)
-            checker.identifier(slot, "media_id", where, prefix + ".")
-            checker.enum(slot, "process", where, unreal.AquariaFilterProcess, prefix + ".")
-            for key in ("debris_capacity_mg", "bio_capacity_mg_n_per_day", "chemical_capacity"):
-                checker.number(slot, key, where, prefix + ".")
+        slots = checker.items(entry, "media_slots", where)
+        for slot_index, media_id in enumerate(slots):
+            field = f"media_slots[{slot_index}]"
+            if not (isinstance(media_id, str) and ID_PATTERN.match(media_id) is not None):
+                checker.report(where, field, f"must be a medium id such as 'media.coarse_sponge' (is {kind(media_id)}: {media_id!r})")
+            elif media_id not in media_ids:
+                checker.report(where, field, f"'{media_id}' is not in filter_media.json")
+            elif media_id in slots[:slot_index]:
+                checker.report(where, field, f"'{media_id}' is already in another slot")
     check_unique(checker, entries, "id", "id")
     check_unique(checker, entries, "asset_name", "asset_name")
     return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
@@ -324,7 +362,7 @@ def check_scape_file(data, problems):
         size = checker.fields(entry["base_size_cm"], where, "base_size_cm", ("depth", "width", "height")) if "base_size_cm" in entry else None
         for key in ("depth", "width", "height"):
             checker.number(size, key, where, "base_size_cm.")
-        for key in ("min_scale", "max_scale", "sink_fraction"):
+        for key in ("min_scale", "max_scale", "sink_fraction", "tannin_mg", "tannin_release_per_day"):
             checker.number(entry, key, where)
         checker.numbers(entry, "color", where, (3, 4))
     check_unique(checker, entries, "id", "id")
@@ -366,6 +404,7 @@ def check_tank_file(data, problems, species_ids, filter_ids, scape_ids):
         checker.number(start, key, "", "filter_start.")
     checker.number(setup, "initial_hunger", "")
     checker.number(setup, "initial_plant_fullness", "")
+    checker.number(setup, "initial_tannin_fraction", "")
     for index, entry in enumerate(checker.items(setup, "stocking", "")):
         prefix = f"stocking[{index}]"
         entry = checker.fields(entry, "", prefix, ("species", "count"))
@@ -385,14 +424,16 @@ def check_tank_file(data, problems, species_ids, filter_ids, scape_ids):
 
 
 def read_and_check_data():
-    """Stage 1: reads all four files and raises one error listing every problem."""
+    """Stage 1: reads all five files and raises one error listing every problem."""
     species_data = read_json("species.json")
+    media_data = read_json("filter_media.json")
     filter_data = read_json("filter_models.json")
     scape_data = read_json("scape_items.json")
     setup_data = read_json("tank_setup.json")
     problems = []
     species_ids = check_species_file(species_data, problems)
-    filter_ids = check_filter_file(filter_data, problems)
+    media_ids = check_media_file(media_data, problems)
+    filter_ids = check_filter_file(filter_data, problems, media_ids)
     scape_ids = check_scape_file(scape_data, problems)
     check_tank_file(setup_data, problems, species_ids, filter_ids, scape_ids)
     if problems:
@@ -400,7 +441,7 @@ def read_and_check_data():
             unreal.log_error(f"[AQUARIA]   {problem}")
         raise ImportError_(f"the data files have {len(problems)} problem(s); nothing was changed.")
     unreal.log("[AQUARIA] Data files checked")
-    return species_data, filter_data, scape_data, setup_data
+    return species_data, media_data, filter_data, scape_data, setup_data
 
 
 # ----------------------------------------------------------------------------- value helpers
@@ -551,16 +592,40 @@ def apply_species(entry):
     return Staged(asset, created, changed)
 
 
-def apply_filter(entry):
+def media_spec(entry):
+    """The simulation values of a filter_media.json entry."""
+    return unreal.AquariaMediaSlotSpec(
+        media_id=unreal.Name(entry["id"]),
+        process=enum_member(unreal.AquariaFilterProcess, entry["process"]),
+        debris_capacity_mg=float(entry["debris_capacity_mg"]),
+        capture_efficiency=float(entry["capture_efficiency"]),
+        bio_capacity_mg_n_per_day=float(entry["bio_capacity_mg_n_per_day"]),
+        chemical_target=enum_member(unreal.AquariaChemicalTarget, entry["chemical_target"]),
+        chemical_capacity=float(entry["chemical_capacity_mg"]),
+        chemical_efficiency=float(entry["chemical_efficiency"]))
+
+
+def apply_medium(entry):
+    asset, created = get_or_create_asset(entry["asset_name"], MEDIA_PATH, unreal.AquariaFilterMediaDefinition)
+    changed = set_properties(asset, {
+        "display_name": entry["display_name"],
+        "data_status": enum_member(unreal.AquariaDataStatus, entry["data_status"]),
+        "description": entry["description"],
+        "care_notes": entry["care_notes"],
+        "spec": media_spec(entry),
+    })
+    return Staged(asset, created, changed)
+
+
+def apply_media_catalog(asset_name, media):
+    asset, created = get_or_create_asset(asset_name, MEDIA_PATH, unreal.AquariaFilterMediaCatalog)
+    changed = set_properties(asset, {"media": media})
+    return Staged(asset, created, changed)
+
+
+def apply_filter(entry, media_entries_by_id):
     asset, created = get_or_create_asset(entry["asset_name"], FILTER_PATH, unreal.AquariaFilterModelDefinition)
-    slots = []
-    for slot in entry["media_slots"]:
-        slots.append(unreal.AquariaMediaSlotSpec(
-            media_id=unreal.Name(slot["media_id"]),
-            process=enum_member(unreal.AquariaFilterProcess, slot["process"]),
-            debris_capacity_mg=float(slot["debris_capacity_mg"]),
-            bio_capacity_mg_n_per_day=float(slot["bio_capacity_mg_n_per_day"]),
-            chemical_capacity=float(slot["chemical_capacity"])))
+    slots = [media_spec(media_entries_by_id[media_id]) for media_id in entry["media_slots"]]
     spec = unreal.AquariaFilterModelSpec(
         model_id=unreal.Name(entry["id"]),
         nominal_flow_lph=float(entry["nominal_flow_lph"]),
@@ -599,6 +664,8 @@ def apply_scape_item(entry):
         "min_scale": float(entry["min_scale"]),
         "max_scale": float(entry["max_scale"]),
         "sink_fraction": float(entry["sink_fraction"]),
+        "tannin_mg": float(entry["tannin_mg"]),
+        "tannin_release_per_day": float(entry["tannin_release_per_day"]),
         "color": linear_color(entry["color"]),
         "plant_spec": plant_spec(entry.get("plant")),
     })
@@ -626,7 +693,7 @@ def apply_scape_catalog(asset_name, items):
 
 # ----------------------------------------------------------------------------- stage 4: the tank
 
-def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by_id, catalog):
+def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by_id, catalog, media_catalog):
     changed = []
     label = setup_data["actor_label"]
     location = vector(setup_data["location_cm"])
@@ -673,6 +740,8 @@ def apply_tank(tank, created, setup_data, species_by_id, filters_by_id, scape_by
         initial_nob_maturity=float(setup_data["filter_start"]["initial_nob_maturity"]),
         initial_hunger=float(setup_data["initial_hunger"]),
         initial_plant_fullness=float(setup_data["initial_plant_fullness"]),
+        initial_tannin_fraction=float(setup_data["initial_tannin_fraction"]),
+        media_catalog=media_catalog,
         stocking=stocking,
         scape_catalog=catalog,
         scape=scape)
@@ -735,7 +804,7 @@ def save_map(staged_tank, setup_data):
 
 
 def import_content():
-    species_data, filter_data, scape_data, setup_data = read_and_check_data()
+    species_data, media_data, filter_data, scape_data, setup_data = read_and_check_data()
     tank, tank_created = open_map_and_find_tank(setup_data)
 
     species_by_id = {}
@@ -744,9 +813,17 @@ def import_content():
         staged = apply_species(entry)
         species_by_id[entry["id"]] = staged.obj
         staged_assets.append(staged)
+    media_by_id = {}
+    for entry in media_data["media"]:
+        staged = apply_medium(entry)
+        media_by_id[entry["id"]] = staged.obj
+        staged_assets.append(staged)
+    staged_media_catalog = apply_media_catalog(media_data["catalog_asset_name"], [media_by_id[entry["id"]] for entry in media_data["media"]])
+    staged_assets.append(staged_media_catalog)
+    media_entries_by_id = {entry["id"]: entry for entry in media_data["media"]}
     filters_by_id = {}
     for entry in filter_data["filters"]:
-        staged = apply_filter(entry)
+        staged = apply_filter(entry, media_entries_by_id)
         filters_by_id[entry["id"]] = staged.obj
         staged_assets.append(staged)
     scape_by_id = {}
@@ -756,7 +833,8 @@ def import_content():
         staged_assets.append(staged)
     staged_catalog = apply_scape_catalog(scape_data["catalog_asset_name"], [scape_by_id[entry["id"]] for entry in scape_data["items"]])
     staged_assets.append(staged_catalog)
-    staged_tank = apply_tank(tank, tank_created, setup_data, species_by_id, filters_by_id, scape_by_id, staged_catalog.obj)
+    staged_tank = apply_tank(tank, tank_created, setup_data, species_by_id, filters_by_id, scape_by_id, staged_catalog.obj,
+                             staged_media_catalog.obj)
 
     validate(staged_assets + [staged_tank])
     save_assets(staged_assets)

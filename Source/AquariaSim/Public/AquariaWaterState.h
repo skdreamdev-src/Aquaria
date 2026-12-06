@@ -85,6 +85,16 @@ struct AQUARIASIM_API FAquariaWaterState
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Water|Algae")
 	double SuspendedAlgaeNMgN = 0.0;
 
+	/**
+	 * Dissolved organics (M11): tannins from driftwood and the yellowing compounds decaying waste
+	 * leaves, mg. They tint the water amber (appearance, and a little less light for plants and
+	 * algae), not harmful in themselves. Bacteria break them down slowly; activated carbon takes
+	 * them up; water changes dilute them. Simplified: they hold no nitrogen, and breaking them down
+	 * uses no oxygen.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Water|Organics")
+	double DissolvedOrganicsMg = 0.0;
+
 	double ConcentrationPerL(double MassMg) const { return VolumeL > 0.0 ? MassMg / VolumeL : 0.0; }
 	double GetAmmoniaMgNPerL() const { return ConcentrationPerL(AmmoniaMgN); }
 	double GetNitriteMgNPerL() const { return ConcentrationPerL(NitriteMgN); }
@@ -94,6 +104,7 @@ struct AQUARIASIM_API FAquariaWaterState
 	double GetSuspendedSolidsMg() const { return SuspendedDegradableMg + SuspendedInertMg; }
 	double GetSuspendedSolidsMgPerL() const { return ConcentrationPerL(GetSuspendedSolidsMg()); }
 	double GetSuspendedAlgaeMgPerL() const { return ConcentrationPerL(SuspendedAlgaeMg); }
+	double GetDissolvedOrganicsMgPerL() const { return ConcentrationPerL(DissolvedOrganicsMg); }
 	double GetAlkalinityMgPerL() const { return ConcentrationPerL(AlkalinityMgCaCO3); }
 	double GetInorganicCarbonMgPerL() const { return ConcentrationPerL(InorganicCarbonMgCO2); }
 	/** Carbonate hardness, dKH (below 0 when the water holds strong acid). */

@@ -4,6 +4,130 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M11: Filter media and chemical filtration (Phase 4)
+
+### Phase 4 plan
+Phase 4 (equipment and maintenance) is split into five milestones. Each is a vertical slice through simulation, content, UI, saves and tests.
+- **M11:** filter media as content, media swaps, and chemical filtration (activated carbon, zeolite) with dissolved organics and driftwood tannins.
+- **M12:** a heater and the room's temperature.
+- **M13:** lights and an air pump as equipment, replacing the placeholder light schedule.
+- **M14:** more filter types and an automatic feeder.
+- **M15:** equipment wear, faults and repairs.
+
+### Decisions
+- **Filter media are content.**
+  - `Data/filter_media.json` defines each medium: a stable `media.*` id, name, description, care notes and simulation values. The import makes one `UAquariaFilterMediaDefinition` per medium and a `UAquariaFilterMediaCatalog` listing them.
+  - A filter model's slots name media by id, and the importer copies their specs into the model.
+  - A slot copies its medium's values when the medium goes in, and saves keep the copy. Content changes affect new and replaced media only, as with filter models.
+- **Media can be swapped within their process.** The filtration panel offers each slot the catalog's other media of its process: sponge ⇄ fine floss, carbon ⇄ zeolite. The slot keeps its id; the new medium starts empty, and what the old one held leaves the tank. A swap that throws bacteria away asks the player to confirm. Biological media have no alternative yet.
+- **Capture efficiency belongs to the medium**: coarse sponge 0.6, fine floss 0.9. It replaces the tuning's `MechanicalCaptureEfficiency`, whose 0.6 the sponge keeps, so the slice behaves as before.
+- **Chemical filtration is a real process, not a percentage.**
+  - Each medium has one target. Activated carbon takes dissolved organics; zeolite takes ammonia.
+  - Per pass, a medium takes its efficiency × (1 − saturation) of the target in the water passing through it, never beyond its capacity.
+  - A full medium does nothing. Rinsing does not restore it; it must be replaced.
+  - Carbon removes no ammonia, nitrite or nitrate, and its description says so.
+- **Dissolved organics and a yellow-brown tint**, apart from chemistry:
+  - Sources: tannins from driftwood, and 5% of all decomposed mass.
+  - Sinks: bacteria break down 2% a day; water changes and carbon remove them too.
+  - The tint, transmission = e^(−mg/L ÷ 25), multiplies clarity and the light that reaches plants and algae.
+  - It never harms fish, and organics hold no nitrogen. This is a labelled simplification: real tannins also soften and acidify water.
+- **Driftwood tannins are per-item state.**
+  - The definition holds the tannins of a new piece at scale 1 and its release rate (branch driftwood: 3000 mg, 3% a day).
+  - A piece placed in construction mode starts with all of its tannins, scaled by scale².
+  - The setup's starting aquascape holds `InitialTanninFraction` of them. The slice's wood was soaked: 5%.
+  - Resizing scales what is left.
+- **Zeolite's ammonia stays system nitrogen** (the nitrogen balance counts it); it leaves, recorded, when the zeolite is replaced. Ion exchange leaves the KH unchanged. Zeolite is a trade-off, not a free fix: it starves a new filter's bacteria, so the cycle waits until it is used up.
+- **The player sees what the media do.**
+  - The filtration panel shows each chemical medium's use, a "replace soon" caution from 80%, "used up" from 99%, what it takes up per day, and what goes wrong when it is spent.
+  - The water panel names the tint as clarity's cause, with an action for each state of the carbon, and mentions zeolite for ammonia in a young tank.
+  - The plants panel names the tint when it dims their light.
+  - The debug overlay shows organics, the tint and media use.
+  - The water surface is drawn tea-coloured. This is unverified on screen.
+- **Save version 7** stores dissolved organics, media values and loads, and item tannins. Version 6 saves load with no organics or tannins, media at capture 0.6, and chemical slots inert and offered fresh carbon. Their media behave as before. Decay now adds organics, though, so their water tints slightly until carbon goes in.
+
+### Completed
+- **`AquariaSim`:**
+  - The chemical media state: target, efficiency, load, saturation, and ammonia held. Media capture efficiency.
+  - `ReplaceMedia` and its validation (`IsUsableMedium`).
+  - The water's dissolved organics; item tannins; `GetTintTransmission` and `GetLightInWater`.
+  - Organics sources and sinks in `Step`, chemical filtration after the bacteria, and the report fields.
+  - State validation and sanitizing for the new values. The nitrogen balance includes zeolite's load.
+- **`Aquaria`:**
+  - Media definitions and the catalog, with validation.
+  - The setup's media catalog and `InitialTanninFraction`; scape tannins and `FillTannins`.
+  - The tank actor fills new items' tannins and draws the tint.
+  - `ReplaceFilterMedia` in the subsystem.
+  - The filtration panel's media use, swaps and maintenance text; the HUD's `ReplaceMedia` and swap buttons.
+  - The water, plant and debug text.
+  - Save v7 and its migration.
+  - The importer reads `filter_media.json`, and filter slots name media.
+- **10 new automation tests, 164 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Chemical media: only their target, filling up and replacement, zeolite's nitrogen and protons (`Aquaria.Sim.ChemicalMedia.*`) | 3 |
+  | Zeolite in a new tank (`Aquaria.Sim.Scenario.ZeoliteInANewTank`) | 1 |
+  | Dissolved organics and tannins (`Aquaria.Sim.Organics.*`) | 2 |
+  | Per-medium capture efficiency (`Aquaria.Sim.Filtration.MediaCaptureEfficiency`) | 1 |
+  | The slice with new driftwood, with and without carbon (`Aquaria.Scenario.SliceTankTannins`) | 1 |
+  | The water panel's tint and zeolite text (`Aquaria.UI.Panels.WaterViewTintAndZeolite`) | 1 |
+  | Media names in mid-sentence text (`Aquaria.UI.Panels.NamesMidSentence`) | 1 |
+
+  Existing tests now also cover:
+  - media assets and the catalog against the JSON;
+  - media, tannin, filter-model slot and setup validation, and the setup's starting tannins;
+  - the filtration panel's media use, swaps and warnings, and the HUD's swap buttons;
+  - swaps through the HUD (refused when the panel does not offer them), Replace taking the catalog's values, new driftwood's tannins kept through resizing, undo and redo, and the drawn tint;
+  - the plants panel's tint and the debug line;
+  - the save round trip, two bad-file cases and the v6→v7 migration.
+- **Docs:**
+  - `SIMULATION_MODEL.md`: state, steps, actions, the new §7.4 with figures and a balancing note, simplifications, clarity, deferred items and tests.
+  - `TECHNICAL_ARCHITECTURE.md` §11: media content, the setup, save v7.
+
+### Review
+An independent review read the M11 changes. It found the chemical filtration, the nitrogen and alkalinity accounting of zeolite, and the save code sound. Its findings, each confirmed in the code or the docs and fixed:
+- **The water panel could claim stopped media were working.** A filter with no power or no flow was still said to take up the tint or ammonia, and the zeolite hint could appear beside "used up". Media now count as working only in a powered filter with flow; a stopped filter gets "get it running", and the hint appears only while the chemical slot holds no ammonia medium (new panel cases).
+- **Replace kept the slot's saved values**, so a content change never reached replaced media, though the docs said it would. The HUD's Replace now puts in the catalog's current medium when the catalog has it (new world case).
+- **The HUD could swap to media the panel did not offer**, including the same sponge again, which threw its bacteria away without the panel's confirmation. It now refuses any swap the panel does not offer (new world case).
+- **Content names were written into generic code.** The water and plants panels named "activated carbon" and "zeolite". The water panel now names media from the tank's catalog and suggests only what it offers; its general clarity text names no medium, and the plants panel points to the water panel's clarity advice.
+- **Undo and redo gave a piece of driftwood back all its tannins**, so undoing a move refilled a piece that had been leaching for weeks. The history now keeps the piece's tannins and release rate on both sides of an undo or redo (new world case).
+- **A filter model's slots were not checked as media.** A chemical slot with no target, or a mechanical slot that caught nothing, passed validation. Each slot is now checked like a medium (new content cases).
+- **The clarity explanation did not follow the documented rule.** When no cause alone made the water hazy, it named both particles and algae whatever their values: particles at 86%, algae at 99% and the tint at 99.5% (84.7% clear) read "both particles and floating algae" and asked for plants. It now names each cause that alone leaves less than 98%. The tint's advice also told the player to "put carbon in the slot" when the slot held working zeolite; it now says to swap once the ammonia is under control (new panel cases).
+- **Names were capitalised mid-sentence** ("the Activated carbon"), and the debug overlay's tint figure was unlabelled. Names now go through `MidSentence` (new test), and the overlay says "tint lets N% through".
+- **Wrong or loose docs and comments:**
+  - the tint figures in `SIMULATION_MODEL.md` §7.4 (now 68.3% on day 27, at 9.53 mg/L);
+  - the claim that a version 6 tank behaves as it did (decay now adds organics);
+  - organics breakdown measured "from the step's starting amount" (it applies after decay);
+  - release and breakdown rates described as percentages (they are first-order rate constants);
+  - the class map missing `ReplaceMedia`, `IsUsableMedium`, `GetTintTransmission` and `GetLightInWater`;
+  - "chemical media hold no debris or bacteria" stated as a rule of the model rather than of the content.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors after the review fixes (and before them).
+- Full automation suite: **164 of 164 passed with no warnings** after the review fixes. No declared test was missing. Before the review, the suite passed 162 of 162, and then the UI group passed 16 of 16 with the new water panel test.
+- `ImportContent.py` ran OK after the content changes and again after the review fixes. The second run changed nothing: every file under `Content` hashed the same.
+- The slice with new driftwood (`SIMULATION_MODEL.md` §7.4):
+  - The soaked wood holds 338 mg of tannins, and the carbon keeps the water clear: organics stay at or below 0.01 mg/L, and the carbon is 34% used on day 30.
+  - New wood holds 6750 mg. Without carbon, the water is tinted below the hazy 85% from day 5, and is at its deepest, 68.3%, on day 27 (9.53 mg/L).
+  - Carbon left in is used up on day 12, after which the tint deepens to 79.2% by day 42. The water panel then says to replace the used-up carbon.
+  - Replaced when used up (twice in six weeks, first on day 12), the water never drops below 95%.
+  - In the six weeks without carbon, no fish died and every fish kept over 90% health. That is the run the test checks for harm.
+- Zeolite in a new tank: it takes up 209 mg N and holds ammonia at 0.006 mg N/L, against a 0.612 mg N/L peak without it, while the ammonia bacteria stay at 0% instead of reaching 15%. The nitrogen and alkalinity balances close to 1.1e-11 mg N and 2.3e-10 mg CaCO3.
+- Not verified: anything on screen, including the tea-coloured water (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified**, including M11's tea-coloured water surface. This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+- **The 75% framing** holds at 21:9 only (61% at 16:9, 55% at 16:10, 46% at 4:3).
+- **Pellet rounding has no fixed bound** once meals change between feedings (`SIMULATION_MODEL.md` §6.1).
+- **Not modelled:**
+  - tannins' effect on pH and hardness;
+  - carbon's other targets (medications);
+  - zeolite releasing ammonia;
+  - biological media alternatives.
+
+  See `SIMULATION_MODEL.md` §8.
+
 ## 2026-12-06 — M10: pH, KH and CO2 (Phase 3)
 
 ### Decisions

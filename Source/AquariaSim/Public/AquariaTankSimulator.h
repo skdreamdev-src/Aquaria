@@ -97,12 +97,33 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	 */
 	static double AddBuffer(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
 
-	/** Cleans or replaces one medium. Returns false if the filter or slot does not exist. */
+	/**
+	 * Cleans or replaces one medium. Rinsing does nothing for what a chemical medium has taken up;
+	 * replacing empties it (the ammonia a zeolite held leaves the tank with it). Returns false if
+	 * the filter or slot does not exist.
+	 */
 	static bool CleanMedia(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
 
 	/**
-	 * Water clarity for display, 0..100 %, from suspended particulates and floating algae (not
-	 * dissolved chemistry). Equals GetParticleClarityPercent x GetAlgaeClarityPercent / 100.
+	 * Puts a new medium of another kind into a slot (M11), such as zeolite in place of activated
+	 * carbon: the old medium leaves with its debris, bacteria and load (their nitrogen recorded as
+	 * removed by maintenance), and the slot keeps its id. A slot takes media of its own process
+	 * only. Returns false, changing nothing, if the filter or slot does not exist, Medium's process
+	 * differs from the slot's, or Medium is not usable (IsUsableMedium).
+	 */
+	static bool ReplaceMedia(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& FilterId, const FGuid& SlotId, const FAquariaMediaSlotSpec& Medium);
+
+	/**
+	 * True when Medium is usable: a media id, a filtration process, every amount finite and not
+	 * negative, efficiencies within 0..1, and a chemical target only on a chemical medium.
+	 * Otherwise appends one message per problem, each starting with Where.
+	 */
+	static bool IsUsableMedium(const FAquariaMediaSlotSpec& Medium, const FString& Where, TArray<FString>& OutErrors);
+
+	/**
+	 * Water clarity for display, 0..100 %, from suspended particulates, floating algae and the tint
+	 * of dissolved organics (not dissolved chemistry otherwise). Equals GetParticleClarityPercent x
+	 * GetAlgaeClarityPercent / 100 x GetTintTransmission.
 	 */
 	static double GetClarityPercent(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning);
 
@@ -111,6 +132,12 @@ struct AQUARIASIM_API FAquariaTankSimulator
 
 	/** Clarity the water would have with its floating algae only (green water), 0..100 %. */
 	static double GetAlgaeClarityPercent(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning);
+
+	/**
+	 * Share of light the water's dissolved organics let through (its amber tint), 0..1 (M11):
+	 * exp(-organics per L / TintScaleMgPerL). It also scales the light plants and algae get.
+	 */
+	static double GetTintTransmission(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning);
 
 	/** Hours a day the (placeholder) tank light is on, 0..24. */
 	static double GetLightHoursPerDay(const FAquariaSimTuning& Tuning);
@@ -158,6 +185,9 @@ struct AQUARIASIM_API FAquariaTankSimulator
 
 	/** The tank's light level now, 0..1: LightIntensity while the light is on, otherwise 0. */
 	static double GetLightLevel(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
+
+	/** The light plants and algae get now, 0..1: GetLightLevel x GetTintTransmission (tinted water dims it, M11). */
+	static double GetLightInWater(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
 
 	/** A plant's light factor at a light level (0..1): Level / (Level + its LightHalfSaturation), 0 in the dark. */
 	static double GetPlantLightFactor(double LightLevel, const FAquariaPlantSpec& Spec);

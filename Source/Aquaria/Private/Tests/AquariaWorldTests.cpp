@@ -2577,6 +2577,33 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	Hud->RefreshNow();
 	TestTrue(TEXT("...with a message"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("not in the aquarium in view")));
 
+	// Swapping media (M11): the panel offers the tank's catalog media of the slot's process.
+	{
+		const FAquariaFilterView* Card = Hud->GetHudState().Filtration.FindFilter(FilterId);
+		TestTrue(TEXT("The panel offers floss for the sponge"), Card && Card->Media.Num() == 2 && Card->Media[0].Swaps.ContainsByPredicate([](const FAquariaMediaSwapView& Swap) { return Swap.MediaId == FName(TEXT("media.floss")); }));
+		TestTrue(TEXT("Swapping the sponge for floss works"), Hud->ReplaceMedia(FilterId, SpongeId, TEXT("media.floss")));
+		const FAquariaMediaSlotState& Swapped = Simulation->FindTank(TankId)->Filters[0].MediaSlots[0];
+		TestTrue(TEXT("...the slot keeps its id and holds the floss, empty and without bacteria"), Swapped.SlotId == SpongeId && Swapped.MediaId == FName(TEXT("media.floss"))
+			&& Swapped.CaptureEfficiency == 0.9 && Swapped.GetDebrisMg() == 0.0 && Swapped.AobMaturity == 0.0);
+		TestTrue(TEXT("...and says what it did"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("The sponge was swapped for floss")));
+		const FGuid RingsId = Simulation->FindTank(TankId)->Filters[0].MediaSlots[1].SlotId;
+		TestFalse(TEXT("Floss does not fit the biological slot"), Hud->ReplaceMedia(FilterId, RingsId, TEXT("media.floss")));
+		Hud->RefreshNow();
+		TestTrue(TEXT("...and the player is told why"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("that slot takes biological media")));
+		TestFalse(TEXT("A medium the catalog does not have is refused"), Hud->ReplaceMedia(FilterId, SpongeId, TEXT("media.unobtainium")));
+		TestTrue(TEXT("The sponge can be put back"), Hud->ReplaceMedia(FilterId, SpongeId, TEXT("media.sponge")));
+		TestFalse(TEXT("A working sponge is not swapped for another sponge (the panel never offers it: its bacteria would go unconfirmed)"), Hud->ReplaceMedia(FilterId, SpongeId, TEXT("media.sponge")));
+		Hud->RefreshNow();
+		TestTrue(TEXT("...and the player is told it is not offered"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("is not offered for the sponge")));
+
+		// New media come from the catalog as it is now, as a swap's do: a slot whose saved values
+		// are out of date (the content changed since) gets the current ones.
+		const_cast<FAquariaMediaSlotState&>(Simulation->FindTank(TankId)->Filters[0].MediaSlots[0]).DebrisCapacityMg = 123.0;
+		TestTrue(TEXT("The sponge is replaced with new media"), Hud->CleanMedia(FilterId, SpongeId, EAquariaMediaCleaning::Replace));
+		TestEqual(TEXT("...with the catalog's current values, not the slot's saved ones"), Simulation->FindTank(TankId)->Filters[0].MediaSlots[0].DebrisCapacityMg,
+			Content.Scape.Media.Sponge->Spec.DebrisCapacityMg);
+	}
+
 	// Picking: a ray through a fish selects it and opens the fish panel.
 	const UAquariaFishSchoolComponent* School = Tank->GetFishSchool();
 	if (TestTrue(TEXT("The school is swimming"), School && School->IsRunning() && School->GetSchool().GetFish().Num() > 0))
@@ -3068,6 +3095,39 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Refused edits broadcast nothing and leave nothing to undo"), ScapeBroadcasts == BroadcastsBefore && !Tank->CanUndoScape());
 	Simulation->OnScapeChanged.Remove(Listener);
 
+	// New driftwood (M11): it gets all its definition's tannins for its size, whatever the candidate
+	// carried; resized, it keeps what it has left, scaled with the square of its size.
+	{
+		Scape.Branch->TanninMg = 1000.0;
+		Scape.Branch->TanninReleasePerDay = 0.02;
+		FAquariaScapeItemState Branch = Scape.MakeItem(*Scape.Branch, 8.0, 10.0);
+		Branch.TanninRemainingMg = 5.0;
+		const bool bPlaced = Tank->PlaceScapeItem(Branch, Check);
+		TestTrue(FString::Printf(TEXT("New driftwood is placed (%s)"), *FText::Join(FText::FromString(TEXT(" ")), Check.Reasons).ToString()), bPlaced);
+		const FAquariaScapeItemState Placed = Find(Branch.ItemId);
+		TestTrue(FString::Printf(TEXT("...with all its tannins, 1000 mg released 2%% a day (has %g mg, %g)"), Placed.TanninRemainingMg, Placed.TanninReleasePerDay),
+			Placed.TanninRemainingMg == 1000.0 && Placed.TanninReleasePerDay == 0.02);
+		FAquariaScapeItemState Bigger = Placed;
+		Bigger.Scale = 1.2;
+		Bigger.TanninRemainingMg = 0.0;
+		TestTrue(TEXT("The driftwood is made larger"), Tank->PlaceScapeItem(Bigger, Check));
+		TestEqual(TEXT("...keeping its tannins, scaled with its size (1000 x 1.2^2)"), Find(Branch.ItemId).TanninRemainingMg, 1440.0, 1e-6);
+		TestTrue(TEXT("...and their release rate"), Find(Branch.ItemId).TanninReleasePerDay == 0.02);
+		// Weeks of leaching later (set directly: the subsystem gives no write access), undo takes
+		// the resize back and redo makes it again: the wood keeps what it has left throughout.
+		const_cast<FAquariaScapeItemState*>(Simulation->FindTank(TankId)->FindScapeItem(Branch.ItemId))->TanninRemainingMg = 600.0;
+		TestTrue(TEXT("The resize is undone"), Tank->UndoScape());
+		TestEqual(TEXT("...the wood keeping what it has left, scaled back (600 / 1.2^2)"), Find(Branch.ItemId).TanninRemainingMg, 600.0 / 1.44, 1e-6);
+		TestTrue(TEXT("Undoing the placement takes the wood out"), Tank->UndoScape() && !Simulation->FindTank(TankId)->FindScapeItem(Branch.ItemId));
+		TestTrue(TEXT("Redoing it puts the wood back"), Tank->RedoScape());
+		TestEqual(TEXT("...as it was when taken out, not as new"), Find(Branch.ItemId).TanninRemainingMg, 600.0 / 1.44, 1e-6);
+		TestTrue(TEXT("Redoing the resize"), Tank->RedoScape());
+		TestEqual(TEXT("...scales it again"), Find(Branch.ItemId).TanninRemainingMg, 600.0, 1e-6);
+		TestTrue(TEXT("The driftwood is taken out again"), Tank->RemoveScapeItem(Branch.ItemId));
+		Scape.Branch->TanninMg = 0.0;
+		Scape.Branch->TanninReleasePerDay = 0.0;
+	}
+
 	// Save, change, load: the saved aquascape comes back and the history is forgotten.
 	FAquariaSaveResult Saved;
 	TestTrue(TEXT("The aquascape is saved"), Saves->SaveGame(Slot, Saved));
@@ -3283,11 +3343,14 @@ bool FAquariaPlantsWorldTest::RunTest(const FString& Parameters)
 			// Algae clarity 80%: 100 exp(-A / scale) = 80.
 			CoatedTank->Water.SuspendedAlgaeMg = -FMath::Loge(0.8) * Tuning.ClarityAlgaeScaleMgPerL * CoatedTank->Water.VolumeL;
 			CoatedTank->Water.SuspendedAlgaeNMgN = CoatedTank->Water.SuspendedAlgaeMg * Tuning.AlgaeNitrogenFraction;
+			// Tint (M11): 70% of the light passes, exp(-C / scale) = 0.7.
+			CoatedTank->Water.DissolvedOrganicsMg = -FMath::Loge(0.7) * Tuning.TintScaleMgPerL * CoatedTank->Water.VolumeL;
 			FAquariaLoadReport CoatedReport;
 			TestTrue(TEXT("A tank with algae loads"), Simulation->ApplySaveData(Coated, CoatedReport));
 		}
 		TestEqual(TEXT("...its glass drawn 60% coated"), Tank->GetDrawnGlassAlgae(), 0.6, 1e-9);
 		TestEqual(TEXT("...and its water drawn with a fifth of the green"), Tank->GetDrawnGreenWater(), 0.2, 1e-9);
+		TestEqual(TEXT("...and with 30% of the tannin tint"), Tank->GetDrawnTint(), 0.3, 1e-9);
 		Hud->OpenPanel(EAquariaHudPanel::Algae);
 		const FAquariaAlgaeView& AlgaeView = Hud->GetHudState().Algae;
 		TestTrue(TEXT("The algae panel shows the coated glass"), AlgaeView.bHasTank && AlgaeView.Glass.Value.ToString() == TEXT("60% coated") && AlgaeView.bCanScrub);

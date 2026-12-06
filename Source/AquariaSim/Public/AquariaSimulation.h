@@ -96,7 +96,15 @@ struct AQUARIASIM_API FAquariaSimulation
 	bool CleanTankMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
 
 	/**
-	 * Adds an aquascape item, or replaces the item with its id. Plant is the item's plant spec when
+	 * Puts a medium of another kind into one slot of a tank's filter (see
+	 * FAquariaTankSimulator::ReplaceMedia). Returns false, changing nothing, if the tank, filter or
+	 * slot is not found or the medium does not fit the slot.
+	 */
+	bool ReplaceTankMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, const FAquariaMediaSlotSpec& Medium);
+
+	/**
+	 * Adds an aquascape item, or replaces the item with its id (an item put again keeps the tannins
+	 * it has left, scaled with its size: they are simulation state). Plant is the item's plant spec when
 	 * its definition is a plant, otherwise null: a new plant item is planted at
 	 * Tuning.NewPlantFullness, a replaced one keeps its fullness (its size follows the item's
 	 * scale, see FAquariaTankSimulator::UpdatePlant), and an item put without a spec loses any

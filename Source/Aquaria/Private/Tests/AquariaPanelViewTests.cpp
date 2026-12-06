@@ -99,6 +99,19 @@ bool FAquariaUIFormatTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaMidSentenceTest, "Aquaria.UI.Panels.NamesMidSentence", AquariaTest::Flags)
+
+bool FAquariaMidSentenceTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaUIFormat;
+	TestEqual(TEXT("A display name reads lowercase inside a sentence"), MidSentence(FText::FromString(TEXT("Activated carbon"))).ToString(), FString(TEXT("activated carbon")));
+	TestEqual(TEXT("...a one-letter name too"), MidSentence(FText::FromString(TEXT("A"))).ToString(), FString(TEXT("a")));
+	TestEqual(TEXT("A name starting with an acronym is kept"), MidSentence(FText::FromString(TEXT("UV sterilizer"))).ToString(), FString(TEXT("UV sterilizer")));
+	TestEqual(TEXT("A lowercase name is kept"), MidSentence(FText::FromString(TEXT("zeolite"))).ToString(), FString(TEXT("zeolite")));
+	TestTrue(TEXT("An empty name stays empty"), MidSentence(FText::GetEmpty()).IsEmpty());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaWaterHistoryTest, "Aquaria.UI.Panels.WaterHistory", AquariaTest::Flags)
 
 bool FAquariaWaterHistoryTest::RunTest(const FString& Parameters)
@@ -386,7 +399,7 @@ bool FAquariaFilterViewTest::RunTest(const FString& Parameters)
 	Tuning.GentleRinseBacteriaLoss = 0.25;
 	TestTrue(TEXT("The wording follows tuning changes"), Contains(AquariaFilterView::GetActions(EAquariaFilterProcess::Biological, Tuning)[0].Consequence, TEXT("25%")));
 	Tuning = FAquariaSimTuning();
-	TestEqual(TEXT("Chemical media offer no actions (not simulated yet)"), AquariaFilterView::GetActions(EAquariaFilterProcess::Chemical, Tuning).Num(), 0);
+	TestEqual(TEXT("Chemical media are not rinsed"), AquariaFilterView::GetActions(EAquariaFilterProcess::Chemical, Tuning).Num(), 0);
 
 	// A clogged sponge reduces flow: the status and the maintenance hint say why.
 	FAquariaMediaSlotState& Sponge = Tank.Filters[0].MediaSlots[0];
@@ -434,21 +447,223 @@ bool FAquariaFilterViewTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The filter does not remove nitrate, and says so"), Effects.Contains(TEXT("the filter does not")));
 	TestFalse(TEXT("No chemical line without chemical media"), Effects.Contains(TEXT("Chemical")));
 
-	// Chemical media are labelled as not simulated.
-	FAquariaMediaSlotState Carbon;
-	Carbon.SlotId = FGuid(7, 7, 7, 7);
-	Carbon.MediaId = TEXT("media.activated_carbon");
-	Carbon.Process = EAquariaFilterProcess::Chemical;
-	Tank.Filters[0].MediaSlots.Add(Carbon);
+	// A chemical medium that targets nothing (as a save from before chemical filtration holds):
+	// it says so, offers no replacement of its own kind, and the card asks for it to be swapped.
+	{
+		FAquariaMediaSlotState Old;
+		Old.SlotId = FGuid(7, 7, 7, 7);
+		Old.MediaId = TEXT("media.activated_carbon");
+		Old.Process = EAquariaFilterProcess::Chemical;
+		Old.ChemicalCapacity = 40.0;
+		Tank.Filters[0].MediaSlots.Add(Old);
+		View = AquariaFilterView::Build(Input);
+		const FAquariaMediaView& OldView = View.Filters[0].Media.Last();
+		TestTrue(TEXT("An idle chemical medium says it takes up nothing"), Contains(OldView.Condition, TEXT("Takes up nothing")) && OldView.Band == EAquariaWaterBand::Caution && OldView.Actions.IsEmpty());
+		TestEqual(TEXT("Without a catalog its name comes from its id"), OldView.Name.ToString(), FString(TEXT("Activated carbon")));
+		TestTrue(TEXT("...and nothing can be swapped in"), OldView.Swaps.IsEmpty());
+		TestTrue(FString::Printf(TEXT("The card says it does nothing, its name read mid-sentence, and that there is nothing to replace it with (%s | %s)"),
+				*View.Filters[0].Status.ToString(), *View.Filters[0].Maintenance.ToString()), View.Filters[0].Band == EAquariaWaterBand::Caution
+			&& Contains(View.Filters[0].Status, TEXT("Running; the activated carbon does nothing.")) && Contains(View.Filters[0].Maintenance, TEXT("this aquarium offers no medium to replace it with")));
+		TestTrue(TEXT("The effects say it takes up nothing"), Contains(FText::Join(FText::FromString(TEXT("\n")), View.Effects), TEXT("takes up nothing now")));
+		Tank.Filters[0].MediaSlots.Pop();
+	}
+
+	// With the tank's media catalog: names from the catalog, and swaps within a process.
+	const AquariaTest::FTestMedia Media;
+	Input.MediaCatalog = Media.Catalog.Get();
 	View = AquariaFilterView::Build(Input);
-	const FAquariaMediaView& CarbonView = View.Filters[0].Media.Last();
-	TestTrue(TEXT("Chemical media say they are not simulated"), Contains(CarbonView.Condition, TEXT("Not simulated yet")) && CarbonView.Actions.IsEmpty());
-	TestEqual(TEXT("Its name comes from its id"), CarbonView.Name.ToString(), FString(TEXT("Activated carbon")));
+	{
+		const FAquariaMediaView& SpongeView = View.Filters[0].Media[0];
+		TestEqual(TEXT("The catalog names the media"), SpongeView.Name.ToString(), FString(TEXT("sponge")));
+		TestTrue(TEXT("The sponge can be swapped for floss only (same process, not itself)"), SpongeView.Swaps.Num() == 1 && SpongeView.Swaps[0].MediaId == FName(TEXT("media.floss")));
+		TestTrue(TEXT("...which loses its bacteria, so it needs confirmation and says so"), SpongeView.Swaps.Num() == 1 && SpongeView.Swaps[0].bNeedsConfirmation
+			&& Contains(SpongeView.Swaps[0].Consequence, TEXT("bacteria must regrow")) && Contains(SpongeView.Swaps[0].Consequence, TEXT("A test medium.")));
+		TestTrue(TEXT("The rings have nothing to swap with"), View.Filters[0].Media[1].Swaps.IsEmpty());
+	}
+
+	// Active carbon: how full it is, a fresh replacement, the zeolite swap and its effect.
+	FAquariaMediaSlotState Carbon;
+	Carbon.SlotId = FGuid(7, 7, 7, 8);
+	Carbon.MediaId = Media.Carbon->Spec.MediaId;
+	Carbon.Process = EAquariaFilterProcess::Chemical;
+	Carbon.ChemicalTarget = EAquariaChemicalTarget::DissolvedOrganics;
+	Carbon.ChemicalCapacity = 2000.0;
+	Carbon.ChemicalEfficiency = 0.5;
+	Carbon.ChemicalLoad = 800.0;
+	Tank.Filters[0].MediaSlots.Add(Carbon);
+	Report.DissolvedOrganicsAdsorbedMg = 5.0;
+	View = AquariaFilterView::Build(Input);
+	{
+		const FAquariaMediaView& CarbonView = View.Filters[0].Media.Last();
+		TestTrue(TEXT("Carbon 40% used takes up dissolved organics"), Contains(CarbonView.Condition, TEXT("40% used")) && Contains(CarbonView.Condition, TEXT("dissolved organics"))
+			&& CarbonView.Band == EAquariaWaterBand::Safe && FMath::IsNearlyEqual(CarbonView.Used, 0.4));
+		TestTrue(TEXT("...offers fresh carbon without confirmation (it holds no bacteria)"), CarbonView.Actions.Num() == 1 && CarbonView.Actions[0].Method == EAquariaMediaCleaning::Replace
+			&& !CarbonView.Actions[0].bNeedsConfirmation && Contains(CarbonView.Actions[0].Consequence, TEXT("takes up dissolved organics again")));
+		TestTrue(TEXT("...and zeolite to swap in"), CarbonView.Swaps.Num() == 1 && CarbonView.Swaps[0].MediaId == Media.Zeolite->Spec.MediaId && !CarbonView.Swaps[0].bNeedsConfirmation
+			&& Contains(CarbonView.Swaps[0].Label, TEXT("Swap for: zeolite")));
+		TestTrue(TEXT("A working carbon leaves the card fine"), View.Filters[0].Band == EAquariaWaterBand::Safe);
+		TestTrue(TEXT("The effect: 120 mg of dissolved organics a day (5 an hour)"), Contains(FText::Join(FText::FromString(TEXT("\n")), View.Effects), TEXT("the carbon takes up 120 mg of dissolved organics a day")));
+	}
+	Tank.Filters[0].MediaSlots.Last().ChemicalLoad = 1700.0;
+	View = AquariaFilterView::Build(Input);
+	TestTrue(TEXT("85% used: replace it soon"), View.Filters[0].Media.Last().Band == EAquariaWaterBand::Caution && Contains(View.Filters[0].Media.Last().Condition, TEXT("85% used, replace it soon")));
+	Tank.Filters[0].MediaSlots.Last().ChemicalLoad = 2000.0;
+	View = AquariaFilterView::Build(Input);
+	TestTrue(TEXT("Full: used up, and the card says so"), Contains(View.Filters[0].Media.Last().Condition, TEXT("Used up")) && View.Filters[0].Band == EAquariaWaterBand::Caution
+		&& Contains(View.Filters[0].Status, TEXT("the carbon is used up")) && Contains(View.Filters[0].Maintenance, TEXT("tint returns")));
+	TestTrue(TEXT("...and a used-up carbon has no effect line of its own"), Contains(FText::Join(FText::FromString(TEXT("\n")), View.Effects), TEXT("takes up nothing now")));
+
+	// Zeolite: takes up ammonia, which starves the bacteria a little.
+	FAquariaMediaSlotState& Zeolite = Tank.Filters[0].MediaSlots.Last();
+	Zeolite.MediaId = Media.Zeolite->Spec.MediaId;
+	Zeolite.ChemicalTarget = EAquariaChemicalTarget::Ammonia;
+	Zeolite.ChemicalCapacity = 300.0;
+	Zeolite.ChemicalLoad = 30.0;
+	Report.AmmoniaAdsorbedMgN = 0.1;
+	View = AquariaFilterView::Build(Input);
+	TestTrue(TEXT("Zeolite 10% used takes up ammonia"), Contains(View.Filters[0].Media.Last().Condition, TEXT("10% used · takes up ammonia")));
+	TestTrue(TEXT("The effect: 2.4 mg of ammonia nitrogen a day, and the bacteria get less"), Contains(FText::Join(FText::FromString(TEXT("\n")), View.Effects), TEXT("the zeolite takes up 2.4 mg of ammonia nitrogen a day"))
+		&& Contains(FText::Join(FText::FromString(TEXT("\n")), View.Effects), TEXT("grow more slowly")));
+	TestTrue(TEXT("Its replacement says the held ammonia leaves with it"), Contains(View.Filters[0].Media.Last().Actions[0].Consequence, TEXT("ammonia the old media holds")));
+	Zeolite.ChemicalLoad = 300.0;
+	TestTrue(TEXT("Used-up zeolite: the bacteria must handle the ammonia in the end"), Contains(AquariaFilterView::Build(Input).Filters[0].Maintenance, TEXT("the filter's bacteria must handle the ammonia")));
+	Input.LastReport = nullptr;
 
 	// No filter at all.
 	Tank.Filters.Reset();
 	View = AquariaFilterView::Build(Input);
 	TestTrue(TEXT("No filter is danger, explained"), View.Band == EAquariaWaterBand::Danger && Contains(View.Empty, TEXT("No filter installed")) && View.Filters.IsEmpty());
+	return true;
+}
+
+// M11: the water panel's clarity names a yellow-brown tint and what to do about it, depending on the
+// filter's chemical media, and its ammonia explanation mentions zeolite.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaWaterViewChemicalMediaTest, "Aquaria.UI.Panels.WaterViewTintAndZeolite", AquariaTest::Flags)
+
+bool FAquariaWaterViewChemicalMediaTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Plain = AquariaTest::MakeFilterModel();
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> WithCarbon = AquariaTest::MakeFilterModelWithCarbon();
+	const FAquariaSimTuning Tuning;
+	const FAquariaWaterGuidance Guidance;
+	const AquariaTest::FTestMedia Media; // names the media "carbon" and "zeolite"
+	FAquariaWaterViewInput Input;
+	Input.Tuning = &Tuning;
+	Input.Guidance = &Guidance;
+	Input.MediaCatalog = Media.Catalog.Get();
+	// Dissolved organics for a given share of light let through: transmission = exp(-organics per L / scale).
+	auto SetTint = [&Tuning](FAquariaTankState& Tank, double Transmission)
+	{
+		Tank.Water.DissolvedOrganicsMg = -FMath::Loge(Transmission) * Tuning.TintScaleMgPerL * Tank.Water.VolumeL;
+	};
+	auto Build = [&Input](const FAquariaTankState& Tank)
+	{
+		Input.Tank = &Tank;
+		return AquariaWaterView::Build(Input);
+	};
+
+	// A filter without a chemical slot.
+	{
+		FAquariaTankState Tank = MakeCleanTank(*Plain);
+		SetReadings(Tank, 0.0, 0.0, 10.0);
+		SetTint(Tank, 0.97);
+		FAquariaWaterView View = Build(Tank);
+		TestTrue(TEXT("A faint tint is no clarity caution"), View.Clarity.Band == EAquariaWaterBand::Safe && View.Clarity.Action.IsEmpty());
+		SetTint(Tank, 0.75);
+		View = Build(Tank);
+		TestTrue(FString::Printf(TEXT("A tint below the hazy threshold is a clarity caution (%s)"), *View.Clarity.Value.ToString()),
+			View.Clarity.Band == EAquariaWaterBand::Caution && Contains(View.Clarity.Value, TEXT("75% clear")));
+		TestTrue(TEXT("...named as a yellow-brown tint"), Contains(View.Clarity.Explanation, TEXT("The water is tinted yellow-brown by dissolved organics.")));
+		TestTrue(TEXT("...that water changes lighten, harming no fish"), Contains(View.Clarity.Action, TEXT("Water changes lighten it over the weeks")) && Contains(View.Clarity.Action, TEXT("does not harm the fish")));
+		TestTrue(TEXT("...and it is not water quality"), View.Overall == EAquariaWaterBand::Safe);
+	}
+
+	// A filter with activated carbon in its chemical slot.
+	{
+		FAquariaTankState Tank = MakeCleanTank(*WithCarbon);
+		SetReadings(Tank, 0.0, 0.0, 10.0);
+		SetTint(Tank, 0.75);
+		FAquariaMediaSlotState& Carbon = Tank.Filters[0].MediaSlots[2];
+		Carbon.ChemicalLoad = 0.5 * Carbon.ChemicalCapacity;
+		TestTrue(TEXT("Carbon working: the panel says it is taking the tint up"), Contains(Build(Tank).Clarity.Action, TEXT("The filter's carbon is taking the tint up")));
+		Tank.Filters[0].bPowered = false;
+		TestTrue(TEXT("...not while its filter is stopped: then it says to get the filter running"), Contains(Build(Tank).Clarity.Action, TEXT("The filter is stopped, so its carbon takes nothing up"))
+			&& !Contains(Build(Tank).Clarity.Action, TEXT("taking the tint up")));
+		Tank.Filters[0].bPowered = true;
+		Tank.Filters[0].CurrentFlowLph = 0.0;
+		TestTrue(TEXT("...or has no flow"), Contains(Build(Tank).Clarity.Action, TEXT("The filter is stopped")));
+		Tank.Filters[0].CurrentFlowLph = 650.0;
+		Carbon.ChemicalLoad = Carbon.ChemicalCapacity;
+		TestTrue(TEXT("Carbon used up: the panel says to replace it"), Contains(Build(Tank).Clarity.Action, TEXT("Replace the used-up carbon in the filter (filter panel)")));
+		Carbon.ChemicalTarget = EAquariaChemicalTarget::None;
+		Carbon.ChemicalLoad = 0.0;
+		TestTrue(TEXT("A chemical slot taking up nothing: the panel says to put in the tank's medium for the tint"), Contains(Build(Tank).Clarity.Action, TEXT("Put carbon in the filter's chemical slot")));
+		{
+			FAquariaWaterViewInput NoCatalog = Input;
+			NoCatalog.MediaCatalog = nullptr;
+			NoCatalog.Tank = &Tank;
+			TestTrue(TEXT("...but only if the tank offers one"), Contains(AquariaWaterView::Build(NoCatalog).Clarity.Action, TEXT("Water changes lighten it over the weeks")));
+		}
+		Carbon.ChemicalTarget = EAquariaChemicalTarget::Ammonia;
+		Carbon.MediaId = TEXT("media.zeolite");
+		Carbon.ChemicalLoad = 0.1 * Carbon.ChemicalCapacity;
+		TestTrue(TEXT("Zeolite in the slot: the panel says it does not take up the tint, and to swap once the ammonia is under control"),
+			Contains(Build(Tank).Clarity.Action, TEXT("The filter's chemical slot holds zeolite, which does not take up the tint: once the ammonia is under control, swap it for carbon")));
+		Carbon.ChemicalTarget = EAquariaChemicalTarget::None;
+		Carbon.MediaId = TEXT("media.carbon");
+		Carbon.ChemicalLoad = 0.0;
+
+		// A tint and particles together, neither hazy alone: the particles are named, the tint too.
+		Tank.Water.SuspendedInertMg = -FMath::Loge(0.92) * Tuning.ClaritySolidsScaleMgPerL * Tank.Water.VolumeL;
+		SetTint(Tank, 0.92);
+		const FAquariaWaterView View = Build(Tank);
+		TestTrue(TEXT("A tint with particles: hazy"), View.Clarity.Band == EAquariaWaterBand::Caution);
+		TestTrue(TEXT("...the particles named, the tint too"), Contains(View.Clarity.Explanation, TEXT("cloudy with suspended particles")) && Contains(View.Clarity.Explanation, TEXT("Dissolved organics also tint it yellow-brown.")));
+		TestTrue(TEXT("...with an action for each"), Contains(View.Clarity.Action, TEXT("Feed less")) && Contains(View.Clarity.Action, TEXT("For the tint: Put carbon")));
+
+		// Particles alone just short of hazy, algae and tint hardly noticeable: only the particles are named.
+		Tank.Water.SuspendedInertMg = -FMath::Loge(0.86) * Tuning.ClaritySolidsScaleMgPerL * Tank.Water.VolumeL;
+		SetTint(Tank, 0.985);
+		const FAquariaWaterView Particles = Build(Tank);
+		TestTrue(TEXT("Only the causes that dim the water noticeably are named"), Particles.Clarity.Band == EAquariaWaterBand::Caution
+			&& Contains(Particles.Clarity.Explanation, TEXT("cloudy with suspended particles")) && !Contains(Particles.Clarity.Explanation, TEXT("Both"))
+			&& !Contains(Particles.Clarity.Action, TEXT("plants")) && !Contains(Particles.Clarity.Explanation, TEXT("also tint")));
+	}
+
+	// Ammonia while the bacteria are young: zeolite can help, and the panel says what it does.
+	{
+		FAquariaTankState Tank = MakeCleanTank(*WithCarbon);
+		SetReadings(Tank, 0.6, 0.0, 10.0);
+		FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.2, 0.1);
+		auto AmmoniaText = [&]()
+		{
+			const FAquariaWaterView View = Build(Tank);
+			const FAquariaWaterParameterView* Found = View.Find(EAquariaWaterReading::Ammonia);
+			return Found ? Found->Explanation.ToString() : FString();
+		};
+		TestTrue(TEXT("With carbon in the chemical slot, the panel suggests zeolite meanwhile"), AmmoniaText().Contains(TEXT("Meanwhile, zeolite in the filter's chemical slot can hold ammonia down")));
+		FAquariaMediaSlotState& Slot = Tank.Filters[0].MediaSlots[2];
+		Slot.ChemicalTarget = EAquariaChemicalTarget::Ammonia;
+		Slot.ChemicalCapacity = 300.0;
+		Slot.ChemicalLoad = 30.0;
+		Slot.MediaId = TEXT("media.zeolite");
+		TestTrue(TEXT("Zeolite in: the panel says it takes some up until it is used up"), AmmoniaText().Contains(TEXT("The zeolite in the filter takes some up until it is used up."))
+			&& !AmmoniaText().Contains(TEXT("can hold ammonia down")));
+		Slot.ChemicalLoad = 300.0;
+		TestTrue(TEXT("Zeolite used up: the panel says so, without suggesting zeolite again"), AmmoniaText().Contains(TEXT("The zeolite in the filter is used up and takes up no more."))
+			&& !AmmoniaText().Contains(TEXT("can hold ammonia down")));
+		Slot.ChemicalLoad = 30.0;
+		Tank.Filters[0].bPowered = false;
+		TestTrue(TEXT("A stopped filter's zeolite takes nothing up, and the panel does not claim it does"), AmmoniaText().Contains(TEXT("The filter is not running"))
+			&& !AmmoniaText().Contains(TEXT("takes some up")));
+		FAquariaTankState NoSlot = MakeCleanTank(*Plain);
+		SetReadings(NoSlot, 0.6, 0.0, 10.0);
+		FAquariaTankSimulator::SetBacterialMaturity(NoSlot.Filters[0], 0.2, 0.1);
+		const FAquariaWaterView View = Build(NoSlot);
+		const FAquariaWaterParameterView* Bare = View.Find(EAquariaWaterReading::Ammonia);
+		TestTrue(TEXT("Without a chemical slot, zeolite is not suggested"), Bare && !Bare->Explanation.ToString().Contains(TEXT("Zeolite")));
+	}
 	return true;
 }
 
@@ -892,6 +1107,20 @@ bool FAquariaPlantViewTest::RunTest(const FString& Parameters)
 	View = AquariaPlantView::Build(Input);
 	TestTrue(TEXT("A dimmed light is what holds it back"), Contains(Find(View, FernA.ItemId)->Detail, TEXT("63% of its best rate, held back most by the dimmed light")));
 	Input.Tuning = &Tuning;
+	// The same light let through a tint (M11): 30% transmission is the 0.3 light above, and the
+	// panel names the tint and what clears it.
+	Tank.Water.DissolvedOrganicsMg = -FMath::Loge(0.3) * Tuning.TintScaleMgPerL * Tank.Water.VolumeL;
+	View = AquariaPlantView::Build(Input);
+	TestTrue(TEXT("A tint dimming the light is named as what holds it back"), Contains(Find(View, FernA.ItemId)->Detail, TEXT("63% of its best rate, held back most by the light, dimmed by the yellow-brown tint")));
+	{
+		FAquariaPlantSpec Shade = Spec;
+		Shade.LightHalfSaturation = 2.0;
+		Tank.FindPlant(FernA.ItemId)->Spec = Shade;
+		View = AquariaPlantView::Build(Input);
+		TestTrue(TEXT("A plant short of light in tinted water is told the tint dims it"), Contains(Find(View, FernA.ItemId)->Detail, TEXT("the yellow-brown tint in the water dims the light")));
+		Tank.FindPlant(FernA.ItemId)->Spec = Spec;
+	}
+	Tank.Water.DissolvedOrganicsMg = 0.0;
 	// A plant that needs more light than the tank gives.
 	FAquariaPlantSpec Shade = Spec;
 	Shade.LightHalfSaturation = 2.0;

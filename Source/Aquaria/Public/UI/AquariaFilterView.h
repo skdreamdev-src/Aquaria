@@ -4,6 +4,7 @@
 #include "AquariaFilterState.h"
 #include "UI/AquariaUIFormat.h"
 
+class UAquariaFilterMediaCatalog;
 class UAquariaFilterModelDefinition;
 struct FAquariaSimTuning;
 struct FAquariaStepReport;
@@ -21,19 +22,35 @@ struct AQUARIA_API FAquariaMediaActionView
 	bool bNeedsConfirmation = false;
 };
 
+/** Another medium the player can put into a slot (same process, from the tank's media catalog). */
+struct AQUARIA_API FAquariaMediaSwapView
+{
+	/** The medium to put in (found again in the tank's media catalog when the swap is done). */
+	FName MediaId;
+	/** "Swap for zeolite" / "Replace with fresh activated carbon" (for a medium that does nothing) */
+	FText Label;
+	/** What the new medium does and what leaves with the old one. */
+	FText Consequence;
+	/** Destructive (the old medium's bacteria are lost): the panel asks for a second click. */
+	bool bNeedsConfirmation = false;
+};
+
 /** One medium in the filter panel. */
 struct AQUARIA_API FAquariaMediaView
 {
 	FGuid SlotId;
-	/** "Coarse sponge" */
+	/** "Coarse sponge" (the catalog's name, or one made from the id) */
 	FText Name;
 	EAquariaFilterProcess Process = EAquariaFilterProcess::Mechanical;
 	/** "Mechanical", "Biological" or "Chemical" */
 	FText ProcessLabel;
-	/** "35% clogged" / "Bacteria: ammonia stage 80%, nitrite stage 60%" / "Not simulated yet" */
+	/** "35% clogged" / "Bacteria: ammonia stage 80%, nitrite stage 60%" / "40% used · takes up dissolved organics" */
 	FText Condition;
 	EAquariaWaterBand Band = EAquariaWaterBand::Unknown;
+	/** For an active chemical medium: how full it is, 0..1 (otherwise 0). */
+	double Used = 0.0;
 	TArray<FAquariaMediaActionView> Actions;
+	TArray<FAquariaMediaSwapView> Swaps;
 };
 
 /** Everything the filtration panel shows for one filter. */
@@ -85,21 +102,45 @@ struct AQUARIA_API FAquariaFiltrationViewInput
 	double StepSeconds = 60.0;
 	/** Content definitions of the installed models, matched by model id (null entries skipped). */
 	TArray<const UAquariaFilterModelDefinition*> Models;
+	/** The media the player can swap in, which also name the installed media (optional). */
+	const UAquariaFilterMediaCatalog* MediaCatalog = nullptr;
 	FText TankName;
 };
 
 /**
  * Builds the filtration panel's content from simulation state, with no engine widgets, so it is
  * unit-tested. Mechanical media capture particles (clarity); biological media host bacteria that
- * turn ammonia into nitrite and nitrite into nitrate (never removing nitrate); chemical media are
- * not simulated yet and say so.
+ * turn ammonia into nitrite and nitrite into nitrate (never removing nitrate); chemical media take
+ * up one target (dissolved organics, which tint the water, or ammonia) until they are used up.
  */
 namespace AquariaFilterView
 {
 	AQUARIA_API FAquariaFiltrationView Build(const FAquariaFiltrationViewInput& Input);
 
-	/** The maintenance actions offered for a medium of this process, worded with Tuning's values. */
+	/**
+	 * The maintenance actions offered for a mechanical or biological medium, worded with Tuning's
+	 * values. Chemical media are not rinsed (see GetChemicalActions).
+	 */
 	AQUARIA_API TArray<FAquariaMediaActionView> GetActions(EAquariaFilterProcess Process, const FAquariaSimTuning& Tuning);
+
+	/**
+	 * The maintenance actions offered for a chemical medium: replacing an active one with a fresh one
+	 * of its kind (what it held leaves with it). None for a medium that does nothing: swap it instead.
+	 */
+	AQUARIA_API TArray<FAquariaMediaActionView> GetChemicalActions(const FAquariaMediaSlotState& Slot);
+
+	/**
+	 * The media the panel offers for a slot: the catalog's other media of the slot's process, and
+	 * for a chemical medium that does nothing also a fresh one of its own kind. Empty without a
+	 * catalog. The HUD swaps only to these.
+	 */
+	AQUARIA_API TArray<FAquariaMediaSwapView> GetSwaps(const FAquariaMediaSlotState& Slot, const UAquariaFilterMediaCatalog* Catalog);
+
+	/** A chemical medium's share used from which it should be replaced soon (Caution). */
+	inline constexpr double NearlyUsedUp = 0.8;
+
+	/** A chemical medium's share used from which it counts as used up: it takes up next to nothing. */
+	inline constexpr double UsedUp = 0.99;
 
 	/** A media slot's debris load, 0..1 (0 without debris capacity). */
 	AQUARIA_API double GetSlotLoad(const FAquariaMediaSlotState& Slot);

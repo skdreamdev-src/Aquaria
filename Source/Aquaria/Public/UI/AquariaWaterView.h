@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "UI/AquariaWaterHistory.h"
 
+class UAquariaFilterMediaCatalog;
 class UAquariaSpeciesDefinition;
 struct FAquariaSimTuning;
 struct FAquariaTankState;
@@ -61,6 +62,11 @@ struct AQUARIA_API FAquariaWaterViewInput
 	/** The species living in the tank (null entries are skipped): their temperature and pH ranges set the targets. */
 	TArray<const UAquariaSpeciesDefinition*> Species;
 	const FAquariaWaterHistory* History = nullptr;
+	/**
+	 * The filter media the tank offers (optional): media are named from it, and the panel suggests
+	 * putting in a medium (for the tint, or ammonia) only when the tank offers one.
+	 */
+	const UAquariaFilterMediaCatalog* MediaCatalog = nullptr;
 };
 
 /**

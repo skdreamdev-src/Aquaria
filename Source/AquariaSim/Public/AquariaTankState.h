@@ -163,7 +163,7 @@ struct AQUARIASIM_API FAquariaTankState
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank")
 	int32 InvalidValueCorrections = 0;
 
-	/** Nitrogen in the tank system: water (with floating algae) + trapped filter debris + fish pending excretion + plants + plant litter + algae film + dead fish, mg N. */
+	/** Nitrogen in the tank system: water (with floating algae) + trapped filter debris + ammonia held in chemical media + fish pending excretion + plants + plant litter + algae film + dead fish, mg N. */
 	double GetSystemNitrogenMgN() const;
 
 	/** The living fish with this id, or null. */
@@ -303,6 +303,26 @@ struct AQUARIASIM_API FAquariaStepReport
 	/** Net CO2 gained from surface exchange with the room's air (negative when CO2 leaves the water), mg. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	double CarbonDioxideExchangedMg = 0.0;
+
+	/** Tannins aquascape items (driftwood) released into the water as dissolved organics, mg (M11). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double TanninReleasedMg = 0.0;
+
+	/** Dissolved organics left in the water by decomposing waste, mg. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double DissolvedOrganicsFromDecayMg = 0.0;
+
+	/** Dissolved organics bacteria broke down, mg. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double DissolvedOrganicsBrokenDownMg = 0.0;
+
+	/** Dissolved organics chemical media (activated carbon) took up, mg. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double DissolvedOrganicsAdsorbedMg = 0.0;
+
+	/** Ammonia nitrogen chemical media (zeolite) took up, mg N: it stays in the tank, held in the medium, until the medium is replaced. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double AmmoniaAdsorbedMgN = 0.0;
 
 	/** Fish that died during the period, in order (each is now in FAquariaTankState::DeadFish). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")

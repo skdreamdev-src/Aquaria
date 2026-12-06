@@ -36,6 +36,10 @@ namespace AquariaContentTests
 	const TCHAR* const SpeciesFolder = TEXT("/Game/Aquaria/Data/Species");
 	const TCHAR* const FilterFolder = TEXT("/Game/Aquaria/Data/Filters");
 	const TCHAR* const ScapeFolder = TEXT("/Game/Aquaria/Data/Scape");
+	const TCHAR* const MediaFolder = TEXT("/Game/Aquaria/Data/Media");
+
+	/** Whether a medium spec holds the values of a filter_media.json entry. */
+	bool SameMedium(const FJsonObject& Json, const FAquariaMediaSlotSpec& Spec);
 	const TCHAR* const StartupMapObject = TEXT("/Game/Aquaria/Maps/L_Aquarium.L_Aquarium");
 
 	bool ContainsText(const TArray<FString>& Messages, const TCHAR* Fragment)
@@ -127,6 +131,18 @@ namespace AquariaContentTests
 	bool SameRange(const FJsonObject& Json, const FAquariaToleranceRange& Range)
 	{
 		return Range.Min == Json.GetNumberField(TEXT("min")) && Range.Max == Json.GetNumberField(TEXT("max")) && Range.Preferred == Json.GetNumberField(TEXT("preferred"));
+	}
+
+	bool SameMedium(const FJsonObject& Json, const FAquariaMediaSlotSpec& Spec)
+	{
+		return Spec.MediaId == FName(*Json.GetStringField(TEXT("id")))
+			&& SameEnum(Json.GetStringField(TEXT("process")), Spec.Process)
+			&& Spec.CaptureEfficiency == Json.GetNumberField(TEXT("capture_efficiency"))
+			&& Spec.DebrisCapacityMg == Json.GetNumberField(TEXT("debris_capacity_mg"))
+			&& Spec.BioCapacityMgNPerDay == Json.GetNumberField(TEXT("bio_capacity_mg_n_per_day"))
+			&& SameEnum(Json.GetStringField(TEXT("chemical_target")), Spec.ChemicalTarget)
+			&& Spec.ChemicalCapacity == Json.GetNumberField(TEXT("chemical_capacity_mg"))
+			&& Spec.ChemicalEfficiency == Json.GetNumberField(TEXT("chemical_efficiency"));
 	}
 
 	template <typename T>
@@ -272,6 +288,9 @@ bool FAquariaDefinitionValidationTest::RunTest(const FString& Parameters)
 		{ TEXT("NominalFlowLph"), [](UAquariaFilterModelDefinition& M) { M.Spec.NominalFlowLph = 0.0; } },
 		{ TEXT("FootprintCm"), [](UAquariaFilterModelDefinition& M) { M.FootprintCm.Z = 0.0; } },
 		{ TEXT("MaintenanceNotes"), [](UAquariaFilterModelDefinition& M) { M.MaintenanceNotes = FText::GetEmpty(); } },
+		{ TEXT("CaptureEfficiency must be within 0..1"), [](UAquariaFilterModelDefinition& M) { M.Spec.MediaSlots[0].CaptureEfficiency = std::numeric_limits<double>::quiet_NaN(); } },
+		{ TEXT("mechanical but captures nothing"), [](UAquariaFilterModelDefinition& M) { M.Spec.MediaSlots[0].CaptureEfficiency = 0.0; } },
+		{ TEXT("Only a chemical medium may have a ChemicalTarget."), [](UAquariaFilterModelDefinition& M) { M.Spec.MediaSlots[1].ChemicalTarget = EAquariaChemicalTarget::Ammonia; } },
 	};
 	for (const FFilterCase& Case : FilterCases)
 	{
@@ -280,6 +299,64 @@ bool FAquariaDefinitionValidationTest::RunTest(const FString& Parameters)
 		TArray<FString> Found;
 		const bool bValid = Broken->Validate(Found);
 		TestTrue(FString::Printf(TEXT("Filter: a broken value is reported (%s)"), Case.Expected), !bValid && ContainsText(Found, Case.Expected));
+	}
+
+	// A model's chemical slot must take something up (an unimported asset's slot has no target).
+	{
+		const TStrongObjectPtr<UAquariaFilterModelDefinition> WithCarbon = AquariaTest::MakeFilterModelWithCarbon();
+		TArray<FString> Found;
+		TestTrue(FString::Printf(TEXT("The test filter with carbon is valid (%s)"), *FString::Join(Found, TEXT(" | "))), WithCarbon->Validate(Found));
+		WithCarbon->Spec.MediaSlots[2].ChemicalTarget = EAquariaChemicalTarget::None;
+		Found.Reset();
+		TestTrue(TEXT("Filter: a chemical slot that takes up nothing is reported"), !WithCarbon->Validate(Found) && ContainsText(Found, TEXT("chemical but takes up nothing")));
+	}
+
+	// Filter media (M11): each process needs the values that make it do anything.
+	const AquariaTest::FTestMedia Media;
+	for (const UAquariaFilterMediaDefinition* Medium : Media.Catalog->Media)
+	{
+		TArray<FString> Found;
+		TestTrue(FString::Printf(TEXT("%s is valid (%s)"), *Medium->GetMediaId().ToString(), *FString::Join(Found, TEXT(" | "))), Medium->Validate(Found));
+	}
+	struct FMediumCase
+	{
+		const TCHAR* Expected;
+		const UAquariaFilterMediaDefinition* From;
+		TFunction<void(UAquariaFilterMediaDefinition&)> Break;
+	};
+	const FMediumCase MediumCases[] = {
+		{ TEXT("must start with \"media.\""), Media.Sponge.Get(), [](UAquariaFilterMediaDefinition& M) { M.Spec.MediaId = TEXT("sponge"); } },
+		{ TEXT("DisplayName must be set."), Media.Sponge.Get(), [](UAquariaFilterMediaDefinition& M) { M.DisplayName = FText::GetEmpty(); } },
+		{ TEXT("CareNotes must be written."), Media.Rings.Get(), [](UAquariaFilterMediaDefinition& M) { M.CareNotes = FText::GetEmpty(); } },
+		{ TEXT("Capacities must be within 0..1e+07."), Media.Rings.Get(), [](UAquariaFilterMediaDefinition& M) { M.Spec.BioCapacityMgNPerDay = 2.0e7; } },
+		{ TEXT("A mechanical medium needs DebrisCapacityMg > 0 and CaptureEfficiency > 0."), Media.Floss.Get(), [](UAquariaFilterMediaDefinition& M) { M.Spec.DebrisCapacityMg = 0.0; } },
+		{ TEXT("A biological medium needs BioCapacityMgNPerDay > 0."), Media.Rings.Get(), [](UAquariaFilterMediaDefinition& M) { M.Spec.BioCapacityMgNPerDay = 0.0; } },
+		{ TEXT("A chemical medium needs a ChemicalTarget"), Media.Carbon.Get(), [](UAquariaFilterMediaDefinition& M) { M.Spec.ChemicalTarget = EAquariaChemicalTarget::None; } },
+		{ TEXT("A chemical medium needs a ChemicalTarget"), Media.Zeolite.Get(), [](UAquariaFilterMediaDefinition& M) { M.Spec.ChemicalCapacity = 0.0; } },
+	};
+	for (const FMediumCase& Case : MediumCases)
+	{
+		const TStrongObjectPtr<UAquariaFilterMediaDefinition> Broken = AquariaTest::MakeMedium(Case.From->Spec);
+		Case.Break(*Broken);
+		TArray<FString> Found;
+		const bool bValid = Broken->Validate(Found);
+		TestTrue(FString::Printf(TEXT("Medium: a broken value is reported (%s; got: %s)"), Case.Expected, *FString::Join(Found, TEXT(" | "))), !bValid && ContainsText(Found, Case.Expected));
+	}
+	{
+		const TStrongObjectPtr<UAquariaFilterMediaDefinition> Twin = AquariaTest::MakeMedium(Media.Sponge->Spec);
+		const TStrongObjectPtr<UAquariaFilterMediaDefinition> Bad = AquariaTest::MakeMedium(Media.Rings->Spec);
+		Bad->Spec.MediaId = TEXT("media.bad_rings");
+		Bad->Spec.BioCapacityMgNPerDay = 0.0;
+		const TStrongObjectPtr<UAquariaFilterMediaCatalog> Catalog(NewObject<UAquariaFilterMediaCatalog>(GetTransientPackage()));
+		Catalog->Media = { Media.Sponge.Get(), nullptr, Twin.Get(), Bad.Get() };
+		TArray<FString> Found;
+		TestFalse(TEXT("A broken media catalog is invalid"), Catalog->Validate(Found));
+		const FString All = FString::Join(Found, TEXT(" | "));
+		TestTrue(FString::Printf(TEXT("Every media catalog problem is reported (%s)"), *All), Found.Num() == 3 && All.Contains(TEXT("Catalog medium 1 is missing."))
+			&& All.Contains(TEXT("Catalog medium 2 repeats the id media.sponge.")) && All.Contains(TEXT("Catalog medium 3 (media.bad_rings): A biological medium needs")));
+		TestTrue(TEXT("The catalog finds media by id"), Catalog->FindMedium(TEXT("media.bad_rings")) == Bad.Get() && !Catalog->FindMedium(TEXT("media.nothing")));
+		const TArray<const UAquariaFilterMediaDefinition*> Mechanical = Media.Catalog->GetMediaFor(EAquariaFilterProcess::Mechanical);
+		TestTrue(TEXT("The catalog lists a process's media in catalog order"), Mechanical.Num() == 2 && Mechanical[0] == Media.Sponge.Get() && Mechanical[1] == Media.Floss.Get());
 	}
 	return true;
 }
@@ -388,6 +465,23 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("A new state does not wait for its setup's aquascape"), State.bScapeFromSetup);
 	}
 
+	// Tannins (M11): an item starts with its definition's tannins for its size (scale squared),
+	// times the setup's InitialTanninFraction; items without tannins start without.
+	{
+		Scape.Branch->TanninMg = 2000.0;
+		Scape.Branch->TanninReleasePerDay = 0.05;
+		FAquariaTankSetup Tannic = Setup;
+		Tannic.InitialTanninFraction = 0.1;
+		Tannic.Scape.Add(Place(Scape.Branch.Get(), -8.0, -20.0, 1.5));
+		const FAquariaTankState Built = AquariaTankSetup::BuildInitialState(TankId, Tannic, *Model);
+		const FAquariaScapeItemState* Wood = Built.ScapeItems.FindByPredicate([](const FAquariaScapeItemState& Item) { return Item.DefinitionId == FName(TEXT("scape.test_branch")); });
+		TestTrue(TEXT("Driftwood starts with 2000 mg x 1.5^2 x 0.1 = 450 mg of tannins, released 5% a day"),
+			Wood && FMath::IsNearlyEqual(Wood->TanninRemainingMg, 450.0, 1e-9) && Wood->TanninReleasePerDay == 0.05);
+		TestTrue(TEXT("Stones start without tannins"), Built.ScapeItems.Num() == 4 && Built.ScapeItems[0].TanninRemainingMg == 0.0 && Built.ScapeItems[0].TanninReleasePerDay == 0.0);
+		Scape.Branch->TanninMg = 0.0;
+		Scape.Branch->TanninReleasePerDay = 0.0;
+	}
+
 	const FAquariaTankState Again = AquariaTankSetup::BuildInitialState(TankId, Setup, *Model);
 	bool bSameIds = Again.Fish.Num() == State.Fish.Num() && Again.Filters.Num() == State.Filters.Num();
 	for (int32 Index = 0; bSameIds && Index < State.Fish.Num(); ++Index)
@@ -438,6 +532,25 @@ bool FAquariaTankStartingStateTest::RunTest(const FString& Parameters)
 		FAquariaTankSetup Unplantable = Setup;
 		Unplantable.InitialPlantFullness = Fullness;
 		Check(Unplantable, Model.Get(), false, TEXT("InitialPlantFullness must be within 0.05..2"), false);
+	}
+	for (const double Fraction : { -0.1, 1.5, std::numeric_limits<double>::quiet_NaN() })
+	{
+		FAquariaTankSetup Overleached = Setup;
+		Overleached.InitialTanninFraction = Fraction;
+		Check(Overleached, Model.Get(), false, TEXT("InitialTanninFraction must be within 0..1"), false);
+	}
+	{
+		FAquariaTankSetup NoMedia = Setup;
+		NoMedia.MediaCatalog = nullptr;
+		Check(NoMedia, Model.Get(), true, TEXT("No filter media catalog (MediaCatalog) is assigned"), true);
+		const TStrongObjectPtr<UAquariaFilterModelDefinition> Unlisted = AquariaTest::MakeFilterModel();
+		Unlisted->Spec.MediaSlots[0].MediaId = TEXT("media.unlisted_sponge");
+		Check(Setup, Unlisted.Get(), true, TEXT("The filter's medium media.unlisted_sponge is not in media catalog"), true);
+		const TStrongObjectPtr<UAquariaFilterMediaCatalog> Broken(NewObject<UAquariaFilterMediaCatalog>(GetTransientPackage()));
+		Broken->Media = { Scape.Media.Sponge.Get(), nullptr };
+		FAquariaTankSetup BrokenMedia = Setup;
+		BrokenMedia.MediaCatalog = Broken.Get();
+		Check(BrokenMedia, Model.Get(), false, TEXT("Catalog medium 1 is missing."), false);
 	}
 
 	// A setup that fails exactly one check gets exactly that error.
@@ -1276,11 +1389,66 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 	using namespace AquariaContentTests;
 
 	const TSharedPtr<FJsonObject> SpeciesFile = LoadDataFile(*this, TEXT("species.json"));
+	const TSharedPtr<FJsonObject> MediaFile = LoadDataFile(*this, TEXT("filter_media.json"));
 	const TSharedPtr<FJsonObject> FilterFile = LoadDataFile(*this, TEXT("filter_models.json"));
 	const TSharedPtr<FJsonObject> ScapeFile = LoadDataFile(*this, TEXT("scape_items.json"));
-	if (!SpeciesFile || !FilterFile || !ScapeFile)
+	if (!SpeciesFile || !MediaFile || !FilterFile || !ScapeFile)
 	{
 		return false;
+	}
+
+	TSet<FString> ExpectedMediaAssets;
+	TArray<const UAquariaFilterMediaDefinition*> ExpectedCatalogMedia;
+	TMap<FString, TSharedPtr<FJsonObject>> MediaJsonById;
+	for (const TSharedPtr<FJsonValue>& Value : MediaFile->GetArrayField(TEXT("media")))
+	{
+		const FJsonObject& Json = *Value->AsObject();
+		const FString AssetName = Json.GetStringField(TEXT("asset_name"));
+		const FString Id = Json.GetStringField(TEXT("id"));
+		ExpectedMediaAssets.Add(AssetName);
+		MediaJsonById.Add(Id, Value->AsObject());
+
+		const UAquariaFilterMediaDefinition* Medium = LoadContent<UAquariaFilterMediaDefinition>(MediaFolder, AssetName);
+		ExpectedCatalogMedia.Add(Medium);
+		if (!TestNotNull(FString::Printf(TEXT("%s is imported (%s/%s)"), *Id, MediaFolder, *AssetName), Medium))
+		{
+			continue;
+		}
+		auto Same = [this, &Id](const TCHAR* Field, bool bSame)
+		{
+			TestTrue(FString::Printf(TEXT("%s: %s matches filter_media.json"), *Id, Field), bSame);
+		};
+		Same(TEXT("display_name"), Medium->DisplayName.ToString() == Json.GetStringField(TEXT("display_name")));
+		Same(TEXT("data_status"), SameEnum(Json.GetStringField(TEXT("data_status")), Medium->DataStatus));
+		Same(TEXT("description"), Medium->Description.ToString() == Json.GetStringField(TEXT("description")));
+		Same(TEXT("care_notes"), Medium->CareNotes.ToString() == Json.GetStringField(TEXT("care_notes")));
+		Same(TEXT("id, process, efficiencies, capacities and chemical target"), SameMedium(Json, Medium->Spec));
+
+		TArray<FString> Errors;
+		TestTrue(FString::Printf(TEXT("%s is valid"), *Id), Medium->Validate(Errors));
+		for (const FString& Error : Errors)
+		{
+			AddError(FString::Printf(TEXT("%s: %s"), *Id, *Error));
+		}
+	}
+	const FString MediaCatalogName = MediaFile->GetStringField(TEXT("catalog_asset_name"));
+	ExpectedMediaAssets.Add(MediaCatalogName);
+	if (const UAquariaFilterMediaCatalog* Catalog = LoadContent<UAquariaFilterMediaCatalog>(MediaFolder, MediaCatalogName); TestNotNull(TEXT("The media catalog is imported"), Catalog))
+	{
+		bool bSameMedia = Catalog->Media.Num() == ExpectedCatalogMedia.Num();
+		for (int32 Index = 0; bSameMedia && Index < ExpectedCatalogMedia.Num(); ++Index)
+		{
+			bSameMedia = Catalog->Media[Index] == ExpectedCatalogMedia[Index];
+		}
+		TestTrue(TEXT("The media catalog lists every medium of filter_media.json, in order"), bSameMedia);
+		TArray<FString> Errors;
+		TestTrue(TEXT("The media catalog is valid"), Catalog->Validate(Errors));
+		for (const FString& Error : Errors)
+		{
+			AddError(FString::Printf(TEXT("Media catalog: %s"), *Error));
+		}
+		TestTrue(TEXT("The media catalog offers two chemical media (carbon and zeolite) and two mechanical ones (sponge and floss)"),
+			Catalog->GetMediaFor(EAquariaFilterProcess::Chemical).Num() == 2 && Catalog->GetMediaFor(EAquariaFilterProcess::Mechanical).Num() == 2);
 	}
 
 	TSet<FString> ExpectedSpeciesAssets;
@@ -1384,14 +1552,9 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		{
 			for (int32 Index = 0; Index < Slots.Num(); ++Index)
 			{
-				const FJsonObject& SlotJson = *Slots[Index]->AsObject();
-				const FAquariaMediaSlotSpec& Slot = Spec.MediaSlots[Index];
-				Same(TEXT("media_slots (id, process, capacities)"),
-					Slot.MediaId == FName(*SlotJson.GetStringField(TEXT("media_id")))
-					&& SameEnum(SlotJson.GetStringField(TEXT("process")), Slot.Process)
-					&& Slot.DebrisCapacityMg == SlotJson.GetNumberField(TEXT("debris_capacity_mg"))
-					&& Slot.BioCapacityMgNPerDay == SlotJson.GetNumberField(TEXT("bio_capacity_mg_n_per_day"))
-					&& Slot.ChemicalCapacity == SlotJson.GetNumberField(TEXT("chemical_capacity")));
+				// Each slot is a copy of the filter_media.json medium it names.
+				const TSharedPtr<FJsonObject>* MediumJson = MediaJsonById.Find(Slots[Index]->AsString());
+				Same(TEXT("media_slots (copies of the named media)"), MediumJson && SameMedium(**MediumJson, Spec.MediaSlots[Index]));
 			}
 		}
 		const FJsonObject& Footprint = *Json.GetObjectField(TEXT("footprint_cm"));
@@ -1440,6 +1603,8 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		Same(TEXT("min_scale"), Item->MinScale == Json.GetNumberField(TEXT("min_scale")));
 		Same(TEXT("max_scale"), Item->MaxScale == Json.GetNumberField(TEXT("max_scale")));
 		Same(TEXT("sink_fraction"), Item->SinkFraction == Json.GetNumberField(TEXT("sink_fraction")));
+		Same(TEXT("tannin_mg"), Item->TanninMg == Json.GetNumberField(TEXT("tannin_mg")));
+		Same(TEXT("tannin_release_per_day"), Item->TanninReleasePerDay == Json.GetNumberField(TEXT("tannin_release_per_day")));
 		Same(TEXT("color"), SameColor(Json.GetArrayField(TEXT("color")), Item->Color));
 
 		TArray<FString> Errors;
@@ -1479,6 +1644,10 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 	for (const FString& AssetName : AssetNamesOnDisk(FilterFolder))
 	{
 		TestTrue(FString::Printf(TEXT("%s/%s comes from filter_models.json"), FilterFolder, *AssetName), ExpectedFilterAssets.Contains(AssetName));
+	}
+	for (const FString& AssetName : AssetNamesOnDisk(MediaFolder))
+	{
+		TestTrue(FString::Printf(TEXT("%s/%s comes from filter_media.json"), MediaFolder, *AssetName), ExpectedMediaAssets.Contains(AssetName));
 	}
 	TestEqual(TEXT("The slice has three species"), ExpectedSpeciesAssets.Num(), 3);
 	return true;
@@ -1550,6 +1719,10 @@ bool FAquariaImportedSpeciesSwimTest::RunTest(const FString& Parameters)
 	UAquariaScapeCatalog* Catalog = ScapeFile ? LoadContent<UAquariaScapeCatalog>(ScapeFolder, ScapeFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
 	TestNotNull(TEXT("The aquascape catalog is imported"), Catalog);
 	Tank->Setup.ScapeCatalog = Catalog;
+	// ...and its filter media catalog.
+	const TSharedPtr<FJsonObject> MediaFile = LoadDataFile(*this, TEXT("filter_media.json"));
+	Tank->Setup.MediaCatalog = MediaFile ? LoadContent<UAquariaFilterMediaCatalog>(MediaFolder, MediaFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
+	TestNotNull(TEXT("The filter media catalog is imported"), Tank->Setup.MediaCatalog.Get());
 	Tank->Setup.Scape.Reset();
 	for (const TSharedPtr<FJsonValue>& Value : SetupFile->GetArrayField(TEXT("scape")))
 	{
@@ -1672,6 +1845,12 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Filter start matches tank_setup.json"),
 		Setup.InitialAobMaturity == FilterStart.GetNumberField(TEXT("initial_aob_maturity")) && Setup.InitialNobMaturity == FilterStart.GetNumberField(TEXT("initial_nob_maturity")));
 	TestEqual(TEXT("Initial hunger matches tank_setup.json"), Setup.InitialHunger, Json.GetNumberField(TEXT("initial_hunger")), 0.0);
+	TestEqual(TEXT("Initial tannin fraction matches tank_setup.json"), Setup.InitialTanninFraction, Json.GetNumberField(TEXT("initial_tannin_fraction")), 0.0);
+	if (const TSharedPtr<FJsonObject> MediaFile = LoadDataFile(*this, TEXT("filter_media.json")))
+	{
+		TestEqual(TEXT("The tank's media catalog is the imported one"), Setup.MediaCatalog.Get(),
+			LoadContent<UAquariaFilterMediaCatalog>(MediaFolder, MediaFile->GetStringField(TEXT("catalog_asset_name"))));
+	}
 
 	const TArray<TSharedPtr<FJsonValue>>& Stocking = Json.GetArrayField(TEXT("stocking"));
 	if (TestEqual(TEXT("Number of stocking entries matches tank_setup.json"), Setup.Stocking.Num(), Stocking.Num()))

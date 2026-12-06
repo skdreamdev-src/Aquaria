@@ -11,7 +11,7 @@ double FAquariaTankState::GetSystemNitrogenMgN() const
 	{
 		for (const FAquariaMediaSlotState& Slot : Filter.MediaSlots)
 		{
-			Total += Slot.DebrisOrganicNMgN;
+			Total += Slot.DebrisOrganicNMgN + Slot.GetHeldAmmoniaMgN();
 		}
 	}
 	for (const FAquariaPlantState& Plant : Plants)
@@ -61,6 +61,11 @@ void FAquariaStepReport::Accumulate(const FAquariaStepReport& Other)
 	CarbonDioxideRespiredMg += Other.CarbonDioxideRespiredMg;
 	CarbonDioxideFixedMg += Other.CarbonDioxideFixedMg;
 	CarbonDioxideExchangedMg += Other.CarbonDioxideExchangedMg;
+	TanninReleasedMg += Other.TanninReleasedMg;
+	DissolvedOrganicsFromDecayMg += Other.DissolvedOrganicsFromDecayMg;
+	DissolvedOrganicsBrokenDownMg += Other.DissolvedOrganicsBrokenDownMg;
+	DissolvedOrganicsAdsorbedMg += Other.DissolvedOrganicsAdsorbedMg;
+	AmmoniaAdsorbedMgN += Other.AmmoniaAdsorbedMgN;
 	Deaths.Append(Other.Deaths);
 	RottedAway.Append(Other.RottedAway);
 	Steps += Other.Steps;

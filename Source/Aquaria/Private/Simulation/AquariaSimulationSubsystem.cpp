@@ -398,6 +398,16 @@ bool UAquariaSimulationSubsystem::CleanFilterMedia(const FGuid& TankId, const FG
 	return true;
 }
 
+bool UAquariaSimulationSubsystem::ReplaceFilterMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, const FAquariaMediaSlotSpec& Medium)
+{
+	if (!Simulation.ReplaceTankMedia(TankId, FilterId, SlotId, Medium))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
 int32 UAquariaSimulationSubsystem::AdvanceRealTime(double RealDeltaSeconds)
 {
 	const int32 Steps = Simulation.AdvanceRealTime(RealDeltaSeconds);

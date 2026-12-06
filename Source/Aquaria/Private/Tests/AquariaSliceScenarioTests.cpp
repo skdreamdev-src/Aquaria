@@ -21,12 +21,15 @@
 #include "Engine/World.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankActor.h"
+#include "UI/AquariaFilterView.h"
 #include "UI/AquariaWaterHistory.h"
+#include "UI/AquariaWaterView.h"
 #include <limits>
 
 namespace AquariaSliceScenario
 {
 	const TCHAR* const StartupMapObject = TEXT("/Game/Aquaria/Maps/L_Aquarium.L_Aquarium");
+	const TCHAR* const DriftwoodObject = TEXT("/Game/Aquaria/Data/Scape/DA_Scape_BranchDriftwood.DA_Scape_BranchDriftwood");
 
 	/** The simulation clock's fixed step, s. */
 	constexpr double StepSeconds = 60.0;
@@ -57,6 +60,8 @@ namespace AquariaSliceScenario
 		int32 SpongeSlot = INDEX_NONE;
 		/** The biological medium with the most capacity (the ceramic rings). */
 		int32 BioSlot = INDEX_NONE;
+		/** The filter media the tank offers (names media in the panels). */
+		const UAquariaFilterMediaCatalog* MediaCatalog = nullptr;
 	};
 
 	/** Builds the startup map's tank from its saved setup and content, as AAquariaTankActor does in BeginPlay. */
@@ -101,6 +106,7 @@ namespace AquariaSliceScenario
 		Out.Start = AquariaTankSetup::BuildInitialState(TankActor->GetTankId(), TankActor->Setup, *Model);
 		Out.FeedPortionFraction = TankActor->FeedPortionFractionOfDailyRation;
 		Out.MinFeedPortionMg = TankActor->MinFeedPortionMg;
+		Out.MediaCatalog = TankActor->GetMediaCatalog();
 		if (!Test.TestEqual(TEXT("The startup tank has one filter"), Out.Start.Filters.Num(), 1) || !Test.TestTrue(TEXT("The startup tank has fish"), Out.Start.Fish.Num() > 0))
 		{
 			return false;
@@ -146,6 +152,11 @@ namespace AquariaSliceScenario
 		/** Floating algae, mg/L, and the clarity they alone would leave, %. */
 		double GreenAlgaeMgPerL = 0.0;
 		double GreenClarityPercent = 100.0;
+		/** Dissolved organics, and the share of light their tint lets through, %. */
+		double OrganicsMgPerL = 0.0;
+		double TintClarityPercent = 100.0;
+		/** How full the first activated carbon (dissolved organics medium) is, %; -1 without one. */
+		double CarbonUsedPercent = -1.0;
 		/** Living and dead fish, the lowest health (0..1) and the highest stress (0..1) among the living. */
 		int32 LivingFish = 0;
 		int32 DeadFish = 0;
@@ -170,6 +181,8 @@ namespace AquariaSliceScenario
 		Reading.GlassAlgaePercent = 100.0 * FAquariaTankSimulator::GetAlgaeFilmCoverage(Tank, Tuning);
 		Reading.GreenAlgaeMgPerL = Tank.Water.GetSuspendedAlgaeMgPerL();
 		Reading.GreenClarityPercent = FAquariaTankSimulator::GetAlgaeClarityPercent(Tank.Water, Tuning);
+		Reading.OrganicsMgPerL = Tank.Water.GetDissolvedOrganicsMgPerL();
+		Reading.TintClarityPercent = 100.0 * FAquariaTankSimulator::GetTintTransmission(Tank.Water, Tuning);
 		Reading.LivingFish = Tank.Fish.Num();
 		Reading.DeadFish = Tank.DeadFish.Num();
 		for (const FAquariaFishState& Fish : Tank.Fish)
@@ -183,16 +196,25 @@ namespace AquariaSliceScenario
 			Reading.FlowLph = FAquariaFiltration::ComputeEffectiveFlowLph(Filter, Tuning);
 			Reading.CloggingPercent = 100.0 * FAquariaFiltration::GetMechanicalLoadFraction(Filter);
 			Reading.MaturityPercent = 100.0 * FAquariaFiltration::GetBiologicalMaturity(Filter);
+			if (const FAquariaMediaSlotState* Carbon = Filter.MediaSlots.FindByPredicate([](const FAquariaMediaSlotState& Slot)
+				{
+					return Slot.IsActiveChemical() && Slot.ChemicalTarget == EAquariaChemicalTarget::DissolvedOrganics;
+				}))
+			{
+				Reading.CarbonUsedPercent = 100.0 * Carbon->GetChemicalSaturation();
+			}
 		}
 		return Reading;
 	}
 
 	FString Describe(const FReading& Reading)
 	{
-		return FString::Printf(TEXT("Day %4.1f: ammonia %.3f, nitrite %.3f, nitrate %.1f mg/L | O2 %.2f mg/L | pH %.2f, KH %.2f, CO2 %.2f mg/L | clarity %.0f%% | flow %.0f L/h, clogging %.0f%% | bacteria %.0f%% mature | glass algae %.0f%%, floating algae %.2f mg/L (%.0f%% clear) | fish %d alive, %d dead, health >= %.2f, stress <= %.2f"),
+		return FString::Printf(TEXT("Day %4.1f: ammonia %.3f, nitrite %.3f, nitrate %.1f mg/L | O2 %.2f mg/L | pH %.2f, KH %.2f, CO2 %.2f mg/L | clarity %.0f%% | flow %.0f L/h, clogging %.0f%% | bacteria %.0f%% mature | glass algae %.0f%%, floating algae %.2f mg/L (%.0f%% clear) | organics %.2f mg/L (tint %.1f%% clear)%s | fish %d alive, %d dead, health >= %.2f, stress <= %.2f"),
 			Reading.Day, Reading.AmmoniaNH3, Reading.NitriteNO2, Reading.NitrateNO3, Reading.OxygenMgPerL, Reading.Ph, Reading.KhDkh, Reading.CarbonDioxideMgPerL,
 			Reading.ClarityPercent, Reading.FlowLph, Reading.CloggingPercent, Reading.MaturityPercent,
 			Reading.GlassAlgaePercent, Reading.GreenAlgaeMgPerL, Reading.GreenClarityPercent,
+			Reading.OrganicsMgPerL, Reading.TintClarityPercent,
+			Reading.CarbonUsedPercent < 0.0 ? TEXT("") : *FString::Printf(TEXT(", carbon %.0f%% used"), Reading.CarbonUsedPercent),
 			Reading.LivingFish, Reading.DeadFish, Reading.LowestHealth, Reading.HighestStress);
 	}
 
@@ -760,6 +782,188 @@ bool FAquariaSliceAlgaeTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("...clouding the water noticeably (at least 10 points)"), After.ClarityPercent < Before.ClarityPercent - 10.0);
 		TestTrue(TEXT("A rinsed sponge catches the loose algae within 6 hours"), ScrubbedLater.ClarityPercent > RinsedOnlyLater.ClarityPercent - 2.0);
 		TestTrue(TEXT("A full sponge cannot: the water stays cloudier"), CloggedLater.ClarityPercent < ScrubbedLater.ClarityPercent - 10.0);
+	}
+	return true;
+}
+
+// M11: the slice's driftwood was soaked before it went in, so it releases little, and the
+// filter's activated carbon takes that up. The same tank with the driftwood put in new: tannins
+// tint the water yellow-brown, the carbon holds the tint off until it is used up, and fresh carbon
+// clears it again. Without carbon only water changes and time lighten it. The tint never harms
+// the fish (a labelled simplification: real tannins also soften the water and lower the pH a
+// little; Docs/SIMULATION_MODEL.md).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSliceTanninsTest, "Aquaria.Scenario.SliceTankTannins", AquariaTest::Flags)
+
+bool FAquariaSliceTanninsTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSliceScenario;
+	FSliceTank Slice;
+	if (!LoadSliceTank(*this, Slice))
+	{
+		return false;
+	}
+	const FAquariaSimTuning Tuning;
+	const FAquariaWaterGuidance Guidance;
+	const FDailyCare Weekly = WeeklyWaterChange(Tuning);
+	const FGuid SpongeId = Slice.Start.Filters[0].MediaSlots[Slice.SpongeSlot].SlotId;
+	const int32 WoodIndex = Slice.Start.ScapeItems.IndexOfByPredicate([](const FAquariaScapeItemState& Item) { return Item.TanninReleasePerDay > 0.0; });
+	const int32 CarbonIndex = Slice.Start.Filters[0].MediaSlots.IndexOfByPredicate([](const FAquariaMediaSlotState& Slot)
+		{
+			return Slot.IsActiveChemical() && Slot.ChemicalTarget == EAquariaChemicalTarget::DissolvedOrganics;
+		});
+	const UAquariaScapeItemDefinition* Wood = LoadObject<UAquariaScapeItemDefinition>(nullptr, DriftwoodObject);
+	if (!TestTrue(TEXT("The slice has driftwood that releases tannins"), WoodIndex != INDEX_NONE) || !TestNotNull(TEXT("The driftwood definition loads"), Wood)
+		|| !TestEqual(TEXT("...and is the slice's driftwood"), Slice.Start.ScapeItems[WoodIndex].DefinitionId, Wood->ItemId)
+		|| !TestTrue(TEXT("The slice filter has activated carbon"), CarbonIndex != INDEX_NONE))
+	{
+		return false;
+	}
+	const FGuid FilterId = Slice.Start.Filters[0].FilterId;
+	const FGuid CarbonId = Slice.Start.Filters[0].MediaSlots[CarbonIndex].SlotId;
+	// Above this share of light let through, nobody sees the tint.
+	constexpr double UntintedPercent = 95.0;
+	// The weekly water change, and the sponge rinsed in tank water every two weeks, so that the
+	// particles do not cloud the water and the tint is what the player sees.
+	const FDailyCare Kept = [&](FAquariaTankState& Morning, int32 DayIndex)
+	{
+		Weekly(Morning, DayIndex);
+		if (DayIndex > 0 && DayIndex % 14 == 0)
+		{
+			FAquariaTankSimulator::CleanMedia(Morning, Tuning, FilterId, SpongeId, EAquariaMediaCleaning::GentleRinseInTankWater);
+		}
+	};
+	const auto CarbonSaturation = [CarbonId](const FAquariaTankState& Tank)
+	{
+		const FAquariaMediaSlotState* Carbon = Tank.Filters[0].MediaSlots.FindByPredicate([CarbonId](const FAquariaMediaSlotState& Slot) { return Slot.SlotId == CarbonId; });
+		return Carbon ? Carbon->GetChemicalSaturation() : 0.0;
+	};
+	const auto LowestTint = [](const FRun& Run, int32 FromDay = 0, int32 ToDay = MAX_int32)
+	{
+		double Lowest = 100.0;
+		for (int32 DayNumber = FromDay; DayNumber <= FMath::Min(ToDay, Run.Daily.Num() - 1); ++DayNumber)
+		{
+			Lowest = FMath::Min(Lowest, Run.Daily[DayNumber].TintClarityPercent);
+		}
+		return Lowest;
+	};
+	const auto ClarityView = [&](const FAquariaTankState& Tank)
+	{
+		FAquariaWaterViewInput Input;
+		Input.Tank = &Tank;
+		Input.Tuning = &Tuning;
+		Input.Guidance = &Guidance;
+		Input.MediaCatalog = Slice.MediaCatalog;
+		return AquariaWaterView::Build(Input).Clarity;
+	};
+	const auto LogView = [this](const TCHAR* Label, const FAquariaWaterParameterView& View)
+	{
+		AddInfo(FString::Printf(TEXT("%s clarity %s: %s | %s"), Label, *View.Value.ToString(), *View.Explanation.ToString(), *View.Action.ToString()));
+	};
+
+	// The slice as the game starts it: soaked driftwood, fresh carbon.
+	FAquariaTankState Started = Slice.Start;
+	AddInfo(FString::Printf(TEXT("Soaked driftwood holds %.0f mg of tannins, releasing %.1f%% a day"), Started.ScapeItems[WoodIndex].TanninRemainingMg, 100.0 * Started.ScapeItems[WoodIndex].TanninReleasePerDay));
+	const FRun StartedRun = RunDays(Started, Tuning, Slice, 30, true, Kept);
+	LogDays(*this, TEXT("Soaked driftwood, carbon:"), StartedRun, { 7, 30 });
+	TestModelHealthy(*this, TEXT("Soaked driftwood"), StartedRun, Started);
+	TestTrue(FString::Printf(TEXT("The slice as started never shows a tint (lowest %.1f%% clear of it)"), LowestTint(StartedRun)), LowestTint(StartedRun) >= UntintedPercent);
+	TestTrue(FString::Printf(TEXT("...and its carbon lasts well beyond a month (%.0f%% used on day 30)"), StartedRun.Daily[30].CarbonUsedPercent), StartedRun.Daily[30].CarbonUsedPercent < 50.0);
+
+	// The driftwood put in new.
+	FAquariaTankState NewWood = Slice.Start;
+	Wood->FillTannins(NewWood.ScapeItems[WoodIndex]);
+	AddInfo(FString::Printf(TEXT("New driftwood holds %.0f mg of tannins"), NewWood.ScapeItems[WoodIndex].TanninRemainingMg));
+
+	// Without carbon (a filter with no chemical slot): the water tints and only water changes and
+	// time lighten it. The water panel names the tint the first morning it is visible.
+	{
+		FAquariaTankState Tank = NewWood;
+		Tank.Filters[0].MediaSlots.RemoveAt(CarbonIndex);
+		FAquariaWaterParameterView TintedView;
+		int32 TintedDay = INDEX_NONE;
+		const FRun Run = RunDays(Tank, Tuning, Slice, 42, true, [&](FAquariaTankState& Morning, int32 DayIndex)
+		{
+			Kept(Morning, DayIndex);
+			if (TintedDay == INDEX_NONE && 100.0 * FAquariaTankSimulator::GetTintTransmission(Morning.Water, Tuning) < Guidance.ClarityHazyPercent)
+			{
+				TintedDay = DayIndex;
+				TintedView = ClarityView(Morning);
+			}
+		});
+		LogDays(*this, TEXT("New driftwood, no carbon:"), Run, { 3, 7, 14, 21, 28, 42 });
+		TestModelHealthy(*this, TEXT("New driftwood, no carbon"), Run, Tank);
+		const double Lowest = LowestTint(Run);
+		const int32 LowestDay = FirstDay(Run, [Lowest](const FReading& Reading) { return Reading.TintClarityPercent <= Lowest; });
+		AddInfo(FString::Printf(TEXT("New driftwood, no carbon: tinted below %.0f%% from day %d, lowest %.1f%% clear of the tint on day %d (%.2f mg/L of organics)"),
+			Guidance.ClarityHazyPercent, TintedDay, Lowest, LowestDay, Run.Daily.IsValidIndex(LowestDay) ? Run.Daily[LowestDay].OrganicsMgPerL : -1.0));
+		if (TestTrue(TEXT("New driftwood without carbon tints the water visibly within two weeks"), TintedDay != INDEX_NONE && TintedDay <= 14))
+		{
+			LogView(TEXT("Tinted, no carbon:"), TintedView);
+			TestTrue(TEXT("...and the water panel says it is a yellow-brown tint"), TintedView.Explanation.ToString().Contains(TEXT("yellow-brown")));
+			TestTrue(TEXT("...that does not harm the fish"), TintedView.Action.ToString().Contains(TEXT("does not harm the fish")));
+		}
+		TestTrue(TEXT("...without harming them"), Run.Report.Deaths.IsEmpty() && Run.LowestHealth > 0.9);
+		TestTrue(FString::Printf(TEXT("Water changes and time lighten the tint (day 42: %.1f%%)"), Run.Daily[42].TintClarityPercent), Run.Daily[42].TintClarityPercent > Lowest + 5.0);
+	}
+
+	// With the carbon, left in: it holds the tint off until it is used up.
+	{
+		FAquariaTankState Tank = NewWood;
+		FAquariaWaterParameterView UsedUpView;
+		bool bUsedUpViewSeen = false;
+		const FRun Run = RunDays(Tank, Tuning, Slice, 42, true, [&](FAquariaTankState& Morning, int32 DayIndex)
+		{
+			Kept(Morning, DayIndex);
+			if (!bUsedUpViewSeen && CarbonSaturation(Morning) >= AquariaFilterView::UsedUp)
+			{
+				FAquariaWaterParameterView View = ClarityView(Morning);
+				if (View.Band == EAquariaWaterBand::Caution)
+				{
+					UsedUpView = MoveTemp(View);
+					bUsedUpViewSeen = true;
+				}
+			}
+		});
+		LogDays(*this, TEXT("New driftwood, carbon left in:"), Run, { 3, 7, 14, 21, 28, 42 });
+		TestModelHealthy(*this, TEXT("New driftwood, carbon left in"), Run, Tank);
+		const int32 UsedUpDay = FirstDay(Run, [](const FReading& Reading) { return Reading.CarbonUsedPercent >= 100.0 * AquariaFilterView::UsedUp; });
+		AddInfo(FString::Printf(TEXT("The carbon is used up on day %d"), UsedUpDay));
+		if (TestTrue(TEXT("New driftwood uses the carbon up within six weeks"), UsedUpDay != INDEX_NONE))
+		{
+			const double Before = LowestTint(Run, 0, UsedUpDay);
+			const double After = LowestTint(Run, UsedUpDay);
+			TestTrue(FString::Printf(TEXT("Until then the carbon keeps the water from looking tinted (lowest %.1f%%)"), Before), Before >= Guidance.ClarityHazyPercent);
+			TestTrue(FString::Printf(TEXT("...after which the tint deepens (lowest %.1f%%)"), After), After < Before - 2.0);
+			if (bUsedUpViewSeen)
+			{
+				LogView(TEXT("Carbon used up:"), UsedUpView);
+				TestTrue(TEXT("When the tint shows, the water panel names it"), UsedUpView.Explanation.ToString().StartsWith(TEXT("The water is tinted yellow-brown")));
+				TestTrue(TEXT("...and says to replace the used-up carbon"), UsedUpView.Action.ToString().StartsWith(TEXT("Replace the used-up activated carbon")));
+			}
+			else
+			{
+				AddInfo(TEXT("The water never looked hazy after the carbon was used up."));
+			}
+		}
+	}
+
+	// With the carbon replaced the morning after it is used up: the water stays clear.
+	{
+		FAquariaTankState Tank = NewWood;
+		int32 Replacements = 0;
+		const FRun Run = RunDays(Tank, Tuning, Slice, 42, true, [&](FAquariaTankState& Morning, int32 DayIndex)
+		{
+			Kept(Morning, DayIndex);
+			if (CarbonSaturation(Morning) >= AquariaFilterView::UsedUp)
+			{
+				Replacements += FAquariaTankSimulator::CleanMedia(Morning, Tuning, FilterId, CarbonId, EAquariaMediaCleaning::Replace) ? 1 : 0;
+			}
+		});
+		LogDays(*this, TEXT("New driftwood, carbon replaced when used up:"), Run, { 7, 14, 21, 28, 42 });
+		TestModelHealthy(*this, TEXT("New driftwood, carbon replaced"), Run, Tank);
+		AddInfo(FString::Printf(TEXT("The carbon was replaced %d times in six weeks"), Replacements));
+		TestTrue(TEXT("The carbon was replaced at least once"), Replacements >= 1);
+		TestTrue(FString::Printf(TEXT("Carbon replaced when used up keeps the water from looking tinted (lowest %.1f%%)"), LowestTint(Run)), LowestTint(Run) >= Guidance.ClarityHazyPercent);
 	}
 	return true;
 }

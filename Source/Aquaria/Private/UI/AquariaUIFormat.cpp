@@ -148,6 +148,17 @@ FText AquariaUIFormat::NameFromId(FName Id)
 	return FText::FromString(Name);
 }
 
+FText AquariaUIFormat::MidSentence(const FText& Name)
+{
+	FString Text = Name.ToString();
+	if (Text.IsEmpty() || !FChar::IsUpper(Text[0]) || (Text.Len() > 1 && FChar::IsUpper(Text[1])))
+	{
+		return Name;
+	}
+	Text[0] = FChar::ToLower(Text[0]);
+	return FText::FromString(Text);
+}
+
 FString AquariaUIFormat::ShortId(const FGuid& Id)
 {
 	return Id.ToString(EGuidFormats::Digits).Left(8);

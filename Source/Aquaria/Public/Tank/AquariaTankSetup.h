@@ -5,6 +5,7 @@
 #include "Tank/AquariaTankGeometry.h"
 #include "AquariaTankSetup.generated.h"
 
+class UAquariaFilterMediaCatalog;
 class UAquariaFilterModelDefinition;
 class UAquariaScapeCatalog;
 class UAquariaScapeItemDefinition;
@@ -99,6 +100,20 @@ struct AQUARIA_API FAquariaTankSetup
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Aquascape", meta = (ClampMin = "0.05", ClampMax = "2"))
 	double InitialPlantFullness = 1.0;
 
+	/**
+	 * Share of their tannins the starting aquascape's items still hold, 0..1: they were soaked before
+	 * going in (1 = new). Items the player places later start with all of theirs.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Aquascape", meta = (ClampMin = "0", ClampMax = "1"))
+	double InitialTanninFraction = 0.05;
+
+	/**
+	 * The filter media the player can swap into this tank's filter (a slot takes media of its own
+	 * process). Without a catalog the filter keeps the media it came with.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Filter")
+	TObjectPtr<UAquariaFilterMediaCatalog> MediaCatalog;
+
 	/** The aquascape items this tank offers in construction mode. Saves refer to them by id. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Aquascape")
 	TObjectPtr<UAquariaScapeCatalog> ScapeCatalog;
@@ -132,8 +147,9 @@ namespace AquariaTankSetup
 	AQUARIA_API FGuid MakeScapeItemId(const FGuid& TankId, FName DefinitionId, int32 Ordinal);
 
 	/**
-	 * The setup's starting aquascape as item states, resting on the substrate. Placements without
-	 * an item are skipped. Ids derive from TankId, so building twice gives identical items.
+	 * The setup's starting aquascape as item states, resting on the substrate, holding
+	 * InitialTanninFraction of their tannins. Placements without an item are skipped. Ids derive
+	 * from TankId, so building twice gives identical items.
 	 */
 	AQUARIA_API TArray<FAquariaScapeItemState> BuildScapeItems(const FGuid& TankId, const FAquariaTankSetup& Setup);
 

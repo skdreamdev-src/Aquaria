@@ -48,6 +48,8 @@ namespace AquariaTankActorImpl
 	const FLinearColor AlgaeGlassColor(0.36f, 0.55f, 0.22f);
 	const FLinearColor AlgaeBackPanelColor(0.02f, 0.07f, 0.015f);
 	const FLinearColor GreenWaterSurfaceColor(0.22f, 0.55f, 0.18f);
+	// Tannins (placeholder look until the water material exists): tea-coloured water.
+	const FLinearColor TintedWaterSurfaceColor(0.55f, 0.36f, 0.12f);
 	/** How far a full coat moves the glass colour toward the algae colour (glass stays see-through). */
 	constexpr float MaxGlassAlgaeTint = 0.7f;
 	// Construction mode's translucent markers.
@@ -1025,17 +1027,19 @@ void AAquariaTankActor::UpdateAlgaeLook(const FAquariaTankState& State, bool bFo
 	const FAquariaSimTuning& Tuning = Simulation->GetTuning();
 	const double Glass = FMath::RoundToDouble(FAquariaTankSimulator::GetAlgaeFilmCoverage(State, Tuning) * AlgaeLookSteps) / AlgaeLookSteps;
 	const double Green = FMath::RoundToDouble(FMath::Clamp(1.0 - FAquariaTankSimulator::GetAlgaeClarityPercent(State.Water, Tuning) / 100.0, 0.0, 1.0) * AlgaeLookSteps) / AlgaeLookSteps;
-	if (!bForce && Glass == DrawnGlassAlgae && Green == DrawnGreenWater)
+	const double Tint = FMath::RoundToDouble(FMath::Clamp(1.0 - FAquariaTankSimulator::GetTintTransmission(State.Water, Tuning), 0.0, 1.0) * AlgaeLookSteps) / AlgaeLookSteps;
+	if (!bForce && Glass == DrawnGlassAlgae && Green == DrawnGreenWater && Tint == DrawnTint)
 	{
 		return;
 	}
 	DrawnGlassAlgae = Glass;
 	DrawnGreenWater = Green;
+	DrawnTint = Tint;
 	const FLinearColor GlassTint = FLinearColor::LerpUsingHSV(GlassColor, AlgaeGlassColor, static_cast<float>(Glass) * MaxGlassAlgaeTint);
 	UpdateColor(LeftGlassMesh, GlassTint);
 	UpdateColor(RightGlassMesh, GlassTint);
 	UpdateColor(BackPanelMesh, FMath::Lerp(BackPanelColor, AlgaeBackPanelColor, static_cast<float>(Glass)));
-	UpdateColor(WaterSurfaceMesh, FMath::Lerp(WaterSurfaceColor, GreenWaterSurfaceColor, static_cast<float>(Green)));
+	UpdateColor(WaterSurfaceMesh, FMath::Lerp(FMath::Lerp(WaterSurfaceColor, GreenWaterSurfaceColor, static_cast<float>(Green)), TintedWaterSurfaceColor, static_cast<float>(Tint)));
 }
 
 void AAquariaTankActor::StopSimulation(bool bRemoveState)
@@ -1181,6 +1185,14 @@ bool AAquariaTankActor::PlaceScapeItem(const FAquariaScapeItemState& Candidate, 
 	if (const FAquariaScapeItemState* Existing = State->FindScapeItem(Candidate.ItemId))
 	{
 		Edit.Before = *Existing;
+		// Its tannins are simulation state: the simulation keeps them, scaled with a new size.
+		OutCheck.Placed.TanninRemainingMg = Existing->TanninRemainingMg;
+		OutCheck.Placed.TanninReleasePerDay = Existing->TanninReleasePerDay;
+	}
+	else if (Definition)
+	{
+		// A new item: all its tannins, whatever the candidate carried.
+		Definition->FillTannins(OutCheck.Placed);
 	}
 	Edit.After = OutCheck.Placed;
 	if (Edit.Before.IsSet() && *Edit.Before == *Edit.After)
@@ -1277,11 +1289,11 @@ bool AAquariaTankActor::StepScapeHistory(bool bUndo)
 	// The history first, so listeners of the change (OnScapeChanged) see it.
 	if (bUndo)
 	{
-		ScapeHistory.CommitUndo();
+		ScapeHistory.CommitUndo(Current);
 	}
 	else
 	{
-		ScapeHistory.CommitRedo();
+		ScapeHistory.CommitRedo(Current);
 	}
 	const UAquariaScapeItemDefinition* TargetDefinition = Target.IsSet() && Setup.ScapeCatalog ? Setup.ScapeCatalog->FindItem(Target->DefinitionId) : nullptr;
 	const bool bApplied = Target.IsSet()

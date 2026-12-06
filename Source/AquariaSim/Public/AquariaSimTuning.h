@@ -69,10 +69,32 @@ struct AQUARIASIM_API FAquariaSimTuning
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Decomposition")
 	double DecayOxygenUseMgPerMg = 1.0;
 
+	// ---------------------------------------------------------------- Dissolved organics (M11)
+	/**
+	 * Share of the waste that decomposes (suspended, trapped, litter and dead fish) that stays in
+	 * the water as dissolved organics, which tint it (approximate: the slow-to-break-down yellowing
+	 * compounds, a placeholder).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Organics")
+	double DecayDissolvedOrganicsFraction = 0.05;
+
+	/**
+	 * Rate at which bacteria break down dissolved organics, per day: a first-order rate constant
+	 * (0.02 breaks down about 2% a day; approximate: they are slow to break down).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Organics")
+	double DissolvedOrganicsBreakdownPerDay = 0.02;
+
+	/**
+	 * Dissolved organics that tint the water to ~37% light transmission (deep blackwater), mg/L:
+	 * transmission = exp(-organics per L / scale). It lowers clarity and the light plants and algae
+	 * get (approximate, a placeholder).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Organics")
+	double TintScaleMgPerL = 25.0;
+
 	// ---------------------------------------------------------------- Mechanical filtration
-	/** Share of particulates passing through a clean mechanical medium that it captures. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mechanical")
-	double MechanicalCaptureEfficiency = 0.6;
+	// How much a clean medium captures is the medium's (FAquariaMediaSlotSpec::CaptureEfficiency, M11).
 
 	/** Capture efficiency lost at full debris load (0.5 = a full medium captures half as well). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mechanical")

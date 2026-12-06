@@ -12,6 +12,9 @@ namespace AquariaScapeItemDefinitionImpl
 	constexpr double MinBaseSizeCm = 0.5;
 	constexpr double MaxBaseSizeCm = 100.0;
 
+	/** Most tannin one item may hold at scale 1, mg (a large, fresh root). */
+	constexpr double MaxTanninMg = 1.0e6;
+
 	bool IsWithin(double Value, double Min, double Max)
 	{
 		return FMath::IsFinite(Value) && Value >= Min && Value <= Max;
@@ -56,7 +59,23 @@ bool UAquariaScapeItemDefinition::Validate(TArray<FString>& OutErrors) const
 	{
 		PlantSpec.Validate(TEXT("PlantSpec"), OutErrors);
 	}
+	if (!IsWithin(TanninMg, 0.0, MaxTanninMg) || !IsWithin(TanninReleasePerDay, 0.0, 1.0))
+	{
+		OutErrors.Add(FString::Printf(TEXT("TanninMg must be within 0..%g and TanninReleasePerDay within 0..1 (are %g and %g)."), MaxTanninMg, TanninMg, TanninReleasePerDay));
+	}
+	else if (TanninMg > 0.0 && TanninReleasePerDay <= 0.0)
+	{
+		OutErrors.Add(TEXT("An item with tannins needs TanninReleasePerDay > 0, or it never releases them."));
+	}
 	return OutErrors.Num() == ErrorsBefore;
+}
+
+void UAquariaScapeItemDefinition::FillTannins(FAquariaScapeItemState& Item, double RemainingFraction) const
+{
+	const double Fraction = FMath::IsFinite(RemainingFraction) ? FMath::Clamp(RemainingFraction, 0.0, 1.0) : 0.0;
+	const double Scale = FMath::IsFinite(Item.Scale) ? FMath::Max(Item.Scale, 0.0) : 0.0;
+	Item.TanninRemainingMg = FMath::Max(TanninMg, 0.0) * FMath::Square(Scale) * Fraction;
+	Item.TanninReleasePerDay = FMath::Clamp(TanninReleasePerDay, 0.0, 1.0);
 }
 
 const UAquariaScapeItemDefinition* UAquariaScapeCatalog::FindItem(FName ItemId) const

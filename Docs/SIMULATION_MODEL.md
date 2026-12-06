@@ -47,7 +47,8 @@ These factors come from molar masses. The ammonia display basis is a one-line ch
   - Alkalinity and dissolved inorganic carbon (M10). The pH is derived from them, with the temperature, at the end of every step and after every player action that changes them. It is stored, and saved, so readers need no solver, but it is never set on its own.
   - Suspended degradable and inert particulates, and suspended organic N.
   - Floating algae (M8): their dry mass and the nitrogen they hold. They are kept apart from the particulates because filter sponges cannot catch them.
-  - **Clarity (particulates and floating algae) is tracked separately from dissolved chemistry.**
+  - Dissolved organics (M11), in mg: the yellow-brown compounds, tannins from driftwood and the dissolved share of decomposed waste. They tint the water and dim the light. They hold no nitrogen in the model.
+  - **Clarity (particulates, floating algae and the organics' tint) is tracked separately from dissolved chemistry.**
 - **`FAquariaFishState`:**
   - Stable `FishId`, species id, body mass and hunger (0 full .. 1 hungry).
   - Pending excretion: nitrogen from meals not yet released.
@@ -62,6 +63,8 @@ These factors come from molar masses. The ammonia display basis is a one-line ch
   - Stable `SlotId` and the process (mechanical, biological or chemical).
   - Debris capacity, bio capacity, and trapped debris (degradable, inert, organic N).
   - Ammonia-oxidizing (AOB) and nitrite-oxidizing (NOB) bacteria maturity, each 0..1.
+  - The medium (M11): its `MediaId` and capture efficiency (mechanical). For chemical media: the target (dissolved organics or ammonia), efficiency, capacity and load. These are copied from the medium's content when it goes in. A slot keeps its id when its medium is swapped.
+- **Tannins** (M11), on each aquascape item (`FAquariaScapeItemState`): the tannins it can still release (mg) and the share of what is left that it releases per day. Driftwood has them; rocks and plants have none. Resizing an item scales what it has left with the square of its scale.
 - **`FAquariaPlantState`** (M7), one per planted aquascape item, keyed by the item's id:
   - The plant's spec (`FAquariaPlantSpec`: full-grown dry mass at scale 1, growth rate, light half-saturation, nitrogen fraction, temperature range), copied from the item's content.
   - Its full-grown dry mass at its item's scale (spec × scale²), its current dry mass and the nitrogen it holds, and when it was planted.
@@ -72,7 +75,7 @@ These factors come from molar masses. The ammonia display basis is a one-line ch
   - Sources: food, basal excretion, source water, nitrogen in plants added (planting, or a plant item made larger), the tissue of fish that die (M9: living tissue is outside the system, a body is inside it).
   - Sinks: retained by fish, water changes, discarded debris, nitrogen in plants removed (a plant item removed or made smaller), trimmings, dead fish taken out (M9).
   - Diagnostics: the sanitize correction.
-  - Invariant: *Δ system N = Δ (sources − sinks)*, where system N = water (including floating algae) + trapped debris + fish pending excretion + plants + plant litter + algae film + dead fish. Algae add no ledger entries: they only move nitrogen between pools inside the tank.
+  - Invariant: *Δ system N = Δ (sources − sinks)*, where system N = water (including floating algae) + trapped debris + fish pending excretion + plants + plant litter + algae film + dead fish + the ammonia held by zeolite (M11). Algae add no ledger entries: they only move nitrogen between pools inside the tank.
 
 Filter model values are copied into the filter state at installation, which keeps `Step()` free of content lookups. They are saved with the filter and not refreshed from the data assets on load (M4): a saved filter keeps the values it was installed with, so tuning a model's data never changes an aquarium in progress. Replacing a filter with a newer model is a player action for Phase 4.
 
@@ -114,9 +117,13 @@ The order follows Technical Architecture §5 and avoids double counting.
    - Dead fish (M9) rot at `DeadFishDecayPerDay` (0.5): that share of each body's remaining mass and nitrogen per day, the nitrogen as ammonia. A body rotted down to `DeadFishGoneFraction` (5%) of its dry mass is gone, the rest rotting at once (the report lists it as rotted away). A 2 g fish left in the tank releases its 60 mg N within about 6 days.
    - Oxygen demand: `DecayOxygenUseMgPerMg` × mass decomposed.
    - *Trapped waste keeps releasing ammonia until the media are cleaned.*
+   - A share of all decomposed mass stays in the water as dissolved organics (M11): `DecayDissolvedOrganicsFraction` (5%). This covers particulates in the water and in media, litter and dead fish.
+   - **Dissolved organics** (M11):
+     - Each aquascape item releases 1 − e^(−rate·Δt) of the tannins it has left. New driftwood's rate is 0.03 a day, about 3% a day.
+     - Bacteria break down the organics in the water at `DissolvedOrganicsBreakdownPerDay` (a rate constant of 0.02 a day, about 2% a day). This applies to the amount after this step's decay and before the tannin release.
 3. **Plants** (M7) **and algae** (M8). Plants, per plant, with M its dry mass and F its full-grown dry mass:
    - **Growth** (dry mg) = `MaxGrowthPerDay` × light × temperature × nitrogen × CO2 × room × M × Δt, where each factor runs from 0 (stops growth) to 1:
-     - light = L/(L + `LightHalfSaturation`) while the light is on (L its level), 0 while it is off;
+     - light = L/(L + `LightHalfSaturation`) while the light is on, 0 while it is off. L is the light reaching the plants: the light's level × the tint's transmission (M11);
      - temperature = 1 within the plant's range, falling linearly to 0 over `PlantTemperatureFalloffC` (5 °C) outside it;
      - nitrogen = N/(N + `PlantNitrogenHalfSaturationMgNPerL`), with N = ammonia + nitrate in mg N/L (0.2 mg N/L gives half speed);
      - CO2 (M10) = C/(C + `PlantCarbonDioxideHalfSaturationMgPerL`), with C the free CO2 in mg/L and a half-saturation of 2 mg/L, the low end of published values for submerged plants (2–9 mg/L). In the slice tank (2–4 mg/L of CO2 from the fishes' breathing) plants grow at roughly half to two-thirds of their best rate, as in a tank without added CO2, and cannot strip the water of CO2 fast enough to push the light hours' pH far up;
@@ -129,7 +136,7 @@ The order follows Technical Architecture §5 and avoids double counting.
 
    Algae (M8) come in two pools: a **film** on the glass and decor (`AlgaeFilmMg`) and **floating algae** in the water (`SuspendedAlgaeMg`, "green water"). Each grows logistically, with A its mass and C its capacity:
    - **Growth** (dry mg) = max rate × light × nitrogen × plants × (A + seed × C) × (1 − A/C) × Δt, never past C. The seed term stands for spores that are always present, so a clean tank still grows algae.
-     - light = L/(L + `AlgaeLightHalfSaturation` (0.3)) while the light is on, 0 while it is off;
+     - light = L/(L + `AlgaeLightHalfSaturation` (0.3)) while the light is on, 0 while it is off. L is the light in the water, as for plants;
      - nitrogen = N/(N + K), with N = ammonia + nitrate in mg N/L and K = 3 mg N/L for the film and 5 for floating algae. Algae need far richer water than plants (K = 0.2) to grow fast, so plants win at low nitrate;
      - plants = 1/(1 + plant dry mass per litre ÷ `AlgaePlantHalfSuppressionMgPerL` (140)): plants compete for light and nitrogen, and 140 mg of plants per litre halves the algae's pace;
      - film: max rate `AlgaeFilmMaxGrowthPerDay` 1.6, capacity `AlgaeFilmCapacityMgPerL` 3 mg/L (full coverage), seed 1%;
@@ -144,7 +151,7 @@ The order follows Technical Architecture §5 and avoids double counting.
      - Flow is 0 when unpowered and is never negative.
    - **Pass fraction** (well-mixed tank): p = 1 − e^(−flow·Δt/V). This is the share of tank water that passes through the filter during the step.
    - **Mechanical** media work in series:
-     - A medium captures p_remaining × `MechanicalCaptureEfficiency` × (1 − `CloggedCaptureEfficiencyLoss`·load) of each particulate pool.
+     - A medium captures p_remaining × its capture efficiency × (1 − `CloggedCaptureEfficiencyLoss`·load) of each particulate pool. The capture efficiency is the medium's own (M11): coarse sponge 0.6, fine floss 0.9. Until M11 it was one tuning value, 0.6.
      - Capture is limited by the medium's remaining capacity.
      - It moves solids from water to media and removes no dissolved compounds.
      - Floating algae pass through (M8): they are too fine for sponges.
@@ -159,7 +166,12 @@ The order follows Technical Architecture §5 and avoids double counting.
      - dM/dt = growth × T·pH × substrate availability × (M + `MaturitySeed`) × (1 − M) − `StarvationDecayPerDay` × M × (1 − availability).
      - Availability is substrate/(substrate + K), or 0 when there is no flow.
      - AOB grows faster than NOB (`AobGrowthPerDay` 0.25 vs `NobGrowthPerDay` 0.18). That's why nitrite peaks after ammonia.
-   - **Chemical media:** stored in the data model, no effect yet (Phase 4).
+   - **Chemical media** (M11) act after the bacteria, in series, each on its one target. Activated carbon takes dissolved organics; zeolite takes ammonia.
+     - Each takes p_remaining × its efficiency × (1 − saturation) of its target, where saturation = load ÷ capacity. It never takes more than its remaining capacity. What it takes becomes its load.
+     - A full medium does nothing until it is replaced.
+     - Zeolite's load is nitrogen still in the system. Replacing the zeolite records it as removed by maintenance.
+     - Zeolite exchanges ammonium for sodium or calcium, so it leaves the alkalinity unchanged. The ammonia it holds is never nitrified, so it uses up no KH.
+     - Zeolite takes ammonia the bacteria would have fed on, so a new filter's bacteria grow more slowly while it is in.
 5. **Oxygen.**
    - Respiration (fish and plants) and decomposition consume oxygen, never more than is present. Decomposition continues without oxygen (anaerobic, simplified).
    - Then surface gas exchange relaxes oxygen toward saturation: O2 → Sat − (Sat − O2)·e^(−K·Δt).
@@ -207,7 +219,16 @@ with H = 10^(−pH), C_T the dissolved inorganic carbon (mol/L), alkalinity in e
 | Rinse under tap water | 95% | 60% |
 | Replace | 100% | 100% |
 
-Discarded debris nitrogen is recorded as removed. Cleaning a sponge harms only the bacteria living on that sponge.
+Discarded debris nitrogen is recorded as removed. Cleaning a sponge harms only the bacteria living on that sponge. Rinsing does not restore chemical media. Replace empties them, and the ammonia zeolite held is recorded as removed (M11). The filtration panel offers chemical media only Replace.
+
+In the game, Replace puts in fresh media with the tank catalog's current values when the catalog has that medium, as a swap does. Otherwise it keeps the slot's saved values. So content changes reach replaced media.
+
+- **ReplaceMedia(slot, medium)** (M11) swaps a slot's medium for another of the same process.
+  - The slot keeps its id and takes the new medium's values, starting empty: no debris, no bacteria, no load. What the old medium held leaves the tank, recorded as removed by maintenance.
+  - A medium of another process, or an unusable medium, is refused with a warning and changes nothing.
+  - The HUD swaps only to the media the panel offers (`AquariaFilterView::GetSwaps`). It never offers the same medium again while it works, because that would throw its bacteria away without the panel's confirmation.
+  - In the game, the filtration panel offers the tank's media catalog (`UAquariaFilterMediaCatalog`): fine floss for the sponge, zeolite for the carbon, and fresh carbon for an inert chemical slot. A swap that throws bacteria away asks the player to confirm first.
+  - It goes through `FAquariaSimulation::ReplaceTankMedia` and `UAquariaSimulationSubsystem::ReplaceFilterMedia`.
 
 - **RemoveDeadFish** (M9) takes every dead fish out of the tank. The nitrogen still in the bodies leaves the system (a ledger sink); the ammonia they already released stays in the water. The fish panel's "Remove dead fish" button and advice reach it through `FAquariaSimulation::RemoveDeadFish(TankId)`.
 - **SetSpecies** (M9) adds or replaces species table entries. The tank actor sends one entry per stocked species, from its content, when the tank starts and after every load. `FAquariaSimulation::SetSpecies` refuses an invalid or repeated entry, changing nothing.
@@ -334,6 +355,23 @@ The intent: a kept tank never harms its fish, a filter outage of a few days is a
 - The neon tetra's tolerated pH was raised from 7.0 to 7.5 (captive-bred neons are commonly kept to 7.5; `Data/species.json` notes it): soft water at air equilibrium sits near pH 7.2–7.5, so a limit of 7.0 would have put the slice's own fish in caution every afternoon.
 - The room's CO2 is 800 ppm (an occupied room; outdoor air is about 420): it is the floor the surface exchange pulls the water toward.
 
+### 7.4 Filter media and tannins (M11, default tuning)
+Figures come from `Aquaria.Scenario.SliceTankTannins`: the slice kept with its weekly water change and the sponge rinsed every two weeks. They also come from `Aquaria.Sim.Scenario.ZeoliteInANewTank` and `Aquaria.Sim.ChemicalMedia.ZeoliteNitrogenAndProtons`. "Tint" is the share of light the dissolved organics let through.
+
+| Situation | Result |
+|---|---|
+| The slice as started: soaked driftwood (338 mg of tannins left, 3% a day) and fresh carbon | Organics never above 0.01 mg/L, tint 100% for 30 days. The carbon is 34% used on day 30, so it lasts about three months. |
+| New driftwood (6750 mg: 3000 mg × 1.5²), no chemical slot | Tinted below the hazy 85% from day 5, at its deepest 68% on day 27 (9.5 mg/L of organics, just before a weekly water change), and 76.5% on day 42 as the wood runs down. The water panel names the yellow-brown tint. No fish is harmed. |
+| New driftwood, the carbon left in | The carbon holds the water at 99.7% or better for a week. It is used up on day 12; the tint falls below 85% around day 21 and reaches 79% on day 42. Once the water looks hazy, the panel says to replace the used-up carbon. |
+| New driftwood, the carbon replaced when used up | Two replacements in six weeks, the first on day 12. The tint never falls below 95%. |
+| A new tank, 14 days, with and without zeolite (`ZeoliteInANewTank`; a 3000 mg N test zeolite that does not fill, ten times the slice's) | Without zeolite, ammonia peaks at 0.61 mg N/L and the ammonia bacteria reach 15% maturity. With zeolite, which takes up 209 mg N, ammonia stays at 0.006 mg N/L and the bacteria barely start: the cycle waits until the zeolite is used up. The slice's 300 mg N zeolite would be used up in about three weeks of that tank's ammonia. |
+| Zeolite in a stocked tank, replaced on day 5 (`ZeoliteNitrogenAndProtons`) | It takes up 144.8 mg N in 10 days (69.4 mg held when replaced, leaving with it). Nitrogen balances to 1e-11 mg N a day and the alkalinity to 2e-10 mg CaCO3. |
+
+**Balancing note (M11).**
+- Activated carbon's 2000 mg is about two weeks of new driftwood's tannins. With soaked wood it lasts about three months. The care notes say so: replacing carbon is a recurring task only for a tank with new wood.
+- The slice's driftwood starts soaked (`InitialTanninFraction` 0.05), so the slice opens with clear water. New driftwood placed in construction mode starts with all its tannins: placing it is the player's choice, and it teaches the tint, the carbon and its replacement.
+- The tint scale (25 mg/L for 37% transmission) makes new driftwood visibly tint a 227 L tank without carbon (68% at worst) without turning it black.
+
 **Balancing note (M2).** The first slice content had 15 + 120 mg N/day of bacteria and 2000 mg of sponge capacity.
 - With that content, the established slice tank settled at 0.32 mg/L ammonia and 0.83 mg/L nitrite, which reads like a tank that is still cycling.
 - The sponge also clogged completely in 11 days.
@@ -370,6 +408,14 @@ The intent: a kept tank never harms its fish, a filter outage of a few days is a
 - Fish health (M9) is one health value and one stress value per fish, driven by the stressors of §5 step 1. There are no diseases, parasites or injuries, no growth or ageing, no breeding, no species-specific sensitivity (every species shares the stress thresholds; species differ by their tolerated ranges, group size, size and temperament) and no acclimatization. Stressors combine as independent probabilities. Harassment depends only on aggression and adult length, not on numbers, hiding places or territory. Nitrate harms slowly and late. Resilience only slows health loss, not recovery. A fish that dies sinks straight down in the view and rests on the bottom or on whatever it lands on, plants included.
 - Nitrogen leaves the tank only through water changes, cleaning, retention in fish tissue, and trimmed or removed plants. There's no denitrification.
 - Plants (M7) are limited by light, temperature, nitrogen, CO2 (M10) and room only: no bicarbonate use, phosphate, iron or other nutrients, no plant death or melting, and no propagation or runners. Every plant is lit equally (no shading, no depth), and the light is a fixed daily schedule until lights are equipment. A plant item's obstacles, picking and construction checks use its placed size, not its grown size; it is drawn taller or shorter (√fullness, quantized to 2%, between 30% and 125% and below the water surface). Undoing the removal of a plant replants it young, at `NewPlantFullness`, not at the size it had. A plant's full size scales with the square of its item's scale.
+- Dissolved organics (M11) are one pool with one tint, standing for humic substances and tannins.
+  - They have no acid-base chemistry: driftwood does not soften or acidify the water (see the pH bullet above).
+  - They hold no nitrogen, and breaking them down uses no oxygen.
+  - They do not harm fish.
+  - Tannins leach at a fixed share per day of what is left. Soaking new driftwood before it goes in is the setup's `InitialTanninFraction`: the slice's wood starts with 5% of a new branch's tannins.
+  - Activated carbon takes only dissolved organics, not medications or other compounds, and cannot be regenerated.
+  - Zeolite takes only ammonia, never releases it again (real zeolite can, in salty water) and exchanges no other ions.
+  - The content's chemical media hold no debris and no bacteria: they have no capacity for either, though the model would allow a medium that does.
 - There's no wear on media or pumps over time. Pump condition and power are set directly, for example by fault events.
 - Decomposition doesn't depend on oxygen.
 - Algae (M8) are two pools, a film and floating algae, with no species (no hair algae, diatoms or cyanobacteria). They depend on light, nitrogen and plant competition only: no temperature effect, no phosphate, no CO2. Film capacity scales with the water's volume, not the glass area. There is no UV clarifier, blackout or algae-eating fish yet: UV and lights as equipment arrive in Phase 4, and the light schedule is not yet a player lever. The film is drawn as a green tint on the side glass and back panel, and floating algae as a green water surface (quantized to 2%). The blockout tank has no front pane, so the view into the tank is never tinted. This is unverified on screen: rendering needs a GPU machine.
@@ -397,12 +443,29 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
 
   Water changes and buffer report the new KH and pH; every KH the player sees reads as a test kit would (`FAquariaWaterGuidance::GetTestKitKhDkh`: a slightly negative alkalinity reads 0).
 - Temperature and pH are rated against every species in the tank, and the least tolerant species decides. An empty tank uses a general tropical range: 22–28 °C and pH 6.5–8.0.
-- **Clarity is appearance, not chemistry.** It is particle clarity × algae clarity ÷ 100, where particle clarity = 100·e^(−suspended solids per L ÷ `ClaritySolidsScaleMgPerL`) and algae clarity = 100·e^(−floating algae per L ÷ `ClarityAlgaeScaleMgPerL` (4 mg/L)) (M8). The water panel names the cause: green with floating algae when algae clarity alone is below the hazy threshold, cloudy with particles when particle clarity alone is, and both when both or neither alone are. The algae panel uses the same rule (green water from algae clarity below the threshold); its other thresholds (film coverage 5%, 25% and 60%, a green tint below 97% algae clarity, growth slow below 0.05 and fast from 0.15 a day) are presentation constants in `AquariaAlgaeView.h`. It is Caution ("hazy") below 85% and never Danger, and it is left out of the overall water band: clear water can still be toxic, and cloudy water need not be.
+- **Clarity is appearance, not chemistry.** It is particle clarity × algae clarity ÷ 100 × the tint's transmission, where:
+  - particle clarity = 100·e^(−suspended solids per L ÷ `ClaritySolidsScaleMgPerL`);
+  - algae clarity = 100·e^(−floating algae per L ÷ `ClarityAlgaeScaleMgPerL` (4 mg/L)) (M8);
+  - the tint's transmission = e^(−dissolved organics per L ÷ `TintScaleMgPerL` (25 mg/L)) (M11).
+
+  The water panel names the cause:
+  - green with floating algae, cloudy with particles, or tinted yellow-brown, when that cause alone is below the hazy threshold;
+  - otherwise, every cause that dims the water noticeably (below 98%).
+
+  For the tint, the panel says what to do, naming media from the tank's catalog:
+  - replace the used-up medium;
+  - get a stopped filter running (its media take up nothing without flow);
+  - put the tank's medium for the tint in the chemical slot. If the slot holds zeolite, swap it once the ammonia is under control;
+  - with no chemical slot, or no such medium offered, let water changes lighten it.
+
+  The ammonia reading suggests the tank's ammonia medium for a young filter only while the chemical slot has none, and never claims a stopped filter's media take anything up.
+
+  A tint dims the plants' light, and the plants panel says so. The algae panel uses the same rule (green water from algae clarity below the threshold); its other thresholds (film coverage 5%, 25% and 60%, a green tint below 97% algae clarity, growth slow below 0.05 and fast from 0.15 a day) are presentation constants in `AquariaAlgaeView.h`. It is Caution ("hazy") below 85% and never Danger, and it is left out of the overall water band: clear water can still be toxic, and cloudy water need not be.
 - A reading that is not a number is Unknown. The overall band is the worst reading; it is Unknown only if some reading is unknown and every other one is Safe.
 - Trends compare the newest sample with one at least 2 game hours older (nitrate: 12 hours; KH: 20 hours with a 0.01 dKH tolerance, so the few hundredths a kept tank loses a day show and the light hours' nitrate uptake does not hide them), within a small tolerance per reading. The panel records a sample every 10 game minutes and keeps the last 24 hours. The history is presentation only and is not saved.
 
 ## 9. Deferred, and where it lands
-- Chemical media (targets, capacity, saturation, exhaustion warnings): Phase 4.
+- Chemical media: done in M11 (activated carbon and zeolite, saturation, exhaustion warnings, replacement, swapping media of the same process), with the limits listed in §8.
 - Plants: done in M7 (growth, light schedule, nitrogen uptake including nitrate, oxygen, shedding, trimming), with the limits listed in §8. Algae: done in M8 (film and floating algae, plant competition, scrubbing, green water), with the limits listed in §8. Fish health and stress: done in M9, with the limits listed in §8. Alkalinity, CO2 and pH: done in M10 (the KH buffer used up by nitrification, CO2 from respiration, plants and the air, pH solved from both, buffer dosing), with the limits listed in §8. CO2 injection, general hardness and water conditioners: Phase 4 equipment and content.
 - Heater, lights as equipment (replacing the placeholder schedule), oxygenation, pump and media wear, equipment faults: Phase 4.
 - Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
@@ -419,7 +482,8 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
 | 7 Ammonia → nitrite | `Aquaria.Sim.Bio.AmmoniaConvertsToNitrite` |
 | 8 Nitrite → nitrate | `Aquaria.Sim.Bio.NitriteConvertsToNitrate` |
 | 9 Bio does not remove nitrate | `Aquaria.Sim.Bio.DoesNotRemoveNitrate` |
-| 10–11 Chemical media | Deferred (Phase 4) |
+| 10 Chemical media remove only their target | `Aquaria.Sim.ChemicalMedia.TakesOnlyItsTarget` |
+| 11 Chemical media lose effectiveness when saturated | `Aquaria.Sim.ChemicalMedia.FillsUpAndIsReplaced` |
 | 12 Pump failure | `Aquaria.Sim.Filter.PumpFailureStopsFlow` |
 | 13 Cleaning restores mechanical capacity | `Aquaria.Sim.Filter.CleaningRestoresMechanicalCapacity` |
 | 14 Aggressive cleaning harms bacteria | `Aquaria.Sim.Bio.AggressiveCleaningReducesBacteria` |
@@ -437,4 +501,22 @@ Additional tests:
 - Plants (M7), `Aquaria.Sim.Plants.*`: the light schedule; growth needs light, nitrogen and warmth; uptake prefers ammonia and never takes more than the water holds; oxygen by day and night; overgrowth, shedding, litter and trimming; aquascape edits keep plants in step; validation. In the game: `Aquaria.UI.Panels.PlantView` (the plants panel's content), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget and trim actions) and `Aquaria.World.Plants` (planting, drawing growth, trimming through the HUD, undo, and loading a version 2 save).
 - Fish health (M9), `Aquaria.Sim.FishHealth.*`: ammonia toxicity against pH and temperature; each stressor and their combination; stress rising and falling, harm, recovery and resilience; the cause of death when a fish dies after its water is fixed; death, rotting and removal with the nitrogen balanced; the species table and its validation. `Aquaria.Sim.Scenario.NewTankSyndrome` and `Aquaria.Sim.Scenario.Starvation` give the figures in §7.2, and the slice scenarios assert that a kept tank harms no fish. In the game: `Aquaria.UI.Panels.FishView` (the fish panel's condition, causes, compatibility, dead fish and summary), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (the fish chip, dead-fish advice and its Remove action), `Aquaria.Fish.School.DeadFishSinkRollAndStayContained`, `Aquaria.Fish.School.DeadFishLoadedAtRestAreContained`, `Aquaria.Fish.School.WeakFishSwimSlower` and `Aquaria.Fish.BodyPlan.RestingHalfHeightBoundsTheDrawnFish` (dead and weak fish in the view), `Aquaria.World.FishDeathAndRemoval` (the species table from content, a death shown and announced, removal through the HUD, and a save with a dead fish) and `Aquaria.Save.*` (version 5 saves health, stress, dead fish and the species table; older saves load with healthy fish).
 - pH, KH and CO2 (M10), `Aquaria.Sim.Carbonate.*`: the equilibrium constants and solver against reference values; the protons and carbon balancing over ten days with and without algae (the alkalinity matching the nitrogen cycle's protons in both, the algae's ammonium and nitrate uptake reported apart); the direction of every process (nitrification, excretion, plant uptake of ammonium and nitrate, respiration in sealed water); surface exchange toward the air with and without flow; the day-night swing; water changes and buffer (including the limit); nitrification stopping in acid water and tuning validation (including a source water too hard for its pH). `Aquaria.Sim.Scenario.OldTankSyndrome`, `Aquaria.Scenario.SliceTankNoWaterChanges` and `Aquaria.Scenario.SliceTankThirtyDays` give the figures in §7.3. `Aquaria.Sim.Guidance.*` covers the KH bands and `Aquaria.Sim.Save.StateValidation` the alkalinity and carbon checks. In the game: `Aquaria.UI.Panels.WaterView` (the KH reading, the pH's explanation and cause-dependent actions, KH shown as 0 when negative, its history), `Aquaria.UI.Panels.PlantView` (a plant held back by CO2 says so in its growth detail but needs no care), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (the Add buffer button), `Aquaria.World.HudPanelsAndPicking` (buffer and water changes through the HUD report KH and pH), `Aquaria.Content.*` (the setup's KH) and `Aquaria.Save.*` (version 6 saves alkalinity and carbon; version 5 saves load at 1 dKH, keeping their pH).
+- Filter media and dissolved organics (M11):
+  - Simulation:
+    - `Aquaria.Sim.ChemicalMedia.*` covers carbon taking only organics and zeolite only ammonia, filling up, losing effect and being replaced, and zeolite's nitrogen and protons.
+    - `Aquaria.Sim.Organics.*` covers decay, tannins, breakdown and water changes, and resized or replaced items keeping their tannins.
+    - `Aquaria.Sim.Filtration.MediaCaptureEfficiency` covers floss against the sponge.
+    - `Aquaria.Sim.Scenario.ZeoliteInANewTank` and `Aquaria.Scenario.SliceTankTannins` give the figures in §7.4.
+  - In the game:
+    - `Aquaria.UI.Panels.FilterView` covers media use, swaps and maintenance advice.
+    - `Aquaria.UI.Panels.WaterViewTintAndZeolite` covers the tint as the clarity's cause, with the action for each state of the carbon, and the ammonia explanation's zeolite hints.
+    - `Aquaria.UI.Panels.PlantView` covers the tint as what holds a plant back.
+    - `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` covers the swap buttons and their confirmation.
+    - `Aquaria.World.HudPanelsAndPicking` covers swaps through the HUD and refused swaps.
+    - `Aquaria.World.Plants` covers the drawn tint.
+    - `Aquaria.World.Aquascape` covers new driftwood getting all its tannins, and a resized item keeping what it has left.
+  - Content:
+    - `Aquaria.Content.*` covers media assets and the catalog matching `Data/filter_media.json`, media, tannin and setup validation, and the setup's starting tannins.
+  - Saves:
+    - `Aquaria.Save.*`: version 7 saves organics, media and tannins; version 6 saves load with clear water, media as they were, and no tannins.
 - Algae (M8), `Aquaria.Sim.Algae.*`: growth needs light and nitrogen; plants compete; capacity, seed and die-off; nitrogen balance with algae growing, dying and scrubbed; scrubbing; floating algae pass the filter, are diluted by water changes and cloud the water; tuning validation. `Aquaria.Scenario.SliceTankAlgae` gives the figures above. In the game: `Aquaria.UI.Panels.AlgaeView` (the algae panel and the water panel's clarity cause), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget, chip and scrub action), `Aquaria.World.Plants` (algae drawn on load, scrubbing through the HUD) and `Aquaria.Save.*` (version 4 saves algae; version 3 saves load with clean glass).

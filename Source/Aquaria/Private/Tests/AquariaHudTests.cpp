@@ -82,6 +82,10 @@ namespace AquariaHudTests
 			{
 				Calls.Add(FString::Printf(TEXT("clean %s %s %d"), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method)));
 			};
+			Callbacks.ReplaceMedia = [this](const FGuid& FilterId, const FGuid& SlotId, FName MediaId)
+			{
+				Calls.Add(FString::Printf(TEXT("swap %s %s %s"), *FilterId.ToString(), *SlotId.ToString(), *MediaId.ToString()));
+			};
 			Callbacks.ChangeWater = [this](double Fraction) { Calls.Add(FString::Printf(TEXT("water %.2f"), Fraction)); };
 			Callbacks.Save = [this]() { Calls.Add(TEXT("save")); };
 			Callbacks.Load = [this]() { Calls.Add(TEXT("load")); };
@@ -129,6 +133,7 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 1), TEXT("species.tetra"), 0.4, 0.2);
 	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 2), TEXT("species.tetra"), 0.4, 0.9);
 
+	const AquariaTest::FTestMedia Media;
 	FAquariaHudState State;
 	State.bHasTank = true;
 	State.TankName = FText::FromString(TEXT("Show tank"));
@@ -148,6 +153,7 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 		FilterInput.Tank = &Tank;
 		FilterInput.Tuning = &Tuning;
 		FilterInput.Models = { Model.Get() };
+		FilterInput.MediaCatalog = Media.Catalog.Get();
 		State.Filtration = AquariaFilterView::Build(FilterInput);
 	}
 	FAquariaFishViewInput FishInput;
@@ -284,6 +290,11 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Arm again"), Hud->HandleAction(Replace));
 	TestTrue(TEXT("A gentle rinse needs no confirmation"), Hud->HandleAction(FAquariaHudAction::MakeCleanMedia(FGuid(5, 6, 7, 8), SpongeId, EAquariaMediaCleaning::GentleRinseInTankWater, false)));
 	TestFalse(TEXT("...and cancels the pending replace"), Hud->IsArmed(Replace));
+	TestTrue(TEXT("The sponge can be swapped for floss"), AnyContains(Hud->CollectTexts(), TEXT("Swap for: floss")));
+	const FAquariaHudAction Swap = FAquariaHudAction::MakeReplaceMedia(FGuid(5, 6, 7, 8), SpongeId, TEXT("media.floss"), true);
+	TestFalse(TEXT("Swapping a medium with bacteria asks first"), Hud->HandleAction(Swap));
+	TestTrue(TEXT("...and the second click asks the game to swap it"), Hud->HandleAction(Swap)
+		&& Recorder.Calls.Last() == FString::Printf(TEXT("swap %s %s media.floss"), *FGuid(5, 6, 7, 8).ToString(), *SpongeId.ToString()));
 	TestTrue(TEXT("A water change goes straight through"), Hud->HandleAction(FAquariaHudAction::MakeChangeWater(0.25)) && Recorder.Calls.Last() == TEXT("water 0.25"));
 	TestTrue(TEXT("So does a buffer dose"), Hud->HandleAction(FAquariaHudAction::MakeAddBuffer()) && Recorder.Calls.Last() == TEXT("buffer"));
 

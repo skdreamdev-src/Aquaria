@@ -11,8 +11,20 @@ enum class EAquariaFilterProcess : uint8
 	Mechanical,
 	/** Hosts nitrifying bacteria: ammonia -> nitrite -> nitrate. */
 	Biological,
-	/** Selective adsorption of target compounds. Reserved: no effect until Phase 4. */
+	/** Selective adsorption of one target compound (EAquariaChemicalTarget) until the medium is full (M11). */
 	Chemical
+};
+
+/** What a chemical medium takes out of the water (M11). Each medium has one target; it removes nothing else. */
+UENUM(BlueprintType)
+enum class EAquariaChemicalTarget : uint8
+{
+	/** Takes up nothing (not a chemical medium, or one from a save made before chemical media acted). */
+	None,
+	/** Dissolved organics: the tannins and yellowing compounds that tint the water (activated carbon). */
+	DissolvedOrganics,
+	/** Ammonium, by ion exchange (zeolite). Its load is ammonia nitrogen, mg N. */
+	Ammonia
 };
 
 /** How the player maintains a medium. Each method has different consequences. */
@@ -43,13 +55,31 @@ struct AQUARIASIM_API FAquariaMediaSlotSpec
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media")
 	double DebrisCapacityMg = 0.0;
 
+	/**
+	 * Share of the particulates flowing through that a clean mechanical medium catches (M11; was one
+	 * tuning value for every medium). Finer media catch more and clog sooner.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media")
+	double CaptureEfficiency = DefaultCaptureEfficiency;
+
 	/** Nitrification capacity at full maturity and ideal conditions, mg N per day. Sponges host some too. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media")
 	double BioCapacityMgNPerDay = 0.0;
 
-	/** Reserved for chemical media (Phase 4). Stored, not simulated yet. */
+	/** What a chemical medium takes up (M11). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media")
+	EAquariaChemicalTarget ChemicalTarget = EAquariaChemicalTarget::None;
+
+	/** How much of its target a chemical medium holds when full, mg (mg N for ammonia). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media")
 	double ChemicalCapacity = 0.0;
+
+	/** Share of the target flowing through that a fresh chemical medium takes up; it falls as the medium fills (M11). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media")
+	double ChemicalEfficiency = 0.0;
+
+	/** The capture efficiency of mechanical media in saves and code from before M11 (it was FAquariaSimTuning::MechanicalCaptureEfficiency). */
+	static constexpr double DefaultCaptureEfficiency = 0.6;
 };
 
 /** Definition of a filter model (content data, not runtime state). */
@@ -97,10 +127,26 @@ struct AQUARIASIM_API FAquariaMediaSlotState
 	double DebrisCapacityMg = 0.0;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Media")
+	double CaptureEfficiency = FAquariaMediaSlotSpec::DefaultCaptureEfficiency;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Media")
 	double BioCapacityMgNPerDay = 0.0;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Media")
+	EAquariaChemicalTarget ChemicalTarget = EAquariaChemicalTarget::None;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Media")
 	double ChemicalCapacity = 0.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Media")
+	double ChemicalEfficiency = 0.0;
+
+	/**
+	 * What a chemical medium has taken up, mg (mg N for ammonia): it stays in the medium until the
+	 * medium is replaced (simplified: a full medium does not release it again).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media|Chemical")
+	double ChemicalLoad = 0.0;
 
 	/** Trapped debris that still decomposes (and releases ammonia) until cleaned out, mg. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media|Debris")
@@ -126,6 +172,15 @@ struct AQUARIASIM_API FAquariaMediaSlotState
 	double InstalledAtSimSeconds = 0.0;
 
 	double GetDebrisMg() const { return DebrisDegradableMg + DebrisInertMg; }
+
+	/** True for a chemical medium that takes something up. */
+	bool IsActiveChemical() const { return Process == EAquariaFilterProcess::Chemical && ChemicalTarget != EAquariaChemicalTarget::None && ChemicalCapacity > 0.0; }
+
+	/** How full a chemical medium is, 0 (fresh) .. 1 (used up); 0 for other media. */
+	double GetChemicalSaturation() const { return IsActiveChemical() ? FMath::Clamp(ChemicalLoad / ChemicalCapacity, 0.0, 1.0) : 0.0; }
+
+	/** Ammonia nitrogen held in the medium (a zeolite's load), mg N. */
+	double GetHeldAmmoniaMgN() const { return Process == EAquariaFilterProcess::Chemical && ChemicalTarget == EAquariaChemicalTarget::Ammonia ? ChemicalLoad : 0.0; }
 };
 
 /** Runtime state of one installed filter. Model values are copied at installation. */

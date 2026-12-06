@@ -95,7 +95,9 @@ struct AQUARIA_API FAquariaHudAction
 		/** Take the dead fish out of the tank. */
 		RemoveDeadFish,
 		/** Dose the water with buffer (raises the KH). */
-		AddBuffer
+		AddBuffer,
+		/** Put medium DefinitionId (a media id) into filter FilterId's slot SlotId. */
+		ReplaceMedia
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -118,6 +120,7 @@ struct AQUARIA_API FAquariaHudAction
 
 	static FAquariaHudAction MakeOpenPanel(EAquariaHudPanel Panel);
 	static FAquariaHudAction MakeCleanMedia(const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method, bool bNeedsConfirmation);
+	static FAquariaHudAction MakeReplaceMedia(const FGuid& FilterId, const FGuid& SlotId, FName MediaId, bool bNeedsConfirmation);
 	static FAquariaHudAction MakeChangeWater(double Fraction);
 	static FAquariaHudAction MakeToggleBuild();
 	static FAquariaHudAction MakePlaceItem(FName DefinitionId);
@@ -139,6 +142,7 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void()> HideUI;
 	TFunction<void(const FGuid&)> SelectFish;
 	TFunction<void(const FGuid& /*FilterId*/, const FGuid& /*SlotId*/, EAquariaMediaCleaning)> CleanMedia;
+	TFunction<void(const FGuid& /*FilterId*/, const FGuid& /*SlotId*/, FName /*MediaId*/)> ReplaceMedia;
 	TFunction<void(double /*Fraction*/)> ChangeWater;
 	TFunction<void()> Save;
 	TFunction<void()> Load;

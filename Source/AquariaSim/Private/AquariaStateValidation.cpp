@@ -115,6 +115,7 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 	WaterCheck.NonNegative(TEXT("SuspendedOrganicNMgN"), Water.SuspendedOrganicNMgN);
 	WaterCheck.NonNegative(TEXT("SuspendedAlgaeMg"), Water.SuspendedAlgaeMg);
 	WaterCheck.NonNegative(TEXT("SuspendedAlgaeNMgN"), Water.SuspendedAlgaeNMgN);
+	WaterCheck.NonNegative(TEXT("DissolvedOrganicsMg"), Water.DissolvedOrganicsMg);
 
 	const FAquariaNitrogenLedger& Ledger = Tank.Ledger;
 	const FChecker LedgerCheck{ OutErrors, TankWhere + TEXT(", nitrogen ledger") };
@@ -217,8 +218,24 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 				SlotCheck.Fail(FString::Printf(TEXT("Process %d is not a filtration process."), static_cast<int32>(Slot.Process)));
 			}
 			SlotCheck.NonNegative(TEXT("DebrisCapacityMg"), Slot.DebrisCapacityMg);
+			SlotCheck.Within(TEXT("CaptureEfficiency"), Slot.CaptureEfficiency, 0.0, 1.0);
 			SlotCheck.NonNegative(TEXT("BioCapacityMgNPerDay"), Slot.BioCapacityMgNPerDay);
 			SlotCheck.NonNegative(TEXT("ChemicalCapacity"), Slot.ChemicalCapacity);
+			SlotCheck.Within(TEXT("ChemicalEfficiency"), Slot.ChemicalEfficiency, 0.0, 1.0);
+			SlotCheck.NonNegative(TEXT("ChemicalLoad"), Slot.ChemicalLoad);
+			if (Slot.ChemicalTarget != EAquariaChemicalTarget::None && Slot.ChemicalTarget != EAquariaChemicalTarget::DissolvedOrganics && Slot.ChemicalTarget != EAquariaChemicalTarget::Ammonia)
+			{
+				SlotCheck.Fail(FString::Printf(TEXT("ChemicalTarget %d is not a target."), static_cast<int32>(Slot.ChemicalTarget)));
+			}
+			else if (Slot.ChemicalTarget != EAquariaChemicalTarget::None && Slot.Process != EAquariaFilterProcess::Chemical)
+			{
+				SlotCheck.Fail(TEXT("Only a chemical medium may have a ChemicalTarget."));
+			}
+			// A medium cannot hold more than it can take up (a little over, from rounding, is fine).
+			if (FMath::IsFinite(Slot.ChemicalLoad) && FMath::IsFinite(Slot.ChemicalCapacity) && Slot.ChemicalLoad > Slot.ChemicalCapacity * (1.0 + 1e-9) + 1e-9)
+			{
+				SlotCheck.Fail(FString::Printf(TEXT("ChemicalLoad %g is more than its ChemicalCapacity %g."), Slot.ChemicalLoad, Slot.ChemicalCapacity));
+			}
 			SlotCheck.NonNegative(TEXT("DebrisDegradableMg"), Slot.DebrisDegradableMg);
 			SlotCheck.NonNegative(TEXT("DebrisInertMg"), Slot.DebrisInertMg);
 			SlotCheck.NonNegative(TEXT("DebrisOrganicNMgN"), Slot.DebrisOrganicNMgN);
@@ -283,6 +300,8 @@ bool AquariaStateValidation::ValidateScapeItem(const FAquariaScapeItemState& Ite
 	Check.Within(TEXT("PositionCm.Y"), Item.PositionCm.Y, -MaxScapeCoordinateCm, MaxScapeCoordinateCm);
 	Check.Within(TEXT("PositionCm.Z"), Item.PositionCm.Z, -MaxScapeCoordinateCm, MaxScapeCoordinateCm);
 	Check.Finite(TEXT("YawDeg"), Item.YawDeg);
+	Check.NonNegative(TEXT("TanninRemainingMg"), Item.TanninRemainingMg);
+	Check.Within(TEXT("TanninReleasePerDay"), Item.TanninReleasePerDay, 0.0, 1.0);
 	if (!FMath::IsFinite(Item.Scale) || Item.Scale <= 0.0 || Item.Scale > MaxScapeScale)
 	{
 		Check.Fail(FString::Printf(TEXT("Scale must be greater than 0 and at most %g (is %g)."), MaxScapeScale, Item.Scale));

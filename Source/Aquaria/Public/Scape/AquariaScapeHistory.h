@@ -43,11 +43,15 @@ public:
 	/** The edit Redo would make again, or null. */
 	const FAquariaScapeEdit* PeekRedo() const { return Undone.IsEmpty() ? nullptr : &Undone.Last(); }
 
-	/** Call once PeekUndo's edit was taken back: it moves to the redo list. */
-	void CommitUndo();
+	/**
+	 * Call once PeekUndo's edit is taken back: it moves to the redo list. ItemNow is the item as it
+	 * stood before the undo (null if absent): its simulation state (tannins left) replaces the
+	 * edit's After, so a redo brings it back as it was, not as it was first placed.
+	 */
+	void CommitUndo(const FAquariaScapeItemState* ItemNow = nullptr);
 
-	/** Call once PeekRedo's edit was made again: it moves back to the undo list. */
-	void CommitRedo();
+	/** Call once PeekRedo's edit is made again: it moves back to the undo list. ItemNow updates its Before likewise. */
+	void CommitRedo(const FAquariaScapeItemState* ItemNow = nullptr);
 
 	void Clear();
 

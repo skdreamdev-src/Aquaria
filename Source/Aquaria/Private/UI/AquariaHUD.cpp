@@ -5,6 +5,7 @@
 #include "AquariaTankState.h"
 #include "AquariaWaterGuidance.h"
 #include "Core/AquariaPlayerController.h"
+#include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
@@ -142,6 +143,10 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.CleanMedia = [WeakThis](const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->CleanMedia(FilterId, SlotId, Method); }
+	};
+	Callbacks.ReplaceMedia = [WeakThis](const FGuid& FilterId, const FGuid& SlotId, FName MediaId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ReplaceMedia(FilterId, SlotId, MediaId); }
 	};
 	Callbacks.ChangeWater = [WeakThis](double Fraction)
 	{
@@ -585,21 +590,80 @@ bool AAquariaHUD::CleanMedia(const FGuid& FilterId, const FGuid& SlotId, EAquari
 		ShowFeedback(LOCTEXT("CleanNotFound", "That filter medium is not in the aquarium in view."));
 		return false;
 	}
-	// Chemical media are not simulated yet: the panel offers no actions for them, and none are taken.
-	const TArray<FAquariaMediaActionView> Actions = AquariaFilterView::GetActions(Slot->Process, Simulation->GetTuning());
+	// Only what the panel offers is done: chemical media are only replaced, and only while they work.
+	const TArray<FAquariaMediaActionView> Actions = Slot->Process == EAquariaFilterProcess::Chemical
+		? AquariaFilterView::GetChemicalActions(*Slot)
+		: AquariaFilterView::GetActions(Slot->Process, Simulation->GetTuning());
 	const FAquariaMediaActionView* Action = Actions.FindByPredicate([Method](const FAquariaMediaActionView& A) { return A.Method == Method; });
+	const UAquariaFilterMediaCatalog* Catalog = Tank->GetMediaCatalog();
+	const UAquariaFilterMediaDefinition* Definition = Catalog ? Catalog->FindMedium(Slot->MediaId) : nullptr;
+	const FText MediaName = Definition && !Definition->DisplayName.IsEmpty() ? Definition->DisplayName : NameFromId(Slot->MediaId);
 	if (!Action)
 	{
-		ShowFeedback(FText::Format(LOCTEXT("CleanNotOffered", "{0} cannot be maintained yet."), NameFromId(Slot->MediaId)));
+		ShowFeedback(FText::Format(LOCTEXT("CleanNotOffered", "That is not offered for the {0}: swap it for another medium instead."), MediaName));
 		return false;
 	}
-	const FText MediaName = NameFromId(Slot->MediaId);
-	if (!Simulation->CleanFilterMedia(Tank->GetActiveTankId(), FilterId, SlotId, Method))
+	// New media are the catalog's current medium of the same kind when it has one, so a
+	// replacement follows content changes as a swap does; otherwise the slot's saved values.
+	const bool bFreshFromCatalog = Method == EAquariaMediaCleaning::Replace && Definition && Definition->Spec.Process == Slot->Process;
+	const bool bDone = bFreshFromCatalog
+		? Simulation->ReplaceFilterMedia(Tank->GetActiveTankId(), FilterId, SlotId, Definition->Spec)
+		: Simulation->CleanFilterMedia(Tank->GetActiveTankId(), FilterId, SlotId, Method);
+	if (!bDone)
 	{
 		ShowFeedback(FText::Format(LOCTEXT("CleanFailed", "{0} could not be maintained."), MediaName));
 		return false;
 	}
 	ShowFeedback(FText::Format(LOCTEXT("Cleaned", "{0}: {1}. {2}"), MediaName, Action->Label, Action->Consequence));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::ReplaceMedia(const FGuid& FilterId, const FGuid& SlotId, FName MediaId)
+{
+	using namespace AquariaUIFormat;
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Tank && Simulation ? Tank->GetSimulationState() : nullptr;
+	const FAquariaFilterState* Filter = State ? State->FindFilter(FilterId) : nullptr;
+	const FAquariaMediaSlotState* Slot = Filter ? Filter->MediaSlots.FindByPredicate([&SlotId](const FAquariaMediaSlotState& S) { return S.SlotId == SlotId; }) : nullptr;
+	if (!Slot)
+	{
+		ShowFeedback(LOCTEXT("SwapNotFound", "That filter medium is not in the aquarium in view."));
+		return false;
+	}
+	const UAquariaFilterMediaCatalog* Catalog = Tank->GetMediaCatalog();
+	const UAquariaFilterMediaDefinition* Medium = Catalog ? Catalog->FindMedium(MediaId) : nullptr;
+	if (!Medium)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapNoMedium", "{0} is not among this aquarium's filter media."), NameFromId(MediaId)));
+		return false;
+	}
+	const UAquariaFilterMediaDefinition* Old = Catalog->FindMedium(Slot->MediaId);
+	const FText OldName = MidSentence(Old && !Old->DisplayName.IsEmpty() ? Old->DisplayName : NameFromId(Slot->MediaId));
+	const FText NewName = Medium->DisplayName.IsEmpty() ? NameFromId(MediaId) : Medium->DisplayName;
+	if (Medium->Spec.Process != Slot->Process)
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapWrongProcess", "{0} does not fit there: that slot takes {1} media."), NewName, MidSentence(AquariaFilterView::ProcessLabel(Slot->Process))));
+		return false;
+	}
+	// Only what the panel offers is done (it never offers the same medium again while it works:
+	// that would throw its bacteria away without the panel's confirmation).
+	if (!AquariaFilterView::GetSwaps(*Slot, Catalog).ContainsByPredicate([MediaId](const FAquariaMediaSwapView& Swap) { return Swap.MediaId == MediaId; }))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapNotOffered", "{0} is not offered for the {1}."), NewName, OldName));
+		return false;
+	}
+	// Decided before the swap: afterwards the slot holds the new medium's id.
+	const bool bSameMedium = Slot->MediaId == MediaId;
+	if (!Simulation->ReplaceFilterMedia(Tank->GetActiveTankId(), FilterId, SlotId, Medium->Spec))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("SwapFailed", "The {0} could not be put in (the log says why)."), NewName));
+		return false;
+	}
+	ShowFeedback(bSameMedium
+		? FText::Format(LOCTEXT("SwappedFresh", "Fresh {0} put in. {1}"), MidSentence(NewName), Medium->Description)
+		: FText::Format(LOCTEXT("Swapped", "The {0} was swapped for {1}. {2}"), OldName, MidSentence(NewName), Medium->Description));
 	RefreshNow();
 	return true;
 }
@@ -795,6 +859,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		WaterInput.Tuning = &Simulation->GetTuning();
 		WaterInput.Guidance = &Simulation->GetWaterGuidance();
 		WaterInput.History = WaterHistories.Find(Tank->GetActiveTankId());
+		WaterInput.MediaCatalog = Tank->GetMediaCatalog();
 		// Only species with fish in the tank set the temperature and pH targets.
 		for (const UAquariaSpeciesDefinition* Definition : Species)
 		{
@@ -809,6 +874,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		FilterInput.LastReport = Simulation->FindLastReport(Tank->GetActiveTankId());
 		FilterInput.StepSeconds = Simulation->GetClock().StepSeconds;
 		FilterInput.TankName = State.TankName;
+		FilterInput.MediaCatalog = Tank->GetMediaCatalog();
 		if (const UAquariaFilterComponent* FilterComponent = Tank->GetFilter())
 		{
 			FilterInput.Models.Add(FilterComponent->FilterModel);

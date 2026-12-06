@@ -42,6 +42,30 @@ namespace AquariaSaveCodecImpl
 		return false;
 	}
 
+	const TCHAR* ChemicalTargetText(EAquariaChemicalTarget Target)
+	{
+		switch (Target)
+		{
+		case EAquariaChemicalTarget::None: return TEXT("none");
+		case EAquariaChemicalTarget::DissolvedOrganics: return TEXT("dissolved_organics");
+		case EAquariaChemicalTarget::Ammonia: return TEXT("ammonia");
+		}
+		return TEXT("unknown");
+	}
+
+	bool ParseChemicalTarget(const FString& Text, EAquariaChemicalTarget& OutTarget)
+	{
+		for (const EAquariaChemicalTarget Target : { EAquariaChemicalTarget::None, EAquariaChemicalTarget::DissolvedOrganics, EAquariaChemicalTarget::Ammonia })
+		{
+			if (Text == ChemicalTargetText(Target))
+			{
+				OutTarget = Target;
+				return true;
+			}
+		}
+		return false;
+	}
+
 	const TCHAR* StressorText(EAquariaStressor Stressor)
 	{
 		switch (Stressor)
@@ -105,6 +129,7 @@ namespace AquariaSaveCodecImpl
 		Json->SetNumberField(TEXT("suspended_organic_n_mg_n"), Water.SuspendedOrganicNMgN);
 		Json->SetNumberField(TEXT("suspended_algae_mg"), Water.SuspendedAlgaeMg);
 		Json->SetNumberField(TEXT("suspended_algae_n_mg_n"), Water.SuspendedAlgaeNMgN);
+		Json->SetNumberField(TEXT("dissolved_organics_mg"), Water.DissolvedOrganicsMg);
 		return Json;
 	}
 
@@ -192,8 +217,12 @@ namespace AquariaSaveCodecImpl
 		Json->SetStringField(TEXT("media_id"), Slot.MediaId.ToString());
 		Json->SetStringField(TEXT("process"), ProcessText(Slot.Process));
 		Json->SetNumberField(TEXT("debris_capacity_mg"), Slot.DebrisCapacityMg);
+		Json->SetNumberField(TEXT("capture_efficiency"), Slot.CaptureEfficiency);
 		Json->SetNumberField(TEXT("bio_capacity_mg_n_per_day"), Slot.BioCapacityMgNPerDay);
+		Json->SetStringField(TEXT("chemical_target"), ChemicalTargetText(Slot.ChemicalTarget));
 		Json->SetNumberField(TEXT("chemical_capacity"), Slot.ChemicalCapacity);
+		Json->SetNumberField(TEXT("chemical_efficiency"), Slot.ChemicalEfficiency);
+		Json->SetNumberField(TEXT("chemical_load"), Slot.ChemicalLoad);
 		Json->SetNumberField(TEXT("debris_degradable_mg"), Slot.DebrisDegradableMg);
 		Json->SetNumberField(TEXT("debris_inert_mg"), Slot.DebrisInertMg);
 		Json->SetNumberField(TEXT("debris_organic_n_mg_n"), Slot.DebrisOrganicNMgN);
@@ -268,6 +297,8 @@ namespace AquariaSaveCodecImpl
 				MakeShared<FJsonValueNumber>(Item.PositionCm.X), MakeShared<FJsonValueNumber>(Item.PositionCm.Y), MakeShared<FJsonValueNumber>(Item.PositionCm.Z) });
 			ItemJson->SetNumberField(TEXT("yaw_deg"), Item.YawDeg);
 			ItemJson->SetNumberField(TEXT("scale"), Item.Scale);
+			ItemJson->SetNumberField(TEXT("tannin_remaining_mg"), Item.TanninRemainingMg);
+			ItemJson->SetNumberField(TEXT("tannin_release_per_day"), Item.TanninReleasePerDay);
 			Scape.Add(ObjectValue(ItemJson));
 		}
 		Json->SetArrayField(TEXT("scape"), MoveTemp(Scape));
@@ -450,6 +481,7 @@ namespace AquariaSaveCodecImpl
 		Water.SuspendedOrganicNMgN = In.Number(TEXT("suspended_organic_n_mg_n"));
 		Water.SuspendedAlgaeMg = In.Number(TEXT("suspended_algae_mg"));
 		Water.SuspendedAlgaeNMgN = In.Number(TEXT("suspended_algae_n_mg_n"));
+		Water.DissolvedOrganicsMg = In.Number(TEXT("dissolved_organics_mg"));
 	}
 
 	void ReadLedger(const FReader& In, FAquariaNitrogenLedger& Ledger)
@@ -529,8 +561,16 @@ namespace AquariaSaveCodecImpl
 			In.Fail(TEXT("process"), FString::Printf(TEXT("\"%s\" is not mechanical, biological or chemical."), *Process));
 		}
 		Slot.DebrisCapacityMg = In.Number(TEXT("debris_capacity_mg"));
+		Slot.CaptureEfficiency = In.Number(TEXT("capture_efficiency"));
 		Slot.BioCapacityMgNPerDay = In.Number(TEXT("bio_capacity_mg_n_per_day"));
+		const FString Target = In.String(TEXT("chemical_target"));
+		if (In.Object.HasTypedField(TEXT("chemical_target"), EJson::String) && !ParseChemicalTarget(Target, Slot.ChemicalTarget))
+		{
+			In.Fail(TEXT("chemical_target"), FString::Printf(TEXT("\"%s\" is not none, dissolved_organics or ammonia."), *Target));
+		}
 		Slot.ChemicalCapacity = In.Number(TEXT("chemical_capacity"));
+		Slot.ChemicalEfficiency = In.Number(TEXT("chemical_efficiency"));
+		Slot.ChemicalLoad = In.Number(TEXT("chemical_load"));
 		Slot.DebrisDegradableMg = In.Number(TEXT("debris_degradable_mg"));
 		Slot.DebrisInertMg = In.Number(TEXT("debris_inert_mg"));
 		Slot.DebrisOrganicNMgN = In.Number(TEXT("debris_organic_n_mg_n"));
@@ -591,6 +631,8 @@ namespace AquariaSaveCodecImpl
 			Scape.PositionCm = Item.Vector(TEXT("position_cm"));
 			Scape.YawDeg = Item.Number(TEXT("yaw_deg"));
 			Scape.Scale = Item.Number(TEXT("scale"));
+			Scape.TanninRemainingMg = Item.Number(TEXT("tannin_remaining_mg"));
+			Scape.TanninReleasePerDay = Item.Number(TEXT("tannin_release_per_day"));
 		});
 		In.Each(TEXT("plants"), [&Tank](const FReader& Item) { ReadPlant(Item, Tank.Plants.AddDefaulted_GetRef()); });
 		Tank.PlantLitterMg = In.Number(TEXT("plant_litter_mg"));
@@ -792,6 +834,60 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 			const double Volume = bReadable && FMath::IsFinite(VolumeL) ? FMath::Max(VolumeL, 0.0) : 0.0;
 			(*Water)->SetNumberField(TEXT("alkalinity_mg_caco3"), AlkalinityMgPerL * Volume);
 			(*Water)->SetNumberField(TEXT("inorganic_carbon_mg_co2"), bReadable ? AquariaCarbonate::InorganicCarbonForPh(AlkalinityMgPerL, Ph, TemperatureC) * Volume : 0.0);
+		}
+		return true;
+	} });
+	Steps.Add({ 6, FString::Printf(TEXT("dissolved organics and chemical media (version 6 saves held neither): the water holds no dissolved organics, aquascape items no tannins, "
+		"every medium catches particles at %g, and chemical media do nothing until replaced (they held no target)."), AquariaSave::MigratedCaptureEfficiency),
+		[](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		auto EachObject = [](const FJsonObject& Owner, const TCHAR* Key, TFunctionRef<void(FJsonObject&)> Visit)
+		{
+			const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
+			if (Owner.TryGetArrayField(Key, Items))
+			{
+				for (const TSharedPtr<FJsonValue>& Item : *Items)
+				{
+					if (Item.IsValid() && Item->Type == EJson::Object)
+					{
+						Visit(*Item->AsObject());
+					}
+				}
+			}
+		};
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			if (!Tank.IsValid() || Tank->Type != EJson::Object)
+			{
+				continue; // the reader reports what is missing
+			}
+			const TSharedPtr<FJsonObject> TankObject = Tank->AsObject();
+			const TSharedPtr<FJsonObject>* Water = nullptr;
+			if (TankObject->TryGetObjectField(TEXT("water"), Water) && Water && Water->IsValid())
+			{
+				(*Water)->SetNumberField(TEXT("dissolved_organics_mg"), 0.0);
+			}
+			EachObject(*TankObject, TEXT("filters"), [&EachObject](FJsonObject& Filter)
+			{
+				EachObject(Filter, TEXT("media"), [](FJsonObject& Medium)
+				{
+					Medium.SetNumberField(TEXT("capture_efficiency"), AquariaSave::MigratedCaptureEfficiency);
+					Medium.SetStringField(TEXT("chemical_target"), TEXT("none"));
+					Medium.SetNumberField(TEXT("chemical_efficiency"), 0.0);
+					Medium.SetNumberField(TEXT("chemical_load"), 0.0);
+				});
+			});
+			EachObject(*TankObject, TEXT("scape"), [](FJsonObject& Item)
+			{
+				Item.SetNumberField(TEXT("tannin_remaining_mg"), 0.0);
+				Item.SetNumberField(TEXT("tannin_release_per_day"), 0.0);
+			});
 		}
 		return true;
 	} });

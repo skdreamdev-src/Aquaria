@@ -397,6 +397,9 @@ bool FAquariaScapeDefinitionValidationTest::RunTest(const FString& Parameters)
 		{ TEXT("SinkFraction must be within 0..0.5"), [](UAquariaScapeItemDefinition& Item) { Item.SinkFraction = 0.6; } },
 		{ TEXT("A plant needs a PlantZone"), [](UAquariaScapeItemDefinition& Item) { Item.Category = EAquariaScapeCategory::Plant; } },
 		{ TEXT("Only plants have a PlantZone."), [](UAquariaScapeItemDefinition& Item) { Item.PlantZone = EAquariaPlantZone::Background; } },
+		{ TEXT("TanninMg must be within 0..1e+06"), [](UAquariaScapeItemDefinition& Item) { Item.TanninMg = -1.0; Item.TanninReleasePerDay = 0.1; } },
+		{ TEXT("TanninMg must be within 0..1e+06 and TanninReleasePerDay within 0..1"), [](UAquariaScapeItemDefinition& Item) { Item.TanninMg = 100.0; Item.TanninReleasePerDay = 1.5; } },
+		{ TEXT("An item with tannins needs TanninReleasePerDay > 0"), [](UAquariaScapeItemDefinition& Item) { Item.TanninMg = 100.0; } },
 	};
 	for (const FCase& Case : Cases)
 	{

@@ -30,7 +30,7 @@ namespace AquariaPlantViewImpl
 	 * judged against the tank's light at full intensity (LightShare), not against unlimited light:
 	 * a plant always grows slower than in endless light, which is not something to fix.
 	 */
-	FText LimitName(double LightShare, const FAquariaPlantGrowthFactors& Factors)
+	FText LimitName(double LightShare, const FAquariaPlantGrowthFactors& Factors, bool bTinted)
 	{
 		// Not a status of its own: plants in a tank without added CO2 use it faster than the surface
 		// brings it in while the light is on, which is normal and nothing the player can fix.
@@ -42,10 +42,13 @@ namespace AquariaPlantViewImpl
 		{
 			return LOCTEXT("LimitNitrogen", "too little nitrogen in the water");
 		}
-		return LightShare <= Factors.Temperature
-			? LOCTEXT("LimitLight", "the dimmed light")
-			: LOCTEXT("LimitTemperature", "the temperature");
+		return LightShare > Factors.Temperature ? LOCTEXT("LimitTemperature", "the temperature")
+			: bTinted ? LOCTEXT("LimitLightTinted", "the light, dimmed by the yellow-brown tint in the water (the water panel's clarity says how to clear it)")
+			: LOCTEXT("LimitLight", "the dimmed light");
 	}
+
+	/** Below this share of light passing the water's tint, the plant panel names the tint. */
+	constexpr double TintedLightTransmission = 0.9;
 
 	FAquariaPlantEntryView BuildEntry(const FAquariaPlantViewInput& Input, const FAquariaPlantState& Plant, const FText& Name)
 	{
@@ -116,6 +119,7 @@ namespace AquariaPlantViewImpl
 		const double FullLight = FAquariaTankSimulator::GetPlantLightFactor(1.0, Plant.Spec);
 		const double LightShare = FullLight > 0.0 ? FMath::Min(Factors.Light / FullLight, 1.0) : 0.0;
 		const double Rate = LightShare * Factors.Temperature * Factors.Nitrogen * Factors.Carbon;
+		const bool bTinted = FAquariaTankSimulator::GetTintTransmission(Tank.Water, Tuning) < TintedLightTransmission;
 		if (Factors.Temperature <= 0.0)
 		{
 			Entry.Detail = FText::Format(LOCTEXT("DetailNoTemperature", "The water is {0} °C; it grows from {1} to {2} °C."),
@@ -127,7 +131,9 @@ namespace AquariaPlantViewImpl
 		}
 		else if (Factors.Light < AquariaPlantView::LowLightFactor)
 		{
-			Entry.Detail = FText::Format(LOCTEXT("DetailLowLight", "It needs a brighter light than this tank's to grow well; it grows at {0} of its best rate here."),
+			Entry.Detail = FText::Format(bTinted
+				? LOCTEXT("DetailLowLightTinted", "Too little light reaches it to grow well: the yellow-brown tint in the water dims the light (the water panel's clarity says how to clear it). It grows at {0} of its best rate here.")
+				: LOCTEXT("DetailLowLight", "It needs a brighter light than this tank's to grow well; it grows at {0} of its best rate here."),
 				Percent(Factors.Light * Factors.Temperature * Factors.Nitrogen * Factors.Carbon));
 		}
 		else if (Rate >= 0.95)
@@ -136,7 +142,7 @@ namespace AquariaPlantViewImpl
 		}
 		else
 		{
-			Entry.Detail = FText::Format(LOCTEXT("DetailRate", "Growing at {0} of its best rate, held back most by {1}."), Percent(Rate), LimitName(LightShare, Factors));
+			Entry.Detail = FText::Format(LOCTEXT("DetailRate", "Growing at {0} of its best rate, held back most by {1}."), Percent(Rate), LimitName(LightShare, Factors, bTinted));
 		}
 		if (Fullness > AquariaPlantView::OvergrownFullness)
 		{

@@ -1,5 +1,7 @@
 #include "Data/AquariaFilterModelDefinition.h"
 
+#include "AquariaTankSimulator.h"
+
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
 #endif
@@ -69,6 +71,18 @@ bool UAquariaFilterModelDefinition::Validate(TArray<FString>& OutErrors) const
 		if (!IsWithin(Slot.DebrisCapacityMg, 0.0, 1.0e7) || !IsWithin(Slot.BioCapacityMgNPerDay, 0.0, 1.0e5) || !IsWithin(Slot.ChemicalCapacity, 0.0, 1.0e7))
 		{
 			OutErrors.Add(FString::Printf(TEXT("Media slot %d has a negative or non-finite capacity."), Index));
+		}
+		// The slot's values are a medium's (M11): efficiencies within 0..1, a target only on a
+		// chemical medium, and a medium that does something (the import copies them from
+		// Data/filter_media.json, which is validated the same way).
+		FAquariaTankSimulator::IsUsableMedium(Slot, FString::Printf(TEXT("Media slot %d"), Index), OutErrors);
+		if (Slot.Process == EAquariaFilterProcess::Mechanical && Slot.DebrisCapacityMg > 0.0 && !(Slot.CaptureEfficiency > 0.0))
+		{
+			OutErrors.Add(FString::Printf(TEXT("Media slot %d is mechanical but captures nothing: it needs CaptureEfficiency > 0."), Index));
+		}
+		if (Slot.Process == EAquariaFilterProcess::Chemical && (Slot.ChemicalTarget == EAquariaChemicalTarget::None || !(Slot.ChemicalCapacity > 0.0) || !(Slot.ChemicalEfficiency > 0.0)))
+		{
+			OutErrors.Add(FString::Printf(TEXT("Media slot %d is chemical but takes up nothing: it needs a ChemicalTarget, ChemicalCapacity > 0 and ChemicalEfficiency > 0 (re-import Data/filter_models.json)."), Index));
 		}
 		bHasMechanical |= Slot.Process == EAquariaFilterProcess::Mechanical && Slot.DebrisCapacityMg > 0.0;
 		bHasBiological |= Slot.BioCapacityMgNPerDay > 0.0;

@@ -94,8 +94,9 @@ TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextIn
 		FString OxygenAndClarity = FString::Printf(TEXT("Oxygen %.1f mg/L (%.0f%% of saturation)"), OxygenMgPerL, OxygenPercent);
 		if (Input.Tuning)
 		{
-			OxygenAndClarity += FString::Printf(TEXT(" | Clarity %.0f%% (suspended solids %.1f mg/L)"),
-				FAquariaTankSimulator::GetClarityPercent(Water, *Input.Tuning), Water.GetSuspendedSolidsMgPerL());
+			OxygenAndClarity += FString::Printf(TEXT(" | Clarity %.0f%% (suspended solids %.1f mg/L, organics %.1f mg/L, tint lets %.0f%% through)"),
+				FAquariaTankSimulator::GetClarityPercent(Water, *Input.Tuning), Water.GetSuspendedSolidsMgPerL(), Water.GetDissolvedOrganicsMgPerL(),
+				100.0 * FAquariaTankSimulator::GetTintTransmission(Water, *Input.Tuning));
 		}
 		else
 		{
@@ -124,6 +125,15 @@ TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextIn
 			if (Filter.PumpCondition < 0.995)
 			{
 				FilterLine += FString::Printf(TEXT(" | pump %.0f%%"), Percent(Filter.PumpCondition));
+			}
+			for (const FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+			{
+				if (Slot.Process == EAquariaFilterProcess::Chemical)
+				{
+					FilterLine += Slot.IsActiveChemical()
+						? FString::Printf(TEXT(" | %s %.0f%% used"), *Slot.MediaId.ToString(), Percent(Slot.GetChemicalSaturation()))
+						: FString::Printf(TEXT(" | %s inert"), *Slot.MediaId.ToString());
+				}
 			}
 			Add(Filter.bPowered ? EAquariaDebugLineKind::Normal : EAquariaDebugLineKind::Warning, MoveTemp(FilterLine));
 		}

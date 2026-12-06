@@ -152,7 +152,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFilterMechanicalNotChemicalTest, "Aquar
 bool FAquariaFilterMechanicalNotChemicalTest::RunTest(const FString& Parameters)
 {
 	using namespace AquariaSimTest;
-	const FAquariaSimTuning Tuning;
+	// Without algae: the filter's carbon clears the tint decay leaves (M11), and algae in clearer
+	// water would take up a little more ammonia, which is not what this test is about.
+	const FAquariaSimTuning Tuning = WithoutAlgae();
 
 	FAquariaTankState Filtered = MakeTankWithFilter(/*bWithBiology*/ false);
 	AquariaFiltrationTests::AddParticulates(Filtered.Water);

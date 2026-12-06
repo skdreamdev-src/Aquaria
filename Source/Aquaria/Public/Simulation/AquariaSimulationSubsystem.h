@@ -131,6 +131,13 @@ public:
 	bool CleanFilterMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
 
 	/**
+	 * Puts a medium of another kind (of the slot's process) into one filter slot now and broadcasts
+	 * OnTankChanged. Returns false, changing nothing, if the tank, filter or slot is not found or the
+	 * medium does not fit (see FAquariaTankSimulator::ReplaceMedia).
+	 */
+	bool ReplaceFilterMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, const FAquariaMediaSlotSpec& Medium);
+
+	/**
 	 * Adds an aquascape item, or replaces the one with its id, and broadcasts OnScapeChanged and
 	 * OnTankChanged. Plant is the item's plant spec when it is a plant, otherwise null (see
 	 * FAquariaSimulation::PutScapeItem). Returns false, changing nothing, when the simulation

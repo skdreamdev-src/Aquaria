@@ -59,6 +59,13 @@ namespace AquariaUIFormat
 	 */
 	AQUARIA_API FText NameFromId(FName Id);
 
+	/**
+	 * A display name as it reads inside an English sentence: "Activated carbon" -> "activated
+	 * carbon". A name starting with an acronym ("UV sterilizer") is kept as it is. (Localization
+	 * will need per-language names; Phase 6.)
+	 */
+	AQUARIA_API FText MidSentence(const FText& Name);
+
 	/** First 8 hex digits of an id, for telling individuals apart: "1A2B3C4D". */
 	AQUARIA_API FString ShortId(const FGuid& Id);
 }

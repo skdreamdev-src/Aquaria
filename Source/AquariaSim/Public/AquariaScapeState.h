@@ -11,6 +11,7 @@
  * bottom of its shape, which may sit a little into the substrate. The shape, sizes and placement
  * rules come from the item's definition (UAquariaScapeItemDefinition, found by DefinitionId).
  * Plant items have a living part in the simulation, FAquariaPlantState, keyed by the item's id (M7).
+ * Driftwood releases tannins into the water (M11): the item carries what it has left.
  */
 USTRUCT(BlueprintType)
 struct AQUARIASIM_API FAquariaScapeItemState
@@ -36,6 +37,19 @@ struct AQUARIASIM_API FAquariaScapeItemState
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Aquascape")
 	double Scale = 1.0;
 
+	/**
+	 * Tannins the item can still release into the water as dissolved organics, mg (M11; 0 for
+	 * inert items). Set from the definition when the item is placed (scaled with its size);
+	 * afterwards it is simulation state, released at TanninReleasePerDay of what is left.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Aquascape|Tannins")
+	double TanninRemainingMg = 0.0;
+
+	/** Release rate of the remaining tannins, per day (a first-order rate constant, 0..1; from the definition). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Aquascape|Tannins")
+	double TanninReleasePerDay = 0.0;
+
+	/** Same item, placed the same way (placement only: the tannins are simulation state, not placement). */
 	bool operator==(const FAquariaScapeItemState& Other) const
 	{
 		return ItemId == Other.ItemId && DefinitionId == Other.DefinitionId && PositionCm == Other.PositionCm && YawDeg == Other.YawDeg && Scale == Other.Scale;

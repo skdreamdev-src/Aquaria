@@ -126,7 +126,7 @@ bool FAquariaTuningValidationTest::RunTest(const FString& Parameters)
 	FAquariaSimTuning Broken;
 	Broken.AssimilatedNitrogenFraction = 0.8;
 	Broken.FecalNitrogenFraction = 0.5;
-	Broken.MechanicalCaptureEfficiency = 1.5;
+	Broken.CloggedCaptureEfficiencyLoss = 1.5;
 	Broken.AmmoniaHalfSaturationMgNPerL = 0.0;
 	TArray<FString> BrokenErrors;
 	TestFalse(TEXT("Invalid tuning is rejected"), Broken.Validate(BrokenErrors));

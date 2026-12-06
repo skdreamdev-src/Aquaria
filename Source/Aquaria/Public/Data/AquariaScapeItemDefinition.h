@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "AquariaPlantState.h"
+#include "AquariaScapeState.h"
 #include "Data/AquariaDataTypes.h"
 #include "AquariaScapeItemDefinition.generated.h"
 
@@ -98,6 +99,21 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shape")
 	FLinearColor Color = FLinearColor(0.35f, 0.33f, 0.3f);
 
+	/**
+	 * Tannins a new item of scale 1 can release into the water, mg (driftwood; 0 for inert items).
+	 * An item holds this times the square of its scale when placed; the simulation then releases
+	 * them at TanninReleasePerDay, tinting the water (M11).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tannins", meta = (ClampMin = "0"))
+	double TanninMg = 0.0;
+
+	/**
+	 * Release rate of the item's remaining tannins, per day, 0..1: a first-order rate constant, so
+	 * 1 - e^(-rate x days) of what is left leaves in that time (0.03: about 3% a day; 1: 63% a day).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tannins", meta = (ClampMin = "0", ClampMax = "1"))
+	double TanninReleasePerDay = 0.0;
+
 	/** For plants: how the plant grows, copied into each planted item's simulation state. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Plant", meta = (EditCondition = "Category == EAquariaScapeCategory::Plant", EditConditionHides))
 	FAquariaPlantSpec PlantSpec;
@@ -109,6 +125,12 @@ public:
 
 	/** Rocks, driftwood and decorations: they stand on the substrate and may not overlap each other. */
 	bool IsHardscape() const { return !IsPlant(); }
+
+	/**
+	 * Gives a newly placed item its tannins: TanninMg times the square of its scale, times
+	 * RemainingFraction (1 for a new item; less for one soaked before it went in), and the release rate.
+	 */
+	void FillTannins(FAquariaScapeItemState& Item, double RemainingFraction = 1.0) const;
 
 	/** Appends a readable message for every invalid value. Returns true if the definition is valid. */
 	bool Validate(TArray<FString>& OutErrors) const;

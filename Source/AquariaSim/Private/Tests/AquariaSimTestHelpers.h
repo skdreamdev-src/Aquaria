@@ -26,6 +26,30 @@ namespace AquariaSimTest
 	inline constexpr int32 RingsSlot = 1;
 	inline constexpr int32 CarbonSlot = 2;
 
+	/** Activated carbon for tests (takes up dissolved organics), independent of Data/filter_media.json. Placeholder values. */
+	inline FAquariaMediaSlotSpec MakeCarbonSpec(double CapacityMg = 2000.0, double Efficiency = 0.5)
+	{
+		FAquariaMediaSlotSpec Carbon;
+		Carbon.MediaId = TEXT("media.example.activated_carbon");
+		Carbon.Process = EAquariaFilterProcess::Chemical;
+		Carbon.ChemicalTarget = EAquariaChemicalTarget::DissolvedOrganics;
+		Carbon.ChemicalCapacity = CapacityMg;
+		Carbon.ChemicalEfficiency = Efficiency;
+		return Carbon;
+	}
+
+	/** Zeolite for tests (takes up ammonium), independent of Data/filter_media.json. Placeholder values. */
+	inline FAquariaMediaSlotSpec MakeZeoliteSpec(double CapacityMgN = 300.0, double Efficiency = 0.5)
+	{
+		FAquariaMediaSlotSpec Zeolite;
+		Zeolite.MediaId = TEXT("media.example.zeolite");
+		Zeolite.Process = EAquariaFilterProcess::Chemical;
+		Zeolite.ChemicalTarget = EAquariaChemicalTarget::Ammonia;
+		Zeolite.ChemicalCapacity = CapacityMgN;
+		Zeolite.ChemicalEfficiency = Efficiency;
+		return Zeolite;
+	}
+
 	/**
 	 * A compact canister for tests, in simulation units. Kept independent of the content data
 	 * (Data/filter_models.json) so tests do not change when content is tuned. Values are placeholders.
@@ -49,10 +73,7 @@ namespace AquariaSimTest
 		Rings.Process = EAquariaFilterProcess::Biological;
 		Rings.BioCapacityMgNPerDay = bWithBiology ? 120.0 : 0.0;
 
-		FAquariaMediaSlotSpec Carbon;
-		Carbon.MediaId = TEXT("media.example.activated_carbon");
-		Carbon.Process = EAquariaFilterProcess::Chemical;
-		Carbon.ChemicalCapacity = 40.0;
+		FAquariaMediaSlotSpec Carbon = MakeCarbonSpec();
 
 		Spec.MediaSlots = { Sponge, Rings, Carbon };
 		return Spec;
@@ -184,7 +205,12 @@ namespace AquariaSimTest
 			&& Check(TEXT("SuspendedAlgaeMg"), W.SuspendedAlgaeMg, 0.0, Inf)
 			&& Check(TEXT("SuspendedAlgaeNMgN"), W.SuspendedAlgaeNMgN, 0.0, Inf)
 			&& Check(TEXT("AlgaeFilmMg"), Tank.AlgaeFilmMg, 0.0, Inf)
-			&& Check(TEXT("AlgaeFilmNMgN"), Tank.AlgaeFilmNMgN, 0.0, Inf);
+			&& Check(TEXT("AlgaeFilmNMgN"), Tank.AlgaeFilmNMgN, 0.0, Inf)
+			&& Check(TEXT("DissolvedOrganicsMg"), W.DissolvedOrganicsMg, 0.0, Inf);
+		for (const FAquariaScapeItemState& Item : Tank.ScapeItems)
+		{
+			bValid = bValid && Check(TEXT("Item.TanninRemainingMg"), Item.TanninRemainingMg, 0.0, Inf);
+		}
 		for (const FAquariaFishState& Fish : Tank.Fish)
 		{
 			bValid = bValid && Check(TEXT("Fish.PendingExcretionMgN"), Fish.PendingExcretionMgN, 0.0, Inf)
@@ -211,7 +237,8 @@ namespace AquariaSimTest
 					&& Check(TEXT("Slot.DebrisInertMg"), Slot.DebrisInertMg, 0.0, Inf)
 					&& Check(TEXT("Slot.DebrisOrganicNMgN"), Slot.DebrisOrganicNMgN, 0.0, Inf)
 					&& Check(TEXT("Slot.AobMaturity"), Slot.AobMaturity, 0.0, 1.0)
-					&& Check(TEXT("Slot.NobMaturity"), Slot.NobMaturity, 0.0, 1.0);
+					&& Check(TEXT("Slot.NobMaturity"), Slot.NobMaturity, 0.0, 1.0)
+					&& Check(TEXT("Slot.ChemicalLoad"), Slot.ChemicalLoad, 0.0, FMath::Max(Slot.ChemicalCapacity, 0.0) * (1.0 + 1e-9) + 1e-9);
 			}
 		}
 		return bValid;
@@ -246,6 +273,7 @@ namespace AquariaSimTest
 			&& Same(TEXT("SuspendedAlgaeNMgN"), A.Water.SuspendedAlgaeNMgN, B.Water.SuspendedAlgaeNMgN)
 			&& Same(TEXT("AlgaeFilmMg"), A.AlgaeFilmMg, B.AlgaeFilmMg)
 			&& Same(TEXT("AlgaeFilmNMgN"), A.AlgaeFilmNMgN, B.AlgaeFilmNMgN)
+			&& Same(TEXT("DissolvedOrganicsMg"), A.Water.DissolvedOrganicsMg, B.Water.DissolvedOrganicsMg)
 			&& Same(TEXT("Ledger.AddedAsFoodMgN"), A.Ledger.AddedAsFoodMgN, B.Ledger.AddedAsFoodMgN)
 			&& Same(TEXT("Ledger.BasalExcretionMgN"), A.Ledger.BasalExcretionMgN, B.Ledger.BasalExcretionMgN)
 			&& Same(TEXT("Ledger.AddedBySourceWaterMgN"), A.Ledger.AddedBySourceWaterMgN, B.Ledger.AddedBySourceWaterMgN)
@@ -259,7 +287,17 @@ namespace AquariaSimTest
 			&& Same(TEXT("Ledger.AddedByDeadFishMgN"), A.Ledger.AddedByDeadFishMgN, B.Ledger.AddedByDeadFishMgN)
 			&& Same(TEXT("Ledger.RemovedWithDeadFishMgN"), A.Ledger.RemovedWithDeadFishMgN, B.Ledger.RemovedWithDeadFishMgN)
 			&& A.Fish.Num() == B.Fish.Num() && A.Filters.Num() == B.Filters.Num() && A.Plants.Num() == B.Plants.Num()
-			&& A.DeadFish.Num() == B.DeadFish.Num() && A.Species.Num() == B.Species.Num();
+			&& A.DeadFish.Num() == B.DeadFish.Num() && A.Species.Num() == B.Species.Num() && A.ScapeItems.Num() == B.ScapeItems.Num();
+		for (int32 Index = 0; bSame && Index < A.ScapeItems.Num(); ++Index)
+		{
+			bSame = Same(TEXT("ScapeItem.TanninRemainingMg"), A.ScapeItems[Index].TanninRemainingMg, B.ScapeItems[Index].TanninRemainingMg)
+				&& Same(TEXT("ScapeItem.TanninReleasePerDay"), A.ScapeItems[Index].TanninReleasePerDay, B.ScapeItems[Index].TanninReleasePerDay);
+			if (bSame && A.ScapeItems[Index] != B.ScapeItems[Index])
+			{
+				OutDifference = FString::Printf(TEXT("Aquascape item %d: placement differs"), Index);
+				bSame = false;
+			}
+		}
 		for (int32 Index = 0; bSame && Index < A.DeadFish.Num(); ++Index)
 		{
 			const FAquariaDeadFish& DA = A.DeadFish[Index];
@@ -325,7 +363,16 @@ namespace AquariaSimTest
 					&& Same(TEXT("Slot.DebrisInertMg"), SA.DebrisInertMg, SB.DebrisInertMg)
 					&& Same(TEXT("Slot.DebrisOrganicNMgN"), SA.DebrisOrganicNMgN, SB.DebrisOrganicNMgN)
 					&& Same(TEXT("Slot.AobMaturity"), SA.AobMaturity, SB.AobMaturity)
-					&& Same(TEXT("Slot.NobMaturity"), SA.NobMaturity, SB.NobMaturity);
+					&& Same(TEXT("Slot.NobMaturity"), SA.NobMaturity, SB.NobMaturity)
+					&& Same(TEXT("Slot.ChemicalLoad"), SA.ChemicalLoad, SB.ChemicalLoad)
+					&& Same(TEXT("Slot.CaptureEfficiency"), SA.CaptureEfficiency, SB.CaptureEfficiency)
+					&& Same(TEXT("Slot.ChemicalCapacity"), SA.ChemicalCapacity, SB.ChemicalCapacity)
+					&& Same(TEXT("Slot.ChemicalEfficiency"), SA.ChemicalEfficiency, SB.ChemicalEfficiency);
+				if (bSame && (SA.ChemicalTarget != SB.ChemicalTarget || SA.MediaId != SB.MediaId))
+				{
+					OutDifference = FString::Printf(TEXT("Filter %d slot %d: medium or chemical target differs"), FilterIndex, SlotIndex);
+					bSame = false;
+				}
 			}
 		}
 		if (!bSame && OutDifference.IsEmpty())

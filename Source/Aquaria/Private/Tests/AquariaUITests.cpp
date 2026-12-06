@@ -128,7 +128,7 @@ bool FAquariaDebugTextContentTest::RunTest(const FString& Parameters)
 	const double SaturationPercent = 100.0 * 8.0 / AquariaUnits::OxygenSaturationMgPerL(25.0);
 	TestTrue(TEXT("Oxygen line: concentration and saturation"), Oxygen && Oxygen->Text.Contains(FString::Printf(TEXT("Oxygen 8.0 mg/L (%.0f%% of saturation)"), SaturationPercent)));
 	TestTrue(TEXT("Clarity is shown separately from chemistry"),
-		Oxygen && Oxygen->Text.Contains(FString::Printf(TEXT("Clarity %.0f%% (suspended solids 3.0 mg/L)"), FAquariaTankSimulator::GetClarityPercent(Tank.Water, Tuning))));
+		Oxygen && Oxygen->Text.Contains(FString::Printf(TEXT("Clarity %.0f%% (suspended solids 3.0 mg/L, organics 0.0 mg/L, tint lets 100%% through)"), FAquariaTankSimulator::GetClarityPercent(Tank.Water, Tuning))));
 
 	const FAquariaDebugLine* Filter = FindLine(Lines, TEXT("Filter filter.test_canister"));
 	TestTrue(TEXT("Filter line: flow, clogging, bacteria and power"),

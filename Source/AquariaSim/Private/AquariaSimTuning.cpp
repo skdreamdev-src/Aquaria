@@ -54,8 +54,10 @@ bool FAquariaSimTuning::Validate(TArray<FString>& OutErrors) const
 
 	CheckNonNegative(OutErrors, TEXT("OrganicDecayPerDay"), OrganicDecayPerDay);
 	CheckNonNegative(OutErrors, TEXT("DecayOxygenUseMgPerMg"), DecayOxygenUseMgPerMg);
+	CheckFraction(OutErrors, TEXT("DecayDissolvedOrganicsFraction"), DecayDissolvedOrganicsFraction);
+	CheckNonNegative(OutErrors, TEXT("DissolvedOrganicsBreakdownPerDay"), DissolvedOrganicsBreakdownPerDay);
+	CheckPositive(OutErrors, TEXT("TintScaleMgPerL"), TintScaleMgPerL);
 
-	CheckFraction(OutErrors, TEXT("MechanicalCaptureEfficiency"), MechanicalCaptureEfficiency);
 	CheckFraction(OutErrors, TEXT("CloggedCaptureEfficiencyLoss"), CloggedCaptureEfficiencyLoss);
 	CheckFraction(OutErrors, TEXT("MaxCloggingFlowLoss"), MaxCloggingFlowLoss);
 	CheckPositive(OutErrors, TEXT("CloggingFlowExponent"), CloggingFlowExponent);

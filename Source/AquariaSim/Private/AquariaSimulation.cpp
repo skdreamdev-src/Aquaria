@@ -3,6 +3,24 @@
 #include "AquariaStateValidation.h"
 #include "AquariaTankSimulator.h"
 
+namespace AquariaSimulationImpl
+{
+	/**
+	 * An item put again (moved, turned or resized) keeps the tannins it has left and their release
+	 * rate, which are simulation state; what is left scales with its size like a plant's mass
+	 * (with the square of its scale).
+	 * An item that became another definition takes what it is given.
+	 */
+	void KeepTannins(FAquariaScapeItemState& Item, const FAquariaScapeItemState& Old)
+	{
+		if (Item.DefinitionId == Old.DefinitionId)
+		{
+			Item.TanninRemainingMg = Old.TanninRemainingMg * (Old.Scale > 0.0 ? FMath::Square(Item.Scale / Old.Scale) : 1.0);
+			Item.TanninReleasePerDay = Old.TanninReleasePerDay;
+		}
+	}
+}
+
 bool FAquariaSimulation::AddTank(FAquariaTankState&& Tank)
 {
 	if (!Tank.TankId.IsValid())
@@ -184,7 +202,9 @@ bool FAquariaSimulation::PutScapeItem(const FGuid& TankId, const FAquariaScapeIt
 	}
 	if (Existing)
 	{
-		*Existing = Item;
+		FAquariaScapeItemState Kept = Item;
+		AquariaSimulationImpl::KeepTannins(Kept, *Existing);
+		*Existing = Kept;
 	}
 	else
 	{
@@ -446,7 +466,15 @@ bool FAquariaSimulation::SetScape(const FGuid& TankId, const TArray<FAquariaScap
 			FAquariaTankSimulator::RemovePlant(*Tank, Plant.ItemId);
 		}
 	}
-	Tank->ScapeItems = Items;
+	TArray<FAquariaScapeItemState> Kept = Items;
+	for (FAquariaScapeItemState& Item : Kept)
+	{
+		if (const FAquariaScapeItemState* Old = Tank->FindScapeItem(Item.ItemId))
+		{
+			AquariaSimulationImpl::KeepTannins(Item, *Old);
+		}
+	}
+	Tank->ScapeItems = MoveTemp(Kept);
 	Tank->bScapeFromSetup = false;
 	SyncPlants(TankId, PlantSpecs, NewPlantFullness);
 	return true;
@@ -461,6 +489,17 @@ bool FAquariaSimulation::CleanTankMedia(const FGuid& TankId, const FGuid& Filter
 		return false;
 	}
 	return FAquariaTankSimulator::CleanMedia(*Tank, Tuning, FilterId, SlotId, Method);
+}
+
+bool FAquariaSimulation::ReplaceTankMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, const FAquariaMediaSlotSpec& Medium)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("ReplaceTankMedia: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	return FAquariaTankSimulator::ReplaceMedia(*Tank, Tuning, FilterId, SlotId, Medium);
 }
 
 const FAquariaStepReport* FAquariaSimulation::FindLastReport(const FGuid& TankId) const

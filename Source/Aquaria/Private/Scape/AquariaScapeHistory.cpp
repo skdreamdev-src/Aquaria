@@ -32,19 +32,36 @@ void FAquariaScapeHistory::Record(const FAquariaScapeEdit& Edit)
 	}
 }
 
-void FAquariaScapeHistory::CommitUndo()
+namespace AquariaScapeHistoryImpl
 {
-	if (!Done.IsEmpty())
+	/** The side of an edit the item leaves takes its simulation state (M11: tannins), which time has changed since. */
+	void KeepSimulationState(TOptional<FAquariaScapeItemState>& Side, const FAquariaScapeItemState* ItemNow)
 	{
-		Undone.Add(Done.Pop());
+		if (Side.IsSet() && ItemNow && ItemNow->ItemId == Side->ItemId)
+		{
+			Side->TanninRemainingMg = ItemNow->TanninRemainingMg;
+			Side->TanninReleasePerDay = ItemNow->TanninReleasePerDay;
+		}
 	}
 }
 
-void FAquariaScapeHistory::CommitRedo()
+void FAquariaScapeHistory::CommitUndo(const FAquariaScapeItemState* ItemNow)
+{
+	if (!Done.IsEmpty())
+	{
+		FAquariaScapeEdit Edit = Done.Pop();
+		AquariaScapeHistoryImpl::KeepSimulationState(Edit.After, ItemNow);
+		Undone.Add(MoveTemp(Edit));
+	}
+}
+
+void FAquariaScapeHistory::CommitRedo(const FAquariaScapeItemState* ItemNow)
 {
 	if (!Undone.IsEmpty())
 	{
-		Done.Add(Undone.Pop());
+		FAquariaScapeEdit Edit = Undone.Pop();
+		AquariaScapeHistoryImpl::KeepSimulationState(Edit.Before, ItemNow);
+		Done.Add(MoveTemp(Edit));
 	}
 }
 
