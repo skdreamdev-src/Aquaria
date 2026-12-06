@@ -90,6 +90,7 @@ namespace AquariaHudTests
 			Callbacks.BuildCommand = [this](EAquariaBuildCommand Command) { Calls.Add(Call(Command)); };
 			Callbacks.TrimPlant = [this](const FGuid& ItemId) { Calls.Add(TEXT("trim ") + ItemId.ToString()); };
 			Callbacks.TrimAllPlants = [this]() { Calls.Add(TEXT("trim all")); };
+			Callbacks.ScrubGlass = [this]() { Calls.Add(TEXT("scrub")); };
 			return Callbacks;
 		}
 
@@ -330,6 +331,40 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	State.Plants.bCanTrimAny = false;
 	Hud->SetState(State);
 	TestFalse(TEXT("With nothing to trim, Trim all is greyed out"), FindButton(Hud, TEXT("Trim all"))->IsEnabled());
+
+	// Algae panel: no chip while all is well; the readings, drivers and the scrub button.
+	{
+		FAquariaAlgaeView& Algae = State.Algae;
+		Algae.bHasTank = true;
+		Algae.Band = EAquariaWaterBand::Safe;
+		Algae.Summary = FText::FromString(TEXT("A light algae film on the glass"));
+		Algae.Glass = { FText::FromString(TEXT("Glass")), FText::FromString(TEXT("12% coated")), EAquariaWaterBand::Safe, FText::FromString(TEXT("A light algae film on the glass; it is normal in a lit tank.")) };
+		Algae.Water = { FText::FromString(TEXT("Floating algae")), FText::FromString(TEXT("None to see")), EAquariaWaterBand::Safe, FText::FromString(TEXT("Floating algae die off faster than they multiply here.")) };
+		Algae.Growth = { FText::FromString(TEXT("Algae growth")), FText::FromString(TEXT("Steady")), EAquariaWaterBand::Safe, FText::FromString(TEXT("A thin film on the glass doubles in about 6 days.")) };
+		Algae.Drivers = { FText::FromString(TEXT("Light: on 10 hours a day.")) };
+		Algae.Notes = { FText::FromString(TEXT("Floating algae are too fine for filter sponges.")) };
+		Algae.bCanScrub = true;
+	}
+	State.Panel = EAquariaHudPanel::Algae;
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestFalse(TEXT("Algae have no chip while they need no attention"), AnyContains(Texts, TEXT("  Algae")));
+	TestTrue(TEXT("The algae panel shows the glass, the water, the growth and what drives it"), AnyContains(Texts, TEXT("12% coated")) && AnyContains(Texts, TEXT("None to see"))
+		&& AnyContains(Texts, TEXT("doubles in about 6 days")) && AnyContains(Texts, TEXT("on 10 hours a day")) && AnyContains(Texts, TEXT("too fine for filter sponges")));
+	TestTrue(TEXT("The toolbar has an algae button"), FindButton(Hud, TEXT("Algae")).IsValid());
+	const TSharedPtr<SButton> Scrub = FindButton(Hud, TEXT("Scrub glass"));
+	TestTrue(TEXT("Scrub glass is offered while there is a film"), Scrub.IsValid() && Scrub->IsEnabled());
+	TestTrue(TEXT("Scrubbing asks for it"), Hud->HandleAction(FAquariaHudAction::MakeScrubGlass()) && Recorder.Calls.Last() == TEXT("scrub"));
+	State.Algae.Band = EAquariaWaterBand::Caution;
+	State.Algae.Summary = FText::FromString(TEXT("Algae building up on the glass"));
+	State.Algae.Advice = FText::FromString(TEXT("Scrub the glass."));
+	State.Algae.bCanScrub = false;
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("While algae need attention the strip shows an algae chip"), AnyContains(Texts, TEXT("Algae")) && Texts.ContainsByPredicate([](const FString& T) { return T.EndsWith(TEXT("  Algae")); }));
+	TestTrue(TEXT("...and the panel its advice"), AnyContains(Texts, TEXT("Scrub the glass.")));
+	TestFalse(TEXT("With clean glass, Scrub glass is greyed out"), FindButton(Hud, TEXT("Scrub glass"))->IsEnabled());
+	State.Algae = FAquariaAlgaeView();
 	State.Panel = EAquariaHudPanel::Water;
 
 	// Feedback, problems and showcase mode.

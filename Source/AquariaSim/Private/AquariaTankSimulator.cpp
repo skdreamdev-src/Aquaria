@@ -37,6 +37,32 @@ namespace AquariaTankSimulatorImpl
 		return Factors;
 	}
 
+	/** Plant dry mass per litre of water, mg/L. */
+	double PlantMassPerL(const FAquariaTankState& Tank)
+	{
+		double MassMg = 0.0;
+		for (const FAquariaPlantState& Plant : Tank.Plants)
+		{
+			MassMg += FMath::Max(Plant.DryMassMg, 0.0);
+		}
+		return Tank.Water.ConcentrationPerL(MassMg);
+	}
+
+	/**
+	 * Logistic algae growth over one step, mg: as if SeedFraction of the capacity were always there
+	 * (spores), slowing as the mass nears the capacity, and never past it.
+	 */
+	double AlgaeGrowthMg(double MassMg, double CapacityMg, double SeedFraction, double RatePerDay, double DtDays)
+	{
+		if (CapacityMg <= 0.0 || !(RatePerDay > 0.0))
+		{
+			return 0.0;
+		}
+		const double Room = FMath::Clamp(1.0 - MassMg / CapacityMg, 0.0, 1.0);
+		const double Growth = RatePerDay * (FMath::Max(MassMg, 0.0) + FMath::Clamp(SeedFraction, 0.0, 1.0) * CapacityMg) * Room * DtDays;
+		return FMath::Clamp(Growth, 0.0, FMath::Max(CapacityMg - MassMg, 0.0));
+	}
+
 	/** Mass a fish can still eat right now, mg. */
 	double AppetiteMg(const FAquariaFishState& Fish, const FAquariaSimTuning& Tuning)
 	{
@@ -51,7 +77,7 @@ namespace AquariaTankSimulatorImpl
 		return FMath::Clamp(Maturity + (Growth - Starvation) * DtDays, 0.0, 1.0);
 	}
 
-	/** Captures suspended particulates in mechanical media, in series, limited by remaining capacity. */
+	/** Captures suspended particulates in mechanical media, in series, limited by remaining capacity. Floating algae pass through. */
 	void ApplyMechanicalFiltration(FAquariaWaterState& Water, FAquariaFilterState& Filter, const FAquariaSimTuning& Tuning, double PassFraction, FAquariaStepReport& Report)
 	{
 		const double Degradable0 = Water.SuspendedDegradableMg;
@@ -189,6 +215,8 @@ namespace AquariaTankSimulatorImpl
 		NitrogenAdded += SanitizeNonNegative(Water.NitriteMgN, Corrections);
 		NitrogenAdded += SanitizeNonNegative(Water.NitrateMgN, Corrections);
 		NitrogenAdded += SanitizeNonNegative(Water.SuspendedOrganicNMgN, Corrections);
+		NitrogenAdded += SanitizeNonNegative(Water.SuspendedAlgaeNMgN, Corrections);
+		SanitizeNonNegative(Water.SuspendedAlgaeMg, Corrections);
 		SanitizeNonNegative(Water.DissolvedOxygenMg, Corrections);
 		SanitizeNonNegative(Water.SuspendedDegradableMg, Corrections);
 		SanitizeNonNegative(Water.SuspendedInertMg, Corrections);
@@ -205,6 +233,8 @@ namespace AquariaTankSimulatorImpl
 		}
 		NitrogenAdded += SanitizeNonNegative(Tank.PlantLitterNMgN, Corrections);
 		SanitizeNonNegative(Tank.PlantLitterMg, Corrections);
+		NitrogenAdded += SanitizeNonNegative(Tank.AlgaeFilmNMgN, Corrections);
+		SanitizeNonNegative(Tank.AlgaeFilmMg, Corrections);
 		for (FAquariaFilterState& Filter : Tank.Filters)
 		{
 			SanitizeNonNegative(Filter.CurrentFlowLph, Corrections);
@@ -353,10 +383,11 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 		OxygenDemandMg += DecayedMass * Tuning.DecayOxygenUseMgPerMg;
 	}
 
-	// 3. Plants: growth limited by light, temperature, nitrogen and room, taking nitrogen from the
-	//    water (ammonia first, then nitrate) and releasing oxygen; respiration day and night; old
-	//    and overgrown leaves shed onto the substrate as litter, which rots into ammonia (step 2).
-	if (Tank.Plants.Num() > 0)
+	// 3. Plants and algae: growth limited by light, nitrogen and room (plants also by temperature,
+	//    algae also by competition from plants), taking nitrogen from the water (ammonia first, then
+	//    nitrate) and releasing oxygen; respiration day and night. Old and overgrown plant leaves and
+	//    dead algae film settle on the substrate as litter, which rots into ammonia (step 2); dead
+	//    floating algae become particulates.
 	{
 		const double Light = GetLightLevel(Tank, Tuning);
 		const double NitrogenFactor = PlantNitrogenFactor(Water, Tuning);
@@ -370,8 +401,16 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 			Growth[Index] = FMath::Max(Rate * Plant.DryMassMg * DtDays, 0.0);
 			NitrogenNeed += Growth[Index] * Plant.Spec.NitrogenFraction;
 		}
-		// Growth takes no more nitrogen than the water holds; when short, every plant grows less
-		// in proportion. The tiny margin keeps rounding from taking more than is there.
+		const FAquariaAlgaeGrowthFactors Algae = GetAlgaeGrowthFactors(Tank, Tuning, Light);
+		const double AlgaeNitrogenFraction = FMath::Clamp(Tuning.AlgaeNitrogenFraction, 0.0, 1.0);
+		const double FilmGrowth = AlgaeGrowthMg(Tank.AlgaeFilmMg, GetAlgaeFilmCapacityMg(Water, Tuning), Tuning.AlgaeFilmSeedFraction,
+			Tuning.AlgaeFilmMaxGrowthPerDay * Algae.Light * Algae.FilmNitrogen * Algae.Plants, DtDays);
+		const double GreenGrowth = AlgaeGrowthMg(Water.SuspendedAlgaeMg, FMath::Max(Tuning.AlgaeGreenCapacityMgPerL, 0.0) * Water.VolumeL, Tuning.AlgaeGreenSeedFraction,
+			Tuning.AlgaeGreenMaxGrowthPerDay * Algae.Light * Algae.GreenNitrogen * Algae.Plants, DtDays);
+		NitrogenNeed += (FilmGrowth + GreenGrowth) * AlgaeNitrogenFraction;
+
+		// Growth takes no more nitrogen than the water holds; when short, plants and algae all grow
+		// less in proportion. The tiny margin keeps rounding from taking more than is there.
 		const double Available = Water.AmmoniaMgN + Water.NitrateMgN;
 		const double Share = NitrogenNeed > Available && NitrogenNeed > 0.0 ? Available / NitrogenNeed * (1.0 - 1.0e-12) : 1.0;
 
@@ -399,12 +438,43 @@ FAquariaStepReport FAquariaTankSimulator::Step(FAquariaTankState& Tank, const FA
 			Report.PlantOxygenProducedMg += OxygenMg;
 			Report.PlantLitterShedMg += Shed;
 		}
-		const double FromAmmonia = FMath::Min(Uptake, Water.AmmoniaMgN);
-		const double FromNitrate = Uptake - FromAmmonia;
+
+		// Algae: die-off from the step's starting mass, keeping each pool's nitrogen share.
+		OxygenDemandMg += Tuning.AlgaeRespirationMgO2PerGramPerHour * ((Tank.AlgaeFilmMg + Water.SuspendedAlgaeMg) / MilligramsPerGram) * DtHours;
+		const double FilmDeathFraction = 1.0 - FMath::Exp(-FMath::Max(Tuning.AlgaeFilmLossPerDay, 0.0) * DtDays);
+		const double GreenDeathFraction = 1.0 - FMath::Exp(-FMath::Max(Tuning.AlgaeGreenLossPerDay, 0.0) * DtDays);
+		const double FilmDead = Tank.AlgaeFilmMg * FilmDeathFraction;
+		const double FilmDeadN = Tank.AlgaeFilmNMgN * FilmDeathFraction;
+		const double GreenDead = Water.SuspendedAlgaeMg * GreenDeathFraction;
+		const double GreenDeadN = Water.SuspendedAlgaeNMgN * GreenDeathFraction;
+
+		const double FilmGrown = FilmGrowth * Share;
+		const double GreenGrown = GreenGrowth * Share;
+		const double AlgaeUptake = (FilmGrown + GreenGrown) * AlgaeNitrogenFraction;
+		Tank.AlgaeFilmMg += FilmGrown - FilmDead;
+		Tank.AlgaeFilmNMgN += FilmGrown * AlgaeNitrogenFraction - FilmDeadN;
+		Water.SuspendedAlgaeMg += GreenGrown - GreenDead;
+		Water.SuspendedAlgaeNMgN += GreenGrown * AlgaeNitrogenFraction - GreenDeadN;
+		Tank.PlantLitterMg += FilmDead;
+		Tank.PlantLitterNMgN += FilmDeadN;
+		AddParticulates(Water, GreenDead, 0.0, GreenDeadN);
+
+		const double AlgaeOxygenMg = (FilmGrown + GreenGrown) * FMath::Max(Tuning.AlgaeOxygenPerDryMassMg, 0.0);
+		Water.DissolvedOxygenMg += AlgaeOxygenMg;
+		Report.AlgaeGrowthMg += FilmGrown + GreenGrown;
+		Report.AlgaeNitrogenUptakeMgN += AlgaeUptake;
+		Report.AlgaeOxygenProducedMg += AlgaeOxygenMg;
+		Report.AlgaeDiedMg += FilmDead + GreenDead;
+
+		// Ammonia first, then nitrate; the report splits each source between plants and algae.
+		const double TotalUptake = Uptake + AlgaeUptake;
+		const double FromAmmonia = FMath::Min(TotalUptake, Water.AmmoniaMgN);
+		const double FromNitrate = TotalUptake - FromAmmonia;
 		Water.AmmoniaMgN -= FromAmmonia;
 		Water.NitrateMgN -= FromNitrate;
-		Report.PlantAmmoniaUptakeMgN += FromAmmonia;
-		Report.PlantNitrateUptakeMgN += FromNitrate;
+		const double PlantPart = TotalUptake > 0.0 ? Uptake / TotalUptake : 0.0;
+		Report.PlantAmmoniaUptakeMgN += FromAmmonia * PlantPart;
+		Report.PlantNitrateUptakeMgN += FromNitrate * PlantPart;
 	}
 
 	// 4. Filtration: flow, mechanical capture, biological conversion. Chemical media: Phase 4.
@@ -552,6 +622,8 @@ void FAquariaTankSimulator::ApplyWaterChange(FAquariaTankState& Tank, const FAqu
 	Water.SuspendedDegradableMg *= Keep;
 	Water.SuspendedInertMg *= Keep;
 	Water.SuspendedOrganicNMgN *= Keep;
+	Water.SuspendedAlgaeMg *= Keep;
+	Water.SuspendedAlgaeNMgN *= Keep;
 
 	// Replacement water: dechlorinated, at tank temperature, oxygen-saturated; may carry nitrate.
 	const double AddedVolumeL = Water.VolumeL * F;
@@ -614,8 +686,83 @@ bool FAquariaTankSimulator::CleanMedia(FAquariaTankState& Tank, const FAquariaSi
 
 double FAquariaTankSimulator::GetClarityPercent(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning)
 {
-	const double Scale = FMath::Max(Tuning.ClaritySolidsScaleMgPerL, UE_SMALL_NUMBER);
-	return 100.0 * FMath::Exp(-Water.GetSuspendedSolidsMgPerL() / Scale);
+	return GetParticleClarityPercent(Water, Tuning) * GetAlgaeClarityPercent(Water, Tuning) / 100.0;
+}
+
+double FAquariaTankSimulator::GetParticleClarityPercent(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning)
+{
+	return 100.0 * FMath::Exp(-Water.GetSuspendedSolidsMgPerL() / FMath::Max(Tuning.ClaritySolidsScaleMgPerL, UE_SMALL_NUMBER));
+}
+
+double FAquariaTankSimulator::GetAlgaeClarityPercent(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning)
+{
+	return 100.0 * FMath::Exp(-Water.GetSuspendedAlgaeMgPerL() / FMath::Max(Tuning.ClarityAlgaeScaleMgPerL, UE_SMALL_NUMBER));
+}
+
+double FAquariaTankSimulator::GetLightHoursPerDay(const FAquariaSimTuning& Tuning)
+{
+	const double On = Tuning.LightsOnHour;
+	const double Off = Tuning.LightsOffHour;
+	if (!FMath::IsFinite(On) || !FMath::IsFinite(Off))
+	{
+		return 0.0;
+	}
+	// The same rule as IsLightOn: on from On until Off, over midnight when Off is earlier.
+	return FMath::Clamp(On <= Off ? Off - On : 24.0 - On + Off, 0.0, 24.0);
+}
+
+FAquariaAlgaeGrowthFactors FAquariaTankSimulator::GetAlgaeGrowthFactors(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double LightLevel)
+{
+	using namespace AquariaTankSimulatorImpl;
+	FAquariaAlgaeGrowthFactors Factors;
+	const double Level = FMath::IsFinite(LightLevel) ? FMath::Clamp(LightLevel, 0.0, 1.0) : 0.0;
+	Factors.Light = Level > 0.0 ? Level / (Level + FMath::Max(Tuning.AlgaeLightHalfSaturation, UE_SMALL_NUMBER)) : 0.0;
+	const double NitrogenMgNPerL = Tank.Water.ConcentrationPerL(Tank.Water.AmmoniaMgN + Tank.Water.NitrateMgN);
+	Factors.FilmNitrogen = FAquariaFiltration::Saturation(NitrogenMgNPerL, Tuning.AlgaeFilmNitrogenHalfSaturationMgNPerL);
+	Factors.GreenNitrogen = FAquariaFiltration::Saturation(NitrogenMgNPerL, Tuning.AlgaeGreenNitrogenHalfSaturationMgNPerL);
+	Factors.Plants = 1.0 / (1.0 + PlantMassPerL(Tank) / FMath::Max(Tuning.AlgaePlantHalfSuppressionMgPerL, UE_SMALL_NUMBER));
+	return Factors;
+}
+
+double FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+{
+	const FAquariaAlgaeGrowthFactors Factors = GetAlgaeGrowthFactors(Tank, Tuning, Tuning.LightIntensity);
+	return FMath::Max(Tuning.AlgaeFilmMaxGrowthPerDay, 0.0) * (GetLightHoursPerDay(Tuning) / 24.0) * Factors.Light * Factors.FilmNitrogen * Factors.Plants
+		- FMath::Max(Tuning.AlgaeFilmLossPerDay, 0.0);
+}
+
+double FAquariaTankSimulator::GetAlgaeGreenNetGrowthPerDay(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+{
+	const FAquariaAlgaeGrowthFactors Factors = GetAlgaeGrowthFactors(Tank, Tuning, Tuning.LightIntensity);
+	return FMath::Max(Tuning.AlgaeGreenMaxGrowthPerDay, 0.0) * (GetLightHoursPerDay(Tuning) / 24.0) * Factors.Light * Factors.GreenNitrogen * Factors.Plants
+		- FMath::Max(Tuning.AlgaeGreenLossPerDay, 0.0);
+}
+
+double FAquariaTankSimulator::GetAlgaeFilmCapacityMg(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning)
+{
+	return FMath::Max(Tuning.AlgaeFilmCapacityMgPerL, 0.0) * FMath::Max(Water.VolumeL, 0.0);
+}
+
+double FAquariaTankSimulator::GetAlgaeFilmCoverage(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+{
+	const double CapacityMg = GetAlgaeFilmCapacityMg(Tank.Water, Tuning);
+	return CapacityMg > 0.0 ? FMath::Clamp(Tank.AlgaeFilmMg / CapacityMg, 0.0, 1.0) : 0.0;
+}
+
+double FAquariaTankSimulator::ScrubGlass(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
+{
+	using namespace AquariaTankSimulatorImpl;
+	const double Fraction = FMath::IsFinite(Tuning.AlgaeScrubRemovedFraction) ? FMath::Clamp(Tuning.AlgaeScrubRemovedFraction, 0.0, 1.0) : 0.0;
+	const double LooseMg = Tank.AlgaeFilmMg * Fraction;
+	if (!(LooseMg > 0.0))
+	{
+		return 0.0;
+	}
+	const double LooseN = FMath::Min(Tank.AlgaeFilmNMgN * Fraction, Tank.AlgaeFilmNMgN);
+	Tank.AlgaeFilmMg -= LooseMg;
+	Tank.AlgaeFilmNMgN -= LooseN;
+	AddParticulates(Tank.Water, LooseMg, 0.0, LooseN);
+	return LooseMg;
 }
 
 bool FAquariaTankSimulator::IsLightOn(double HourOfDay, const FAquariaSimTuning& Tuning)

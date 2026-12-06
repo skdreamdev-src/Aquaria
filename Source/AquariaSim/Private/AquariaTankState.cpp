@@ -18,7 +18,7 @@ double FAquariaTankState::GetSystemNitrogenMgN() const
 	{
 		Total += Plant.NitrogenMgN;
 	}
-	return Total + PlantLitterNMgN;
+	return Total + PlantLitterNMgN + AlgaeFilmNMgN;
 }
 
 FAquariaFilterState* FAquariaTankState::FindFilter(const FGuid& FilterId)
@@ -46,5 +46,9 @@ void FAquariaStepReport::Accumulate(const FAquariaStepReport& Other)
 	PlantGrowthMg += Other.PlantGrowthMg;
 	PlantOxygenProducedMg += Other.PlantOxygenProducedMg;
 	PlantLitterShedMg += Other.PlantLitterShedMg;
+	AlgaeGrowthMg += Other.AlgaeGrowthMg;
+	AlgaeNitrogenUptakeMgN += Other.AlgaeNitrogenUptakeMgN;
+	AlgaeOxygenProducedMg += Other.AlgaeOxygenProducedMg;
+	AlgaeDiedMg += Other.AlgaeDiedMg;
 	Steps += Other.Steps;
 }

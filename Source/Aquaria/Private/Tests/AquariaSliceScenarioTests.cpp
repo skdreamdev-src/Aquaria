@@ -12,6 +12,7 @@
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
 #include "AquariaTankSimulator.h"
+#include "AquariaWaterGuidance.h"
 #include "Engine/Level.h"
 #include "Engine/World.h"
 #include "Tank/AquariaFilterComponent.h"
@@ -132,6 +133,11 @@ namespace AquariaSliceScenario
 		double FlowLph = 0.0;
 		double CloggingPercent = 0.0;
 		double MaturityPercent = 0.0;
+		/** Share of the glass the algae film covers, %. */
+		double GlassAlgaePercent = 0.0;
+		/** Floating algae, mg/L, and the clarity they alone would leave, %. */
+		double GreenAlgaeMgPerL = 0.0;
+		double GreenClarityPercent = 100.0;
 	};
 
 	FReading Read(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning)
@@ -143,6 +149,9 @@ namespace AquariaSliceScenario
 		Reading.NitrateNO3 = NitrateNO3(Tank.Water);
 		Reading.OxygenMgPerL = Tank.Water.GetDissolvedOxygenMgPerL();
 		Reading.ClarityPercent = FAquariaTankSimulator::GetClarityPercent(Tank.Water, Tuning);
+		Reading.GlassAlgaePercent = 100.0 * FAquariaTankSimulator::GetAlgaeFilmCoverage(Tank, Tuning);
+		Reading.GreenAlgaeMgPerL = Tank.Water.GetSuspendedAlgaeMgPerL();
+		Reading.GreenClarityPercent = FAquariaTankSimulator::GetAlgaeClarityPercent(Tank.Water, Tuning);
 		if (Tank.Filters.Num() > 0)
 		{
 			const FAquariaFilterState& Filter = Tank.Filters[0];
@@ -155,9 +164,10 @@ namespace AquariaSliceScenario
 
 	FString Describe(const FReading& Reading)
 	{
-		return FString::Printf(TEXT("Day %4.1f: ammonia %.3f, nitrite %.3f, nitrate %.1f mg/L | O2 %.2f mg/L | clarity %.0f%% | flow %.0f L/h, clogging %.0f%% | bacteria %.0f%% mature"),
+		return FString::Printf(TEXT("Day %4.1f: ammonia %.3f, nitrite %.3f, nitrate %.1f mg/L | O2 %.2f mg/L | clarity %.0f%% | flow %.0f L/h, clogging %.0f%% | bacteria %.0f%% mature | glass algae %.0f%%, floating algae %.2f mg/L (%.0f%% clear)"),
 			Reading.Day, Reading.AmmoniaNH3, Reading.NitriteNO2, Reading.NitrateNO3, Reading.OxygenMgPerL,
-			Reading.ClarityPercent, Reading.FlowLph, Reading.CloggingPercent, Reading.MaturityPercent);
+			Reading.ClarityPercent, Reading.FlowLph, Reading.CloggingPercent, Reading.MaturityPercent,
+			Reading.GlassAlgaePercent, Reading.GreenAlgaeMgPerL, Reading.GreenClarityPercent);
 	}
 
 	/** What happened over a run. */
@@ -193,12 +203,15 @@ namespace AquariaSliceScenario
 		return false;
 	}
 
+	/** Player care at the start of a day of RunDays (DayIndex counts from 0). */
+	using FDailyCare = TFunction<void(FAquariaTankState& Tank, int32 DayIndex)>;
+
 	/**
-	 * Runs whole days in fixed steps, feeding one portion at each feeding hour (when bFeed). Records
-	 * the extremes of every step and checks the nitrogen balance at the end of every day. The tank's
-	 * clock must be on a whole hour.
+	 * Runs whole days in fixed steps, feeding one portion at each feeding hour (when bFeed) and
+	 * giving Care at the start of every day. Records the extremes of every step and checks the
+	 * nitrogen balance at the end of every day. The tank's clock must be on a whole hour.
 	 */
-	FRun RunDays(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FSliceTank& Slice, int32 Days, bool bFeed = true)
+	FRun RunDays(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FSliceTank& Slice, int32 Days, bool bFeed = true, const FDailyCare& Care = nullptr)
 	{
 		FRun Run;
 		Run.Daily.Add(Read(Tank, Tuning));
@@ -208,6 +221,10 @@ namespace AquariaSliceScenario
 
 		for (int32 DayIndex = 0; DayIndex < Days; ++DayIndex)
 		{
+			if (Care)
+			{
+				Care(Tank, DayIndex);
+			}
 			for (int32 HourIndex = 0; HourIndex < 24; ++HourIndex)
 			{
 				if (bFeed && IsFeedingHour(Tank))
@@ -244,7 +261,8 @@ namespace AquariaSliceScenario
 		}
 		Run.ThroughputMgN = (Tank.Ledger.AddedAsFoodMgN - LedgerStart.AddedAsFoodMgN)
 			+ (Tank.Ledger.BasalExcretionMgN - LedgerStart.BasalExcretionMgN)
-			+ (Tank.Ledger.AddedBySourceWaterMgN - LedgerStart.AddedBySourceWaterMgN);
+			+ (Tank.Ledger.AddedBySourceWaterMgN - LedgerStart.AddedBySourceWaterMgN)
+			+ (Tank.Ledger.RemovedByWaterChangeMgN - LedgerStart.RemovedByWaterChangeMgN);
 		return Run;
 	}
 
@@ -422,6 +440,145 @@ bool FAquariaSliceMaintenanceTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Ammonia rises after a tap-water rinse (peak at least 1.5x the untouched tank's)"), TapRun.MaxAmmoniaNH3 >= 1.5 * UntouchedRun.MaxAmmoniaNH3);
 		TestTrue(TEXT("Nitrite rises after a tap-water rinse"), TapRun.MaxNitriteNO2 > UntouchedRun.MaxNitriteNO2);
 		TestModelHealthy(*this, TEXT("After the tap-water rinse"), TapRun, Tank);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSliceAlgaeTest, "Aquaria.Scenario.SliceTankAlgae", AquariaTest::Flags)
+
+bool FAquariaSliceAlgaeTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSliceScenario;
+	FSliceTank Slice;
+	if (!LoadSliceTank(*this, Slice))
+	{
+		return false;
+	}
+	const FAquariaSimTuning Tuning;
+	const FAquariaWaterGuidance Guidance;
+	const FGuid FilterId = Slice.Start.Filters[0].FilterId;
+	const FGuid SpongeId = Slice.Start.Filters[0].MediaSlots[Slice.SpongeSlot].SlotId;
+	const auto WeeklyWaterChange = [&Tuning](FAquariaTankState& Tank, int32 DayIndex)
+	{
+		if (DayIndex > 0 && DayIndex % 7 == 0)
+		{
+			FAquariaTankSimulator::ApplyWaterChange(Tank, Tuning, 0.3);
+		}
+	};
+	const auto LowestGreenClarity = [](const FRun& Run)
+	{
+		double Lowest = 100.0;
+		for (const FReading& Reading : Run.Daily)
+		{
+			Lowest = FMath::Min(Lowest, Reading.GreenClarityPercent);
+		}
+		return Lowest;
+	};
+
+	// The slice as a diligent player keeps it (feeding only): its plants hold algae back, but in a
+	// month a film shows on the glass. Its water does not turn green.
+	FAquariaTankState Planted = Slice.Start;
+	const FRun PlantedRun = RunDays(Planted, Tuning, Slice, 30);
+	LogDays(*this, TEXT("Planted, fed only:"), PlantedRun, { 7, 14, 21, 30 });
+
+	// The slice with a 30% water change every week.
+	FAquariaTankState PlantedChanged = Slice.Start;
+	const FRun PlantedChangedRun = RunDays(PlantedChanged, Tuning, Slice, 30, true, WeeklyWaterChange);
+	LogDays(*this, TEXT("Planted, weekly water changes:"), PlantedChangedRun, { 14, 30 });
+
+	// The same tank with its plants taken out, fed only, for two months.
+	FAquariaTankState Bare = Slice.Start;
+	Bare.Plants.Reset();
+	const FRun BareRun = RunDays(Bare, Tuning, Slice, 30);
+	LogDays(*this, TEXT("No plants, fed only:"), BareRun, { 7, 14, 21, 30 });
+	const FAquariaTankState BareMonth = Bare;
+	const FRun BareLaterRun = RunDays(Bare, Tuning, Slice, 30);
+	LogDays(*this, TEXT("No plants, fed only:"), BareLaterRun, { 15, 30 });
+
+	// Without plants, with a 30% water change every week.
+	FAquariaTankState Changed = Slice.Start;
+	Changed.Plants.Reset();
+	const FRun ChangedRun = RunDays(Changed, Tuning, Slice, 60, true, WeeklyWaterChange);
+	LogDays(*this, TEXT("No plants, weekly water changes:"), ChangedRun, { 14, 30, 45, 60 });
+
+	if (!TestTrue(TEXT("A reading for every day"), PlantedRun.Daily.Num() == 31 && PlantedChangedRun.Daily.Num() == 31 && BareRun.Daily.Num() == 31
+		&& BareLaterRun.Daily.Num() == 31 && ChangedRun.Daily.Num() == 61))
+	{
+		return false;
+	}
+	TestModelHealthy(*this, TEXT("Planted"), PlantedRun, Planted);
+	TestModelHealthy(*this, TEXT("Planted, water changes"), PlantedChangedRun, PlantedChanged);
+	TestModelHealthy(*this, TEXT("No plants, first month"), BareRun, BareMonth);
+	TestModelHealthy(*this, TEXT("No plants, second month"), BareLaterRun, Bare);
+	TestModelHealthy(*this, TEXT("No plants, water changes"), ChangedRun, Changed);
+
+	const double PlantedFilm = PlantedRun.Daily[30].GlassAlgaePercent;
+	TestTrue(FString::Printf(TEXT("A kept planted tank shows an algae film on the glass within a month (%.0f%%)"), PlantedFilm), PlantedFilm >= 5.0);
+	TestTrue(TEXT("...its plants holding it back (under 40%)"), PlantedFilm < 40.0);
+	TestTrue(FString::Printf(TEXT("...and its water does not turn green (lowest %.1f%% clear of algae)"), LowestGreenClarity(PlantedRun)), LowestGreenClarity(PlantedRun) >= 95.0);
+	TestTrue(TEXT("Weekly water changes slow the film (less nitrate to feed on)"), PlantedChangedRun.Daily[30].GlassAlgaePercent < PlantedFilm);
+	TestTrue(FString::Printf(TEXT("Without plants the glass coats at least 3x faster (%.0f%% on day 30)"), BareRun.Daily[30].GlassAlgaePercent), BareRun.Daily[30].GlassAlgaePercent >= 3.0 * PlantedFilm);
+	TestTrue(TEXT("Without plants or water changes the water stays clear of algae for a month"), BareRun.Daily[30].GreenClarityPercent > 90.0);
+	TestTrue(FString::Printf(TEXT("...but turns green within two months (%.0f%% clear of algae on day 60)"), BareLaterRun.Daily[30].GreenClarityPercent),
+		BareLaterRun.Daily[30].GreenClarityPercent < Guidance.ClarityHazyPercent);
+	TestTrue(FString::Printf(TEXT("Weekly water changes keep a tank without plants from turning green for two months (lowest %.0f%%)"), LowestGreenClarity(ChangedRun)), LowestGreenClarity(ChangedRun) >= 90.0);
+	TestTrue(TEXT("...and slow the film"), ChangedRun.Daily[30].GlassAlgaePercent < BareRun.Daily[30].GlassAlgaePercent);
+
+	// Recovering from green water: plants back in, the sponge rinsed and the glass scrubbed, then a
+	// 50% water change every week. (Floating algae pass through filter sponges.)
+	{
+		FAquariaTankState Recovering = Bare;
+		const FRun RecoveryRun = RunDays(Recovering, Tuning, Slice, 21, true, [&](FAquariaTankState& Tank, int32 DayIndex)
+		{
+			if (DayIndex == 0)
+			{
+				for (const FAquariaPlantState& Plant : Slice.Start.Plants)
+				{
+					const FAquariaScapeItemState* Item = Tank.FindScapeItem(Plant.ItemId);
+					FAquariaTankSimulator::AddPlant(Tank, Plant.ItemId, Plant.Spec, Item ? Item->Scale : 1.0, Plant.GetFullness());
+				}
+				FAquariaTankSimulator::CleanMedia(Tank, Tuning, FilterId, SpongeId, EAquariaMediaCleaning::GentleRinseInTankWater);
+				FAquariaTankSimulator::ScrubGlass(Tank, Tuning);
+			}
+			if (DayIndex % 7 == 0)
+			{
+				FAquariaTankSimulator::ApplyWaterChange(Tank, Tuning, 0.5);
+			}
+		});
+		LogDays(*this, TEXT("Recovering:"), RecoveryRun, { 1, 3, 7, 14, 21 });
+		TestModelHealthy(*this, TEXT("Recovering"), RecoveryRun, Recovering);
+		TestTrue(FString::Printf(TEXT("Plants and weekly water changes clear green water within three weeks (%.0f%% clear of algae)"), RecoveryRun.Daily[21].GreenClarityPercent),
+			RecoveryRun.Daily[21].GreenClarityPercent >= Guidance.ClarityHazyPercent);
+	}
+
+	// Scrubbing the month-old film of the tank without plants: the loose algae cloud the water
+	// until the filter catches them. A full sponge cannot; rinsed first, it clears them in hours.
+	{
+		FAquariaTankState RinsedOnly = BareMonth;
+		FAquariaTankSimulator::CleanMedia(RinsedOnly, Tuning, FilterId, SpongeId, EAquariaMediaCleaning::GentleRinseInTankWater);
+		FAquariaTankState RinsedScrubbed = RinsedOnly;
+		FAquariaTankState Clogged = BareMonth;
+		const double Loose = FAquariaTankSimulator::ScrubGlass(RinsedScrubbed, Tuning);
+		FAquariaTankSimulator::ScrubGlass(Clogged, Tuning);
+		const FReading Before = Read(RinsedOnly, Tuning);
+		const FReading After = Read(RinsedScrubbed, Tuning);
+		AddInfo(FString::Printf(TEXT("Scrubbed %.0f mg of algae loose: %s"), Loose, *Describe(After)));
+		for (int32 Step = 0; Step < 6 * StepsPerHour; ++Step)
+		{
+			FAquariaTankSimulator::Step(RinsedOnly, Tuning, StepSeconds);
+			FAquariaTankSimulator::Step(RinsedScrubbed, Tuning, StepSeconds);
+			FAquariaTankSimulator::Step(Clogged, Tuning, StepSeconds);
+		}
+		const FReading RinsedOnlyLater = Read(RinsedOnly, Tuning);
+		const FReading ScrubbedLater = Read(RinsedScrubbed, Tuning);
+		const FReading CloggedLater = Read(Clogged, Tuning);
+		AddInfo(FString::Printf(TEXT("6 h later, sponge rinsed, glass scrubbed: %s"), *Describe(ScrubbedLater)));
+		AddInfo(FString::Printf(TEXT("6 h later, sponge rinsed, glass not scrubbed: %s"), *Describe(RinsedOnlyLater)));
+		AddInfo(FString::Printf(TEXT("6 h later, sponge full, glass scrubbed: %s"), *Describe(CloggedLater)));
+		TestTrue(TEXT("Scrubbing knocks most of the film loose"), After.GlassAlgaePercent < 0.2 * Before.GlassAlgaePercent);
+		TestTrue(TEXT("...clouding the water noticeably (at least 10 points)"), After.ClarityPercent < Before.ClarityPercent - 10.0);
+		TestTrue(TEXT("A rinsed sponge catches the loose algae within 6 hours"), ScrubbedLater.ClarityPercent > RinsedOnlyLater.ClarityPercent - 2.0);
+		TestTrue(TEXT("A full sponge cannot: the water stays cloudier"), CloggedLater.ClarityPercent < ScrubbedLater.ClarityPercent - 10.0);
 	}
 	return true;
 }

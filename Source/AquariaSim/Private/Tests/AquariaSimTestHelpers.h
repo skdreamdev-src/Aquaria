@@ -111,6 +111,14 @@ namespace AquariaSimTest
 		}
 	}
 
+	/** Tuning in which algae never grow, for tests that isolate another process (algae have their own tests). */
+	inline FAquariaSimTuning WithoutAlgae(FAquariaSimTuning Tuning = FAquariaSimTuning())
+	{
+		Tuning.AlgaeFilmMaxGrowthPerDay = 0.0;
+		Tuning.AlgaeGreenMaxGrowthPerDay = 0.0;
+		return Tuning;
+	}
+
 	/** Runs whole fixed steps covering Seconds of game time. */
 	inline FAquariaStepReport RunFor(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double Seconds, double Step = StepSeconds)
 	{
@@ -145,7 +153,11 @@ namespace AquariaSimTest
 			&& Check(TEXT("SuspendedInertMg"), W.SuspendedInertMg, 0.0, Inf)
 			&& Check(TEXT("SuspendedOrganicNMgN"), W.SuspendedOrganicNMgN, 0.0, Inf)
 			&& Check(TEXT("PlantLitterMg"), Tank.PlantLitterMg, 0.0, Inf)
-			&& Check(TEXT("PlantLitterNMgN"), Tank.PlantLitterNMgN, 0.0, Inf);
+			&& Check(TEXT("PlantLitterNMgN"), Tank.PlantLitterNMgN, 0.0, Inf)
+			&& Check(TEXT("SuspendedAlgaeMg"), W.SuspendedAlgaeMg, 0.0, Inf)
+			&& Check(TEXT("SuspendedAlgaeNMgN"), W.SuspendedAlgaeNMgN, 0.0, Inf)
+			&& Check(TEXT("AlgaeFilmMg"), Tank.AlgaeFilmMg, 0.0, Inf)
+			&& Check(TEXT("AlgaeFilmNMgN"), Tank.AlgaeFilmNMgN, 0.0, Inf);
 		for (const FAquariaFishState& Fish : Tank.Fish)
 		{
 			bValid = bValid && Check(TEXT("Fish.PendingExcretionMgN"), Fish.PendingExcretionMgN, 0.0, Inf)
@@ -193,6 +205,10 @@ namespace AquariaSimTest
 			&& Same(TEXT("SuspendedOrganicNMgN"), A.Water.SuspendedOrganicNMgN, B.Water.SuspendedOrganicNMgN)
 			&& Same(TEXT("PlantLitterMg"), A.PlantLitterMg, B.PlantLitterMg)
 			&& Same(TEXT("PlantLitterNMgN"), A.PlantLitterNMgN, B.PlantLitterNMgN)
+			&& Same(TEXT("SuspendedAlgaeMg"), A.Water.SuspendedAlgaeMg, B.Water.SuspendedAlgaeMg)
+			&& Same(TEXT("SuspendedAlgaeNMgN"), A.Water.SuspendedAlgaeNMgN, B.Water.SuspendedAlgaeNMgN)
+			&& Same(TEXT("AlgaeFilmMg"), A.AlgaeFilmMg, B.AlgaeFilmMg)
+			&& Same(TEXT("AlgaeFilmNMgN"), A.AlgaeFilmNMgN, B.AlgaeFilmNMgN)
 			&& Same(TEXT("Ledger.AddedAsFoodMgN"), A.Ledger.AddedAsFoodMgN, B.Ledger.AddedAsFoodMgN)
 			&& Same(TEXT("Ledger.BasalExcretionMgN"), A.Ledger.BasalExcretionMgN, B.Ledger.BasalExcretionMgN)
 			&& Same(TEXT("Ledger.AddedBySourceWaterMgN"), A.Ledger.AddedBySourceWaterMgN, B.Ledger.AddedBySourceWaterMgN)

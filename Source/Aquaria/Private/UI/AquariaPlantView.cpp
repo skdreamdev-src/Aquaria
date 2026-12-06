@@ -154,10 +154,7 @@ FText AquariaPlantView::HourText(double HourOfDay)
 
 FText AquariaPlantView::LightSchedule(double SimSeconds, const FAquariaSimTuning& Tuning)
 {
-	// Hours the light is on each day, by the simulation's rule (FAquariaTankSimulator::IsLightOn).
-	const double On = Tuning.LightsOnHour;
-	const double Off = Tuning.LightsOffHour;
-	const double HoursOn = On <= Off ? Off - On : (24.0 - On) + Off;
+	const double HoursOn = FAquariaTankSimulator::GetLightHoursPerDay(Tuning);
 	if (!(HoursOn > 0.0) || !(Tuning.LightIntensity > 0.0))
 	{
 		return LOCTEXT("LightNever", "Light off all day");

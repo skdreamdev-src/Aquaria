@@ -274,7 +274,7 @@ bool FAquariaPlantTrimTest::RunTest(const FString& Parameters)
 		Rotting.PlantLitterMg = 1000.0;
 		Rotting.PlantLitterNMgN = 30.0;
 		const double SystemBefore = Rotting.GetSystemNitrogenMgN();
-		RunFor(Rotting, Tuning, Day);
+		RunFor(Rotting, WithoutAlgae(Tuning), Day); // dead algae film would add to the litter
 		const double Kept = FMath::Exp(-Tuning.PlantLitterDecayPerDay);
 		TestEqual(TEXT("A day of rot leaves exp(-rate) of the litter"), Rotting.PlantLitterMg, 1000.0 * Kept, 1e-6);
 		TestEqual(TEXT("...and of its nitrogen"), Rotting.PlantLitterNMgN, 30.0 * Kept, 1e-7);

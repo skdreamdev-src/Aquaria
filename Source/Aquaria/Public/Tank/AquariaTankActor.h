@@ -110,6 +110,17 @@ public:
 	/** The items construction offers (Setup.ScapeCatalog), or null. */
 	const UAquariaScapeCatalog* GetScapeCatalog() const { return Setup.ScapeCatalog; }
 
+	/**
+	 * The algae the tank is drawn with (placeholder look): how coated the glass and back panel are
+	 * (the film's coverage) and how green the water surface is (1 - the clarity floating algae
+	 * leave), each 0..1 in steps of 1/AlgaeLookSteps. Updated on simulation events, not per frame.
+	 */
+	double GetDrawnGlassAlgae() const { return DrawnGlassAlgae; }
+	double GetDrawnGreenWater() const { return DrawnGreenWater; }
+
+	/** The algae look changes in steps this fine (so materials update only now and then). */
+	static constexpr double AlgaeLookSteps = 50.0;
+
 	/** What the placement rules need for this tank, with its current aquascape. */
 	FAquariaScapeContext MakeScapeContext() const;
 
@@ -228,9 +239,11 @@ private:
 	/** A save replaced the tank's state: the fish and aquascape shown are rebuilt from it. */
 	void HandleTankReplaced(const FGuid& ReplacedTankId);
 	void HandleScapeChanged(const FGuid& ChangedTankId);
-	/** Steps ran or the tank changed (a trim): plants whose drawn height changed are redrawn. */
+	/** Steps ran or the tank changed (a trim, a scrub): plants whose drawn height changed are redrawn, and the algae look follows the state. */
 	void HandleTankStepped(const FGuid& SteppedTankId, const FAquariaStepReport& Report);
 	void HandleTankChanged(const FGuid& ChangedTankId);
+	/** Tints the glass, back panel and water surface by the state's algae when the drawn look changes by a step. */
+	void UpdateAlgaeLook(const FAquariaTankState& State, bool bForce = false);
 	/** A state that still takes its aquascape from the setup (an old save) gets Setup's starting aquascape. */
 	void TakeScapeFromSetupIfNeeded();
 	/** Gives every plant item of the state its definition's plant spec, planting those without a plant (older saves). */
@@ -368,6 +381,9 @@ private:
 	FDelegateHandle TankChangedHandle;
 	/** The height factor each growing plant was last drawn with, by item id. */
 	TMap<FGuid, double> DrawnHeightFactors;
+	/** See GetDrawnGlassAlgae and GetDrawnGreenWater. */
+	double DrawnGlassAlgae = 0.0;
+	double DrawnGreenWater = 0.0;
 	FAquariaScapeHistory ScapeHistory;
 	/** How many unknown aquascape items the last warning was logged for, so it is logged once per change. */
 	int32 LoggedUnknownScapeItems = 0;

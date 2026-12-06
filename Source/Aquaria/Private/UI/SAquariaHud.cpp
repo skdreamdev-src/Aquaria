@@ -354,6 +354,13 @@ FAquariaHudAction FAquariaHudAction::MakeTrimAllPlants()
 	return Action;
 }
 
+FAquariaHudAction FAquariaHudAction::MakeScrubGlass()
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ScrubGlass;
+	return Action;
+}
+
 FAquariaHudAction FAquariaHudAction::MakeOpenPanel(EAquariaHudPanel InPanel)
 {
 	FAquariaHudAction Action;
@@ -711,6 +718,9 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 	case EKind::TrimAllPlants:
 		if (Callbacks.TrimAllPlants) { Callbacks.TrimAllPlants(); }
 		break;
+	case EKind::ScrubGlass:
+		if (Callbacks.ScrubGlass) { Callbacks.ScrubGlass(); }
+		break;
 	}
 	if (Action.bNeedsConfirmation)
 	{
@@ -797,6 +807,11 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 		{
 			AddChip(FText::Format(LOCTEXT("PlantsChip", "Plants {0}"), FText::AsNumber(State.Plants.Plants.Num())), State.Plants.Band, EAquariaHudPanel::Plants, State.Plants.Summary);
 		}
+		// Algae are appearance: their chip shows only while they need attention.
+		if (AquariaHudImpl::IsConcern(State.Algae.Band))
+		{
+			AddChip(LOCTEXT("AlgaeChip", "Algae"), State.Algae.Band, EAquariaHudPanel::Algae, State.Algae.Summary);
+		}
 	}
 
 	Strip->AddSlot()
@@ -851,6 +866,8 @@ TSharedRef<SWidget> SAquariaHud::BuildToolbar()
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Fish ? EAquariaHudPanel::None : EAquariaHudPanel::Fish), State.Panel == EAquariaHudPanel::Fish));
 	Add(BuildActionButton(LOCTEXT("PlantsButton", "Plants"), LOCTEXT("PlantsButtonTip", "The plants in this tank: growth, what holds them back, and trimming."),
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Plants ? EAquariaHudPanel::None : EAquariaHudPanel::Plants), State.Panel == EAquariaHudPanel::Plants));
+	Add(BuildActionButton(LOCTEXT("AlgaeButton", "Algae"), LOCTEXT("AlgaeButtonTip", "Algae on the glass and in the water: what feeds them, and scrubbing the glass."),
+		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Algae ? EAquariaHudPanel::None : EAquariaHudPanel::Algae), State.Panel == EAquariaHudPanel::Algae));
 	Add(BuildActionButton(LOCTEXT("BuildButton", "Build"), LOCTEXT("BuildButtonTip", "Construction mode (B): place, move, turn and size rocks, driftwood and plants."),
 		FAquariaHudAction::MakeToggleBuild()), 16.0f);
 
@@ -927,6 +944,10 @@ TSharedRef<SWidget> SAquariaHud::BuildPanel()
 	case EAquariaHudPanel::Plants:
 		Title = LOCTEXT("PlantsTitle", "Plants");
 		Body = BuildPlantsPanel();
+		break;
+	case EAquariaHudPanel::Algae:
+		Title = LOCTEXT("AlgaeTitle", "Algae");
+		Body = BuildAlgaePanel();
 		break;
 	case EAquariaHudPanel::Fish:
 	default:
@@ -1261,6 +1282,67 @@ TSharedRef<SWidget> SAquariaHud::BuildPlantsPanel()
 	for (const FText& Effect : View.Effects)
 	{
 		Add(MakeText(Effect, 9, Text), 3.0f);
+	}
+	return Box;
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildAlgaePanel()
+{
+	using namespace AquariaHudStyle;
+	using namespace AquariaUIFormat;
+	const FAquariaAlgaeView& View = State.Algae;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+
+	if (!View.bHasTank)
+	{
+		Add(MakeText(View.Summary, 10, DimText), 0.0f);
+		return Box;
+	}
+
+	Add(SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MakeBadge(View.Band, BandLabel(View.Band))]
+		+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(View.Summary, 10)], 0.0f);
+	if (!View.Advice.IsEmpty())
+	{
+		Add(MakeText(View.Advice, 9, Advice), 4.0f);
+	}
+	Add(SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth()
+		[
+			BuildActionButton(LOCTEXT("ScrubButton", "Scrub glass"),
+				LOCTEXT("ScrubTip", "Scrape the algae film off the glass. It drifts in the water until the filter catches it."),
+				FAquariaHudAction::MakeScrubGlass(), false, View.bCanScrub)
+		], 8.0f);
+
+	for (const FAquariaAlgaeReadingView* Reading : { &View.Glass, &View.Water, &View.Growth })
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		CardBox->AddSlot().AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Reading->Label, 10, Text, true, false)]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))[MakeBadge(Reading->Band, Reading->Value)]
+		];
+		CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))
+		[
+			MakeText(Reading->Detail, 9, AquariaHudImpl::IsConcern(Reading->Band) ? Advice : DimText)
+		];
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f, 8.0f))[CardBox], 4.0f);
+	}
+
+	Add(MakeSectionTitle(LOCTEXT("AlgaeDriversTitle", "What drives them")), 4.0f);
+	for (const FText& Driver : View.Drivers)
+	{
+		Add(MakeText(Driver, 9, Text), 3.0f);
+	}
+	Add(MakeSectionTitle(LOCTEXT("AlgaeNotesTitle", "Good to know")), 6.0f);
+	for (const FText& Note : View.Notes)
+	{
+		Add(MakeText(Note, 9, DimText), 3.0f);
 	}
 	return Box;
 }

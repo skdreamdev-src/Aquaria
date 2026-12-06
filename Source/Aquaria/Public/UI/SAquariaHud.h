@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
+#include "UI/AquariaAlgaeView.h"
 #include "UI/AquariaConfirmGate.h"
 #include "UI/AquariaConstructionView.h"
 #include "UI/AquariaFilterView.h"
@@ -18,7 +19,8 @@ enum class EAquariaHudPanel : uint8
 	Water,
 	Filtration,
 	Fish,
-	Plants
+	Plants,
+	Algae
 };
 
 /** Everything the HUD widget shows. Built by AAquariaHUD from simulation state on events. */
@@ -42,6 +44,7 @@ struct AQUARIA_API FAquariaHudState
 	/** The selected fish (bFound false when none is selected). */
 	FAquariaFishDetailView FishDetail;
 	FAquariaPlantsView Plants;
+	FAquariaAlgaeView Algae;
 	/** Construction mode's panels (bActive false outside it). */
 	FAquariaConstructionView Construction;
 
@@ -82,7 +85,9 @@ struct AQUARIA_API FAquariaHudAction
 		/** Trim the plant of aquascape item ItemId. */
 		TrimPlant,
 		/** Trim every plant large enough. */
-		TrimAllPlants
+		TrimAllPlants,
+		/** Scrub the algae film off the glass. */
+		ScrubGlass
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -111,6 +116,7 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeBuildCommand(EAquariaBuildCommand Command);
 	static FAquariaHudAction MakeTrimPlant(const FGuid& ItemId);
 	static FAquariaHudAction MakeTrimAllPlants();
+	static FAquariaHudAction MakeScrubGlass();
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -131,14 +137,15 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(EAquariaBuildCommand)> BuildCommand;
 	TFunction<void(const FGuid& /*ItemId*/)> TrimPlant;
 	TFunction<void()> TrimAllPlants;
+	TFunction<void()> ScrubGlass;
 };
 
 /**
  * The game's UI over the aquarium, in Slate (no assets needed, so it builds and tests headless):
- *  - a compact status strip (top left): water, filter, fish and plant chips, each opening its
- *    panel, then the clock and the tank light;
+ *  - a compact status strip (top left): water, filter, fish and plant chips, and an algae chip
+ *    while algae need attention, each opening its panel, then the clock and the tank light;
  *  - a toolbar (bottom): panels, construction, feeding, pause, speed, save, load and hide-UI;
- *  - one detail panel at a time on the right (water quality, filtration, fish or plants), closed
+ *  - one detail panel at a time on the right (water quality, filtration, fish, plants or algae), closed
  *    by default so the aquarium stays dominant;
  *  - in construction mode: the aquascape items on the left, the item in hand or selected on the
  *    right (unless a detail panel is open) and the construction toolbar in place of the toolbar;
@@ -219,6 +226,7 @@ private:
 	TSharedRef<SWidget> BuildFiltrationPanel();
 	TSharedRef<SWidget> BuildFishPanel();
 	TSharedRef<SWidget> BuildPlantsPanel();
+	TSharedRef<SWidget> BuildAlgaePanel();
 	TSharedRef<SWidget> BuildConstructionToolbar();
 	TSharedRef<SWidget> BuildItemPanel();
 	TSharedRef<SWidget> BuildPropertiesPanel();

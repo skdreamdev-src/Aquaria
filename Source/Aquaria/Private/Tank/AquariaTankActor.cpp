@@ -1,6 +1,7 @@
 #include "Tank/AquariaTankActor.h"
 
 #include "Aquaria.h"
+#include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -43,6 +44,12 @@ namespace AquariaTankActorImpl
 	const FLinearColor StandColor(0.09f, 0.055f, 0.03f);
 	const FLinearColor GlassColor(0.80f, 0.95f, 1.0f);
 	const FLinearColor WaterSurfaceColor(0.45f, 0.75f, 0.85f);
+	// Algae (placeholder look until material work): a film tints the glass and back panel, green water the surface.
+	const FLinearColor AlgaeGlassColor(0.36f, 0.55f, 0.22f);
+	const FLinearColor AlgaeBackPanelColor(0.02f, 0.07f, 0.015f);
+	const FLinearColor GreenWaterSurfaceColor(0.22f, 0.55f, 0.18f);
+	/** How far a full coat moves the glass colour toward the algae colour (glass stays see-through). */
+	constexpr float MaxGlassAlgaeTint = 0.7f;
 	// Construction mode's translucent markers.
 	const FLinearColor GhostValidColor(0.35f, 1.0f, 0.55f);
 	const FLinearColor GhostInvalidColor(1.0f, 0.25f, 0.2f);
@@ -101,6 +108,15 @@ namespace AquariaTankActorImpl
 			{
 				Instance->SetVectorParameterValue(TEXT("Color"), Color);
 			}
+		}
+	}
+
+	/** Changes the colour of a material instance SetColor made (does nothing before it). */
+	void UpdateColor(UPrimitiveComponent* Component, const FLinearColor& Color)
+	{
+		if (UMaterialInstanceDynamic* Instance = Component ? Cast<UMaterialInstanceDynamic>(Component->GetMaterial(0)) : nullptr)
+		{
+			Instance->SetVectorParameterValue(TEXT("Color"), Color);
 		}
 	}
 
@@ -804,6 +820,7 @@ void AAquariaTankActor::StartSimulation()
 	if (const FAquariaTankState* Current = Simulation->FindTank(ActiveTankId))
 	{
 		StartFishSchool(*Current);
+		UpdateAlgaeLook(*Current, true);
 	}
 }
 
@@ -925,17 +942,22 @@ void AAquariaTankActor::HandleTankStepped(const FGuid& SteppedTankId, const FAqu
 
 void AAquariaTankActor::HandleTankChanged(const FGuid& ChangedTankId)
 {
-	if (ChangedTankId != ActiveTankId || !Setup.ScapeCatalog)
+	if (ChangedTankId != ActiveTankId)
 	{
 		return;
 	}
-	// Redraw only when a plant's drawn height moved by a step: growth is slow.
 	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
 	const FAquariaTankState* State = Simulation ? Simulation->FindTank(ActiveTankId) : nullptr;
 	if (!State)
 	{
 		return;
 	}
+	UpdateAlgaeLook(*State);
+	if (!Setup.ScapeCatalog)
+	{
+		return;
+	}
+	// Redraw only when a plant's drawn height moved by a step: growth is slow.
 	for (const FAquariaPlantState& Plant : State->Plants)
 	{
 		if (Plant.ItemId == HiddenScapeItem)
@@ -951,6 +973,30 @@ void AAquariaTankActor::HandleTankChanged(const FGuid& ChangedTankId)
 			return;
 		}
 	}
+}
+
+void AAquariaTankActor::UpdateAlgaeLook(const FAquariaTankState& State, bool bForce)
+{
+	using namespace AquariaTankActorImpl;
+	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	if (!Simulation)
+	{
+		return;
+	}
+	const FAquariaSimTuning& Tuning = Simulation->GetTuning();
+	const double Glass = FMath::RoundToDouble(FAquariaTankSimulator::GetAlgaeFilmCoverage(State, Tuning) * AlgaeLookSteps) / AlgaeLookSteps;
+	const double Green = FMath::RoundToDouble(FMath::Clamp(1.0 - FAquariaTankSimulator::GetAlgaeClarityPercent(State.Water, Tuning) / 100.0, 0.0, 1.0) * AlgaeLookSteps) / AlgaeLookSteps;
+	if (!bForce && Glass == DrawnGlassAlgae && Green == DrawnGreenWater)
+	{
+		return;
+	}
+	DrawnGlassAlgae = Glass;
+	DrawnGreenWater = Green;
+	const FLinearColor GlassTint = FLinearColor::LerpUsingHSV(GlassColor, AlgaeGlassColor, static_cast<float>(Glass) * MaxGlassAlgaeTint);
+	UpdateColor(LeftGlassMesh, GlassTint);
+	UpdateColor(RightGlassMesh, GlassTint);
+	UpdateColor(BackPanelMesh, FMath::Lerp(BackPanelColor, AlgaeBackPanelColor, static_cast<float>(Glass)));
+	UpdateColor(WaterSurfaceMesh, FMath::Lerp(WaterSurfaceColor, GreenWaterSurfaceColor, static_cast<float>(Green)));
 }
 
 void AAquariaTankActor::StopSimulation(bool bRemoveState)

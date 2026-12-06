@@ -10,7 +10,7 @@
 
 /**
  * Running record of nitrogen entering and leaving a tank's system (water, filter debris, fish
- * pending excretion and plants). Makes mass balance checkable: the change in system nitrogen
+ * pending excretion, plants, plant litter and algae). Makes mass balance checkable: the change in system nitrogen
  * always equals GetNetAddedMgN() over the same period.
  */
 USTRUCT(BlueprintType)
@@ -96,7 +96,7 @@ struct AQUARIASIM_API FAquariaTankState
 	TArray<FAquariaPlantState> Plants;
 
 	/**
-	 * Leaves plants shed, rotting on the substrate (dry mass), mg. Not suspended: litter does not
+	 * Leaves plants shed, and dead algae film, rotting on the substrate (dry mass), mg. Not suspended: litter does not
 	 * cloud the water, is not caught by filters and is not removed by water changes. It decomposes
 	 * into ammonia (FAquariaSimTuning::PlantLitterDecayPerDay).
 	 */
@@ -106,6 +106,19 @@ struct AQUARIASIM_API FAquariaTankState
 	/** Organic nitrogen in the plant litter, mg N. Becomes ammonia as the litter decomposes. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
 	double PlantLitterNMgN = 0.0;
+
+	/**
+	 * Algae film growing on the glass (dry mass), mg: it grows in the light on the water's
+	 * nitrogen, up to FAquariaSimTuning::AlgaeFilmCapacityMgPerL of tank volume, and dead film
+	 * settles as litter. Scrubbing the glass knocks it loose into the water as particulates.
+	 * Floating algae (green water) are in the water state.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
+	double AlgaeFilmMg = 0.0;
+
+	/** Nitrogen held in the algae film, mg N. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tank")
+	double AlgaeFilmNMgN = 0.0;
 
 	/**
 	 * True while the aquascape has not been set for this state: a save made before aquascapes were
@@ -126,7 +139,7 @@ struct AQUARIASIM_API FAquariaTankState
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tank")
 	int32 InvalidValueCorrections = 0;
 
-	/** Nitrogen in the tank system: water + trapped filter debris + fish pending excretion + plants + plant litter, mg N. */
+	/** Nitrogen in the tank system: water (with floating algae) + trapped filter debris + fish pending excretion + plants + plant litter + algae film, mg N. */
 	double GetSystemNitrogenMgN() const;
 
 	FAquariaFilterState* FindFilter(const FGuid& FilterId);
@@ -201,6 +214,22 @@ struct AQUARIASIM_API FAquariaStepReport
 	/** Dry mass of old and overgrown leaves plants shed (they settle on the substrate as litter). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	double PlantLitterShedMg = 0.0;
+
+	/** Dry mass algae grew (film on the glass and floating algae). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double AlgaeGrowthMg = 0.0;
+
+	/** Nitrogen (ammonia and nitrate) taken up by growing algae. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double AlgaeNitrogenUptakeMgN = 0.0;
+
+	/** Oxygen released by algae growing in the light. (Their respiration counts in OxygenConsumedMg.) */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double AlgaeOxygenProducedMg = 0.0;
+
+	/** Dry mass of algae that died: dead film settles as litter, dead floating algae become particulates. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
+	double AlgaeDiedMg = 0.0;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Report")
 	int32 Steps = 0;

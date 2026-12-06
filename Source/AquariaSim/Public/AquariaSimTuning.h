@@ -165,9 +165,13 @@ struct AQUARIASIM_API FAquariaSimTuning
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Oxygen")
 	double FlowReaerationPerTurnover = 0.1;
 
-	/** Suspended-solids concentration that lowers clarity to ~37%, mg/L: clarity = 100 x exp(-solids / scale). */
+	/** Suspended-solids concentration that lowers clarity to ~37%, mg/L: clarity = 100 x exp(-solids / scale - algae / algae scale). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Clarity")
 	double ClaritySolidsScaleMgPerL = 5.0;
+
+	/** Floating-algae concentration that alone lowers clarity to ~37% (green water), mg/L. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Clarity")
+	double ClarityAlgaeScaleMgPerL = 4.0;
 
 	// ---------------------------------------------------------------- Light (placeholder until lights are equipment, Phase 4)
 	/** Hour of the day the tank light switches on (0..24). */
@@ -222,6 +226,77 @@ struct AQUARIASIM_API FAquariaSimTuning
 	/** Trimming cuts a plant back to this share of full-grown. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Plants")
 	double TrimTargetFullness = 0.8;
+
+	// ---------------------------------------------------------------- Algae (BALANCING PLACEHOLDERS, see SIMULATION_MODEL.md section 5.1)
+	/** Light level (0..1 of full tank light) at which algae grow at half their saturating-light rate. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeLightHalfSaturation = 0.3;
+
+	/**
+	 * Plant dry mass per litre of water that halves algae growth, mg/L: plants compete with algae
+	 * for light and nitrogen (algae growth x 1 / (1 + plant mass per L / this)).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaePlantHalfSuppressionMgPerL = 140.0;
+
+	/** Nitrogen in algae dry mass, mg N per mg (algae are richer in nitrogen than plants). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeNitrogenFraction = 0.07;
+
+	/** Oxygen released per mg of dry mass algae grow, mg O2. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeOxygenPerDryMassMg = 1.2;
+
+	/** Algae respiration, day and night, mg O2 per gram of algae dry mass per hour. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeRespirationMgO2PerGramPerHour = 0.3;
+
+	/** Relative growth per day of light of the film on the glass, with saturating light, plenty of nitrogen, no plants and a thin film. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeFilmMaxGrowthPerDay = 1.6;
+
+	/** Inorganic nitrogen (ammonia + nitrate) giving the film half its maximum growth, mg N/L. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeFilmNitrogenHalfSaturationMgNPerL = 3.0;
+
+	/** Share of the film that dies per day, in any light (it settles as litter). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeFilmLossPerDay = 0.05;
+
+	/** Film that fully coats the glass, mg per litre of tank volume (logistic limit). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeFilmCapacityMgPerL = 3.0;
+
+	/**
+	 * Algae spores are always present: the film grows as if this share of a full coat were
+	 * already there (so it starts from nothing on clean glass).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeFilmSeedFraction = 0.01;
+
+	/** Share of the film a glass scrub knocks loose (the rest is in corners and seams). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeScrubRemovedFraction = 0.9;
+
+	/** Relative growth per day of light of floating algae, with saturating light, plenty of nitrogen and no plants. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeGreenMaxGrowthPerDay = 1.5;
+
+	/** Inorganic nitrogen giving floating algae half their maximum growth, mg N/L: they need nitrogen-rich water to bloom. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeGreenNitrogenHalfSaturationMgNPerL = 5.0;
+
+	/** Share of the floating algae that dies per day, in any light (they become particulates). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeGreenLossPerDay = 0.2;
+
+	/** Floating algae at which the water cannot hold more, mg/L (logistic limit). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeGreenCapacityMgPerL = 20.0;
+
+	/** As AlgaeFilmSeedFraction, for floating algae (a share of AlgaeGreenCapacityMgPerL). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Algae")
+	double AlgaeGreenSeedFraction = 0.001;
 
 	/** Returns true when every value is usable; otherwise appends one message per problem. */
 	bool Validate(TArray<FString>& OutErrors) const;

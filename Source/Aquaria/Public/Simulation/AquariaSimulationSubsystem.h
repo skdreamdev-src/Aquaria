@@ -155,6 +155,13 @@ public:
 	/** Trims every plant of a tank that can be trimmed and, if any was, broadcasts OnTankChanged. Returns how many were (INDEX_NONE for an unknown tank). */
 	int32 TrimAllPlants(const FGuid& TankId);
 
+	/**
+	 * Scrubs a tank's glass (see FAquariaSimulation::ScrubGlass) and, if any algae came loose,
+	 * broadcasts OnTankChanged. Returns the algae knocked loose, mg (0 on clean glass, INDEX_NONE
+	 * for an unknown tank).
+	 */
+	double ScrubGlass(const FGuid& TankId);
+
 	/** Advances the simulation by a real-time delta (what Tick does). Returns the steps run. */
 	int32 AdvanceRealTime(double RealDeltaSeconds);
 

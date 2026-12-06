@@ -50,14 +50,29 @@ struct AQUARIASIM_API FAquariaWaterState
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Water|Particulates")
 	double SuspendedOrganicNMgN = 0.0;
 
+	/**
+	 * Free-floating single-celled algae ("green water", dry mass), mg. Living: they grow in the
+	 * light on the water's nitrogen and tint the water green (they lower clarity). Too fine for
+	 * filter sponges, so mechanical media do not catch them; water changes dilute them. Dead cells
+	 * become degradable particulates. Not counted in GetSuspendedSolidsMg.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Water|Algae")
+	double SuspendedAlgaeMg = 0.0;
+
+	/** Nitrogen held in the floating algae, mg N. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Water|Algae")
+	double SuspendedAlgaeNMgN = 0.0;
+
 	double ConcentrationPerL(double MassMg) const { return VolumeL > 0.0 ? MassMg / VolumeL : 0.0; }
 	double GetAmmoniaMgNPerL() const { return ConcentrationPerL(AmmoniaMgN); }
 	double GetNitriteMgNPerL() const { return ConcentrationPerL(NitriteMgN); }
 	double GetNitrateMgNPerL() const { return ConcentrationPerL(NitrateMgN); }
 	double GetDissolvedOxygenMgPerL() const { return ConcentrationPerL(DissolvedOxygenMg); }
+	/** Suspended particulates (degradable and inert; filter media catch them), mg. Floating algae are not included. */
 	double GetSuspendedSolidsMg() const { return SuspendedDegradableMg + SuspendedInertMg; }
 	double GetSuspendedSolidsMgPerL() const { return ConcentrationPerL(GetSuspendedSolidsMg()); }
+	double GetSuspendedAlgaeMgPerL() const { return ConcentrationPerL(SuspendedAlgaeMg); }
 
-	/** All nitrogen held in the water (dissolved compounds and suspended organic N), mg N. */
-	double GetNitrogenMgN() const { return AmmoniaMgN + NitriteMgN + NitrateMgN + SuspendedOrganicNMgN; }
+	/** All nitrogen held in the water (dissolved compounds, suspended organic N and floating algae), mg N. */
+	double GetNitrogenMgN() const { return AmmoniaMgN + NitriteMgN + NitrateMgN + SuspendedOrganicNMgN + SuspendedAlgaeNMgN; }
 };

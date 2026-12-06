@@ -72,6 +72,9 @@ public:
 	/** Trims every plant of the viewed tank that can be trimmed. Returns how many were. */
 	int32 TrimAllPlants();
 
+	/** Scrubs the algae film off the viewed tank's glass. Returns false if nothing came loose. */
+	bool ScrubGlass();
+
 	/**
 	 * Saves the world into the quick slot and shows the result. Returns false if nothing was
 	 * saved. A save on disk that this session neither made nor loaded holds progress it has not

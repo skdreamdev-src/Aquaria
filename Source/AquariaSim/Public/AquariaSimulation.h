@@ -140,6 +140,12 @@ struct AQUARIASIM_API FAquariaSimulation
 	/** Trims every plant of a tank larger than Tuning.TrimTargetFullness. Returns how many were trimmed (INDEX_NONE for an unknown tank). */
 	int32 TrimAllPlants(const FGuid& TankId);
 
+	/**
+	 * Scrubs a tank's glass (see FAquariaTankSimulator::ScrubGlass). Returns the algae knocked
+	 * loose, mg: 0 on clean glass, INDEX_NONE for an unknown tank.
+	 */
+	double ScrubGlass(const FGuid& TankId);
+
 	/** What happened to a tank during the most recent AdvanceRealTime or RunSteps call that ran steps. */
 	const FAquariaStepReport* FindLastReport(const FGuid& TankId) const;
 

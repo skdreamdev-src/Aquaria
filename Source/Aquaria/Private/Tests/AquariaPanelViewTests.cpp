@@ -2,7 +2,8 @@
 // simulation state by pure functions (no widgets), so their numbers, bands, explanations and
 // actions are checked here headless. The widgets that show them are tested in AquariaHudTests.
 // Construction mode's panels (M6) are built the same way (Aquaria.UI.Panels.ConstructionView),
-// and so is the plants panel (M7, Aquaria.UI.Panels.PlantView).
+// and so is the plants panel (M7, Aquaria.UI.Panels.PlantView) and the algae panel (M8,
+// Aquaria.UI.Panels.AlgaeView).
 
 #include "AquariaTestHelpers.h"
 
@@ -15,6 +16,7 @@
 #include "AquariaTankState.h"
 #include "AquariaWaterGuidance.h"
 #include "Scape/AquariaScapePlacement.h"
+#include "UI/AquariaAlgaeView.h"
 #include "UI/AquariaConfirmGate.h"
 #include "UI/AquariaConstructionView.h"
 #include "UI/AquariaFilterView.h"
@@ -794,6 +796,166 @@ bool FAquariaPlantViewTest::RunTest(const FString& Parameters)
 		&& Contains(Nitrate->Explanation, TEXT("Growing plants take some up")) && Contains(Nitrate->Explanation, TEXT("The filter does not remove it")));
 	TestTrue(TEXT("...oxygen's says plants add it by day and use it at night"), Oxygen && Contains(Oxygen->Explanation, TEXT("Plants add oxygen while the light is on")));
 	TestTrue(TEXT("...and ammonia's names fallen leaves"), Ammonia && Contains(Ammonia->Explanation, TEXT("fallen plant leaves")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaAlgaeViewTest, "Aquaria.UI.Panels.AlgaeView", AquariaTest::Flags)
+
+bool FAquariaAlgaeViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaPanelTests;
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+	const FAquariaSimTuning Tuning;
+	const FAquariaWaterGuidance Guidance;
+	auto Build = [&](const FAquariaTankState& Tank, const FAquariaSimTuning& WithTuning)
+	{
+		FAquariaAlgaeViewInput Input;
+		Input.Tank = &Tank;
+		Input.Tuning = &WithTuning;
+		Input.Guidance = &Guidance;
+		return AquariaAlgaeView::Build(Input);
+	};
+	auto SetCoverage = [&Tuning](FAquariaTankState& Tank, double Coverage)
+	{
+		Tank.AlgaeFilmMg = Coverage * FAquariaTankSimulator::GetAlgaeFilmCapacityMg(Tank.Water, Tuning);
+	};
+	auto SetGreenClarity = [&Tuning](FAquariaTankState& Tank, double ClarityPercent)
+	{
+		// clarity = 100 exp(-algae per L / scale)
+		Tank.Water.SuspendedAlgaeMg = -FMath::Loge(ClarityPercent / 100.0) * Tuning.ClarityAlgaeScaleMgPerL * Tank.Water.VolumeL;
+	};
+
+	TestFalse(TEXT("Without a tank the panel says so"), AquariaAlgaeView::Build(FAquariaAlgaeViewInput()).bHasTank);
+
+	// A clean tank with no nitrogen: nothing to see, nothing to do.
+	FAquariaTankState Tank = MakeCleanTank(*Model);
+	FAquariaAlgaeView View = Build(Tank, Tuning);
+	TestTrue(TEXT("Clean glass and clear water"), View.bHasTank && View.Band == EAquariaWaterBand::Safe && Contains(View.Summary, TEXT("Clean glass and clear water")));
+	TestTrue(TEXT("...the glass reads clean"), Contains(View.Glass.Value, TEXT("Clean")) && View.Glass.Band == EAquariaWaterBand::Safe);
+	TestTrue(TEXT("...no floating algae to see"), Contains(View.Water.Value, TEXT("None to see")) && Contains(View.Water.Detail, TEXT("die off faster")));
+	TestTrue(TEXT("...algae fade in water without nitrogen"), Contains(View.Growth.Value, TEXT("Fading")));
+	TestTrue(TEXT("...nothing to scrub and nothing advised"), !View.bCanScrub && View.Advice.IsEmpty());
+	TestEqual(TEXT("Three drivers: food, light and plants"), View.Drivers.Num(), 3);
+	TestTrue(TEXT("...the light's hours"), View.Drivers.Num() == 3 && Contains(View.Drivers[1], TEXT("on 10 hours a day")));
+	TestTrue(TEXT("...and no plants to compete"), View.Drivers.Num() == 3 && Contains(View.Drivers[2], TEXT("none, so nothing competes")));
+
+	// The film on the glass.
+	SetCoverage(Tank, 0.10);
+	View = Build(Tank, Tuning);
+	TestTrue(TEXT("A 10% film is a light film, fine"), Contains(View.Glass.Value, TEXT("10% coated")) && View.Glass.Band == EAquariaWaterBand::Safe && Contains(View.Summary, TEXT("light algae film")));
+	TestTrue(TEXT("...that can be scrubbed"), View.bCanScrub);
+	TestEqual(TEXT("...the meter shows the coverage"), View.GlassCoverage, 0.10, 1e-9);
+	SetCoverage(Tank, 0.30);
+	View = Build(Tank, Tuning);
+	TestTrue(TEXT("At 30% algae are building up: Caution"), View.Glass.Band == EAquariaWaterBand::Caution && View.Band == EAquariaWaterBand::Caution && Contains(View.Summary, TEXT("building up")));
+	TestTrue(TEXT("...and the advice is to scrub"), Contains(View.Advice, TEXT("Scrub the glass.")));
+	FAquariaMediaSlotState& Sponge = Tank.Filters[0].MediaSlots[0];
+	Sponge.DebrisInertMg = 0.8 * Sponge.DebrisCapacityMg;
+	View = Build(Tank, Tuning);
+	TestTrue(TEXT("With a clogged sponge, rinse it first (a full sponge cannot catch the loose algae)"), Contains(View.Advice, TEXT("Rinse the clogged sponge first")));
+	Sponge.DebrisInertMg = 0.0;
+	SetCoverage(Tank, 0.70);
+	View = Build(Tank, Tuning);
+	TestTrue(TEXT("At 70% the glass is heavily coated"), Contains(View.Glass.Detail, TEXT("Heavily coated")));
+	SetCoverage(Tank, 0.0);
+
+	// Floating algae.
+	SetGreenClarity(Tank, 95.0);
+	View = Build(Tank, Tuning);
+	TestTrue(TEXT("A little floating algae is a green tint, fine"), Contains(View.Water.Value, TEXT("A green tint")) && View.Water.Band == EAquariaWaterBand::Safe);
+	TestTrue(TEXT("...the detail gives the clarity the algae alone leave"), Contains(View.Water.Detail, TEXT("alone leave the water 95% clear")));
+	SetGreenClarity(Tank, 80.0);
+	View = Build(Tank, Tuning);
+	TestTrue(TEXT("Below the hazy threshold it is green water: Caution"), View.Water.Value.ToString() == TEXT("Green water") && View.Water.Band == EAquariaWaterBand::Caution
+		&& Contains(View.Water.Detail, TEXT("alone leave the water 80% clear")));
+	TestTrue(TEXT("...the summary leads with it"), Contains(View.Summary, TEXT("Green water")));
+	TestTrue(TEXT("...and the advice names water changes, plants and the filter's limit"), Contains(View.Advice, TEXT("Change some water and add plants")) && Contains(View.Advice, TEXT("cannot catch")));
+	SetGreenClarity(Tank, 100.0);
+
+	// Growth: rich water and no plants.
+	SetReadings(Tank, 0.0, 0.0, 30.0);
+	View = Build(Tank, Tuning);
+	const double Net = FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(Tank, Tuning);
+	TestTrue(TEXT("Fast growth on clean glass: the summary says so, matching the Caution band (and the chip)"),
+		View.Band == EAquariaWaterBand::Caution && Contains(View.Summary, TEXT("Algae are growing fast")));
+	const int32 Days = FMath::Max(1, FMath::RoundToInt32(FMath::Loge(2.0) / Net));
+	TestTrue(FString::Printf(TEXT("Nitrate at 30 mg/L without plants: fast growth (%.3f/day), Caution"), Net), Net >= AquariaAlgaeView::FastGrowthPerDay && Contains(View.Growth.Value, TEXT("Fast")) && View.Growth.Band == EAquariaWaterBand::Caution);
+	TestTrue(TEXT("...a thin film doubles in the days ln 2 / rate gives"), Contains(View.Growth.Detail, *FString::Printf(TEXT("doubles in about %d"), Days)));
+	TestTrue(TEXT("...the advice suggests plants and water changes"), Contains(View.Advice, TEXT("Plants would compete")));
+	TestTrue(TEXT("...floating algae multiply in water this rich"), Contains(View.Water.Detail, TEXT("multiplying")) && FAquariaTankSimulator::GetAlgaeGreenNetGrowthPerDay(Tank, Tuning) > 0.0);
+	TestTrue(TEXT("...the food driver shows the nitrate"), Contains(View.Drivers[0], TEXT("nitrate at 30 mg/L")));
+	{
+		const FAquariaAlgaeGrowthFactors Rich = FAquariaTankSimulator::GetAlgaeGrowthFactors(Tank, Tuning, 1.0);
+		TestTrue(TEXT("...and how much of each pool's top pace it allows"), Contains(View.Drivers[0], *AquariaUIFormat::Percent(Rich.FilmNitrogen).ToString())
+			&& Contains(View.Drivers[0], *AquariaUIFormat::Percent(Rich.GreenNitrogen).ToString()));
+		// A barely positive rate: the doubling time is capped in words, never a wrapped number.
+		FAquariaSimTuning Barely = Tuning;
+		Barely.AlgaeFilmLossPerDay = Tuning.AlgaeFilmLossPerDay + Net - 1.0e-4;
+		const FAquariaAlgaeView Slow = Build(Tank, Barely);
+		TestTrue(TEXT("A barely growing film takes more than a year to double"), Contains(Slow.Growth.Value, TEXT("Slow")) && Contains(Slow.Growth.Detail, TEXT("more than a year")));
+		Barely.AlgaeFilmLossPerDay = Tuning.AlgaeFilmLossPerDay + Net - 1.0e-12;
+		TestTrue(TEXT("...even at a rate whose doubling time would overflow"), Contains(Build(Tank, Barely).Growth.Detail, TEXT("more than a year")));
+		// A state the simulation would correct (infinite nitrate) gives no rate: the panel says it is unknown.
+		FAquariaTankState Broken = Tank;
+		Broken.Water.NitrateMgN = std::numeric_limits<double>::infinity();
+		const FAquariaAlgaeView Unknown = Build(Broken, Tuning);
+		TestTrue(TEXT("An unknowable growth rate reads Unknown, not Fast"), Unknown.Growth.Band == EAquariaWaterBand::Unknown && Contains(Unknown.Growth.Value, TEXT("Unknown")));
+	}
+	for (int32 Index = 0; Index < 5; ++Index)
+	{
+		FAquariaPlantSpec Spec;
+		Spec.FullDryMassMg = 8000.0;
+		const FGuid ItemId(7, 7, 7, Index);
+		FAquariaTankSimulator::AddPlant(Tank, ItemId, Spec, 1.0, 1.0);
+	}
+	View = Build(Tank, Tuning);
+	const FAquariaAlgaeGrowthFactors Factors = FAquariaTankSimulator::GetAlgaeGrowthFactors(Tank, Tuning, 1.0);
+	TestTrue(TEXT("Plants show as holding algae back, by the simulation's factor"), Contains(View.Drivers[2], *AquariaUIFormat::Percent(Factors.Plants).ToString()) && Contains(View.Drivers[2], TEXT("compete")));
+	TestTrue(TEXT("...and growth is slower with them"), FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(Tank, Tuning) < Net);
+
+	// No light.
+	FAquariaSimTuning Dark = Tuning;
+	Dark.LightIntensity = 0.0;
+	View = Build(Tank, Dark);
+	TestTrue(TEXT("Without light algae cannot grow"), Contains(View.Growth.Value, TEXT("no light")) && Contains(View.Drivers[1], TEXT("off all day")));
+
+	// The water panel's clarity names its cause.
+	{
+		FAquariaTankState Green = MakeCleanTank(*Model);
+		SetGreenClarity(Green, 70.0);
+		FAquariaWaterViewInput Input;
+		Input.Tank = &Green;
+		Input.Tuning = &Tuning;
+		Input.Guidance = &Guidance;
+		FAquariaWaterView Water = AquariaWaterView::Build(Input);
+		TestTrue(TEXT("Green water: clarity says the water is green with floating algae"), Contains(Water.Clarity.Explanation, TEXT("green with floating algae")));
+		TestTrue(TEXT("...and asks for water changes and plants"), Contains(Water.Clarity.Action, TEXT("add plants")));
+		{
+			// Planted: the advice is more plants.
+			FAquariaTankState Planted = Green;
+			FAquariaPlantSpec Spec;
+			FAquariaTankSimulator::AddPlant(Planted, FGuid(8, 8, 8, 8), Spec, 1.0, 1.0);
+			Input.Tank = &Planted;
+			TestTrue(TEXT("...or more plants when there are some"), Contains(AquariaWaterView::Build(Input).Clarity.Action, TEXT("add more plants")));
+			// Neither cause alone below the hazy threshold, together below it (92% x 90%): both are named,
+			// and the algae panel agrees it is only a tint.
+			FAquariaTankState Both = MakeCleanTank(*Model);
+			SetGreenClarity(Both, 90.0);
+			Both.Water.SuspendedInertMg = -FMath::Loge(0.92) * Tuning.ClaritySolidsScaleMgPerL * Both.Water.VolumeL;
+			Input.Tank = &Both;
+			const FAquariaWaterView BothWater = AquariaWaterView::Build(Input);
+			TestTrue(TEXT("Particles and algae together: hazy, both named"), BothWater.Clarity.Band == EAquariaWaterBand::Caution
+				&& Contains(BothWater.Clarity.Explanation, TEXT("Both suspended particles and floating algae")) && Contains(BothWater.Clarity.Action, TEXT("for the algae")));
+			const FAquariaAlgaeView BothAlgae = Build(Both, Tuning);
+			TestTrue(TEXT("...while the algae panel shows a tint, not green water"), Contains(BothAlgae.Water.Value, TEXT("A green tint")) && BothAlgae.Water.Band == EAquariaWaterBand::Safe);
+		}
+		FAquariaTankState Cloudy = MakeCleanTank(*Model);
+		Cloudy.Water.SuspendedInertMg = 3.0 * Tuning.ClaritySolidsScaleMgPerL * Cloudy.Water.VolumeL;
+		Input.Tank = &Cloudy;
+		Water = AquariaWaterView::Build(Input);
+		TestTrue(TEXT("Cloudy water: clarity says the water is cloudy with particles"), Contains(Water.Clarity.Explanation, TEXT("cloudy with suspended particles")));
+		TestTrue(TEXT("...and asks to feed less"), Contains(Water.Clarity.Action, TEXT("Feed less")));
+	}
 	return true;
 }
 

@@ -7,10 +7,10 @@
 
 namespace AquariaNitrificationTests
 {
-	/** Freezes bacterial populations so one conversion can be tested in isolation. */
+	/** Freezes bacterial populations (and keeps algae from growing) so one conversion can be tested in isolation. */
 	FAquariaSimTuning FrozenBacteriaTuning()
 	{
-		FAquariaSimTuning Tuning;
+		FAquariaSimTuning Tuning = AquariaSimTest::WithoutAlgae();
 		Tuning.AobGrowthPerDay = 0.0;
 		Tuning.NobGrowthPerDay = 0.0;
 		Tuning.StarvationDecayPerDay = 0.0;
@@ -63,7 +63,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaBioDoesNotRemoveNitrateTest, "Aquaria.S
 bool FAquariaBioDoesNotRemoveNitrateTest::RunTest(const FString& Parameters)
 {
 	using namespace AquariaSimTest;
-	const FAquariaSimTuning Tuning;
+	const FAquariaSimTuning Tuning = WithoutAlgae(); // algae take up nitrate; this isolates the filter
 	FAquariaTankState Tank = MakeTankWithFilter();
 	SetMaturity(Tank, 1.0, 1.0);
 	Tank.Water.NitrateMgN = 100.0;
@@ -142,7 +142,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaBioNeedsFlowTest, "Aquaria.Sim.Bio.NoFl
 bool FAquariaBioNeedsFlowTest::RunTest(const FString& Parameters)
 {
 	using namespace AquariaSimTest;
-	const FAquariaSimTuning Tuning;
+	const FAquariaSimTuning Tuning = WithoutAlgae(); // algae take up ammonia; this isolates the filter
 	FAquariaTankState Tank = MakeTankWithFilter();
 	SetMaturity(Tank, 1.0, 1.0);
 	Tank.Filters[0].bPowered = false;

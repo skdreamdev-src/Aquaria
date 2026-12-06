@@ -4,6 +4,55 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-05 — M8: Algae and water clarity (Phase 3)
+
+### Decisions
+- **Two algae pools, no species.** A film on the glass and decor (`FAquariaTankState::AlgaeFilmMg`) and floating algae in the water (`FAquariaWaterState::SuspendedAlgaeMg`, "green water"), each with the nitrogen it holds. Hair algae, diatoms and cyanobacteria are out of scope; the two pools give the player the two problems hobbyists actually meet: dirty glass and green water.
+- **The model** (`SIMULATION_MODEL.md` §5, step 3) is logistic growth × light × nitrogen × plant competition, with a seed term for spores (a clean tank still grows a little film). Algae need much richer water than plants (half speed at 3–5 mg N/L against 0.2), and 140 mg of plants per litre halves their pace, so **plants and water changes are the levers**. Light is the third driver but stays a fixed schedule until lights are equipment (Phase 4).
+- **Algae move nitrogen, they don't create or remove it.** Growth takes nitrogen from the water (ammonia first, then nitrate, sharing any shortage with the plants), dead film settles as litter that rots into ammonia, dead floating algae become particulates the sponge can catch. No new ledger entries: the film counts in the system's nitrogen, floating algae in the water's. The mass-balance test grows, kills and scrubs algae and still balances.
+- **Floating algae pass through filter sponges**, and the water panel says so: only water changes (dilution) and plants (competition) clear green water. This is the first case where a healthy filter cannot fix a clarity problem.
+- **Clarity has two causes and the UI names the larger one.** Clarity = particle clarity × algae clarity; the water panel's clarity explanation says "green with floating algae", "cloudy with suspended particles" or both, by the same threshold rule as the algae panel, with a matching action. Clarity remains appearance, not chemistry, and never Danger.
+- **Scrub glass** knocks 90% of the film loose into the water as particulates. Nothing leaves the tank until the sponge catches it or a water change takes it out, so scrubbing with a clogged sponge clouds the water (43% clear six hours later, against 95% with the sponge rinsed). The algae panel advises rinsing the sponge first when it is half full or more.
+- **Balance** (`Aquaria.Scenario.SliceTankAlgae`, `SIMULATION_MODEL.md` §7.1): the planted slice tank grows a light film (10% on day 30) and keeps clear water; a bare tank reaches 28% on day 21 and 75% on day 30, and turns green after day 30 as nitrate climbs (77% clear on day 45, 29% on day 60). Weekly water changes keep a bare tank's water clear (97%) but not its glass (57% on day 30). Recovery from green water by replanting, rinsing, scrubbing and weekly 50% changes clears the water in three weeks.
+- **The algae panel** (Tab after Plants, or the toolbar's Algae button): summary, advice, Scrub glass, glass coverage, floating algae and growth readings (with the film's doubling time), and what feeds the algae and what holds them back, all from the simulation's own factors. An algae chip appears in the status strip only when algae need attention (Caution: a coated glass, green water, or a film growing fast enough to double in under five days), so a slowly growing film keeps the strip quiet.
+- **The tank shows algae**: the side glass tints green with the film, the back panel darkens, and the water surface turns green with floating algae, in 2% steps on simulation events. The front of the blockout tank has no pane, so the view in is never tinted. Unverified on screen.
+- **Save version 4**: the film and floating algae, mass and nitrogen. A version 3 save loads with clean glass and no floating algae.
+
+### Completed
+- **`AquariaSim`:** algae state, validation and sanitizing; the algae part of step 3 (growth, shared nitrogen shortage, oxygen, respiration, die-off); floating algae diluted by water changes and passing mechanical media; `ScrubGlass`; clarity split into particle and algae clarity; algae factor and rate queries (`GetAlgaeGrowthFactors`, `GetAlgaeFilmNetGrowthPerDay`, `GetAlgaeGreenNetGrowthPerDay`, `GetAlgaeFilmCoverage`, `GetLightHoursPerDay`); algae tuning with validation; algae fields in the step report.
+- **`Aquaria`:** the subsystem's `ScrubGlass`; save v4 with its migration; the `AquariaAlgaeView` builder, the algae panel, chip, toolbar button and Scrub glass action; the water panel's clarity cause; the tank actor's algae tints; an algae line in the F3 overlay. The plants panel's light hours now come from the simulation's `GetLightHoursPerDay`.
+- **9 new automation tests, 132 in total:**
+
+  | Area | New tests |
+  |---|---|
+  | Algae in the simulation (`Aquaria.Sim.Algae.*`): light and nitrogen, plant competition, capacity and die-off, nitrogen balance, scrubbing, the filter, water changes and clarity, validation | 7 |
+  | The slice tank's algae over 30 to 81 days, with and without plants, water changes, recovery and scrubbing (`Aquaria.Scenario.SliceTankAlgae`) | 1 |
+  | The algae panel's content and the water panel's clarity cause (`Aquaria.UI.Panels.AlgaeView`) | 1 |
+
+  Existing tests now also cover algae in the save round trip, bad files and the migrations (v1, v2 and v3 saves), the HUD widget (chip, panel, Scrub glass), Tab's cycle, and in a world: algae drawn on load and scrubbing through the HUD (`Aquaria.World.Plants`). Isolation tests of nitrification and litter run without algae (`WithoutAlgae`), since spores now grow in every lit tank.
+- **Docs:** `SIMULATION_MODEL.md` (state, step order, actions, clarity, slice and algae figures, simplifications, tests), `TECHNICAL_ARCHITECTURE.md` §11.
+
+### Review
+An independent review read the M8 changes. It found the simulation core sound: growth capped at capacity, one shortage share for plants and algae, ammonia-first uptake split exactly, die-off from the starting mass, floating-algae nitrogen counted once, the water change's ledger entry read before diluting, scrubbing outside the ledger, every new field sanitized, validated and saved, and the tank's tints updated on the right events. Its findings were all in what the UI says, confirmed in the code and fixed:
+- **The algae chip could show Caution with the summary "Clean glass and clear water"**: fast growth on clean glass made the panel Caution without saying why. The summary now says "Algae are growing fast" in that case.
+- **The water panel and the algae panel judged green water by different rules** (the larger of the two clarity costs, against algae clarity below the hazy threshold), so one could say "green" while the other said "a tint", each with its own "% clear". Both now use the threshold rule; the water panel names both causes when neither alone is below it, and the algae panel gives the clarity the algae alone leave in its detail instead of a second "% clear" figure.
+- **The doubling time broke for tiny or non-finite rates** ("Slow" beside "doubles in about 1 day" when the division overflowed, "Fast" for NaN). Beyond a year it now says "more than a year to double", and a rate that can't be worked out reads Unknown.
+- **The scrub feedback and note said the filter catches the loose algae**, false with a full sponge or an unpowered filter (the very case the advice warns about). They now say the filter catches them if the sponge has room and what it misses rots into ammonia; small amounts show in mg instead of "0 g".
+- Smaller: green-water advice says "add more plants" when the tank has plants; the floating-algae detail no longer promises the water "turns green" (logistic growth can settle at a tint); the food driver gives both pools' nitrogen factors; the filter panel no longer says mechanical capture "keeps the water clear"; the algae panel's thresholds are documented (`SIMULATION_MODEL.md` §8.1). New tests cover each fix.
+
+### Verification (executed on this machine)
+- Editor and game targets: built with no warnings or errors, after the review fixes.
+- Full automation suite: **132 of 132 passed**, with no warnings (`succeededWithWarnings` 0) and no error lines in the run's log, after the review fixes (and in the run before them).
+- `ImportContent.py` ran OK; a second run changed nothing (every file under `Content` hashed the same).
+- The slice tank kept 30 days with its plants: ammonia peaks at 0.061 mg/L, nitrite at 0.15, oxygen stays above 5.46 mg/L, nitrate reaches 26 mg/L, the sponge is 49% clogged on day 10, clarity is 64% on day 30 and the glass is 10% coated. Algae figures: `SIMULATION_MODEL.md` §7.1.
+- Not verified: anything on screen (see Known issues).
+
+### Known issues
+- **Nothing rendered has been seen**, including the algae tints and the algae panel's layout. This machine's GPU (Intel UHD 630, deny-listed driver, over RDP) can't run the game's view.
+- **The light is not yet a player lever**: algae answer to light hours and intensity, but the schedule is fixed until lights are equipment (Phase 4). No UV clarifier, blackout or algae-eating fish yet.
+- **Placeholder values:** every algae number in the tuning is a balancing value, not phycology. Film capacity scales with water volume, not glass area.
+- **An intermittent movement-test failure:** `Aquaria.Content.ImportedSpeciesSwimInATank` failed once in a full run during M8 (7.692% hard corrections, exactly 1/13: one of the 13 fish corrected on every step), passed in every other run, alone, in its subset and over 40 different tank ids. The test now logs the tank id (from which the school's randomness derives), the swim bounds and each fish's position when it fails, so a recurrence can be reproduced.
+
 ## 2026-12-05 — M7: Plants in the simulation (Phase 3)
 
 ### Decisions

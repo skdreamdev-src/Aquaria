@@ -312,14 +312,24 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 	{
 		FAquariaWaterParameterView P = MakeParameter(EAquariaWaterReading::Clarity, Assessment.Clarity);
 		P.Label = LOCTEXT("ClarityLabel", "Clarity");
-		P.Help = LOCTEXT("ClarityHelp", "How clear the water looks: reduced by suspended particles.");
+		P.Help = LOCTEXT("ClarityHelp", "How clear the water looks: reduced by suspended particles and floating algae.");
 		P.Value = FText::Format(LOCTEXT("ClarityValue", "{0}% clear"), NumberForBand(FAquariaTankSimulator::GetClarityPercent(Water, Tuning), 0,
 			[&](double Value) { return FAquariaWaterAssessment::RateClarity(Value, Guidance); }));
 		P.Target = FText::Format(LOCTEXT("ClarityTarget", "Looks clear from {0}%"), Compact(Guidance.ClarityHazyPercent, 1));
-		P.Explanation = LOCTEXT("ClarityExplanation", "Cloudiness comes from suspended particles such as uneaten food and waste. Mechanical media catch them.");
-		P.Action = P.Band == EAquariaWaterBand::Caution
-			? LOCTEXT("ClarityAction", "Feed less; if the mechanical media is clogging, rinse it in tank water.")
-			: FText::GetEmpty();
+		// The cause, by the same rule as the algae panel: a cause on its own below the hazy threshold
+		// is named alone; when both or neither alone would be, both are named.
+		const bool bGreen = FAquariaTankSimulator::GetAlgaeClarityPercent(Water, Tuning) < Guidance.ClarityHazyPercent;
+		const bool bCloudy = FAquariaTankSimulator::GetParticleClarityPercent(Water, Tuning) < Guidance.ClarityHazyPercent;
+		const FText How = LOCTEXT("ClarityExplanation", "Suspended particles such as uneaten food and waste cloud the water; mechanical media catch them. Floating algae tint it green and pass through filter sponges.");
+		const FText MorePlants = Tank.Plants.IsEmpty() ? LOCTEXT("ClarityAddPlants", "add plants") : LOCTEXT("ClarityAddMorePlants", "add more plants");
+		P.Explanation = P.Band != EAquariaWaterBand::Caution ? How
+			: bGreen && !bCloudy ? FText::Format(LOCTEXT("ClarityGreen", "The water is green with floating algae. {0}"), How)
+			: bCloudy && !bGreen ? FText::Format(LOCTEXT("ClarityCloudy", "The water is cloudy with suspended particles. {0}"), How)
+			: FText::Format(LOCTEXT("ClarityBoth", "Both suspended particles and floating algae cloud the water. {0}"), How);
+		P.Action = P.Band != EAquariaWaterBand::Caution ? FText::GetEmpty()
+			: bGreen && !bCloudy ? FText::Format(LOCTEXT("ClarityGreenAction", "Change some water and {0}: floating algae live on the water's nitrogen, and the filter cannot catch them."), MorePlants)
+			: bCloudy && !bGreen ? LOCTEXT("ClarityAction", "Feed less; if the mechanical media is clogging, rinse it in tank water.")
+			: FText::Format(LOCTEXT("ClarityBothAction", "Feed less and rinse clogging mechanical media for the particles; change some water and {0} for the algae."), MorePlants);
 		View.Clarity = MoveTemp(P);
 		View.ClarityNote = LOCTEXT("ClarityNote", "Clarity is not water quality: clear water can still hold ammonia or nitrite.");
 	}

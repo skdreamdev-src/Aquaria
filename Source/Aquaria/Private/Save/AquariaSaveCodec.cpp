@@ -59,6 +59,8 @@ namespace AquariaSaveCodecImpl
 		Json->SetNumberField(TEXT("suspended_degradable_mg"), Water.SuspendedDegradableMg);
 		Json->SetNumberField(TEXT("suspended_inert_mg"), Water.SuspendedInertMg);
 		Json->SetNumberField(TEXT("suspended_organic_n_mg_n"), Water.SuspendedOrganicNMgN);
+		Json->SetNumberField(TEXT("suspended_algae_mg"), Water.SuspendedAlgaeMg);
+		Json->SetNumberField(TEXT("suspended_algae_n_mg_n"), Water.SuspendedAlgaeNMgN);
 		return Json;
 	}
 
@@ -190,6 +192,8 @@ namespace AquariaSaveCodecImpl
 		Json->SetArrayField(TEXT("plants"), MoveTemp(Plants));
 		Json->SetNumberField(TEXT("plant_litter_mg"), Tank.PlantLitterMg);
 		Json->SetNumberField(TEXT("plant_litter_n_mg_n"), Tank.PlantLitterNMgN);
+		Json->SetNumberField(TEXT("algae_film_mg"), Tank.AlgaeFilmMg);
+		Json->SetNumberField(TEXT("algae_film_n_mg_n"), Tank.AlgaeFilmNMgN);
 		return Json;
 	}
 
@@ -355,6 +359,8 @@ namespace AquariaSaveCodecImpl
 		Water.SuspendedDegradableMg = In.Number(TEXT("suspended_degradable_mg"));
 		Water.SuspendedInertMg = In.Number(TEXT("suspended_inert_mg"));
 		Water.SuspendedOrganicNMgN = In.Number(TEXT("suspended_organic_n_mg_n"));
+		Water.SuspendedAlgaeMg = In.Number(TEXT("suspended_algae_mg"));
+		Water.SuspendedAlgaeNMgN = In.Number(TEXT("suspended_algae_n_mg_n"));
 	}
 
 	void ReadLedger(const FReader& In, FAquariaNitrogenLedger& Ledger)
@@ -456,6 +462,8 @@ namespace AquariaSaveCodecImpl
 		In.Each(TEXT("plants"), [&Tank](const FReader& Item) { ReadPlant(Item, Tank.Plants.AddDefaulted_GetRef()); });
 		Tank.PlantLitterMg = In.Number(TEXT("plant_litter_mg"));
 		Tank.PlantLitterNMgN = In.Number(TEXT("plant_litter_n_mg_n"));
+		Tank.AlgaeFilmMg = In.Number(TEXT("algae_film_mg"));
+		Tank.AlgaeFilmNMgN = In.Number(TEXT("algae_film_n_mg_n"));
 	}
 
 	/** Every id in the save must be unique across all tanks, not only within one. */
@@ -553,6 +561,32 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 				(*Ledger)->SetNumberField(TEXT("added_with_plants_mg_n"), 0.0);
 				(*Ledger)->SetNumberField(TEXT("removed_with_plants_mg_n"), 0.0);
 				(*Ledger)->SetNumberField(TEXT("removed_by_trimming_mg_n"), 0.0);
+			}
+		}
+		return true;
+	} });
+	Steps.Add({ 3, TEXT("algae grow (version 3 saves held no algae): every tank starts with clean glass and no floating algae."), [](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			if (!Tank.IsValid() || Tank->Type != EJson::Object)
+			{
+				continue;
+			}
+			const TSharedPtr<FJsonObject> TankObject = Tank->AsObject();
+			TankObject->SetNumberField(TEXT("algae_film_mg"), 0.0);
+			TankObject->SetNumberField(TEXT("algae_film_n_mg_n"), 0.0);
+			const TSharedPtr<FJsonObject>* Water = nullptr;
+			if (TankObject->TryGetObjectField(TEXT("water"), Water) && Water && Water->IsValid())
+			{
+				(*Water)->SetNumberField(TEXT("suspended_algae_mg"), 0.0);
+				(*Water)->SetNumberField(TEXT("suspended_algae_n_mg_n"), 0.0);
 			}
 		}
 		return true;

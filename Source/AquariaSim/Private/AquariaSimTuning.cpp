@@ -82,6 +82,7 @@ bool FAquariaSimTuning::Validate(TArray<FString>& OutErrors) const
 	CheckNonNegative(OutErrors, TEXT("BaseReaerationPerHour"), BaseReaerationPerHour);
 	CheckNonNegative(OutErrors, TEXT("FlowReaerationPerTurnover"), FlowReaerationPerTurnover);
 	CheckPositive(OutErrors, TEXT("ClaritySolidsScaleMgPerL"), ClaritySolidsScaleMgPerL);
+	CheckPositive(OutErrors, TEXT("ClarityAlgaeScaleMgPerL"), ClarityAlgaeScaleMgPerL);
 
 	auto CheckHour = [&OutErrors](const TCHAR* Name, double Hour)
 	{
@@ -114,6 +115,23 @@ bool FAquariaSimTuning::Validate(TArray<FString>& OutErrors) const
 	{
 		OutErrors.Add(FString::Printf(TEXT("TrimTargetFullness must be > 0 and at most PlantMaxFullness (is %g)"), TrimTargetFullness));
 	}
+
+	CheckPositive(OutErrors, TEXT("AlgaeLightHalfSaturation"), AlgaeLightHalfSaturation);
+	CheckPositive(OutErrors, TEXT("AlgaePlantHalfSuppressionMgPerL"), AlgaePlantHalfSuppressionMgPerL);
+	CheckFraction(OutErrors, TEXT("AlgaeNitrogenFraction"), AlgaeNitrogenFraction);
+	CheckNonNegative(OutErrors, TEXT("AlgaeOxygenPerDryMassMg"), AlgaeOxygenPerDryMassMg);
+	CheckNonNegative(OutErrors, TEXT("AlgaeRespirationMgO2PerGramPerHour"), AlgaeRespirationMgO2PerGramPerHour);
+	CheckNonNegative(OutErrors, TEXT("AlgaeFilmMaxGrowthPerDay"), AlgaeFilmMaxGrowthPerDay);
+	CheckPositive(OutErrors, TEXT("AlgaeFilmNitrogenHalfSaturationMgNPerL"), AlgaeFilmNitrogenHalfSaturationMgNPerL);
+	CheckNonNegative(OutErrors, TEXT("AlgaeFilmLossPerDay"), AlgaeFilmLossPerDay);
+	CheckPositive(OutErrors, TEXT("AlgaeFilmCapacityMgPerL"), AlgaeFilmCapacityMgPerL);
+	CheckFraction(OutErrors, TEXT("AlgaeFilmSeedFraction"), AlgaeFilmSeedFraction);
+	CheckFraction(OutErrors, TEXT("AlgaeScrubRemovedFraction"), AlgaeScrubRemovedFraction);
+	CheckNonNegative(OutErrors, TEXT("AlgaeGreenMaxGrowthPerDay"), AlgaeGreenMaxGrowthPerDay);
+	CheckPositive(OutErrors, TEXT("AlgaeGreenNitrogenHalfSaturationMgNPerL"), AlgaeGreenNitrogenHalfSaturationMgNPerL);
+	CheckNonNegative(OutErrors, TEXT("AlgaeGreenLossPerDay"), AlgaeGreenLossPerDay);
+	CheckPositive(OutErrors, TEXT("AlgaeGreenCapacityMgPerL"), AlgaeGreenCapacityMgPerL);
+	CheckFraction(OutErrors, TEXT("AlgaeGreenSeedFraction"), AlgaeGreenSeedFraction);
 
 	return OutErrors.Num() == ErrorsBefore;
 }

@@ -1586,6 +1586,18 @@ bool FAquariaImportedSpeciesSwimTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("No fish needed recovery from invalid values"), Stats.InvalidStateRecoveries, int64(0));
 	const double ClampShare = Stats.FishSubsteps > 0 ? double(Stats.ConstraintClamps) / double(Stats.FishSubsteps) : 1.0;
 	TestTrue(FString::Printf(TEXT("Hard corrections stay rare with the real species (%.3f%% of fish-steps; limit 1%%)"), 100.0 * ClampShare), ClampShare < 0.01);
+	if (ClampShare >= 0.01)
+	{
+		// This failed once in a full run (7.692% = 1/13: one fish corrected on every step) and never
+		// alone. Everything random in the school derives from the tank id: log it and where each fish
+		// ended up, so a recurrence can be reproduced.
+		FString Where;
+		for (const FAquariaFishSchoolSim::FFish& Fish : School->GetSchool().GetFish())
+		{
+			Where += FString::Printf(TEXT(" %s@(%.1f, %.1f, %.1f)"), *Fish.FishId.ToString(), Fish.Position.X, Fish.Position.Y, Fish.Position.Z);
+		}
+		AddInfo(FString::Printf(TEXT("Tank id %s; swim bounds %s; fish:%s"), *Tank->GetActiveTankId().ToString(), *School->GetSchool().GetSwimBounds().ToString(), *Where));
+	}
 	World.End(*this);
 	return true;
 }

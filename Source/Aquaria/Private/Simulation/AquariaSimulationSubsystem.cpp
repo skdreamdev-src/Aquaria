@@ -348,6 +348,16 @@ int32 UAquariaSimulationSubsystem::TrimAllPlants(const FGuid& TankId)
 	return Trimmed;
 }
 
+double UAquariaSimulationSubsystem::ScrubGlass(const FGuid& TankId)
+{
+	const double LooseMg = Simulation.ScrubGlass(TankId);
+	if (LooseMg > 0.0)
+	{
+		OnTankChanged.Broadcast(TankId);
+	}
+	return LooseMg;
+}
+
 bool UAquariaSimulationSubsystem::CleanFilterMedia(const FGuid& TankId, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
 {
 	if (!Simulation.CleanTankMedia(TankId, FilterId, SlotId, Method))

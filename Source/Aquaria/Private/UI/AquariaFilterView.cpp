@@ -258,8 +258,8 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 	if (bAnyMechanical)
 	{
 		View.Effects.Add(Captured >= 0.0
-			? FText::Format(LOCTEXT("EffectMechanical", "Mechanical: catching {0} mg of particles a day, which keeps the water clear."), Number(Captured, 0))
-			: LOCTEXT("EffectMechanicalWaiting", "Mechanical: catches particles, which keeps the water clear."));
+			? FText::Format(LOCTEXT("EffectMechanical", "Mechanical: catching {0} mg of particles a day, which keeps the water from clouding (floating algae pass through)."), Number(Captured, 0))
+			: LOCTEXT("EffectMechanicalWaiting", "Mechanical: catches particles, which keeps the water from clouding (floating algae pass through)."));
 	}
 	if (bAnyBiological)
 	{

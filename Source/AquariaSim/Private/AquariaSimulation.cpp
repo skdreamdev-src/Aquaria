@@ -304,6 +304,17 @@ int32 FAquariaSimulation::TrimAllPlants(const FGuid& TankId)
 	return Trimmed;
 }
 
+double FAquariaSimulation::ScrubGlass(const FGuid& TankId)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("ScrubGlass: tank %s is not registered."), *TankId.ToString());
+		return INDEX_NONE;
+	}
+	return FAquariaTankSimulator::ScrubGlass(*Tank, Tuning);
+}
+
 bool FAquariaSimulation::IsIdInUse(const FGuid& Id, const FGuid& IgnoreScapeOfTank) const
 {
 	for (const TPair<FGuid, FAquariaTankState>& Pair : Tanks)

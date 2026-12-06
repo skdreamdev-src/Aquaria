@@ -191,6 +191,10 @@ void AAquariaHUD::CreateHudWidget()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->TrimAllPlants(); }
 	};
+	Callbacks.ScrubGlass = [WeakThis]()
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ScrubGlass(); }
+	};
 
 	HudWidget = SNew(SAquariaHud, MoveTemp(Callbacks));
 
@@ -472,6 +476,7 @@ void AAquariaHUD::CyclePanel()
 	case EAquariaHudPanel::Water:      OpenPanel(EAquariaHudPanel::Filtration); break;
 	case EAquariaHudPanel::Filtration: OpenPanel(EAquariaHudPanel::Fish); break;
 	case EAquariaHudPanel::Fish:       OpenPanel(EAquariaHudPanel::Plants); break;
+	case EAquariaHudPanel::Plants:     OpenPanel(EAquariaHudPanel::Algae); break;
 	default:                           OpenPanel(EAquariaHudPanel::None); break;
 	}
 }
@@ -594,6 +599,31 @@ int32 AAquariaHUD::TrimAllPlants()
 	return Trimmed;
 }
 
+bool AAquariaHUD::ScrubGlass()
+{
+	UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const AAquariaTankActor* Tank = GetViewedTank();
+	if (!Simulation || !Tank || !Tank->IsRunningInSimulation())
+	{
+		ShowFeedback(LOCTEXT("ScrubNoTank", "Nothing scrubbed: no running aquarium in view."));
+		return false;
+	}
+	const double LooseMg = Simulation->ScrubGlass(Tank->GetActiveTankId());
+	if (!(LooseMg > 0.0))
+	{
+		ShowFeedback(LOCTEXT("ScrubNothing", "The glass is clean: there is nothing to scrub."));
+		RefreshNow();
+		return false;
+	}
+	const FText Amount = LooseMg >= 1000.0
+		? FText::Format(LOCTEXT("ScrubbedGrams", "{0} g"), AquariaUIFormat::Compact(LooseMg / 1000.0, 2))
+		: FText::Format(LOCTEXT("ScrubbedMilligrams", "{0} mg"), AquariaUIFormat::Compact(LooseMg, LooseMg < 10.0 ? 1 : 0));
+	ShowFeedback(FText::Format(LOCTEXT("Scrubbed", "Scrubbed the glass: {0} of algae came loose into the water. The filter catches it if the sponge has room; what it misses rots into ammonia."),
+		Amount));
+	RefreshNow();
+	return true;
+}
+
 FAquariaHudState AAquariaHUD::BuildHudState() const
 {
 	FAquariaHudState State;
@@ -648,6 +678,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	FAquariaFiltrationViewInput FilterInput;
 	FAquariaFishViewInput FishInput;
 	FAquariaPlantViewInput PlantInput;
+	FAquariaAlgaeViewInput AlgaeInput;
 	if (TankState)
 	{
 		State.bHasTank = true;
@@ -684,12 +715,17 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		PlantInput.Tank = TankState;
 		PlantInput.Tuning = &Simulation->GetTuning();
 		PlantInput.Catalog = Tank->GetScapeCatalog();
+
+		AlgaeInput.Tank = TankState;
+		AlgaeInput.Tuning = &Simulation->GetTuning();
+		AlgaeInput.Guidance = &Simulation->GetWaterGuidance();
 	}
 	State.Water = AquariaWaterView::Build(WaterInput);
 	State.Filtration = AquariaFilterView::Build(FilterInput);
 	State.FishList = AquariaFishView::BuildList(FishInput);
 	State.FishDetail = AquariaFishView::BuildDetail(FishInput, SelectedFish);
 	State.Plants = AquariaPlantView::Build(PlantInput);
+	State.Algae = AquariaAlgaeView::Build(AlgaeInput);
 	State.Construction = AquariaConstructionView::Build(AquariaConstructionView::MakeInput(GetConstruction()));
 	return State;
 }

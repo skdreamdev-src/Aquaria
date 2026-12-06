@@ -21,6 +21,23 @@ struct AQUARIASIM_API FAquariaPlantGrowthFactors
 };
 
 /**
+ * What drives algae growth now, each 0 (stops it) .. 1 (no limit). Growth rate = the algae's
+ * maximum growth per day x Light x their nitrogen factor x Plants (x the room left on the glass or
+ * in the water).
+ */
+struct AQUARIASIM_API FAquariaAlgaeGrowthFactors
+{
+	/** From the light level; 0 while the light is off. */
+	double Light = 0.0;
+	/** From the water's ammonia and nitrate, for the film on the glass. */
+	double FilmNitrogen = 0.0;
+	/** The same for floating algae, which need nitrogen-richer water. */
+	double GreenNitrogen = 0.0;
+	/** Competition from plants: 1 without plants, lower the more plant mass per litre. */
+	double Plants = 1.0;
+};
+
+/**
  * Deterministic tank simulation: pure functions over FAquariaTankState.
  *
  * Step() advances one fixed step; the same state, tuning and step size always give the same
@@ -68,8 +85,45 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	/** Cleans or replaces one medium. Returns false if the filter or slot does not exist. */
 	static bool CleanMedia(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
 
-	/** Water clarity for display, 0..100 %, from suspended solids only (not dissolved chemistry). */
+	/**
+	 * Water clarity for display, 0..100 %, from suspended particulates and floating algae (not
+	 * dissolved chemistry). Equals GetParticleClarityPercent x GetAlgaeClarityPercent / 100.
+	 */
 	static double GetClarityPercent(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning);
+
+	/** Clarity the water would have with its particulates only (cloudiness), 0..100 %. */
+	static double GetParticleClarityPercent(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning);
+
+	/** Clarity the water would have with its floating algae only (green water), 0..100 %. */
+	static double GetAlgaeClarityPercent(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning);
+
+	/** Hours a day the (placeholder) tank light is on, 0..24. */
+	static double GetLightHoursPerDay(const FAquariaSimTuning& Tuning);
+
+	/** What drives algae growth in this tank at a light level (0..1); Step uses the same factors at the light level of the moment. */
+	static FAquariaAlgaeGrowthFactors GetAlgaeGrowthFactors(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, double LightLevel);
+
+	/**
+	 * How fast a thin algae film on the glass grows under this tank's light schedule, water and
+	 * plants, averaged over a day: growth minus die-off, per day (below 0 it fades).
+	 */
+	static double GetAlgaeFilmNetGrowthPerDay(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
+
+	/** The same for floating algae (green water). */
+	static double GetAlgaeGreenNetGrowthPerDay(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
+
+	/** Algae film that fully coats this tank's glass, mg. */
+	static double GetAlgaeFilmCapacityMg(const FAquariaWaterState& Water, const FAquariaSimTuning& Tuning);
+
+	/** How much of the glass the algae film covers, 0..1. */
+	static double GetAlgaeFilmCoverage(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
+
+	/**
+	 * Scrubs the glass: AlgaeScrubRemovedFraction of the film comes loose and drifts in the water as
+	 * degradable particulates (with its nitrogen) until the filter catches it, a water change takes
+	 * it out or it decomposes. Returns the dry mass knocked loose, mg (0 on clean glass).
+	 */
+	static double ScrubGlass(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning);
 
 	/** True when the (placeholder) tank light is on at this hour of the day (see FAquariaSimTuning::LightsOnHour). */
 	static bool IsLightOn(double HourOfDay, const FAquariaSimTuning& Tuning);

@@ -111,6 +111,8 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 	WaterCheck.NonNegative(TEXT("SuspendedDegradableMg"), Water.SuspendedDegradableMg);
 	WaterCheck.NonNegative(TEXT("SuspendedInertMg"), Water.SuspendedInertMg);
 	WaterCheck.NonNegative(TEXT("SuspendedOrganicNMgN"), Water.SuspendedOrganicNMgN);
+	WaterCheck.NonNegative(TEXT("SuspendedAlgaeMg"), Water.SuspendedAlgaeMg);
+	WaterCheck.NonNegative(TEXT("SuspendedAlgaeNMgN"), Water.SuspendedAlgaeNMgN);
 
 	const FAquariaNitrogenLedger& Ledger = Tank.Ledger;
 	const FChecker LedgerCheck{ OutErrors, TankWhere + TEXT(", nitrogen ledger") };
@@ -198,6 +200,8 @@ bool AquariaStateValidation::ValidateTank(const FAquariaTankState& Tank, TArray<
 
 	TankCheck.NonNegative(TEXT("PlantLitterMg"), Tank.PlantLitterMg);
 	TankCheck.NonNegative(TEXT("PlantLitterNMgN"), Tank.PlantLitterNMgN);
+	TankCheck.NonNegative(TEXT("AlgaeFilmMg"), Tank.AlgaeFilmMg);
+	TankCheck.NonNegative(TEXT("AlgaeFilmNMgN"), Tank.AlgaeFilmNMgN);
 
 	TSet<FGuid> PlantItemIds;
 	for (int32 Index = 0; Index < Tank.Plants.Num(); ++Index)

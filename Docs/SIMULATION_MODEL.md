@@ -1,6 +1,6 @@
 # AQUARIA — Simulation Model
 
-Status: **M7** (simulation core M1; plants M7). Code lives in `Source/AquariaSim/`. Tests are in `Source/AquariaSim/Private/Tests/`.
+Status: **M8** (simulation core M1; plants M7; algae M8). Code lives in `Source/AquariaSim/`. Tests are in `Source/AquariaSim/Private/Tests/`.
 
 The model is a deliberately simplified, explainable ecosystem. It is tuned for clear cause and effect, not laboratory accuracy. Values marked *placeholder* are balancing numbers, not husbandry advice. All of them live in one struct, `FAquariaSimTuning` ([AquariaSimTuning.h](../Source/AquariaSim/Public/AquariaSimTuning.h)).
 
@@ -39,7 +39,8 @@ These factors come from molar masses. The ammonia display basis is a one-line ch
 - **`FAquariaWaterState`:**
   - Volume, temperature, pH, and the masses of ammonia, nitrite, nitrate and dissolved oxygen.
   - Suspended degradable and inert particulates, and suspended organic N.
-  - **Clarity (particulates) is tracked separately from dissolved chemistry.**
+  - Floating algae (M8): their dry mass and the nitrogen they hold. They are kept apart from the particulates because filter sponges cannot catch them.
+  - **Clarity (particulates and floating algae) is tracked separately from dissolved chemistry.**
 - **`FAquariaFishState`:**
   - Stable `FishId`, species id, body mass and hunger (0 full .. 1 hungry).
   - Pending excretion: nitrogen from meals not yet released.
@@ -55,12 +56,13 @@ These factors come from molar masses. The ammonia display basis is a one-line ch
   - The plant's spec (`FAquariaPlantSpec`: full-grown dry mass at scale 1, growth rate, light half-saturation, nitrogen fraction, temperature range), copied from the item's content.
   - Its full-grown dry mass at its item's scale (spec × scale²), its current dry mass and the nitrogen it holds, and when it was planted.
   - Kept apart from the item's placement (`FAquariaScapeItemState`): growth never moves or resizes what construction placed.
-- **Plant litter** (M7), on the tank: the dry mass and organic nitrogen of shed leaves rotting on the substrate.
+- **Plant litter** (M7), on the tank: the dry mass and organic nitrogen of shed leaves and dead algae film rotting on the substrate.
+- **Algae film** (M8), on the tank: the dry mass and nitrogen of the algae growing on the glass and decor. Coverage = film ÷ (`AlgaeFilmCapacityMgPerL` × volume), from 0 to 1.
 - **`FAquariaNitrogenLedger`:**
   - Sources: food, basal excretion, source water, nitrogen in plants added (planting, or a plant item made larger).
   - Sinks: retained by fish, water changes, discarded debris, nitrogen in plants removed (a plant item removed or made smaller), trimmings.
   - Diagnostics: the sanitize correction.
-  - Invariant: *Δ system N = Δ (sources − sinks)*, where system N = water + trapped debris + fish pending excretion + plants + plant litter.
+  - Invariant: *Δ system N = Δ (sources − sinks)*, where system N = water (including floating algae) + trapped debris + fish pending excretion + plants + plant litter + algae film. Algae add no ledger entries: they only move nitrogen between pools inside the tank.
 
 Filter model values are copied into the filter state at installation, which keeps `Step()` free of content lookups. They are saved with the filter and not refreshed from the data assets on load (M4): a saved filter keeps the values it was installed with, so tuning a model's data never changes an aquarium in progress. Replacing a filter with a newer model is a player action for Phase 4.
 
@@ -88,7 +90,7 @@ The order follows Technical Architecture §5 and avoids double counting.
    - Plant litter rots at its own rate, `PlantLitterDecayPerDay` (0.1), all of it (no inert share); its nitrogen becomes ammonia.
    - Oxygen demand: `DecayOxygenUseMgPerMg` × mass decomposed.
    - *Trapped waste keeps releasing ammonia until the media are cleaned.*
-3. **Plants** (M7), per plant, with M its dry mass and F its full-grown dry mass:
+3. **Plants** (M7) **and algae** (M8). Plants, per plant, with M its dry mass and F its full-grown dry mass:
    - **Growth** (dry mg) = `MaxGrowthPerDay` × light × temperature × nitrogen × room × M × Δt, where each factor runs from 0 (stops growth) to 1:
      - light = L/(L + `LightHalfSaturation`) while the light is on (L its level), 0 while it is off;
      - temperature = 1 within the plant's range, falling linearly to 0 over `PlantTemperatureFalloffC` (5 °C) outside it;
@@ -98,6 +100,18 @@ The order follows Technical Architecture §5 and avoids double counting.
    - **Oxygen:** growth releases `PlantOxygenPerDryMassMg` (1.2) mg O2 per mg grown, added to the water; respiration uses `PlantRespirationMgO2PerGramPerHour` (0.3) mg O2 per g of plant per hour, day and night, and joins the oxygen demand of step 5.
    - **Shedding** = (`PlantLeafTurnoverPerDay` (0.01) × M + `PlantOvergrowthSheddingPerDay` (0.05) × max(M − F, 0)) × Δt, from the mass before this step's growth. Shed leaves take their share of the plant's nitrogen and settle on the substrate as litter (step 2). They do not cloud the water or reach the filter.
    - An untrimmed plant in good conditions overgrows until growth meets shedding: about 1.44 × full size for a fast plant (`MaxGrowthPerDay` 0.3), whose growth from half to full size takes about 15 days.
+
+   Algae (M8) come in two pools: a **film** on the glass and decor (`AlgaeFilmMg`) and **floating algae** in the water (`SuspendedAlgaeMg`, "green water"). Each grows logistically, with A its mass and C its capacity:
+   - **Growth** (dry mg) = max rate × light × nitrogen × plants × (A + seed × C) × (1 − A/C) × Δt, never past C. The seed term stands for spores that are always present, so a clean tank still grows algae.
+     - light = L/(L + `AlgaeLightHalfSaturation` (0.3)) while the light is on, 0 while it is off;
+     - nitrogen = N/(N + K), with N = ammonia + nitrate in mg N/L and K = 3 mg N/L for the film and 5 for floating algae. Algae need far richer water than plants (K = 0.2) to grow fast, so plants win at low nitrate;
+     - plants = 1/(1 + plant dry mass per litre ÷ `AlgaePlantHalfSuppressionMgPerL` (140)): plants compete for light and nitrogen, and 140 mg of plants per litre halves the algae's pace;
+     - film: max rate `AlgaeFilmMaxGrowthPerDay` 1.6, capacity `AlgaeFilmCapacityMgPerL` 3 mg/L (full coverage), seed 1%;
+     - floating algae: max rate `AlgaeGreenMaxGrowthPerDay` 1.5, capacity `AlgaeGreenCapacityMgPerL` 20 mg/L, seed 0.1%.
+   - **Nitrogen:** growth takes `AlgaeNitrogenFraction` (7%) of its mass in nitrogen, from the same pools as plants (ammonia first, then nitrate). When the water holds less than plants and algae need together, all of them grow less by the same share.
+   - **Oxygen:** growth releases `AlgaeOxygenPerDryMassMg` (1.2) mg O2 per mg; respiration uses `AlgaeRespirationMgO2PerGramPerHour` (0.3) per g per hour, day and night.
+   - **Die-off**, from the step's starting mass: fraction 1 − e^(−loss·Δt), with loss `AlgaeFilmLossPerDay` 0.05 for the film and `AlgaeGreenLossPerDay` 0.2 for floating algae. Dead film settles as litter (step 2); dead floating algae become degradable particulates, which the sponge can catch. Each takes its share of the pool's nitrogen.
+   - The panel's growth rate is the net rate for a thin film: max rate × (light hours ÷ 24) × the factors − loss (`GetAlgaeFilmNetGrowthPerDay`). Positive, a thin film doubles in ln 2 ÷ rate days.
 4. **Filtration**, per filter:
    - **Flow** = nominal × pump condition × (1 − `MaxCloggingFlowLoss`·load^`CloggingFlowExponent`) × media resistance.
      - Load is the mechanical debris ÷ capacity, from 0 to 1.
@@ -107,6 +121,7 @@ The order follows Technical Architecture §5 and avoids double counting.
      - A medium captures p_remaining × `MechanicalCaptureEfficiency` × (1 − `CloggedCaptureEfficiencyLoss`·load) of each particulate pool.
      - Capture is limited by the medium's remaining capacity.
      - It moves solids from water to media and removes no dissolved compounds.
+     - Floating algae pass through (M8): they are too fine for sponges.
    - **Biological** (Monod kinetics):
      - The rate of ammonia → nitrite is Σ(capacity·AOB maturity) × T-factor × pH-factor × O2/(O2+K_O2) × NH4/(NH4+K_NH4).
      - That rate is limited by the ammonia passing through (ammonia·p) and by available oxygen.
@@ -138,7 +153,7 @@ Factors: T-factor = `NitrificationTemperatureCoefficient`^(T − 25 °C), clampe
   `Feed()` returns the food eaten (mg) and, through an optional out-parameter, reports an `FAquariaFeedResult`: what each fish ate and what was left over. Presentation shows this outcome in whole pellets (M2; see §6.1).
   The game's Feed command adds one portion: `FeedPortionFractionOfDailyRation` (25%) of the fish's daily ration, at least `MinFeedPortionMg` (10 mg). Both are set on the tank actor.
 - **ApplyWaterChange(fraction).**
-  - Dilutes every dissolved and suspended pool by the fraction.
+  - Dilutes every dissolved and suspended pool by the fraction, floating algae included (M8).
   - Replacement water is at tank temperature, oxygen-saturated, and carries `SourceWaterNitrateMgNPerL` of nitrate.
 - **CleanMedia(method):**
 
@@ -151,6 +166,7 @@ Factors: T-factor = `NitrificationTemperatureCoefficient`^(T − 25 °C), clampe
 Discarded debris nitrogen is recorded as removed. Cleaning a sponge harms only the bacteria living on that sponge.
 
 - **TrimPlant(item)** (M7) cuts a plant larger than `TrimTargetFullness` (0.8 of full-grown) back to it. The nitrogen in the cuttings leaves the tank (a ledger sink). `TrimAllPlants` does this for every plant. The plants panel offers Trim on plants more than 5% above the target and tells the player to trim overgrown plants (above 110%).
+- **ScrubGlass** (M8) knocks `AlgaeScrubRemovedFraction` (90%) of the algae film loose into the water as degradable particulates, with its nitrogen. Nothing leaves the tank: the sponge catches the loose algae over the next hours (if it has room), or a water change takes them out, and what is left rots into ammonia. The algae panel offers it from 1% coverage and advises it from 25%; with the sponge half full or more, it advises rinsing the sponge first. `FAquariaSimulation::ScrubGlass(TankId)` refuses an unknown tank with a warning.
 - **Planting** (M7). Placing a plant item in construction plants it at `NewPlantFullness` (0.5); a tank's setup plants its starting aquascape at its `InitialPlantFullness` (1.0 for the slice). Making an item larger or smaller keeps its fullness, so its mass and nitrogen change with scale²; removing it removes its plant. These go through `FAquariaSimulation::PutScapeItem`, `RemoveScapeItem` and `SetScape`, which keep plants and plant items in step, and the ledger records the nitrogen as added or removed with plants. When a tank starts or loads, `SyncPlants` plants any plant item without a plant (a version 2 save, for example), refreshes every plant's spec from the content, and removes the plant of an item whose content is no longer a plant; a plant whose content is missing keeps its saved spec. A refreshed spec keeps the plant's fullness, so content that changes a plant's full-grown mass rescales the saved plants on load, the ledger recording the nitrogen as added or removed with plants. Unlike filters (§3), plants follow content changes: a species' traits are content, not a purchase.
 
 In the game (M3), the water panel's water-change buttons and the filtration panel's media buttons reach these through `FAquariaSimulation::ChangeTankWater(TankId, fraction)` and `CleanTankMedia(TankId, FilterId, SlotId, method)`. Both refuse an unknown tank, filter or slot, and a fraction outside (0, 1], with a warning, and change nothing. Rinsing under tap water and replacing media ask the player to confirm first.
@@ -209,14 +225,28 @@ Design intent for this tank: when kept properly it reads "zero" ammonia and nitr
 
 | Situation | Result |
 |---|---|
-| Kept for 30 days | Ammonia peaks at 0.061 mg/L (as NH3) and nitrite at 0.15 mg/L (as NO2); the lowest oxygen is 5.45 mg/L, just before the light comes on, with the sponge clogged. Nitrate reaches 26 mg/L (as NO3) by day 30 and keeps rising (34 without plants). |
-| Kept for 30 days: the sponge | 49% clogged on day 10, 84% on day 21, full by day 30; flow falls from 700 to 70 L/h. The full sponge stops capturing particulates, so clarity drops to 65% on day 30 while ammonia and nitrite stay safe. |
+| Kept for 30 days | Ammonia peaks at 0.061 mg/L (as NH3) and nitrite at 0.15 mg/L (as NO2); the lowest oxygen is 5.46 mg/L, just before the light comes on, with the sponge clogged. Nitrate reaches 26 mg/L (as NO3) by day 30 and keeps rising (34 without plants). |
+| Kept for 30 days: the sponge | 49% clogged on day 10, 84% on day 21, full by day 30; flow falls from 700 to 70 L/h. The full sponge stops capturing particulates, so clarity drops to 64% on day 30 while ammonia and nitrite stay safe. |
+| Kept for 30 days: algae (M8) | A light film covers 3% of the glass on day 21 and 10% on day 30; floating algae leave the water 99% clear. With a 30% water change every week, the film reaches 6% by day 30. |
 | Filter unpowered for 3 days | Ammonia reaches 0.60 mg/L as NH3, 10× the powered tank's peak. No nitrification and no capture: clarity falls to 51%. Oxygen is lower without surface agitation. Bacteria fade slowly (97% left). |
 | Power back on | Ammonia is safe again within a day. Nitrite peaks at 0.50 mg/L 0.4 days later and is safe again within a day. |
 | Gentle sponge rinse on day 30 | Flow goes back to 644 L/h and bacteria stay at 82–83%. No ammonia or nitrite spike, and the water is clear within a day. |
 | Tap-water rinse of the rings on day 30 | Filter bacteria drop to 39%. Nitrite rises to 0.36 mg/L, visible on a test kit, and ammonia to 0.14 mg/L (2.3× the untouched tank's). |
 
 The figures are with the slice's 12 plants (M7), planted full-grown and never trimmed: plants take up nitrogen (nitrate is a quarter lower than without them), add oxygen by day and use it at night, and their shed leaves rot into ammonia. Until M7 the feedings counted hours from the start of the game rather than the clock; on the clock they fall in the light hours, when plants take up the ammonia they release.
+
+**Algae (M8, from `Aquaria.Scenario.SliceTankAlgae`).** The same tank, fed and otherwise untouched unless stated:
+
+| Situation | Result |
+|---|---|
+| Planted (the slice), fed only | Glass film 10% on day 30; floating algae 99% clear. |
+| Planted, a 30% water change every week | Glass film 6% on day 30. |
+| No plants, fed only | Nitrate 34 mg/L on day 30. Glass film 28% on day 21 (scrub advised from 25%) and 75% on day 30. Floating algae take over once nitrate is high: the water is 96% clear of algae on day 30, 77% on day 45 and 29% on day 60 (green water). |
+| No plants, a 30% water change every week | Nitrate stays near 16–22 mg/L. Glass film 57% on day 30, but the water never turns green (lowest algae clarity 97%). |
+| Recovering from day 60 (green, no plants): replant, rinse the sponge, scrub, and change 50% of the water every week | Floating algae fall from 56% clear to 97% clear in 21 days. Young plants hold the film back less than full-grown ones, so the glass needs scrubbing again (10% → 46% in 21 days), and the sponge clogs again within a week on the scrubbed film and the dead floating algae. |
+| Scrubbing the day-30 bare tank (75% coated) | 459 mg of algae come loose and clarity falls from 61% to 40%. With the sponge rinsed, the water is 95% clear six hours later; with a full sponge, it stays at 43%. |
+
+The intent: a planted, fed tank grows a little film that a scrub every few weeks keeps down; a bare tank with rising nitrate grows algae fast, and green water is the late sign of nitrogen left to build up. Water changes alone keep the water clear but not the glass; plants are what slow the film.
 
 **Balancing note (M2).** The first slice content had 15 + 120 mg N/day of bacteria and 2000 mg of sponge capacity.
 - With that content, the established slice tank settled at 0.32 mg/L ammonia and 0.83 mg/L nitrite, which reads like a tank that is still cycling.
@@ -255,6 +285,7 @@ The figures are with the slice's 12 plants (M7), planted full-grown and never tr
 - Plants (M7) are limited by light, temperature, nitrogen and room only: no CO2, phosphate, iron or other nutrients, no plant death or melting, and no propagation or runners. Every plant is lit equally (no shading, no depth), and the light is a fixed daily schedule until lights are equipment. A plant item's obstacles, picking and construction checks use its placed size, not its grown size; it is drawn taller or shorter (√fullness, quantized to 2%, between 30% and 125% and below the water surface). Undoing the removal of a plant replants it young, at `NewPlantFullness`, not at the size it had. A plant's full size scales with the square of its item's scale.
 - There's no wear on media or pumps over time. Pump condition and power are set directly, for example by fault events.
 - Decomposition doesn't depend on oxygen.
+- Algae (M8) are two pools, a film and floating algae, with no species (no hair algae, diatoms or cyanobacteria). They depend on light, nitrogen and plant competition only: no temperature effect, no phosphate, no CO2. Film capacity scales with the water's volume, not the glass area. There is no UV clarifier, blackout or algae-eating fish yet: UV and lights as equipment arrive in Phase 4, and the light schedule is not yet a player lever. The film is drawn as a green tint on the side glass and back panel, and floating algae as a green water surface (quantized to 2%). The blockout tank has no front pane, so the view into the tank is never tinted. This is unverified on screen: rendering needs a GPU machine.
 
 ### 8.1 Water-quality bands (M3, gameplay thresholds)
 The water panel rates each reading Safe ("Good"), Caution or Danger. The thresholds live in one place, `FAquariaWaterGuidance` (held by `FAquariaSimulation::Guidance` and validated when the subsystem starts). They are simplified gameplay values, loosely based on common freshwater husbandry guidance: they are not veterinary limits, and nothing in the simulation reacts to them yet (fish health and stress come in Phase 3).
@@ -270,13 +301,13 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
 
 - The simulation stores nitrogen masses; the panel converts them to the units a test kit shows (`GetAmmoniaMgPerL` and its siblings).
 - Temperature and pH are rated against every species in the tank, and the least tolerant species decides. An empty tank uses a general tropical range: 22–28 °C and pH 6.5–8.0.
-- **Clarity is appearance, not chemistry.** It is Caution ("hazy") below 85% and never Danger, and it is left out of the overall water band: clear water can still be toxic, and cloudy water need not be.
+- **Clarity is appearance, not chemistry.** It is particle clarity × algae clarity ÷ 100, where particle clarity = 100·e^(−suspended solids per L ÷ `ClaritySolidsScaleMgPerL`) and algae clarity = 100·e^(−floating algae per L ÷ `ClarityAlgaeScaleMgPerL` (4 mg/L)) (M8). The water panel names the cause: green with floating algae when algae clarity alone is below the hazy threshold, cloudy with particles when particle clarity alone is, and both when both or neither alone are. The algae panel uses the same rule (green water from algae clarity below the threshold); its other thresholds (film coverage 5%, 25% and 60%, a green tint below 97% algae clarity, growth slow below 0.05 and fast from 0.15 a day) are presentation constants in `AquariaAlgaeView.h`. It is Caution ("hazy") below 85% and never Danger, and it is left out of the overall water band: clear water can still be toxic, and cloudy water need not be.
 - A reading that is not a number is Unknown. The overall band is the worst reading; it is Unknown only if some reading is unknown and every other one is Safe.
 - Trends compare the newest sample with one at least 2 game hours older (nitrate: 12 hours), within a small tolerance per reading. The panel records a sample every 10 game minutes and keeps the last 24 hours. The history is presentation only and is not saved.
 
 ## 9. Deferred, and where it lands
 - Chemical media (targets, capacity, saturation, exhaustion warnings): Phase 4.
-- Plants: done in M7 (growth, light schedule, nitrogen uptake including nitrate, oxygen, shedding, trimming), with the limits listed in §8. Algae (M8), fish health and stress (M9), alkalinity and pH drift (M10): Phase 3.
+- Plants: done in M7 (growth, light schedule, nitrogen uptake including nitrate, oxygen, shedding, trimming), with the limits listed in §8. Algae: done in M8 (film and floating algae, plant competition, scrubbing, green water), with the limits listed in §8. Fish health and stress (M9), alkalinity and pH drift (M10): Phase 3.
 - Heater, lights as equipment (replacing the placeholder schedule), oxygenation, pump and media wear, equipment faults: Phase 4.
 - Fish health, stress, ammonia and nitrite toxicity, compatibility: Phase 3. M3 shows the readings against the bands in §8.1 and each fish's needs, but the bands don't harm fish yet.
 - Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
@@ -308,3 +339,4 @@ Additional tests:
 - Unit conversions and tuning validation.
 - Whole-system scenarios: nitrogen mass balance (with plants planted, grown, trimmed, resized and removed), validity under stress (including 1-hour steps and 40 fast plants), and the new-tank cycle.
 - Plants (M7), `Aquaria.Sim.Plants.*`: the light schedule; growth needs light, nitrogen and warmth; uptake prefers ammonia and never takes more than the water holds; oxygen by day and night; overgrowth, shedding, litter and trimming; aquascape edits keep plants in step; validation. In the game: `Aquaria.UI.Panels.PlantView` (the plants panel's content), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget and trim actions) and `Aquaria.World.Plants` (planting, drawing growth, trimming through the HUD, undo, and loading a version 2 save).
+- Algae (M8), `Aquaria.Sim.Algae.*`: growth needs light and nitrogen; plants compete; capacity, seed and die-off; nitrogen balance with algae growing, dying and scrubbed; scrubbing; floating algae pass the filter, are diluted by water changes and cloud the water; tuning validation. `Aquaria.Scenario.SliceTankAlgae` gives the figures above. In the game: `Aquaria.UI.Panels.AlgaeView` (the algae panel and the water panel's clarity cause), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget, chip and scrub action), `Aquaria.World.Plants` (algae drawn on load, scrubbing through the HUD) and `Aquaria.Save.*` (version 4 saves algae; version 3 saves load with clean glass).

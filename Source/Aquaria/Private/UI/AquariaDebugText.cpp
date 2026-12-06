@@ -99,6 +99,12 @@ TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextIn
 			OxygenAndClarity += FString::Printf(TEXT(" | Suspended solids %.1f mg/L"), Water.GetSuspendedSolidsMgPerL());
 		}
 		Add(EAquariaDebugLineKind::Normal, MoveTemp(OxygenAndClarity));
+		if (Input.Tuning)
+		{
+			Add(EAquariaDebugLineKind::Normal, FString::Printf(TEXT("Algae: glass %.0f%% coated (film %.0f mg, %+.3f/day) | floating %.2f mg/L (%+.3f/day)"),
+				100.0 * FAquariaTankSimulator::GetAlgaeFilmCoverage(Tank, *Input.Tuning), Tank.AlgaeFilmMg, FAquariaTankSimulator::GetAlgaeFilmNetGrowthPerDay(Tank, *Input.Tuning),
+				Water.GetSuspendedAlgaeMgPerL(), FAquariaTankSimulator::GetAlgaeGreenNetGrowthPerDay(Tank, *Input.Tuning)));
+		}
 
 		if (Tank.Filters.IsEmpty())
 		{

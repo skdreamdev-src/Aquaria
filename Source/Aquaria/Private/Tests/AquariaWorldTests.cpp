@@ -2522,7 +2522,7 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("One speed label per speed key"), State->SpeedLabels.Num(), FAquariaInputSet::NumTimeScalePresets);
 	TestTrue(TEXT("The widget shows the same state"), Hud->GetHudWidget().IsValid() && Hud->GetHudWidget()->GetState().FishList.Num() == 8);
 
-	// Panels: Tab cycles water, filtration, fish, plants, none; H hides everything.
+	// Panels: Tab cycles water, filtration, fish, plants, algae, none; H hides everything.
 	TestTrue(TEXT("No panel is open at first"), Hud->GetPanel() == EAquariaHudPanel::None);
 	Controller->CyclePanel();
 	TestTrue(TEXT("Tab opens the water panel"), Hud->GetPanel() == EAquariaHudPanel::Water && Hud->GetHudState().Panel == EAquariaHudPanel::Water);
@@ -2532,6 +2532,8 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...then fish"), Hud->GetPanel() == EAquariaHudPanel::Fish);
 	Controller->CyclePanel();
 	TestTrue(TEXT("...then plants"), Hud->GetPanel() == EAquariaHudPanel::Plants);
+	Controller->CyclePanel();
+	TestTrue(TEXT("...then algae"), Hud->GetPanel() == EAquariaHudPanel::Algae);
 	Controller->CyclePanel();
 	TestTrue(TEXT("...then none"), Hud->GetPanel() == EAquariaHudPanel::None);
 	Controller->ToggleUI();
@@ -3257,6 +3259,42 @@ bool FAquariaPlantsWorldTest::RunTest(const FString& Parameters)
 	TestNotEqual(TEXT("Over five days the fern's size changes"), Fullness(Fern.ItemId), SizeBefore);
 	TestEqual(TEXT("...and it is drawn at its new size"), Tank->GetDrawnHeightFactor(Fern.ItemId),
 		AquariaScapePlacement::GetGrowthHeightFactor(Geometry, *Scape.Fern, Fern, Fullness(Fern.ItemId)));
+
+	// Algae (M8): a tank loaded with algae on 60% of its glass and a green tint is drawn so, and
+	// scrubbing the glass through the HUD knocks the film loose into the water.
+	{
+		FAquariaSaveData Coated = Simulation->CaptureSaveData();
+		FAquariaTankState* CoatedTank = Coated.Tanks.FindByPredicate([&TankId](const FAquariaTankState& Each) { return Each.TankId == TankId; });
+		if (TestNotNull(TEXT("The tank is in the captured state"), CoatedTank))
+		{
+			CoatedTank->AlgaeFilmMg = 0.6 * FAquariaTankSimulator::GetAlgaeFilmCapacityMg(CoatedTank->Water, Tuning);
+			CoatedTank->AlgaeFilmNMgN = CoatedTank->AlgaeFilmMg * Tuning.AlgaeNitrogenFraction;
+			// Algae clarity 80%: 100 exp(-A / scale) = 80.
+			CoatedTank->Water.SuspendedAlgaeMg = -FMath::Loge(0.8) * Tuning.ClarityAlgaeScaleMgPerL * CoatedTank->Water.VolumeL;
+			CoatedTank->Water.SuspendedAlgaeNMgN = CoatedTank->Water.SuspendedAlgaeMg * Tuning.AlgaeNitrogenFraction;
+			FAquariaLoadReport CoatedReport;
+			TestTrue(TEXT("A tank with algae loads"), Simulation->ApplySaveData(Coated, CoatedReport));
+		}
+		TestEqual(TEXT("...its glass drawn 60% coated"), Tank->GetDrawnGlassAlgae(), 0.6, 1e-9);
+		TestEqual(TEXT("...and its water drawn with a fifth of the green"), Tank->GetDrawnGreenWater(), 0.2, 1e-9);
+		Hud->OpenPanel(EAquariaHudPanel::Algae);
+		const FAquariaAlgaeView& AlgaeView = Hud->GetHudState().Algae;
+		TestTrue(TEXT("The algae panel shows the coated glass"), AlgaeView.bHasTank && AlgaeView.Glass.Value.ToString() == TEXT("60% coated") && AlgaeView.bCanScrub);
+		TestTrue(TEXT("...and the green water"), AlgaeView.Water.Value.ToString().StartsWith(TEXT("Green water")));
+
+		const double FilmBefore = State() ? State()->AlgaeFilmMg : 0.0;
+		const double DebrisBefore = State() ? State()->Water.SuspendedDegradableMg : 0.0;
+		const double SystemNBefore = State() ? State()->GetSystemNitrogenMgN() : 0.0;
+		TestTrue(TEXT("Scrubbing the glass through the HUD"), Hud->ScrubGlass());
+		TestEqual(TEXT("...knocks most of the film off"), State() ? State()->AlgaeFilmMg : -1.0, FilmBefore * (1.0 - Tuning.AlgaeScrubRemovedFraction), 1e-9);
+		TestEqual(TEXT("...into the water as loose debris"), State() ? State()->Water.SuspendedDegradableMg - DebrisBefore : 0.0, FilmBefore * Tuning.AlgaeScrubRemovedFraction, 1e-9);
+		TestEqual(TEXT("...keeping its nitrogen in the tank"), State() ? State()->GetSystemNitrogenMgN() : 0.0, SystemNBefore, 1e-9);
+		const FString ScrubFeedback = Hud->GetHudState().Feedback.ToString();
+		AddInfo(ScrubFeedback);
+		TestTrue(TEXT("...said in the feedback, with what becomes of the loose algae"), ScrubFeedback.StartsWith(TEXT("Scrubbed the glass:")) && ScrubFeedback.Contains(TEXT("rots into ammonia")));
+		TestEqual(TEXT("...and the glass is drawn nearly clean at once"), Tank->GetDrawnGlassAlgae(), 0.06, 1e-9);
+		TestTrue(TEXT("...the panel no longer flags the glass"), Hud->GetHudState().Algae.Glass.Band == EAquariaWaterBand::Safe);
+	}
 
 	// A save from before plants grew (version 2): the tank plants its plant items again on load.
 	FAquariaSaveResult Saved;
