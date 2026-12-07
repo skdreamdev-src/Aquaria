@@ -6,9 +6,11 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AquariaCycling.h"
 #include "AquariaEconomy.h"
 #include "AquariaObjectiveState.h"
 #include "AquariaSimTuning.h"
+#include "AquariaSimUnits.h"
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
 #include "AquariaWaterGuidance.h"
@@ -27,12 +29,25 @@ namespace AquariaStockingViewTest
 		return View.Entries.FindByPredicate([&Species](const FAquariaSpeciesEntryView& Entry) { return Entry.SpeciesId == Species.SpeciesId; });
 	}
 
-	void AddFish(FAquariaTankState& Tank, int32 Count, FName SpeciesId)
+	void AddFish(FAquariaTankState& Tank, int32 Count, FName SpeciesId, double BodyMassG = 0.4)
 	{
 		for (int32 Index = 0; Index < Count; ++Index)
 		{
-			FAquariaTankSimulator::AddFish(Tank, FGuid(2, 0, Tank.Fish.Num(), 1), SpeciesId, 0.4, 0.2);
+			FAquariaTankSimulator::AddFish(Tank, FGuid(2, 0, Tank.Fish.Num(), 1), SpeciesId, BodyMassG, 0.2);
 		}
+	}
+
+	/** A running filter with one medium of Capacity mg N a day, its bacteria at Maturity, and the water's oxygen at 8 mg/L. */
+	FAquariaFilterState& AddFilter(FAquariaTankState& Tank, double Capacity, double Maturity)
+	{
+		FAquariaFilterState& Filter = Tank.Filters.AddDefaulted_GetRef();
+		Filter.CurrentFlowLph = 650.0;
+		FAquariaMediaSlotState& Slot = Filter.MediaSlots.AddDefaulted_GetRef();
+		Slot.BioCapacityMgNPerDay = Capacity;
+		Slot.AobMaturity = Maturity;
+		Slot.NobMaturity = Maturity;
+		Tank.Water.DissolvedOxygenMg = 8.0 * Tank.Water.VolumeL;
+		return Filter;
 	}
 }
 
@@ -68,6 +83,9 @@ bool FAquariaEncyclopediaBuyTest::RunTest(const FString& Parameters)
 	FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0, 2.0);
 	AddFish(Tank, 2, Tetra->SpeciesId);
 	FAquariaTankSimulator::SetSpecies(Tank, { Tetra->MakeTankSpecies() });
+	// Bacteria that take the waste of any fish here, even a pair of giants (M33): only the stocking
+	// decides below (EncyclopediaBacteria tests the bacteria).
+	AddFilter(Tank, 10000.0, 1.0);
 
 	FAquariaEncyclopediaViewInput Input;
 	Input.Species = { Tetra.Get(), Loach.Get(), Goldie.Get(), Giant.Get() };
@@ -187,12 +205,150 @@ bool FAquariaEncyclopediaBuyTest::RunTest(const FString& Parameters)
 	Input.Tank = &Dry;
 	View = AquariaEncyclopediaView::Build(Input);
 	TestTrue(TEXT("No water: no stocking fact"), !FindFact(FindEntry(View, *Tetra)->FitFacts, TEXT("Stocking"))
-		&& FindEntry(View, *Tetra)->Buys[0].Tooltip.ToString() == TEXT("Adds 1 tetra to this aquarium. Costs 3 coins."));
+		&& FindEntry(View, *Tetra)->Buys[0].Tooltip.ToString().StartsWith(TEXT("Adds 1 tetra to this aquarium.\n"))
+		&& FindEntry(View, *Tetra)->Buys[0].Tooltip.ToString().EndsWith(TEXT("Costs 3 coins.")));
 	// No tank: nothing to buy for.
 	Input.Tank = nullptr;
 	View = AquariaEncyclopediaView::Build(Input);
 	TestTrue(TEXT("No tank: no buy buttons and no price line"), FindEntry(View, *Tetra)->Buys.IsEmpty() && FindEntry(View, *Tetra)->PriceLine.IsEmpty()
 		&& !View.Notes.ContainsByPredicate([](const FText& Note) { return Note.ToString().Contains(TEXT("Stocking")); }));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEncyclopediaBacteriaTest, "Aquaria.UI.Panels.EncyclopediaBacteria", AquariaTest::Flags)
+
+bool FAquariaEncyclopediaBacteriaTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaStockingViewTest;
+	const AquariaTest::FTestObjectives Objectives;
+	FAquariaProgressionState Progression;
+	const FAquariaSimTuning Tuning;
+	const FAquariaWaterGuidance Guidance;
+
+	// A 1 g tetra (about 1 mg of nitrogen a day each) kept in sixes, for an empty 200 L tank with no
+	// filter yet (empty, a tank needs the full 20 mg N a day of each group to count as cycled).
+	const TStrongObjectPtr<UAquariaSpeciesDefinition> Tetra = AquariaTest::MakeSpecies(TEXT("species.test_tetra"), 3.5, 1.0, 0.4, 0.8);
+	Tetra->CommonName = FText::FromString(TEXT("Tetra"));
+	Tetra->SocialGroupMinimum = 6;
+	FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0, 2.0);
+	FAquariaTankSimulator::SetSpecies(Tank, { Tetra->MakeTankSpecies() });
+	FAquariaEncyclopediaViewInput Input;
+	Input.Species = { Tetra.Get() };
+	Input.Progression = &Progression;
+	Input.Objectives = Objectives.Catalog.Get();
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Guidance = &Guidance;
+
+	FAquariaEncyclopediaView View;
+	struct FSeen
+	{
+		EAquariaWaterBand Fit = EAquariaWaterBand::Safe;
+		FString Fact;
+		EAquariaWaterBand FactBand = EAquariaWaterBand::Safe;
+		FString OneTip;
+		bool bOneAsks = false;
+		FString GroupTip;
+		bool bGroupAsks = false;
+	};
+	auto See = [&]()
+	{
+		FSeen Seen;
+		View = AquariaEncyclopediaView::Build(Input);
+		const FAquariaSpeciesEntryView* Entry = FindEntry(View, *Tetra);
+		if (!Entry || Entry->Buys.IsEmpty())
+		{
+			AddError(TEXT("The tetra is not listed with a buy button."));
+			return Seen;
+		}
+		Seen.Fit = Entry->Fit;
+		if (const FAquariaFishFact* Fact = FindFact(Entry->FitFacts, TEXT("Filter bacteria")))
+		{
+			Seen.Fact = Fact->Value.ToString();
+			Seen.FactBand = Fact->Band;
+		}
+		Seen.OneTip = Entry->Buys[0].Tooltip.ToString();
+		Seen.bOneAsks = Entry->Buys[0].bNeedsConfirmation;
+		// The group's button, while the tetras here are fewer than their group.
+		if (Entry->Buys.Num() > 1)
+		{
+			Seen.GroupTip = Entry->Buys[1].Tooltip.ToString();
+			Seen.bGroupAsks = Entry->Buys[1].bNeedsConfirmation;
+		}
+		return Seen;
+	};
+
+	FSeen Seen = See();
+	TestTrue(FString::Printf(TEXT("No media for bacteria: unsuitable, said (%s)"), *Seen.Fact), Seen.Fact.StartsWith(TEXT("No filter media for bacteria"))
+		&& Seen.FactBand == EAquariaWaterBand::Danger && Seen.Fit == EAquariaWaterBand::Danger);
+	TestTrue(TEXT("...and a purchase asks first, saying why, not calling the species unsuitable"), Seen.bOneAsks && Seen.OneTip.Contains(TEXT("Its filter has no media for bacteria"))
+		&& !Seen.OneTip.Contains(TEXT("This species is unsuitable")));
+
+	// A filter of 100 mg N a day: each group needs 20 to count as cycled. 10 is half way.
+	FAquariaFilterState& Filter = AddFilter(Tank, 100.0, 0.1);
+	Seen = See();
+	TestTrue(FString::Printf(TEXT("Still cycling: unsuitable, how far (%s)"), *Seen.Fact), Seen.Fact.StartsWith(TEXT("Still cycling (50% of the way)")) && Seen.FactBand == EAquariaWaterBand::Danger && Seen.Fit == EAquariaWaterBand::Danger);
+	TestTrue(FString::Printf(TEXT("...a purchase asks first (%s)"), *Seen.OneTip), Seen.bOneAsks && Seen.OneTip.Contains(TEXT("Its filter has not cycled yet (50% of the way)")));
+	Filter.bPowered = false;
+	Seen = See();
+	TestTrue(FString::Printf(TEXT("...switched off, its filter is named instead (%s | %s)"), *Seen.Fact, *Seen.OneTip), Seen.Fact.StartsWith(TEXT("Its filter is not running"))
+		&& Seen.bOneAsks && Seen.OneTip.Contains(TEXT("Its filter is not running")) && !Seen.OneTip.Contains(TEXT("not cycled")));
+	Filter.bPowered = true;
+
+	// Grown, but ammonia reads Caution: catching up.
+	Filter.MediaSlots[0].AobMaturity = 0.5;
+	Filter.MediaSlots[0].NobMaturity = 0.5;
+	Tank.Water.AmmoniaMgN = 0.3 / AquariaUnits::NitrogenToAmmoniaNH3 * Tank.Water.VolumeL;
+	Seen = See();
+	TestTrue(FString::Printf(TEXT("Catching up: with care (%s)"), *Seen.Fact), Seen.Fact.StartsWith(TEXT("Catching up with the waste")) && Seen.FactBand == EAquariaWaterBand::Caution
+		&& Seen.Fit == EAquariaWaterBand::Caution);
+	TestTrue(TEXT("...a purchase asks first"), Seen.bOneAsks && Seen.OneTip.Contains(TEXT("still catching up with the waste")));
+
+	// Cycled: how many more the bacteria take, as AquariaCycling judges it.
+	Tank.Water.AmmoniaMgN = 0.0;
+	const FAquariaCycleStatus Cycle = AquariaCycling::Assess(Tank, Tuning, Guidance);
+	const int32 Room = AquariaCycling::GetRoomForFish(Cycle, 1.0, Tuning);
+	if (!TestTrue(FString::Printf(TEXT("50 mg N a day of each group take a handful of 1 g fish more (%d)"), Room), Cycle.IsCycled() && Room >= 5 && Room <= 30))
+	{
+		return false;
+	}
+	Seen = See();
+	TestEqual(TEXT("Cycled: the fact says how many more"), Seen.Fact, FString::Printf(TEXT("Take the waste of about %d more of these now"), Room));
+	TestTrue(TEXT("...suits"), Seen.FactBand == EAquariaWaterBand::Safe && !Seen.bOneAsks && !Seen.bGroupAsks && !Seen.OneTip.Contains(TEXT("bacteria")));
+
+	// A group of more than they take asks first, saying how many they take.
+	Tetra->SocialGroupMinimum = Room + 1;
+	Seen = See();
+	TestTrue(FString::Printf(TEXT("A group of %d, past the %d they take, asks first (%s)"), Room + 1, Room, *Seen.GroupTip), Seen.bGroupAsks && !Seen.bOneAsks
+		&& Seen.GroupTip.Contains(FString::Printf(TEXT("Its bacteria take the waste of about %d more of these now: %d would raise ammonia and nitrite"), Room, Room + 1)));
+	Tetra->SocialGroupMinimum = 6;
+
+	// A fish whose waste is more than they take, in the empty tank: waiting would not grow them.
+	Tetra->Sim.AdultBodyMassG = 100.0;
+	Seen = See();
+	TestTrue(FString::Printf(TEXT("Too large for them, empty: smaller fish first, or more food (%s)"), *Seen.Fact), Seen.Fact.StartsWith(TEXT("Take less than one of these now"))
+		&& Seen.Fact.Contains(TEXT("start with smaller fish")) && Seen.FactBand == EAquariaWaterBand::Caution && Seen.bOneAsks);
+	Tetra->Sim.AdultBodyMassG = 1.0;
+
+	// The filter stopped: its bacteria convert nothing, whatever they could.
+	Filter.CurrentFlowLph = 0.0;
+	Seen = See();
+	TestTrue(FString::Printf(TEXT("A stopped filter is named, not a wait for growth (%s)"), *Seen.Fact), Seen.Fact.StartsWith(TEXT("Its filter is not running"))
+		&& Seen.FactBand == EAquariaWaterBand::Danger && Seen.bOneAsks && Seen.OneTip.Contains(TEXT("Its filter is not running")) && !Seen.OneTip.Contains(TEXT("take no more waste")));
+	Filter.CurrentFlowLph = 650.0;
+
+	// As many fish as they take: no more now.
+	AddFish(Tank, Room, Tetra->SpeciesId, 1.0);
+	Seen = See();
+	TestTrue(FString::Printf(TEXT("Full: with care, wait for them to grow (%s)"), *Seen.Fact), Seen.Fact.StartsWith(TEXT("Take no more waste now"))
+		&& Seen.FactBand == EAquariaWaterBand::Caution && Seen.bOneAsks && Seen.OneTip.Contains(TEXT("Its bacteria take no more waste now")));
+
+	// A large, mature filter takes many.
+	Filter.MediaSlots[0].BioCapacityMgNPerDay = 10000.0;
+	Filter.MediaSlots[0].AobMaturity = 1.0;
+	Filter.MediaSlots[0].NobMaturity = 1.0;
+	Seen = See();
+	TestEqual(TEXT("Many more"), Seen.Fact, FString(TEXT("Take the waste of many more of these now")));
 	return true;
 }
 

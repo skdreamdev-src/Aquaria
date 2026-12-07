@@ -223,16 +223,18 @@ namespace AquariaSoak
  *    (AAquariaTankActor::InstallEquipment); a model that is refused is reported only when none fit.
  *  - Feeds by hand at 08, 12, 16 and 20 h, one portion each (AAquariaTankActor::Feed), as many as
  *    make up the daily ration with what a working feeder gives. An aquarium without fish is fed
- *    the smallest portion at each of those hours, and its water is not changed: the food rots to the
- *    ammonia that grows its filter's bacteria (fishless cycling).
+ *    the food a day the panels advise for cycling (FAquariaSimTuning::CyclingFoodMgPerDay) in
+ *    portions spread over those hours, and its water is not changed: the food rots to the ammonia
+ *    that grows its filter's bacteria (fishless cycling).
  *  - Daily: takes dead fish out, refills a working feeder's hopper below RefillBelowFraction,
  *    services equipment worn below AquariaWear::ServiceSoonCondition or failed, and adds a dose
  *    of buffer when the KH reads below the water panel's caution level
  *    (FAquariaWaterGuidance::KhCautionDkh), as the panel advises: the bacteria use the KH up,
  *    above all in an aquarium cycling without water changes, and the pH then crashes. An aquarium
- *    without fish whose filter has established (AquariaFilterView::EstablishedMaturity) is
- *    stocked to AquariaStocking::ComfortableLoad with the species most kept in the other
- *    aquariums (else the smallest offered), as the player buys fish (AAquariaTankActor::BuyFish).
+ *    without fish that has cycled (M33, AquariaCycling) is stocked with the species most kept in
+ *    the other aquariums (else the smallest offered), as the player buys fish
+ *    (AAquariaTankActor::BuyFish): as many as AquariaStocking::ComfortableLoad allows and its
+ *    bacteria take now (AquariaCycling::GetRoomForFish), as the Species panel advises.
  *  - Weekly: changes WeeklyWaterChange of the water (of an aquarium with fish), rinses media (in tank water) holding
  *    RinseAtDebrisFraction of the debris they can, replaces chemical media ReplaceAtSaturation
  *    saturated, trims the plants and scrubs the glass.
@@ -283,7 +285,7 @@ public:
 	const TMap<FString, int32>& GetDeaths() const { return Deaths; }
 	int32 GetDeathCount() const;
 
-	/** How many portions it feeds Tank a day now. */
+	/** How many portions it feeds Tank a day now (an aquarium cycling may get more than one an hour). */
 	int32 GetDailyPortions(const FGuid& TankId) const;
 
 	/** Why the game refused what it tried (an install, fish), the first few, each once. */
@@ -296,7 +298,10 @@ private:
 		int32 Week = 0;
 		/** The last feeding hour passed: day x 4 + its index. */
 		int64 FeedSlot = 0;
+		/** Portions a day (CountPortions). */
 		int32 Portions = 0;
+		/** It has no fish: its portions are spread over the feeding hours to cycle it. */
+		bool bCycling = false;
 	};
 
 	void Furnish(AAquariaTankActor& Tank, UAquariaSimulationSubsystem& Simulation);
@@ -305,6 +310,8 @@ private:
 	void WeeklyCare(AAquariaTankActor& Tank, UAquariaSimulationSubsystem& Simulation);
 	void ServiceWorn(AAquariaTankActor& Tank, UAquariaSimulationSubsystem& Simulation);
 	int32 CountPortions(const AAquariaTankActor& Tank, const UAquariaSimulationSubsystem& Simulation) const;
+	/** The portions due at feeding hour Index (0..3): one at each of the first Portions hours, or a cycling tank's spread evenly. */
+	static int32 PortionsAt(int32 Index, const FTankCare& TankCare);
 	/** Counts a paid action's result: in OutDone when done. */
 	bool Count(EAquariaPurchaseResult Result, int32& OutDone);
 	void Refused(const AAquariaTankActor& Tank, const FString& What, const FText& Reason);

@@ -1236,7 +1236,8 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		Card.Portion = Feeder.FeedingHours.IsEmpty()
 			? FText::Format(LOCTEXT("FeederPortionOnly", "{0} a feeding."), FoodText(Feeder.PortionMg))
 			: !(RationMg > 0.0)
-			? FText::Format(LOCTEXT("FeederPortionNoFish", "{0} a feeding, {1} a day, and there are no fish to eat it."), FoodText(Feeder.PortionMg), FoodText(DailyMg))
+			? FText::Format(LOCTEXT("FeederPortionNoFish", "{0} a feeding, {1} a day, and there are no fish to eat it: it rots to ammonia, which grows the filter's bacteria while the tank cycles (about {2} a day is enough)."),
+				FoodText(Feeder.PortionMg), FoodText(DailyMg), FoodText(Tuning.CyclingFoodMgPerDay))
 			: FText::Format(LOCTEXT("FeederPortion", "{0} a feeding, {1} a day: about {2} of what the fish eat in a day ({3})."),
 				FoodText(Feeder.PortionMg), FoodText(DailyMg), Percent(DailyMg / RationMg), FoodText(RationMg));
 		Card.HopperFill = Feeder.HopperCapacityMg > 0.0 ? FMath::Clamp(FoodMg / Feeder.HopperCapacityMg, 0.0, 1.0) : 0.0;

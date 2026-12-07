@@ -4,6 +4,7 @@
 #include "Audio/AquariaSynthComponent.h"
 #include "AquariaCarbonate.h"
 #include "AquariaEconomy.h"
+#include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
 #include "AquariaTankState.h"
 #include "AquariaWaterGuidance.h"
@@ -602,6 +603,8 @@ void AAquariaHUD::HandleUIStepped(const FGuid& TankId, const FAquariaStepReport&
 	{
 		NoteUnlocks(Settings.bGoalMessages, FeedbackCount != FeedbackBefore);
 	}
+	// A tank that has just cycled (M33), in view or not: the Tanks panel keeps it.
+	NoteCycle(TankId, Settings.bGoalMessages, FeedbackCount != FeedbackBefore);
 	if (!Report.FeederFeedings.IsEmpty())
 	{
 		ShowFeederFeedings(TankId, Report);
@@ -898,6 +901,37 @@ void AAquariaHUD::NoteUnlocks(bool bAnnounce, bool bAppend)
 	UnlocksNotedFor = Tank;
 }
 
+void AAquariaHUD::NoteCycle(const FGuid& TankId, bool bAnnounce, bool bAppend)
+{
+	const UAquariaSimulationSubsystem* Simulation = GetSimulation();
+	const FAquariaTankState* State = Simulation ? Simulation->FindTank(TankId) : nullptr;
+	if (!State)
+	{
+		NotedCycles.Remove(TankId);
+		return;
+	}
+	const FAquariaCycleStatus Cycle = AquariaCycling::Assess(*State, Simulation->GetTuning(), Simulation->GetWaterGuidance());
+	const TOptional<EAquariaCycleStage> Before = NotedCycles.Contains(TankId) ? TOptional<EAquariaCycleStage>(NotedCycles[TankId]) : TOptional<EAquariaCycleStage>();
+	NotedCycles.Add(TankId, AquariaRoomView::NotedStage(Before.GetPtrOrNull(), Cycle.Stage));
+	FText Said = AquariaRoomView::CycledNotice(Before.GetPtrOrNull(), Cycle, !State->Fish.IsEmpty());
+	if (!bAnnounce || Said.IsEmpty())
+	{
+		return;
+	}
+	// As the other messages: only of a tank the room runs, so it can be named.
+	const AAquariaTankActor* Viewed = GetViewedTank();
+	const AAquariaTankActor* Tank = FindRunningTank(TankId);
+	if (!Tank)
+	{
+		return;
+	}
+	if (Tank != Viewed)
+	{
+		Said = InOtherTank(*Tank, Said);
+	}
+	ShowReport(bAppend && !Feedback.IsEmpty() ? FText::Format(LOCTEXT("FeedbackThenCycled", "{0}\n{1}"), Feedback, Said) : Said);
+}
+
 void AAquariaHUD::ShowCompletedObjectives(const FAquariaStepReport& Report)
 {
 	const UAquariaSimulationSubsystem* Simulation = GetSimulation();
@@ -976,8 +1010,9 @@ void AAquariaHUD::HandleUIReplaced(const FGuid& TankId)
 {
 	// The recorded readings belong to the state before the load: start the trends again.
 	WaterHistories.Remove(TankId);
-	// What the loaded game has unlocked is not news.
+	// What the loaded game has unlocked, and how far its tanks have cycled, is not news.
 	NoteUnlocks(false, false);
+	NoteCycle(TankId, false, false);
 	if (SelectedFish.IsValid())
 	{
 		const UAquariaSimulationSubsystem* Simulation = GetSimulation();
@@ -1399,7 +1434,8 @@ bool AAquariaHUD::BuyTank(FName FormatId)
 	}
 	// Bought but not running (the log says why): it stays bought, so say so rather than that it runs.
 	const FText Message = Tank->IsRunningInSimulation()
-		? FText::Format(LOCTEXT("BoughtTank", "The {0} is set up beside the room's aquariums and in view: filled, its new filter running. Its bacteria take some days to grow before fish go in; meanwhile install a heater and a light from the Equipment panel."), Name)
+		? FText::Format(LOCTEXT("BoughtTank", "The {0} is set up beside the room's aquariums and in view: filled, its new filter running. It has to cycle before fish go in: feed it about {1} mg of food a day, as if it held fish, and its filter's bacteria grow on the waste (the Tanks panel follows them). Meanwhile install a heater and a light from the Equipment panel."),
+			Name, AquariaUIFormat::Number(GetSimulation() ? GetSimulation()->GetTuning().CyclingFoodMgPerDay : FAquariaSimTuning().CyclingFoodMgPerDay, 0))
 		: FText::Format(LOCTEXT("BoughtTankNotRunning", "The {0} was bought and stands beside the room's aquariums, but it does not run: the log says why."), Name);
 	ShowFeedback(AquariaPriceView::WithPaid(Message, Format ? Format->PriceCoins : 0));
 	RefreshNow();
@@ -2785,6 +2821,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 
 		FilterInput.Tank = TankState;
 		FilterInput.Tuning = &Simulation->GetTuning();
+		FilterInput.Guidance = &Simulation->GetWaterGuidance();
 		FilterInput.LastReport = Simulation->FindLastReport(Tank->GetActiveTankId());
 		FilterInput.StepSeconds = Simulation->GetClock().StepSeconds;
 		FilterInput.TankName = State.TankName;
@@ -2854,6 +2891,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	{
 		SpeciesInput.Tank = TankState;
 		SpeciesInput.Tuning = &Simulation->GetTuning();
+		SpeciesInput.Guidance = &Simulation->GetWaterGuidance();
 	}
 	SpeciesInput.Economy = FinanceInput.Economy;
 	SpeciesInput.Filter = SpeciesFilter;

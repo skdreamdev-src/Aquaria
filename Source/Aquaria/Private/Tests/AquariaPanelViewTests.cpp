@@ -794,8 +794,8 @@ bool FAquariaEquipmentFeederViewTest::RunTest(const FString& Parameters)
 	Empty.Fish.Reset();
 	Empty.Feeders[0].FeedingHours = { 11.0, 18.0 };
 	Input.Tank = &Empty;
-	TestEqual(TEXT("With no fish its food is all left over"), AquariaEquipmentView::Build(Input).Feeders[0].Portion.ToString(),
-		FString(TEXT("200 mg a feeding, 400 mg a day, and there are no fish to eat it.")));
+	TestEqual(TEXT("With no fish its food is all left over, feeding the filter's bacteria (M33)"), AquariaEquipmentView::Build(Input).Feeders[0].Portion.ToString(),
+		FString(TEXT("200 mg a feeding, 400 mg a day, and there are no fish to eat it: it rots to ammonia, which grows the filter's bacteria while the tank cycles (about 60 mg a day is enough).")));
 	Input.Tank = &Tank;
 
 	// Swaps: one that does not fit, and one that gives fewer feedings and smaller portions.
@@ -884,9 +884,36 @@ bool FAquariaWaterViewTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("Clarity is shown apart, with a note that it is not water quality"), View.Find(EAquariaWaterReading::Clarity) != nullptr && Contains(View.ClarityNote, TEXT("not water quality")));
 
-	// Toxic ammonia with young bacteria: danger, with the cause and the action.
+	// Toxic ammonia with young bacteria (M33: they convert 16.2 and 8.1 mg N a day of the 20 each
+	// group needs to count as cycled): danger, with the cause and the action.
 	SetReadings(Tank, 1.2, 0.3, 10.0);
-	FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.2, 0.1);
+	FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.12, 0.06);
+	View = AquariaWaterView::Build(Input);
+	// With no fish in, the tank is cycling: no water change, which would take the bacteria's food.
+	TestTrue(TEXT("An empty tank cycling needs no water change"), Contains(View.NextAction, TEXT("no water change is needed"))
+		&& Contains(View.NextAction, TEXT("Add fish once ammonia and nitrite read safe")));
+	{
+		FAquariaTankState Soft = Tank;
+		AquariaCarbonate::SetKhAndPh(Soft.Water, 0.4, 6.8);
+		Input.Tank = &Soft;
+		const FAquariaWaterView Cycling = AquariaWaterView::Build(Input);
+		const FAquariaWaterParameterView* Kh = Cycling.Find(EAquariaWaterReading::Kh);
+		TestTrue(TEXT("...and low KH while it cycles calls for buffer, not a water change"), Kh && Contains(Kh->Action, TEXT("Add buffer: while the tank cycles")));
+		Input.Tank = &Tank;
+	}
+	{
+		// ...but only while its filter can cycle: stopped, the ammonia would never fall.
+		FAquariaTankState Stopped = Tank;
+		Stopped.Filters[0].bPowered = false;
+		Stopped.Filters[0].CurrentFlowLph = 0.0;
+		Input.Tank = &Stopped;
+		const FAquariaWaterView StoppedView = AquariaWaterView::Build(Input);
+		TestTrue(FString::Printf(TEXT("An empty tank whose filter is stopped is not told to wait (%s)"), *StoppedView.NextAction.ToString()),
+			!Contains(StoppedView.NextAction, TEXT("no water change is needed")) && Contains(StoppedView.NextAction, TEXT("Change half of the water")));
+		Input.Tank = &Tank;
+	}
+	// A fish of 20 g: its waste asks the full 20 mg N a day of each group (a lighter load asks less).
+	FAquariaTankSimulator::AddFish(Tank, FGuid(7, 0, 0, 1), TEXT("species.tetra"), 20.0, 0.2);
 	View = AquariaWaterView::Build(Input);
 	TestTrue(TEXT("Ammonia at 1.2 mg/L makes the water dangerous"), View.Overall == EAquariaWaterBand::Danger);
 	TestTrue(TEXT("The summary names ammonia"), Contains(View.Summary, TEXT("Ammonia")));
@@ -895,13 +922,22 @@ bool FAquariaWaterViewTest::RunTest(const FString& Parameters)
 	if (const FAquariaWaterParameterView* Ammonia = View.Find(EAquariaWaterReading::Ammonia))
 	{
 		TestEqual(TEXT("Ammonia shown with two decimals"), Ammonia->Value.ToString(), FString(TEXT("1.20 mg/L")));
-		TestTrue(TEXT("The cause names the young bacteria and their maturity"), Contains(Ammonia->Explanation, TEXT("still establishing (20% mature)")));
+		TestTrue(TEXT("The cause names the young bacteria and how far they have grown"), Contains(Ammonia->Explanation, TEXT("ammonia-converting bacteria are still establishing (81% of the way to cycled)")));
 	}
 	if (const FAquariaWaterParameterView* Nitrite = View.Find(EAquariaWaterReading::Nitrite))
 	{
 		TestTrue(TEXT("Nitrite at 0.3 mg/L is a caution"), Nitrite->Band == EAquariaWaterBand::Caution);
 		TestTrue(TEXT("Its action protects the biological media"), Contains(Nitrite->Action, TEXT("leave the biological media alone")));
 	}
+	// Grown bacteria with ammonia up: catching up with more waste than they had.
+	FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.9, 0.9);
+	View = AquariaWaterView::Build(Input);
+	if (const FAquariaWaterParameterView* Ammonia = View.Find(EAquariaWaterReading::Ammonia))
+	{
+		TestTrue(FString::Printf(TEXT("Grown bacteria with ammonia up are catching up (%s)"), *Ammonia->Explanation.ToString()),
+			Contains(Ammonia->Explanation, TEXT("ammonia-converting bacteria have grown, but are catching up")) && !Contains(Ammonia->Explanation, TEXT("establishing")));
+	}
+	Tank.Fish.Reset();
 
 	// No filter: the explanation says nothing converts the ammonia.
 	FAquariaTankState Bare = Tank;
@@ -1109,14 +1145,32 @@ bool FAquariaFilterViewTest::RunTest(const FString& Parameters)
 	Sponge.DebrisInertMg = 0.0;
 	Tank.Filters[0].CurrentFlowLph = 650.0;
 
-	// Young bacteria: a caution, and advice to leave the media alone.
-	FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.3, 0.1);
+	// Young bacteria (M33: of 135 mg N a day of media, the nitrite group converts 10.8 of the 20 each
+	// group needs to count as cycled): a caution, and advice to leave the media alone.
+	FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.3, 0.08);
 	View = AquariaFilterView::Build(Input);
 	Card = &View.Filters[0];
-	TestTrue(TEXT("Young bacteria are a caution"), Card->Band == EAquariaWaterBand::Caution && Contains(Card->Status, TEXT("establishing (10% mature)")));
-	TestTrue(TEXT("The rings show both bacteria groups"), Contains(Card->Media[1].Condition, TEXT("ammonia stage 30%, nitrite stage 10%")));
+	TestTrue(FString::Printf(TEXT("Young bacteria are a caution, saying how far the tank has cycled (%s)"), *Card->Status.ToString()), Card->Band == EAquariaWaterBand::Caution
+		&& Contains(Card->Status, TEXT("establishing (the tank is 54% of the way to cycled)")));
+	TestTrue(TEXT("The rings show both bacteria groups"), Contains(Card->Media[1].Condition, TEXT("ammonia stage 30%, nitrite stage 8%")));
 	TestTrue(TEXT("Advice: leave the media alone"), Contains(Card->Maintenance, TEXT("avoid cleaning or replacing")));
+	{
+		const FString Cycle = FText::Join(FText::FromString(TEXT("\n")), View.Effects).ToString();
+		TestTrue(FString::Printf(TEXT("The effects say how far, against what (%s)"), *Cycle), Cycle.Contains(TEXT("Cycle: 54% of the way."))
+			&& Cycle.Contains(TEXT("once each group could convert 20 mg of nitrogen a day (now 40.5 and 10.8)")));
+	}
+	// Grown, with nitrite up: catching up with more waste than they had.
 	FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.9, 0.9);
+	SetReadings(Tank, 0.0, 0.5, 10.0);
+	View = AquariaFilterView::Build(Input);
+	Card = &View.Filters[0];
+	TestTrue(FString::Printf(TEXT("Grown bacteria with nitrite up: catching up, a caution (%s | %s)"), *Card->Status.ToString(), *Card->Maintenance.ToString()),
+		Card->Band == EAquariaWaterBand::Caution && Contains(Card->Status, TEXT("catching up with more waste")) && Contains(Card->Maintenance, TEXT("Its bacteria are catching up")));
+	TestTrue(TEXT("...and the effects say so"), Contains(FText::Join(FText::FromString(TEXT("\n")), View.Effects), TEXT("Cycle: catching up with more waste.")));
+	SetReadings(Tank, 0.0, 0.0, 10.0);
+	View = AquariaFilterView::Build(Input);
+	TestTrue(TEXT("Clean water: cycled, with what the bacteria could take and the media hold"), Contains(FText::Join(FText::FromString(TEXT("\n")), View.Effects), TEXT("Cycle: cycled. Its bacteria could convert"))
+		&& Contains(FText::Join(FText::FromString(TEXT("\n")), View.Effects), TEXT("up to 135 on these media")));
 
 	// Off.
 	Tank.Filters[0].bPowered = false;
@@ -1588,11 +1642,12 @@ bool FAquariaWaterViewChemicalMediaTest::RunTest(const FString& Parameters)
 			&& !Contains(Particles.Clarity.Action, TEXT("plants")) && !Contains(Particles.Clarity.Explanation, TEXT("also tint")));
 	}
 
-	// Ammonia while the bacteria are young: zeolite can help, and the panel says what it does.
+	// Ammonia while the bacteria are young (M33: 13.5 of the 20 mg N a day that counts as cycled):
+	// zeolite can help, and the panel says what it does.
 	{
 		FAquariaTankState Tank = MakeCleanTank(*WithCarbon);
 		SetReadings(Tank, 0.6, 0.0, 10.0);
-		FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.2, 0.1);
+		FAquariaTankSimulator::SetBacterialMaturity(Tank.Filters[0], 0.1, 0.05);
 		auto AmmoniaText = [&]()
 		{
 			const FAquariaWaterView View = Build(Tank);
@@ -1616,7 +1671,7 @@ bool FAquariaWaterViewChemicalMediaTest::RunTest(const FString& Parameters)
 			&& !AmmoniaText().Contains(TEXT("takes some up")));
 		FAquariaTankState NoSlot = MakeCleanTank(*Plain);
 		SetReadings(NoSlot, 0.6, 0.0, 10.0);
-		FAquariaTankSimulator::SetBacterialMaturity(NoSlot.Filters[0], 0.2, 0.1);
+		FAquariaTankSimulator::SetBacterialMaturity(NoSlot.Filters[0], 0.1, 0.05);
 		const FAquariaWaterView View = Build(NoSlot);
 		const FAquariaWaterParameterView* Bare = View.Find(EAquariaWaterReading::Ammonia);
 		TestTrue(TEXT("Without a chemical slot, zeolite is not suggested"), Bare && !Bare->Explanation.ToString().Contains(TEXT("Zeolite")));
@@ -2497,6 +2552,8 @@ bool FAquariaEquipmentWearViewTest::RunTest(const FString& Parameters)
 	WaterInput.Guidance = &Guidance;
 	SetReadings(Tank, 0.5, 0.0, 10.0);
 	Tank.Feeders[0].Condition = 0.0;
+	// A fish for the ammonia to harm (an empty tank is told to wait, M33).
+	FAquariaTankSimulator::AddFish(Tank, FGuid(7, 7, 7, 9), TEXT("species.test"), 0.4, 0.2);
 	{
 		const FAquariaWaterView Water = AquariaWaterView::Build(WaterInput);
 		const FAquariaWaterParameterView* Ammonia = Water.Find(EAquariaWaterReading::Ammonia);
@@ -2509,6 +2566,7 @@ bool FAquariaEquipmentWearViewTest::RunTest(const FString& Parameters)
 	Tank.Filters[0].PumpCondition = 1.0;
 	Tank.Filters[0].CurrentFlowLph = 650.0;
 	Tank.Feeders[0].Condition = 1.0;
+	Tank.Fish.Reset();
 	SetReadings(Tank, 0.0, 0.0, 10.0);
 
 	// The equipment panel: each part's wear on its card, and a failed part a danger with a warning.

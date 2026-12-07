@@ -80,6 +80,13 @@ bool FAquariaSimTuning::Validate(TArray<FString>& OutErrors) const
 		OutErrors.Add(TEXT("NitrificationStoppedPh must be lower than NitrificationInhibitedPh"));
 	}
 
+	CheckPositive(OutErrors, TEXT("CycledBacteriaMgNPerDay"), CycledBacteriaMgNPerDay);
+	if (!FMath::IsFinite(CycledMaturity) || CycledMaturity <= 0.0 || CycledMaturity > 1.0)
+	{
+		OutErrors.Add(FString::Printf(TEXT("CycledMaturity must be within (0, 1] (is %g)"), CycledMaturity));
+	}
+	CheckNonNegative(OutErrors, TEXT("CyclingFoodMgPerDay"), CyclingFoodMgPerDay);
+
 	CheckFraction(OutErrors, TEXT("GentleRinseDebrisRemoved"), GentleRinseDebrisRemoved);
 	CheckFraction(OutErrors, TEXT("GentleRinseBacteriaLoss"), GentleRinseBacteriaLoss);
 	CheckFraction(OutErrors, TEXT("TapWaterRinseDebrisRemoved"), TapWaterRinseDebrisRemoved);

@@ -58,7 +58,7 @@ namespace AquariaSettingsViewImpl
 		case EAquariaSetting::DayReports:
 			return LOCTEXT("DayReportsTip", "Say what the aquarium in view earned at midnight. The Finance panel keeps every day either way.");
 		case EAquariaSetting::GoalMessages:
-			return LOCTEXT("GoalMessagesTip", "Say when a goal is reached and what it unlocked. The Goals and Species panels keep them either way.");
+			return LOCTEXT("GoalMessagesTip", "Say when a goal is reached and what it unlocked, and when an aquarium has cycled. The Goals, Species and Tanks panels keep them either way.");
 		case EAquariaSetting::FeedingReports:
 			return LOCTEXT("FeedingReportsTip", "Say what an automatic feeder gave at each feeding. A missed feeding is always said.");
 		case EAquariaSetting::WearWarnings:

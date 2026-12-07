@@ -793,6 +793,62 @@ Its state is built, then moved to the room's game time (`FAquariaTankSimulator::
 
 **Balancing note (M23).** The prices are placeholders. Daily pay is flat per aquarium (60 coins at full care, §7.10) and does not grow with size, so a small aquarium is the cheapest way to more income. A Nano 45 with a heater and a compact light costs about 145 coins before fish, and pays it back in a few well-kept days. A light bar must not be longer than the tank is wide (§7.15's 90 to 110 cm bars suit only the Classic formats), so M32 added two short lights, 40 and 55 cm, for the Nano 45 and the Cube 60: the M32 soak found that neither could take a light. `Aquaria.Content.ImportedTankFormatsMatchJson` checks that every format can take a heater and a light rated for its water that fit it. Larger formats offer room for more and bigger fish, and steadier water, but no more pay. Scaling pay with stocking or volume is left for playtests.
 
+### 7.17 Cycling a new aquarium (M33, placeholder targets)
+A bought aquarium comes with a new filter whose bacteria are unseeded (§7.16). Fish should wait until the filter has cycled: until its bacteria convert the waste fast enough that ammonia and nitrite stay low.
+
+**The bacteria grow to the waste they get.** §5's growth law has each group grow on its substrate and starve without it. At a steady load, a population settles at about 26 times (ammonia converters) and 19 times (nitrite converters) the nitrogen it receives a day, whatever its media could hold. So a canister on a light load cycles with most of its media unused: its maturity, the share of the media colonised, stays low. Maturity alone cannot say whether a tank is cycled. Until M33 the panels called a filter established at half maturity, which a Classic aquarium's canister never reached empty (the M32 soak).
+
+**What counts as cycled** (`AquariaCycling::Assess`, `FAquariaCycleStatus`, read only):
+- Each group could convert `CycledBacteriaMgNPerDay` (20 mg N a day, *placeholder*) at full rate: capacity × maturity summed over every filter's media. When `CycledMaturity` (half) of the media's capacity is less, that share is enough instead, so a small filter is not asked for more than it can hold.
+- With fish in, what would take their waste at the nitrite Caution reading is enough when it is less still: their waste over 0.337 (below), about three times it. Bacteria settle to the waste they get, so a tank stocked lightly keeps fewer than 20 and must not be sent back to cycling.
+- Ammonia and nitrite read Safe.
+
+Nothing is remembered: a tank is judged as it is each time. One whose readings rise is catching up; one whose bacteria starve below its need, as an empty tank no longer fed does, is cycling again.
+
+The stages are:
+- *no media*: no filter, or none with media for bacteria;
+- *ammonia*: the ammonia converters are short;
+- *nitrite*: the ammonia converters have grown and the nitrite converters are short;
+- *catching up*: both have grown, but ammonia or nitrite reads Caution or worse;
+- *cycled*.
+
+How far it has come is the weaker group against the target.
+
+**What the bacteria take.** `ComfortableWasteMgNPerDay` is the fish waste each group would convert with ammonia or nitrite at its Caution reading, at the water's temperature, pH and oxygen, in filters with water flowing through them. At the Caution readings, ammonia is 0.578 of the bacteria's full rate and nitrite 0.337, so 20 mg N a day of each group takes about 6.3 mg N a day of waste. A fish makes about 1.03 mg N a gram a day at its full ration (`GetFishWasteMgNPerDay`: what it eats less what it keeps, plus basal excretion), so the target takes about 6 g of fish. The room for more fish is what the bacteria take beyond the fish's waste now, over one fish's waste, rounded down (`GetRoomForFish`). More waste than that raises a reading to Caution while the bacteria grow to it; they double in about a week at most.
+
+**How to cycle an empty aquarium.** Feed it about `CyclingFoodMgPerDay` (60 mg a day, *placeholder*), by hand or with an automatic feeder, as if it held fish. The food rots to ammonia, which the bacteria live on; nothing else feeds them in an empty tank. Measured (`Aquaria.Sim.Cycling.EmptyTankCycles`) at 25 °C with 60 mg a day in four portions and no water changes:
+
+| Format | Cycled on day | Bacteria then (ammonia / nitrite converters, mg N a day) | KH then | Peak ammonia / nitrite (mg/L as NH3 / NO2) |
+|---|---|---|---|---|
+| Nano 45 | 37.5 | 23.0 / 20.0 | 1.26 dKH | 0.86 / 5.24 |
+| Cube 60 | 42.2 | 24.4 / 21.5 | 1.56 dKH | 0.60 / 3.49 |
+| Classic 100 | 24.8 | 32.1 / 23.8 (7% and 5% of its media) | 1.90 dKH | 0.15 / 0.70 |
+| Classic 120 | 29.1 | 36.4 / 26.2 | 1.92 dKH | 0.13 / 0.59 |
+
+- Every format cycles within the 45 days the test promises, and stays cycled two weeks later, fed the same. The Nano's KH is then 0.93 dKH (pH 7.41): the water panel advises buffer.
+- Unheated, at the room's 21 °C, the Classic 100 cycles on day 31.8.
+- Unfed, a tank stays at the ammonia stage: after 30 days nothing has grown.
+- Less food is slower: on 40 mg a day the Nano takes 68 days and the Cube 65.5. On 30 mg the sponge formats never reach the target.
+
+**Stocking a cycled aquarium** (`Aquaria.Sim.Cycling.StockingWithinWhatTheBacteriaTake`, the Classic 100 just cycled):
+- 5 fish of 1 g, 90% of what its bacteria take, never raise ammonia or nitrite to Caution (peaks 0.047 and 0.142 mg/L).
+- Three times as many (18) spend 11.3 days at Caution or worse (peaks 0.206 and 0.727 mg/L) while the bacteria grow to 126 and 101 mg N a day.
+
+**What the player sees.**
+- *Tanks panel*: each aquarium's entry says how far it has cycled and what to do. Empty, it says to feed it about 60 mg a day; with fish, it says to watch ammonia and nitrite and feed lightly. It says nothing once a stocked aquarium has cycled. A filter that is not running is named instead, whatever the stage: its bacteria convert nothing.
+- *Filtration panel*: the card's status ("bacteria still establishing (the tank is 54% of the way to cycled)", or catching up) and its maintenance (leave the media alone). An effects line says how far the tank is against the target, or, once cycled, what the bacteria convert, what the fish make, and what the media could hold.
+- *Water panel*: the ammonia and nitrite causes name a group still establishing (how far) or grown but catching up. In an empty aquarium whose filter runs with media for bacteria, their action is to wait: no fish to harm, and a water change would take the bacteria's food. Low KH while it cycles calls for buffer rather than a water change. With no filter running, the usual actions stand: the ammonia would never fall.
+- *Species panel*: a Filter bacteria fact says whether the bacteria are ready and about how many more of that species they take. A purchase asks first, saying why, when they are not ready or would get more waste than they take now. This covers no media, a filter that is not running, a tank still cycling or catching up, or more fish than the room. In an empty tank, a fish whose waste alone is more than the bacteria take is advised against: start with smaller fish, or feed the tank more for a while (waiting would not grow them).
+- *Equipment panel*: a feeder in an empty aquarium says its food grows the bacteria, and how much is enough.
+- *HUD*: with the goal messages on, the feedback line says once when an aquarium goes from cycling to cycled, in view or not. A tank cycling usually passes through catching up first (its nitrite converters grown while nitrite still reads high, as in three of the four formats above), and stays noted as cycling then (`AquariaRoomView::NotedStage`). A load says nothing of the stages it brings. Like the other reports, a notice that comes while a problem is on screen is dropped; the Tanks panel keeps the stage.
+
+**Simplifications.**
+- The comfortable waste leaves out the plants' ammonia uptake.
+- A fish fed less makes less waste than the full ration counted.
+- Nothing seeds a new filter from an old one except moving the media with a filter swap (§6).
+- The targets and the advised food are placeholders for playtests.
+- The objective "A cycled filter" (§7.12) still counts the bacteria's share of the media (80%). The startup aquarium's established filter meets it, and a bought aquarium's cycle does not count toward it.
+
 ## 8. Simplifications (intentional, gameplay-first)
 - The tank is well mixed, and there is no settling of particulates onto the substrate. Shed plant leaves are the exception: they settle as litter, which is not drawn, not cleanable yet (substrate vacuuming arrives with maintenance) and not removed by water changes.
 - Food is eaten instantly when offered: the simulation decides at the moment of feeding which fish eat how much. The visible pellets and the fish chasing them (M2) only show that outcome and never change the simulation.
@@ -903,6 +959,7 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
   - M29 (Phase 7): packaging and Windows build verification, done (`TECHNICAL_ARCHITECTURE.md` §11, *Packaging*). The simulation is unchanged. Measured in a packaged game with four aquariums, the game thread takes 1.6 ms a frame paused and 2.2 ms at the fastest speed: the simulation costs about 0.6 ms.
   - M30 (Phase 7): save compatibility, done. Golden files: a real save of every version from 1 to 16 and a real settings file of every version, each written by the last build of its version, load through today's migrations with every value they held unchanged (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*, *Golden files*).
   - M31 (Phase 7): window mode and resolution settings, done (`TECHNICAL_ARCHITECTURE.md` §11, *Display settings*). The simulation and saves are unchanged; the settings file is version 4.
+  - M33 (Phase 7): cycling a bought aquarium, done (§7.17). The simulation and saves are unchanged: `AquariaCycling` judges the state the bacteria already have, and the panels, the HUD and the soak's keeper read it.
 - Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
 - Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
 
@@ -1062,4 +1119,19 @@ Additional tests:
     - `Aquaria.UI.Hud.TanksPanel`: the tank chip and the toolbar's Tanks button, the panel's texts, View, and Buy's confirmation; an unaffordable format's disabled button.
     - `Aquaria.World.Room.ViewingAndBuyingFromTheHud`: buying from the HUD (paid, in view, explained), a locked format refused, Page Down and Page Up cycling, View, construction mode left on switching, and the camera turning to the room's own aquarium when a load takes the one in view away.
   - Saves: `Aquaria.Save.*` (version 16 saves the bought aquariums, refuses bad entries, and loads a version 15 save with none).
+- Cycling a new aquarium (M33):
+  - Simulation:
+    - `Aquaria.Sim.Cycling.Stages`: each stage from the bacteria and the readings, the target's limits (the target, half the media, and a stocked tank's fish), progress, each group judged on its own, a stopped filter's bacteria counted but taking no waste, and values that are not numbers.
+    - `Aquaria.Sim.Cycling.FishWasteAndRoom`: a fish's waste against the simulation's feeding, the waste the target takes, and the room for fish of a mass.
+    - `Aquaria.Sim.Cycling.EmptyTankCycles`: every format cycling on the advised food within 45 days and still cycled two weeks later; the Classic 100 unheated; an unfed tank not cycling (the figures in §7.17).
+    - `Aquaria.Sim.Cycling.StockingWithinWhatTheBacteriaTake`: fish within the room keep ammonia and nitrite Safe; three times as many do not.
+  - In the game:
+    - `Aquaria.UI.RoomView`: the Tanks panel's text for each stage, empty and stocked, and for a stopped filter; the HUD's notice only on the change from cycling to cycled, and the stage it notes (catching up on the way stays cycling).
+    - `Aquaria.UI.Panels.FilterView`: the card's status, maintenance and effects line while cycling, catching up and cycled.
+    - `Aquaria.UI.Panels.WaterView`: the causes naming a group establishing or catching up, an empty tank's wait instead of a water change (not with its filter stopped), and buffer for low KH while it cycles.
+    - `Aquaria.UI.Panels.EncyclopediaBacteria`: the Filter bacteria fact and the buys' confirmations for no media, cycling, a stopped filter while cycling and once cycled, catching up, cycled with room, a group past the room, a fish too large for an empty tank's bacteria, no room and many.
+    - `Aquaria.UI.Panels.EquipmentViewFeeder`: a feeder in an empty tank.
+    - `Aquaria.World.Room.ViewingAndBuyingFromTheHud`: a bought aquarium cycling; a load of it cycled saying nothing, even a step later; and from the nitrite stage through catching up to cycled, the HUD and the Tanks panel saying so.
+    - `Aquaria.World.SoakKeeper`: the keeper feeding an empty tank the advised food.
+  - Saves: no new state (version 16).
 - Algae (M8), `Aquaria.Sim.Algae.*`: growth needs light and nitrogen; plants compete; capacity, seed and die-off; nitrogen balance with algae growing, dying and scrubbed; scrubbing; floating algae pass the filter, are diluted by water changes and cloud the water; tuning validation. `Aquaria.Scenario.SliceTankAlgae` gives the figures above. In the game: `Aquaria.UI.Panels.AlgaeView` (the algae panel and the water panel's clarity cause), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget, chip and scrub action), `Aquaria.World.Plants` (algae drawn on load, scrubbing through the HUD) and `Aquaria.Save.*` (version 4 saves algae; version 3 saves load with clean glass).

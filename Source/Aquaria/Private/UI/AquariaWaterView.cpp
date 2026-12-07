@@ -1,6 +1,7 @@
 #include "UI/AquariaWaterView.h"
 
 #include "AquariaCarbonate.h"
+#include "AquariaCycling.h"
 #include "AquariaFiltration.h"
 #include "AquariaSimTuning.h"
 #include "AquariaSimUnits.h"
@@ -51,8 +52,6 @@ namespace AquariaWaterViewImpl
 		 * low when clogging or wear holds them back, not when a sponge filter gets little air.
 		 */
 		double FlowFraction = 0.0;
-		double Aob = 0.0;
-		double Nob = 0.0;
 		bool bHasBioCapacity = false;
 		/** Whether any filter has a chemical slot (somewhere to put a chemical medium). */
 		bool bHasChemicalSlot = false;
@@ -108,8 +107,6 @@ namespace AquariaWaterViewImpl
 		double AirLifted = 0.0;
 		double AirLiftMax = 0.0;
 		double BioCapacity = 0.0;
-		double AobWeighted = 0.0;
-		double NobWeighted = 0.0;
 		for (const FAquariaFilterState& Filter : Tank.Filters)
 		{
 			Context.bHasFilter = true;
@@ -128,13 +125,7 @@ namespace AquariaWaterViewImpl
 			}
 			Nominal += Driven;
 			Current += FMath::Max(Filter.CurrentFlowLph, 0.0);
-			double Aob = 0.0;
-			double Nob = 0.0;
-			FAquariaFiltration::GetBacterialMaturity(Filter, Aob, Nob);
-			const double Capacity = FAquariaFiltration::GetBioCapacityMgNPerDay(Filter);
-			BioCapacity += Capacity;
-			AobWeighted += Capacity * Aob;
-			NobWeighted += Capacity * Nob;
+			BioCapacity += FAquariaFiltration::GetBioCapacityMgNPerDay(Filter);
 			// Chemical media take up nothing without flow through their filter.
 			const bool bFlowing = Filter.bPowered && Filter.CurrentFlowLph > 0.0;
 			for (const FAquariaMediaSlotState& Slot : Filter.MediaSlots)
@@ -151,15 +142,10 @@ namespace AquariaWaterViewImpl
 		Context.FlowFraction = Nominal > 0.0 ? FMath::Clamp(Current / Nominal, 0.0, 1.0) : 0.0;
 		Context.AirLiftFraction = AirLiftMax > 0.0 ? FMath::Clamp(AirLifted / AirLiftMax, 0.0, 1.0) : 1.0;
 		Context.bHasBioCapacity = BioCapacity > 0.0;
-		Context.Aob = Context.bHasBioCapacity ? AobWeighted / BioCapacity : 0.0;
-		Context.Nob = Context.bHasBioCapacity ? NobWeighted / BioCapacity : 0.0;
 		Context.Organics.Offered = OfferedFor(Catalog, EAquariaChemicalTarget::DissolvedOrganics);
 		Context.Ammonia.Offered = OfferedFor(Catalog, EAquariaChemicalTarget::Ammonia);
 		return Context;
 	}
-
-	/** Below this maturity the explanations say the bacteria are still establishing. */
-	constexpr double EstablishedMaturity = 0.5;
 
 	/**
 	 * When the water is hazy though no single cause would make it so, a cause counts as dimming it
@@ -224,9 +210,20 @@ namespace AquariaWaterViewImpl
 		return Band == EAquariaWaterBand::Danger ? Danger : Band == EAquariaWaterBand::Caution ? Caution : FText::GetEmpty();
 	}
 
-	FText BacteriaClause(double Maturity, const FText& Group)
+	/**
+	 * A group of bacteria short of what counts as cycled (M33, AquariaCycling): how far it has grown
+	 * toward it. They grow to the waste they get, so a large filter on a light load is not "immature".
+	 */
+	FText BacteriaClause(double GroupMgNPerDay, double NeededMgNPerDay, const FText& Group)
 	{
-		return FText::Format(LOCTEXT("BacteriaEstablishing", " The filter's {0} are still establishing ({1} mature)."), Group, Percent(Maturity));
+		const double Progress = NeededMgNPerDay > 0.0 ? FMath::Clamp(GroupMgNPerDay / NeededMgNPerDay, 0.0, 1.0) : 0.0;
+		return FText::Format(LOCTEXT("BacteriaEstablishing", " The filter's {0} are still establishing ({1} of the way to cycled)."), Group, Percent(Progress));
+	}
+
+	/** A group grown to what counts as cycled, but its reading is up: more waste than they grew on. */
+	FText CatchingUpClause(const FText& Group)
+	{
+		return FText::Format(LOCTEXT("BacteriaCatchingUp", " The filter's {0} have grown, but are catching up with more waste than they had."), Group);
 	}
 }
 
@@ -274,6 +271,13 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 
 	const FAquariaWaterAssessment Assessment = FAquariaWaterAssessment::Assess(Water, Tuning, Guidance, Specs);
 	const FFilterContext Filter = GetFilterContext(Tank, Input.MediaCatalog);
+	// The tank's cycle (M33): whether its bacteria have grown to what counts as cycled.
+	const FAquariaCycleStatus Cycle = AquariaCycling::Assess(Tank, Tuning, Guidance);
+	// With no living fish, high ammonia and nitrite harm nobody and feed the bacteria: an empty tank
+	// cycling is left to it, while its filter can cycle (running, with media for bacteria). Without
+	// that, the ammonia would never fall, and the usual actions stand.
+	const bool bEmptyCycling = Tank.Fish.IsEmpty() && Filter.bHasFilter && Filter.bRunning && Filter.bHasBioCapacity && Cycle.bFiltering;
+	const FText EmptyTankAction = LOCTEXT("EmptyTankAction", "No fish live here for it to harm, and the filter's bacteria live on it: no water change is needed. Add fish once ammonia and nitrite read safe.");
 	const bool bPlants = !Tank.Plants.IsEmpty();
 	// Automatic feeders (M15): one that feeds keeps feeding whatever the player does by hand, so
 	// "feed less" names it.
@@ -456,9 +460,14 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		P.Target = FText::Format(LOCTEXT("KhTarget", "Keep above {0} dKH; danger below {1} dKH"), Compact(Guidance.KhCautionDkh, 2), Compact(Guidance.KhDangerDkh, 2));
 		P.Explanation = FText::Format(LOCTEXT("KhExplanation", "The filter's bacteria make acid as they turn ammonia into nitrite, and the KH neutralises it, so a little is used up every day. Water changes bring it back toward the source water's {0} dKH; buffer raises it at once. With little KH left, the pH falls."),
 			Compact(Tuning.SourceWaterKhDkh, 1));
-		P.Action = LowerAction(P.Band,
-			LOCTEXT("KhCaution", "Change about 25% of the water, or add buffer."),
-			LOCTEXT("KhDanger", "Change 25-50% of the water and add buffer now: once the KH is gone the pH crashes."));
+		// An empty tank cycling needs its ammonia: buffer, which takes none of it away, comes first.
+		P.Action = bEmptyCycling && Cycle.Stage != EAquariaCycleStage::Cycled
+			? LowerAction(P.Band,
+				LOCTEXT("KhCautionCycling", "Add buffer: while the tank cycles, a water change would also take away the ammonia its bacteria grow on."),
+				LOCTEXT("KhDangerCycling", "Add buffer now: once the KH is gone the pH crashes and the bacteria stop. While the tank cycles, buffer is better than a water change, which takes their ammonia away."))
+			: LowerAction(P.Band,
+				LOCTEXT("KhCaution", "Change about 25% of the water, or add buffer."),
+				LOCTEXT("KhDanger", "Change 25-50% of the water and add buffer now: once the KH is gone the pH crashes."));
 		View.Parameters.Add(MoveTemp(P));
 	}
 
@@ -488,9 +497,10 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		{
 			Cause = FText::Format(LOCTEXT("AmmoniaNoBioMedia", "{0} The filter has no media for bacteria to live on, so nothing converts it."), Cause);
 		}
-		else if (Filter.Aob < EstablishedMaturity)
+		else if (!Cycle.HasAmmoniaBacteria())
 		{
-			Cause = FText::Format(LOCTEXT("AmmoniaImmature", "{0}{1}"), Cause, BacteriaClause(Filter.Aob, LOCTEXT("AobGroup", "ammonia-converting bacteria")));
+			Cause = FText::Format(LOCTEXT("AmmoniaImmature", "{0}{1}"), Cause,
+				BacteriaClause(Cycle.AmmoniaBacteriaMgNPerDay, Cycle.NeededMgNPerDay, LOCTEXT("AobGroup", "ammonia-converting bacteria")));
 			// Only when the slot has no ammonia medium at all: a used-up one is named below.
 			if (Filter.bHasChemicalSlot && Filter.Ammonia.State == EChemicalMedium::None && !Filter.Ammonia.Offered.IsEmpty())
 			{
@@ -506,8 +516,12 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		{
 			Cause = FText::Format(LOCTEXT("AmmoniaZeoliteUsedUp", "{0} The {1} in the filter is used up and takes up no more."), Cause, Filter.Ammonia.Name);
 		}
+		else if (Filter.bHasFilter && Filter.bRunning && Cycle.HasAmmoniaBacteria() && P.Band != EAquariaWaterBand::Safe)
+		{
+			Cause = FText::Format(LOCTEXT("AmmoniaCatchingUp", "{0}{1}"), Cause, CatchingUpClause(LOCTEXT("AobGroup", "ammonia-converting bacteria")));
+		}
 		P.Explanation = Cause;
-		P.Action = LowerAction(P.Band,
+		P.Action = bEmptyCycling ? LowerAction(P.Band, EmptyTankAction, EmptyTankAction) : LowerAction(P.Band,
 			WithFeeder(LOCTEXT("AmmoniaCaution", "Feed less and change about 25% of the water."), false),
 			WithFeeder(LOCTEXT("AmmoniaDanger", "Change half of the water now and skip feeding until ammonia falls."), true));
 		View.Parameters.Add(MoveTemp(P));
@@ -523,12 +537,17 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 		P.Target = FText::Format(LOCTEXT("NitriteTarget", "Ideally 0; caution from {0}{2}, danger from {1}{2}"),
 			Compact(Guidance.NitriteCautionMgPerL, 2), Compact(Guidance.NitriteDangerMgPerL, 2), MgPerL);
 		FText Cause = LOCTEXT("NitriteCause", "A second group of filter bacteria turns nitrite into nitrate. They establish more slowly than the ammonia converters.");
-		if (Filter.bHasFilter && Filter.bRunning && Filter.bHasBioCapacity && Filter.Nob < EstablishedMaturity)
+		if (Filter.bHasFilter && Filter.bRunning && Filter.bHasBioCapacity && !Cycle.HasNitriteBacteria())
 		{
-			Cause = FText::Format(LOCTEXT("NitriteImmature", "{0}{1}"), Cause, BacteriaClause(Filter.Nob, LOCTEXT("NobGroup", "nitrite-converting bacteria")));
+			Cause = FText::Format(LOCTEXT("NitriteImmature", "{0}{1}"), Cause,
+				BacteriaClause(Cycle.NitriteBacteriaMgNPerDay, Cycle.NeededMgNPerDay, LOCTEXT("NobGroup", "nitrite-converting bacteria")));
+		}
+		else if (Filter.bHasFilter && Filter.bRunning && Cycle.HasNitriteBacteria() && P.Band != EAquariaWaterBand::Safe)
+		{
+			Cause = FText::Format(LOCTEXT("NitriteCatchingUp", "{0}{1}"), Cause, CatchingUpClause(LOCTEXT("NobGroup", "nitrite-converting bacteria")));
 		}
 		P.Explanation = Cause;
-		P.Action = LowerAction(P.Band,
+		P.Action = bEmptyCycling ? LowerAction(P.Band, EmptyTankAction, EmptyTankAction) : LowerAction(P.Band,
 			LOCTEXT("NitriteCaution", "Change about 25% of the water and leave the biological media alone while bacteria establish."),
 			LOCTEXT("NitriteDanger", "Change half of the water now; do not clean or replace the biological media."));
 		View.Parameters.Add(MoveTemp(P));

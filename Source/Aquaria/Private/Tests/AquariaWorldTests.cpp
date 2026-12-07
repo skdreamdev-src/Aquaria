@@ -6875,7 +6875,7 @@ bool FAquariaSoakKeeperWorldTest::RunTest(const FString& Parameters)
 	BareKeeper.Look(*Bare, *Simulation);
 	TestEqual(TEXT("The keeper furnishes the bare tank at once: a heater and a light"), BareKeeper.GetCounts().Installed, 2);
 	TestTrue(TEXT("...which it holds now"), !Simulation->FindTank(BareId)->Heaters.IsEmpty() && !Simulation->FindTank(BareId)->Lights.IsEmpty());
-	TestEqual(TEXT("Without fish it feeds a portion at every hour, to cycle the filter"), BareKeeper.GetDailyPortions(BareId), 4);
+	TestEqual(TEXT("Without fish it feeds the food that cycles a filter (M33): 60 mg a day, 6 portions of 10 mg spread over its hours"), BareKeeper.GetDailyPortions(BareId), 6);
 	TestEqual(TEXT("...the 08:00 one now"), BareKeeper.GetCounts().Feedings, 1);
 	TestTrue(TEXT("Its KH reads below the caution level"), FAquariaWaterGuidance::GetTestKitKhDkh(Simulation->FindTank(BareId)->Water) < Simulation->GetWaterGuidance().KhCautionDkh);
 

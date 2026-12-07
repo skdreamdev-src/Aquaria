@@ -1,5 +1,6 @@
 #include "UI/AquariaFilterView.h"
 
+#include "AquariaCycling.h"
 #include "AquariaEquipmentState.h"
 #include "AquariaFiltration.h"
 #include "AquariaSimTuning.h"
@@ -20,8 +21,6 @@ namespace AquariaFilterViewImpl
 	/** Debris load from which mechanical media count as clogging (Caution), and as full (Danger). */
 	constexpr double CloggingLoad = 0.5;
 	constexpr double FullLoad = 0.8;
-
-	constexpr double EstablishedMaturity = AquariaFilterView::EstablishedMaturity;
 
 	/** Share of nominal flow below which flow counts as reduced (Caution), and as very low (Danger). */
 	constexpr double ReducedFlow = 0.5;
@@ -331,6 +330,11 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 	View.bHasTank = true;
 	const FAquariaTankState& Tank = *Input.Tank;
 	const FAquariaSimTuning& Tuning = *Input.Tuning;
+	// The tank's cycle (M33) decides whether its bacteria are still establishing: they grow to the
+	// waste they get, so a large filter on a light load cycles with most of its media unused.
+	const FAquariaCycleStatus Cycle = AquariaCycling::Assess(Tank, Tuning, Input.Guidance ? *Input.Guidance : FAquariaWaterGuidance());
+	const bool bCycling = Cycle.Stage == EAquariaCycleStage::Ammonia || Cycle.Stage == EAquariaCycleStage::Nitrite;
+	const bool bCatchingUp = Cycle.Stage == EAquariaCycleStage::CatchingUp;
 
 	if (Tank.Filters.IsEmpty())
 	{
@@ -364,7 +368,6 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		const double KeptFraction = DrivenFlow > 0.0 ? FMath::Clamp(Filter.CurrentFlowLph / DrivenFlow, 0.0, 1.0) : 0.0;
 		const double Load = FAquariaFiltration::GetMechanicalLoadFraction(Filter);
 		const bool bHasBio = FAquariaFiltration::GetBioCapacityMgNPerDay(Filter) > 0.0;
-		const double Maturity = FAquariaFiltration::GetBiologicalMaturity(Filter);
 
 		// The first chemical medium needing replacement: used up, or doing nothing at all.
 		const FAquariaMediaSlotState* SpentChemical = Filter.MediaSlots.FindByPredicate([](const FAquariaMediaSlotState& Slot)
@@ -438,10 +441,15 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 			Card.Band = EAquariaWaterBand::Caution;
 			Card.Status = FText::Format(LOCTEXT("StatusPumpWorn", "Running; the pump is worn ({0} condition): service it soon."), Percent(Card.Pump.Condition));
 		}
-		else if (bHasBio && Maturity < EstablishedMaturity)
+		else if (bHasBio && bCycling)
 		{
 			Card.Band = EAquariaWaterBand::Caution;
-			Card.Status = FText::Format(LOCTEXT("StatusMaturing", "Running; bacteria still establishing ({0} mature)."), Percent(Maturity));
+			Card.Status = FText::Format(LOCTEXT("StatusMaturing", "Running; bacteria still establishing (the tank is {0} of the way to cycled)."), Percent(Cycle.GetProgress()));
+		}
+		else if (bHasBio && bCatchingUp)
+		{
+			Card.Band = EAquariaWaterBand::Caution;
+			Card.Status = LOCTEXT("StatusCatchingUp", "Running; its bacteria are catching up with more waste than they had.");
 		}
 		else if (SpentChemical)
 		{
@@ -510,7 +518,8 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 			}
 			case EAquariaFilterProcess::Biological:
 				bAnyBiological = true;
-				Media.Band = SlotMaturity < EstablishedMaturity ? EAquariaWaterBand::Caution : EAquariaWaterBand::Safe;
+				// A medium's share grown is a fact about it; whether that is enough is the tank's cycle.
+				Media.Band = bCycling ? EAquariaWaterBand::Caution : EAquariaWaterBand::Safe;
 				Media.Condition = FText::Format(LOCTEXT("BiologicalCondition", "Bacteria: ammonia stage {0}, nitrite stage {1} mature"),
 					Percent(Slot.AobMaturity), Percent(Slot.NobMaturity));
 				break;
@@ -589,9 +598,13 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 			// Servicing the pump touches no media, so it costs no bacteria.
 			Card.Maintenance = LOCTEXT("MaintenancePumpWorn", "Service the pump soon, before its impeller wears out and the flow stops. It touches no media, so no bacteria are lost.");
 		}
-		else if (bHasBio && Maturity < EstablishedMaturity)
+		else if (bHasBio && bCycling)
 		{
 			Card.Maintenance = LOCTEXT("MaintenanceWait", "Bacteria are still establishing: avoid cleaning or replacing media for now.");
+		}
+		else if (bHasBio && bCatchingUp)
+		{
+			Card.Maintenance = LOCTEXT("MaintenanceCatchingUp", "Its bacteria are catching up: avoid cleaning or replacing media until ammonia and nitrite read safe.");
 		}
 		else
 		{
@@ -641,6 +654,16 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 				Number(Ammonia, 1), Number(Nitrite, 1))
 			: LOCTEXT("EffectBiologicalWaiting", "Biological: bacteria turn ammonia into nitrite, and nitrite into nitrate."));
 		View.Effects.Add(LOCTEXT("EffectNitrate", "Nitrate stays in the water: water changes remove it, the filter does not."));
+	}
+	// The cycle (M33): how much the bacteria could convert, against what counts as cycled or what the fish make.
+	if (Cycle.Stage != EAquariaCycleStage::NoMedia)
+	{
+		View.Effects.Add(bCycling
+			? FText::Format(LOCTEXT("EffectCycling", "Cycle: {0} of the way. The bacteria grow to the waste they get: the tank counts as cycled once each group could convert {1} mg of nitrogen a day (now {2} and {3}), and ammonia and nitrite read safe."),
+				Percent(Cycle.GetProgress()), Number(Cycle.NeededMgNPerDay, Cycle.NeededMgNPerDay < 10.0 ? 1 : 0), Number(Cycle.AmmoniaBacteriaMgNPerDay, 1), Number(Cycle.NitriteBacteriaMgNPerDay, 1))
+			: FText::Format(LOCTEXT("EffectCycled", "Cycle: {0}. Its bacteria could convert {1} mg of ammonia nitrogen and {2} mg of nitrite nitrogen a day; its fish make about {3}. They grow to the waste they get, up to {4} on these media."),
+				bCatchingUp ? LOCTEXT("CycleCatchingUp", "catching up with more waste") : LOCTEXT("CycleDone", "cycled"),
+				Number(Cycle.AmmoniaBacteriaMgNPerDay, 0), Number(Cycle.NitriteBacteriaMgNPerDay, 0), Number(Cycle.FishWasteMgNPerDay, 1), Number(Cycle.CapacityMgNPerDay, 0)));
 	}
 	const double Organics = PerDay(Report ? Report->DissolvedOrganicsAdsorbedMg : 0.0, Report, Input.StepSeconds);
 	const double HeldAmmonia = PerDay(Report ? Report->AmmoniaAdsorbedMgN : 0.0, Report, Input.StepSeconds);

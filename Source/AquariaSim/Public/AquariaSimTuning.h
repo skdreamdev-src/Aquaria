@@ -161,6 +161,34 @@ struct AQUARIASIM_API FAquariaSimTuning
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Biological")
 	double NitrificationStoppedPh = 5.0;
 
+	// ---------------------------------------------------------------- Cycling (M33, AquariaCycling)
+	/**
+	 * What each group of a tank's bacteria must be able to convert for the tank to count as cycled,
+	 * mg N per day at full rate (capacity x maturity summed over its filters). Bacteria grow to the
+	 * waste they get, not to what their media could hold, so a large filter on a light load cycles
+	 * with most of its media unused. 20 is half of the compact internal filter's sponge, what the
+	 * panels asked for before M33; it takes the waste of a first few small fish at once.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cycling")
+	double CycledBacteriaMgNPerDay = 20.0;
+
+	/**
+	 * Media that could host less than CycledBacteriaMgNPerDay / CycledMaturity count as cycled at
+	 * this share of their capacity instead (a small filter cannot grow 20 mg N a day of bacteria).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cycling")
+	double CycledMaturity = 0.5;
+
+	/**
+	 * Food a day the panels advise for cycling an empty tank, mg: it rots to the ammonia the
+	 * bacteria grow on (fishless cycling by "ghost feeding"). With it each format the room sells
+	 * cycles within about six weeks at 25 degC (Aquaria.Sim.Cycling.EmptyTankCycles: 25-42 days).
+	 * Less is slower: on 40 mg the compact internal filter's sponge needs over two months, since its
+	 * bacteria settle just above the half of its media that counts.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cycling")
+	double CyclingFoodMgPerDay = 60.0;
+
 	// ---------------------------------------------------------------- Maintenance
 	/** Debris removed by rinsing a medium in old tank water. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Maintenance")

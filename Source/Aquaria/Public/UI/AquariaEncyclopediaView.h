@@ -76,7 +76,11 @@ struct AQUARIA_API FAquariaSpeciesBuyView
 	FAquariaPriceView Price;
 	/** False while the species is locked, the aquarium has no room for them or the funds are short (Tooltip says why). */
 	bool bEnabled = false;
-	/** The aquarium would not suit them (fit Unsuitable) or would be overstocked: the button asks for confirmation. */
+	/**
+	 * The aquarium would not suit them (fit Unsuitable), would be overstocked, or its filter's
+	 * bacteria are not ready for them (M33: not cycled, catching up, or more waste than they take
+	 * now): the button asks for confirmation.
+	 */
 	bool bNeedsConfirmation = false;
 };
 
@@ -167,6 +171,8 @@ struct AQUARIA_API FAquariaEncyclopediaViewInput
 	const FAquariaTankState* Tank = nullptr;
 	/** The simulation's rules (how much harassment harms, the stocking rule); defaults without it. */
 	const FAquariaSimTuning* Tuning = nullptr;
+	/** The readings' bands, for the aquarium's cycle (M33, AquariaCycling); defaults without it. */
+	const FAquariaWaterGuidance* Guidance = nullptr;
 	/** The player's funds, for the buy buttons (null: not known, all affordable). */
 	const FAquariaEconomyState* Economy = nullptr;
 	FAquariaEncyclopediaFilter Filter;

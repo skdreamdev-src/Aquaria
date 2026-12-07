@@ -1,8 +1,8 @@
 #include "Diagnostics/AquariaSoak.h"
 
+#include "AquariaCycling.h"
 #include "AquariaEconomy.h"
 #include "AquariaEquipmentState.h"
-#include "AquariaFiltration.h"
 #include "AquariaSimUnits.h"
 #include "AquariaStateValidation.h"
 #include "AquariaStocking.h"
@@ -11,7 +11,6 @@
 #include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
-#include "UI/AquariaFilterView.h"
 #include "Diagnostics/AquariaRunSetup.h"
 #include "Misc/Parse.h"
 #include "Misc/ScopeLock.h"
@@ -466,8 +465,9 @@ int32 FAquariaSoakKeeper::CountPortions(const AAquariaTankActor& Tank, const UAq
 	}
 	if (State->Fish.IsEmpty())
 	{
-		// No fish: the smallest portion at each feeding hour rots to the ammonia that cycles the filter.
-		return AquariaSoakImpl::FeedingsPerDay;
+		// No fish: the food a day the panels advise for cycling (FAquariaSimTuning::CyclingFoodMgPerDay),
+		// spread over the feeding hours (PortionsAt), rots to the ammonia that grows the filter's bacteria.
+		return PortionMg > 0.0 ? FMath::Max(1, FMath::RoundToInt32(Simulation.GetTuning().CyclingFoodMgPerDay / PortionMg)) : 0;
 	}
 	if (!(PortionMg > 0.0) || !(RationMg > FromFeedersMg))
 	{
@@ -506,6 +506,7 @@ void FAquariaSoakKeeper::Look(AAquariaTankActor& Tank, UAquariaSimulationSubsyst
 		Found->Week = WeekOf(Day);
 		Found->FeedSlot = Slot - 1;
 		Found->Portions = CountPortions(Tank, Simulation);
+		Found->bCycling = State->Fish.IsEmpty();
 	}
 	FTankCare& TankCare = *Found;
 	if (Day > TankCare.Day)
@@ -520,9 +521,10 @@ void FAquariaSoakKeeper::Look(AAquariaTankActor& Tank, UAquariaSimulationSubsyst
 	}
 	if (Slot > TankCare.FeedSlot)
 	{
-		// One portion for the hour just passed; hours skipped in one frame are not made up.
+		// The portions of the hour just passed; hours skipped in one frame are not made up.
 		TankCare.FeedSlot = Slot;
-		if (Index >= 0 && Index < TankCare.Portions)
+		const int32 Due = PortionsAt(Index, TankCare);
+		for (int32 Portion = 0; Portion < Due; ++Portion)
 		{
 			if (Tank.Feed())
 			{
@@ -579,6 +581,21 @@ void FAquariaSoakKeeper::DailyCare(AAquariaTankActor& Tank, UAquariaSimulationSu
 	}
 	Stock(Tank, Simulation);
 	TankCare.Portions = CountPortions(Tank, Simulation);
+	State = Simulation.FindTank(TankId);
+	TankCare.bCycling = State && State->Fish.IsEmpty();
+}
+
+int32 FAquariaSoakKeeper::PortionsAt(int32 Index, const FTankCare& TankCare)
+{
+	using AquariaSoakImpl::FeedingsPerDay;
+	if (Index < 0 || Index >= FeedingsPerDay || TankCare.Portions <= 0)
+	{
+		return 0;
+	}
+	// Fish: one at each of the first hours. Cycling: the day's portions spread evenly (6: 1, 2, 1, 2).
+	return TankCare.bCycling
+		? (Index + 1) * TankCare.Portions / FeedingsPerDay - Index * TankCare.Portions / FeedingsPerDay
+		: (Index < TankCare.Portions ? 1 : 0);
 }
 
 void FAquariaSoakKeeper::Furnish(AAquariaTankActor& Tank, UAquariaSimulationSubsystem& Simulation)
@@ -637,13 +654,11 @@ void FAquariaSoakKeeper::Stock(AAquariaTankActor& Tank, UAquariaSimulationSubsys
 	{
 		return;
 	}
-	// Fish wait until the filter's bacteria have established, as the panels tell the player.
-	for (const FAquariaFilterState& Filter : State->Filters)
+	// Fish wait until the aquarium has cycled, as the panels tell the player (M33).
+	const FAquariaCycleStatus Cycle = AquariaCycling::Assess(*State, Simulation.GetTuning(), Simulation.GetWaterGuidance());
+	if (!Cycle.IsCycled())
 	{
-		if (FAquariaFiltration::GetBioCapacityMgNPerDay(Filter) > 0.0 && FAquariaFiltration::GetBiologicalMaturity(Filter) < AquariaFilterView::EstablishedMaturity)
-		{
-			return;
-		}
+		return;
 	}
 	// The species most kept in the other aquariums that this one offers; else the smallest it offers.
 	TMap<FName, int32> Kept;
@@ -679,8 +694,16 @@ void FAquariaSoakKeeper::Stock(AAquariaTankActor& Tank, UAquariaSimulationSubsys
 		++Counts.Failed;
 		return;
 	}
+	// As many as the stocking rule finds comfortable, the bacteria take now (the Species panel's
+	// figure) and the tank has room for; none yet when the bacteria take none of this species.
 	const double CapacityCm = AquariaStocking::GetCapacityCm(*State, Simulation.GetTuning());
-	const int32 Count = FMath::Clamp(FMath::FloorToInt32(AquariaStocking::ComfortableLoad * CapacityCm / Species->AdultLengthCm), 1, FMath::Max(AquariaStocking::GetRoomForFish(*State), 1));
+	const int32 ByLength = FMath::Max(1, FMath::FloorToInt32(AquariaStocking::ComfortableLoad * CapacityCm / Species->AdultLengthCm));
+	const int32 ByBacteria = AquariaCycling::GetRoomForFish(Cycle, Species->Sim.AdultBodyMassG, Simulation.GetTuning());
+	const int32 Count = FMath::Min3(ByLength, ByBacteria, AquariaStocking::GetRoomForFish(*State));
+	if (Count < 1)
+	{
+		return;
+	}
 	FText Reason;
 	if (Tank.BuyFish(Species->SpeciesId, Count, Reason))
 	{

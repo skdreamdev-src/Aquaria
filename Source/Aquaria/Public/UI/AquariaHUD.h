@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AquariaCycling.h"
 #include "UI/AquariaConfirmGate.h"
 #include "UI/AquariaDebugHUD.h"
 #include "UI/AquariaWaterHistory.h"
@@ -348,6 +349,12 @@ private:
 	 * first look, a load and another tank in view only note them.
 	 */
 	void NoteUnlocks(bool bAnnounce, bool bAppend);
+	/**
+	 * Notes a tank's cycle (M33) and, if bAnnounce, says when it has just cycled (from still
+	 * cycling to cycled since last noted), after any message this step already showed (bAppend).
+	 * The first look and a load only note it.
+	 */
+	void NoteCycle(const FGuid& TankId, bool bAnnounce, bool bAppend);
 	/** Says, once at the start, that a saved game can be loaded. */
 	void ShowSaveHint();
 	void RecordWater(const FGuid& TankId);
@@ -379,6 +386,8 @@ private:
 	/** The viewed tank's offers unlocked when last noted, and that tank (none: not noted yet). */
 	TSet<FName> UnlockedOffers;
 	TWeakObjectPtr<const AAquariaTankActor> UnlocksNotedFor;
+	/** Each running tank's cycle stage when last noted, by its simulation id (absent: not noted yet). */
+	TMap<FGuid, EAquariaCycleStage> NotedCycles;
 	FText Feedback;
 	/** How many messages were shown (to tell whether a step showed one). */
 	int32 FeedbackCount = 0;

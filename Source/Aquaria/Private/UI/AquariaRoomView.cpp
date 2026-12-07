@@ -1,7 +1,9 @@
 #include "UI/AquariaRoomView.h"
 
-#include "AquariaFiltration.h"
+#include "AquariaCycling.h"
+#include "AquariaSimTuning.h"
 #include "AquariaTankState.h"
+#include "AquariaWaterGuidance.h"
 #include "Data/AquariaFilterModelDefinition.h"
 #include "Data/AquariaTankFormatDefinition.h"
 #include "Room/AquariaRoomLayout.h"
@@ -36,20 +38,57 @@ namespace AquariaRoomViewImpl
 		}
 		return FText::Format(LOCTEXT("Contents", "{0} fish · {1} {1}|plural(one=plant,other=plants)"), FText::AsNumber(Fish), Plants);
 	}
+}
 
-	/** The least mature filter's bacteria, 0..1, or 1 when the tank has no biological media. */
-	double LeastMaturity(const FAquariaTankState& State)
+FText AquariaRoomView::CycledNotice(const EAquariaCycleStage* Before, const FAquariaCycleStatus& Now, bool bHasFish)
+{
+	const bool bWasCycling = Before && (*Before == EAquariaCycleStage::Ammonia || *Before == EAquariaCycleStage::Nitrite);
+	if (!bWasCycling || !Now.IsCycled())
 	{
-		double Least = 1.0;
-		for (const FAquariaFilterState& Filter : State.Filters)
+		return FText::GetEmpty();
+	}
+	return bHasFish
+		? LOCTEXT("TankCycledStocked", "The filter has cycled: its bacteria keep up with the fish's waste.")
+		: LOCTEXT("TankCycledEmpty", "The filter has cycled: ammonia and nitrite read safe while it is fed. Add fish a few at a time; the Species panel says how many its bacteria take.");
+}
+
+EAquariaCycleStage AquariaRoomView::NotedStage(const EAquariaCycleStage* Before, EAquariaCycleStage Now)
+{
+	const bool bWasCycling = Before && (*Before == EAquariaCycleStage::Ammonia || *Before == EAquariaCycleStage::Nitrite);
+	return Now == EAquariaCycleStage::CatchingUp && bWasCycling ? *Before : Now;
+}
+
+FText AquariaRoomView::CyclingText(const FAquariaCycleStatus& Status, bool bHasFish, const FAquariaSimTuning& Tuning)
+{
+	using namespace AquariaUIFormat;
+	const FText Way = Percent(Status.GetProgress());
+	const FText Food = Number(Tuning.CyclingFoodMgPerDay, 0);
+	if (Status.Stage != EAquariaCycleStage::NoMedia && !Status.bFiltering)
+	{
+		return LOCTEXT("CycleFilterStopped", "Its filter is not running: its bacteria convert nothing until it runs again (Filtration panel).");
+	}
+	switch (Status.Stage)
+	{
+	case EAquariaCycleStage::Ammonia:
+	case EAquariaCycleStage::Nitrite:
+		if (bHasFish)
 		{
-			const bool bHasBio = Filter.MediaSlots.ContainsByPredicate([](const FAquariaMediaSlotState& Slot) { return Slot.BioCapacityMgNPerDay > 0.0; });
-			if (bHasBio)
-			{
-				Least = FMath::Min(Least, FAquariaFiltration::GetBiologicalMaturity(Filter));
-			}
+			return FText::Format(LOCTEXT("CyclingStocked", "Its filter is still cycling ({0} of the way): watch ammonia and nitrite, and feed lightly."), Way);
 		}
-		return FMath::Clamp(Least, 0.0, 1.0);
+		return Status.Stage == EAquariaCycleStage::Ammonia
+			? FText::Format(LOCTEXT("CyclingEmpty", "Cycling ({0} of the way): fish wait until its filter's bacteria have grown. Feed it about {1} mg of food a day, as if it held fish, by hand or with an automatic feeder: the food rots to ammonia, which the bacteria live on."), Way, Food)
+			: FText::Format(LOCTEXT("CyclingEmptyNitrite", "Cycling ({0} of the way): the bacteria that turn ammonia into nitrite have grown, and those that turn nitrite into nitrate follow. Keep feeding it about {1} mg of food a day; nitrite reads high until they catch up."), Way, Food);
+	case EAquariaCycleStage::CatchingUp:
+		return bHasFish
+			? LOCTEXT("CatchingUpStocked", "Ammonia or nitrite reads high: its bacteria are catching up with more waste than they had. Feed lightly, and see the Water panel.")
+			: FText::Format(LOCTEXT("CatchingUpEmpty", "Nearly cycled: its bacteria have grown, but ammonia or nitrite still reads high. Keep feeding it about {0} mg of food a day, and add fish once both read safe (Water panel)."), Food);
+	case EAquariaCycleStage::Cycled:
+		return bHasFish
+			? FText::GetEmpty()
+			: LOCTEXT("CycledEmpty", "Cycled: its bacteria take the waste it is fed. Add fish a few at a time, and keep feeding it until they come: the Species panel says how many its bacteria take.");
+	case EAquariaCycleStage::NoMedia:
+	default:
+		return FText::GetEmpty();
 	}
 }
 
@@ -65,6 +104,8 @@ FAquariaRoomView AquariaRoomView::Build(const FAquariaRoomViewInput& Input)
 	using namespace AquariaRoomViewImpl;
 	FAquariaRoomView View;
 	View.bHasRoom = Input.bHasRoom;
+	const FAquariaSimTuning Tuning = Input.Tuning ? *Input.Tuning : FAquariaSimTuning();
+	const FAquariaWaterGuidance Guidance = Input.Guidance ? *Input.Guidance : FAquariaWaterGuidance();
 	if (!Input.bHasRoom)
 	{
 		View.Summary = LOCTEXT("NoRoom", "The room's own aquarium is not running, so no tank can be set up beside it.");
@@ -84,13 +125,7 @@ FAquariaRoomView AquariaRoomView::Build(const FAquariaRoomViewInput& Input)
 		if (Tank.State)
 		{
 			Entry.Contents = Contents(*Tank.State);
-			const double Maturity = LeastMaturity(*Tank.State);
-			if (Maturity < AquariaFilterView::EstablishedMaturity)
-			{
-				Entry.Cycling = Tank.State->Fish.IsEmpty()
-					? FText::Format(LOCTEXT("CyclingEmpty", "Its filter is still cycling ({0} of its bacteria grown): add fish once it is established."), AquariaUIFormat::Percent(Maturity))
-					: FText::Format(LOCTEXT("CyclingStocked", "Its filter is still cycling ({0} of its bacteria grown): watch ammonia and nitrite, and feed lightly."), AquariaUIFormat::Percent(Maturity));
-			}
+			Entry.Cycling = AquariaRoomView::CyclingText(AquariaCycling::Assess(*Tank.State, Tuning, Guidance), !Tank.State->Fish.IsEmpty(), Tuning);
 		}
 		else
 		{
@@ -162,6 +197,8 @@ FAquariaRoomViewInput AquariaRoomView::Gather(const UAquariaRoomSubsystem& Room,
 	Input.FreeSlots = FMath::Max(0, AquariaRoom::MaxBoughtTanks - Room.GetBoughtTanks().Num());
 	// Stable ids: a tank that is not running (no active id) or runs under a temporary one is still told apart.
 	Input.ViewedTankId = Viewed ? Viewed->GetTankId() : FGuid();
+	Input.Tuning = &Simulation.GetTuning();
+	Input.Guidance = &Simulation.GetWaterGuidance();
 	if (!Input.bHasRoom)
 	{
 		return Input;

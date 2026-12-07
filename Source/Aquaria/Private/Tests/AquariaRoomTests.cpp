@@ -5,7 +5,9 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AquariaCycling.h"
 #include "AquariaEconomy.h"
+#include "AquariaSimUnits.h"
 #include "AquariaTankState.h"
 #include "Camera/AquariaCameraPawn.h"
 #include "Core/AquariaPlayerController.h"
@@ -469,6 +471,7 @@ bool FAquariaRoomViewTest::RunTest(const FString& Parameters)
 	OwnSlot.BioCapacityMgNPerDay = 100.0;
 	OwnSlot.AobMaturity = 1.0;
 	OwnSlot.NobMaturity = 0.9;
+	Own.Filters[0].CurrentFlowLph = 500.0;
 	FAquariaTankState New = Own;
 	New.Fish.Reset();
 	New.Plants.Reset();
@@ -503,11 +506,66 @@ bool FAquariaRoomViewTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("...its inside size and water"), B.Size.ToString(), FString::Printf(TEXT("60 × 35 × 40 cm · %lld L"), FMath::RoundToInt64(SmallGeometry().GetWaterVolumeL())));
 	TestEqual(TEXT("...what it holds"), A.Contents.ToString(), FString(TEXT("2 fish · 1 plant")));
 	TestEqual(TEXT("...or that it is empty"), B.Contents.ToString(), FString(TEXT("Empty: no fish or plants yet.")));
-	TestTrue(TEXT("An established filter is not mentioned"), A.Cycling.IsEmpty());
-	TestTrue(TEXT("A new one is still cycling, with when to add fish"), B.Cycling.ToString().Contains(TEXT("still cycling (10% of its bacteria grown)")) && B.Cycling.ToString().Contains(TEXT("add fish once")));
+	// Its cycle (M33): 100 mg N a day of media needs 20 of each group; this one has 20 and 10.
+	TestTrue(TEXT("A cycled, stocked aquarium is not mentioned"), A.Cycling.IsEmpty());
+	const FString Nitrite = B.Cycling.ToString();
+	TestTrue(FString::Printf(TEXT("A new one is cycling: how far, the stage and how to go on (%s)"), *Nitrite), Nitrite.Contains(TEXT("Cycling (50% of the way)"))
+		&& Nitrite.Contains(TEXT("those that turn nitrite into nitrate follow")) && Nitrite.Contains(TEXT("about 60 mg of food a day")));
+	auto CyclingOfNew = [&Input]() { return AquariaRoomView::Build(Input).Tanks[1].Cycling.ToString(); };
+	New.Filters[0].MediaSlots[0].AobMaturity = 0.05;
+	const FString Ammonia = CyclingOfNew();
+	TestTrue(FString::Printf(TEXT("...earlier, how to cycle an empty one (%s)"), *Ammonia), Ammonia.Contains(TEXT("Cycling (25% of the way)"))
+		&& Ammonia.Contains(TEXT("Feed it about 60 mg of food a day, as if it held fish")) && Ammonia.Contains(TEXT("the bacteria live on")));
 	New.Fish.AddDefaulted();
-	TestTrue(TEXT("...or, with fish already in, what to watch"), AquariaRoomView::Build(Input).Tanks[1].Cycling.ToString().Contains(TEXT("watch ammonia and nitrite")));
+	TestTrue(FString::Printf(TEXT("...or, with fish already in, what to watch (%s)"), *CyclingOfNew()), CyclingOfNew().StartsWith(TEXT("Its filter is still cycling ("))
+		&& CyclingOfNew().Contains(TEXT("watch ammonia and nitrite")));
 	New.Fish.Reset();
+	New.Filters[0].bPowered = false;
+	TestTrue(TEXT("A filter that is not running is named, whatever the stage"), CyclingOfNew().StartsWith(TEXT("Its filter is not running")));
+	New.Filters[0].bPowered = true;
+	New.Filters[0].MediaSlots[0].AobMaturity = 0.3;
+	New.Filters[0].MediaSlots[0].NobMaturity = 0.3;
+	TestTrue(TEXT("Grown, with clean water: cycled, and fish can go in"), CyclingOfNew().StartsWith(TEXT("Cycled:")) && CyclingOfNew().Contains(TEXT("Add fish a few at a time")));
+	New.Water.AmmoniaMgN = 0.5 / AquariaUnits::NitrogenToAmmoniaNH3 * New.Water.VolumeL;
+	TestTrue(TEXT("Grown, with ammonia up: nearly cycled"), CyclingOfNew().StartsWith(TEXT("Nearly cycled")) && CyclingOfNew().Contains(TEXT("add fish once both read safe")));
+	New.Fish.AddDefaulted();
+	TestTrue(TEXT("...and with fish in, the bacteria catching up"), CyclingOfNew().Contains(TEXT("catching up with more waste")));
+	New.Fish.Reset();
+	New.Water.AmmoniaMgN = 0.0;
+	New.Filters[0].MediaSlots[0].BioCapacityMgNPerDay = 0.0;
+	TestTrue(TEXT("Without media for bacteria nothing is said of a cycle"), CyclingOfNew().IsEmpty());
+	New.Filters[0].MediaSlots[0].BioCapacityMgNPerDay = 100.0;
+	New.Filters[0].MediaSlots[0].AobMaturity = 0.2;
+	New.Filters[0].MediaSlots[0].NobMaturity = 0.1;
+
+	// The HUD's notice when a tank has just cycled: from the ammonia or nitrite stage to cycled only.
+	{
+		FAquariaCycleStatus Cycled;
+		Cycled.Stage = EAquariaCycleStage::Cycled;
+		FAquariaCycleStatus Cycling;
+		Cycling.Stage = EAquariaCycleStage::Nitrite;
+		const EAquariaCycleStage WasAmmonia = EAquariaCycleStage::Ammonia;
+		const EAquariaCycleStage WasNitrite = EAquariaCycleStage::Nitrite;
+		const EAquariaCycleStage WasCatchingUp = EAquariaCycleStage::CatchingUp;
+		const EAquariaCycleStage WasCycled = EAquariaCycleStage::Cycled;
+		TestTrue(TEXT("From cycling to cycled is news: fish can go in"), AquariaRoomView::CycledNotice(&WasNitrite, Cycled, false).ToString().Contains(TEXT("Add fish a few at a time")));
+		TestTrue(TEXT("...with fish in, that the bacteria keep up"), AquariaRoomView::CycledNotice(&WasAmmonia, Cycled, true).ToString().Contains(TEXT("keep up with the fish's waste")));
+		TestTrue(TEXT("A first look is not"), AquariaRoomView::CycledNotice(nullptr, Cycled, false).IsEmpty());
+		TestTrue(TEXT("...nor a return from catching up"), AquariaRoomView::CycledNotice(&WasCatchingUp, Cycled, false).IsEmpty());
+		TestTrue(TEXT("...nor staying cycled"), AquariaRoomView::CycledNotice(&WasCycled, Cycled, false).IsEmpty());
+		TestTrue(TEXT("...nor progress short of it"), AquariaRoomView::CycledNotice(&WasAmmonia, Cycling, false).IsEmpty());
+
+		// What the HUD notes: catching up on the way to cycled stays cycling, so the notice still comes.
+		using AquariaRoomView::NotedStage;
+		TestTrue(TEXT("Catching up while cycling is noted as cycling"), NotedStage(&WasNitrite, EAquariaCycleStage::CatchingUp) == EAquariaCycleStage::Nitrite
+			&& NotedStage(&WasAmmonia, EAquariaCycleStage::CatchingUp) == EAquariaCycleStage::Ammonia);
+		const EAquariaCycleStage NotedNitrite = NotedStage(&WasNitrite, EAquariaCycleStage::CatchingUp);
+		TestFalse(TEXT("...so cycled after it is news"), AquariaRoomView::CycledNotice(&NotedNitrite, Cycled, false).IsEmpty());
+		TestTrue(TEXT("Catching up after cycled, or first seen, is noted as it is"), NotedStage(&WasCycled, EAquariaCycleStage::CatchingUp) == EAquariaCycleStage::CatchingUp
+			&& NotedStage(nullptr, EAquariaCycleStage::CatchingUp) == EAquariaCycleStage::CatchingUp);
+		TestTrue(TEXT("Every other stage is noted as it is"), NotedStage(&WasNitrite, EAquariaCycleStage::Cycled) == EAquariaCycleStage::Cycled
+			&& NotedStage(&WasCycled, EAquariaCycleStage::Nitrite) == EAquariaCycleStage::Nitrite && NotedStage(&WasAmmonia, EAquariaCycleStage::NoMedia) == EAquariaCycleStage::NoMedia);
+	}
 	TestTrue(TEXT("Where each stands"), A.Place.ToString() == TEXT("The room's own aquarium.") && B.Place.ToString().Contains(TEXT("place 2")));
 	TestTrue(TEXT("A tank that is not running says so"), View.Tanks[2].Contents.ToString() == TEXT("Not running.") && View.Tanks[2].Name.ToString() == TEXT("Test large"));
 	TestTrue(TEXT("The one in view is marked"), !A.bViewed && B.bViewed && !View.Tanks[2].bViewed);
@@ -618,6 +676,62 @@ bool FAquariaRoomTanksPanelTest::RunTest(const FString& Parameters)
 	View = &Hud->GetHudState().Room;
 	TestTrue(TEXT("The panel lists both, the new one in view and cycling"), View->Tanks.Num() == 2 && View->Tanks[1].bViewed && !View->Tanks[1].Cycling.IsEmpty());
 	TestEqual(TEXT("...the chip naming it"), View->Chip.ToString(), FString(TEXT("Test small · 2 of 2")));
+
+	// The new aquarium cycling (M33): the HUD says when it has cycled, by the way it usually goes (its
+	// nitrite converters grown while nitrite still reads high: catching up), and a load is not news.
+	{
+		Simulation->RunSteps(1);
+		const FAquariaSaveData Base = Simulation->CaptureSaveData();
+		const FAquariaTankState* BaseSmall = Base.Tanks.FindByPredicate([SmallId](const FAquariaTankState& Tank) { return Tank.TankId == SmallId; });
+		const FAquariaCycleStatus New = BaseSmall ? AquariaCycling::Assess(*BaseSmall, Simulation->GetTuning(), Simulation->GetWaterGuidance()) : FAquariaCycleStatus();
+		if (TestTrue(TEXT("The new aquarium is cycling, and the HUD has seen it so"), BaseSmall && New.Stage == EAquariaCycleStage::Ammonia && New.CapacityMgNPerDay > 0.0))
+		{
+			// Loads the bought aquarium with each group of bacteria at a share of what counts as cycled,
+			// no ammonia, and nitrite at a reading (mg/L).
+			const double NeededMaturity = New.NeededMgNPerDay / New.CapacityMgNPerDay;
+			auto LoadSmall = [&](double AobShare, double NobShare, double NitriteMgPerL)
+			{
+				FAquariaSaveData Data = Base;
+				FAquariaTankState* State = Data.Tanks.FindByPredicate([SmallId](const FAquariaTankState& Tank) { return Tank.TankId == SmallId; });
+				for (FAquariaFilterState& Filter : State->Filters)
+				{
+					for (FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+					{
+						Slot.AobMaturity = Slot.BioCapacityMgNPerDay > 0.0 ? FMath::Min(1.0, NeededMaturity * AobShare) : 0.0;
+						Slot.NobMaturity = Slot.BioCapacityMgNPerDay > 0.0 ? FMath::Min(1.0, NeededMaturity * NobShare) : 0.0;
+					}
+				}
+				State->Water.AmmoniaMgN = 0.0;
+				State->Water.NitriteMgN = NitriteMgPerL / AquariaUnits::NitrogenToNitriteNO2 * State->Water.VolumeL;
+				FAquariaLoadReport Report;
+				return Simulation->ApplySaveData(Data, Report);
+			};
+			auto StageOfSmall = [&]() { return AquariaCycling::Assess(*Simulation->FindTank(SmallId), Simulation->GetTuning(), Simulation->GetWaterGuidance()).Stage; };
+
+			// Loaded cycled while the HUD had it cycling: not news, even a step later.
+			TestTrue(TEXT("Loaded cycled"), LoadSmall(1.5, 1.5, 0.0) && StageOfSmall() == EAquariaCycleStage::Cycled);
+			Simulation->RunSteps(1);
+			Hud->RefreshNow();
+			TestFalse(TEXT("A load says nothing of a cycle"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("has cycled")));
+
+			// Its nitrite converters a hair short, with nitrite above Caution to grow on: they grow past
+			// what is needed at once, and nitrite falls to Safe over the hours after.
+			TestTrue(TEXT("Loaded at the nitrite stage"), LoadSmall(1.5, 1.0 - 1e-6, 0.3) && StageOfSmall() == EAquariaCycleStage::Nitrite);
+			bool bCaughtUp = false;
+			int32 Steps = 0;
+			while (Steps < 4000 && StageOfSmall() != EAquariaCycleStage::Cycled)
+			{
+				Simulation->RunSteps(1);
+				++Steps;
+				bCaughtUp |= StageOfSmall() == EAquariaCycleStage::CatchingUp;
+			}
+			Hud->RefreshNow();
+			const FString Cycled = Hud->GetHudState().Feedback.ToString();
+			TestTrue(FString::Printf(TEXT("Cycled after %d steps, catching up on the way"), Steps), Steps < 4000 && bCaughtUp);
+			TestTrue(FString::Printf(TEXT("...the HUD says so, and that fish can come (%s)"), *Cycled), Cycled.Contains(TEXT("The filter has cycled")) && Cycled.Contains(TEXT("Add fish a few at a time")));
+			TestTrue(TEXT("...and the Tanks panel too"), Hud->GetHudState().Room.Tanks.Num() == 2 && Hud->GetHudState().Room.Tanks[1].Cycling.ToString().StartsWith(TEXT("Cycled:")));
+		}
+	}
 
 	// Switching: the keys cycle in the room's order; View turns to one.
 	TestTrue(TEXT("Page Down goes on to the next, wrapping round to the room's own"), Controller->CycleTank(1) && Controller->GetFocusedTank() == Own);

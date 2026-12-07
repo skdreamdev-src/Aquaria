@@ -134,6 +134,8 @@ struct AQUARIA_API FAquariaFiltrationViewInput
 {
 	const FAquariaTankState* Tank = nullptr;
 	const FAquariaSimTuning* Tuning = nullptr;
+	/** The readings' bands, for the tank's cycle (M33, AquariaCycling); null: the defaults. */
+	const FAquariaWaterGuidance* Guidance = nullptr;
 	/** The simulation's most recent step report for the tank, for process rates (optional). */
 	const FAquariaStepReport* LastReport = nullptr;
 	/** Fixed step length, s (the report covers LastReport->Steps of these). */
@@ -163,9 +165,6 @@ struct AQUARIA_API FAquariaFiltrationViewInput
  */
 namespace AquariaFilterView
 {
-	/** Bacterial maturity below which a filter's media count as still establishing (the tank is cycling). */
-	inline constexpr double EstablishedMaturity = 0.5;
-
 	AQUARIA_API FAquariaFiltrationView Build(const FAquariaFiltrationViewInput& Input);
 
 	/**

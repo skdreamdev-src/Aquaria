@@ -255,7 +255,7 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	// A tank with toxic ammonia, a young filter and two fish of a shoaling species.
+	// A tank with toxic ammonia, a young filter (grown for its fish, M33, but catching up) and two fish of a shoaling species.
 	const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
 	const TStrongObjectPtr<UAquariaSpeciesDefinition> Tetra = AquariaTest::MakeSpecies(TEXT("species.tetra"), 3.5, 0.4, 0.4, 0.8);
 	Tetra->CommonName = FText::FromString(TEXT("Tetra"));
@@ -391,7 +391,7 @@ bool FAquariaHudWidgetTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The water panel opens"), AnyContains(Texts, TEXT("Water quality")) && AnyContains(Texts, TEXT("Readings")));
 	TestTrue(TEXT("It leads with the next action"), AnyContains(Texts, TEXT("Next: Change half of the water")));
 	TestTrue(TEXT("Ammonia is shown with its value"), AnyContains(Texts, TEXT("Ammonia (NH3)")) && AnyContains(Texts, TEXT("1.20 mg/L")));
-	TestTrue(TEXT("The dangerous reading explains itself inline"), AnyContains(Texts, TEXT("still establishing (20% mature)")));
+	TestTrue(TEXT("The dangerous reading explains itself inline"), AnyContains(Texts, TEXT("ammonia-converting bacteria have grown, but are catching up with more waste than they had")));
 	TestTrue(TEXT("Water changes are offered"), AnyContains(Texts, TEXT("Change 25% of the water")) && AnyContains(Texts, TEXT("Change 50%")));
 	TestTrue(TEXT("...and buffer, with the KH reading"), AnyContains(Texts, TEXT("Add buffer")) && AnyContains(Texts, TEXT("dKH")));
 	TestTrue(TEXT("Clarity is apart, with its note"), AnyContains(Texts, TEXT("Appearance")) && AnyContains(Texts, TEXT("not water quality")));
@@ -1348,6 +1348,14 @@ bool FAquariaHudSpeciesTest::RunTest(const FString& Parameters)
 	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 1), Tetra->SpeciesId, 0.4, 0.2);
 	FAquariaTankSimulator::AddFish(Tank, FGuid(1, 0, 0, 2), Tetra->SpeciesId, 0.4, 0.2);
 	FAquariaTankSimulator::SetSpecies(Tank, { Tetra->MakeTankSpecies() });
+	{
+		// A cycled filter (M33), so the bacteria take more fish.
+		const TStrongObjectPtr<UAquariaFilterModelDefinition> Model = AquariaTest::MakeFilterModel();
+		FAquariaFilterState& Filter = FAquariaTankSimulator::InstallFilter(Tank, Model->Spec, FGuid(5, 6, 7, 8));
+		FAquariaTankSimulator::SetBacterialMaturity(Filter, 0.9, 0.9);
+		Filter.CurrentFlowLph = 650.0;
+		Tank.Water.DissolvedOxygenMg = 8.0 * 200.0;
+	}
 	FAquariaProgressionState Progression;
 	const FAquariaSimTuning Tuning;
 	FAquariaEncyclopediaViewInput Input;

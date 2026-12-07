@@ -113,7 +113,7 @@ struct AQUARIA_API FAquariaSettings
 
 	/** The day's pay at midnight (the Finance panel keeps it). */
 	bool bDayReports = true;
-	/** A goal reached, and what it unlocked (the Goals and Species panels keep them). */
+	/** A goal reached, what it unlocked, and an aquarium that has cycled (the Goals, Species and Tanks panels keep them). */
 	bool bGoalMessages = true;
 	/** An automatic feeder's feeding given. */
 	bool bFeedingReports = true;

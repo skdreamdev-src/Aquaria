@@ -1,5 +1,6 @@
 #include "UI/AquariaEncyclopediaView.h"
 
+#include "AquariaCycling.h"
 #include "AquariaFishHealth.h"
 #include "AquariaSimTuning.h"
 #include "AquariaStocking.h"
@@ -84,12 +85,64 @@ namespace AquariaEncyclopediaViewImpl
 		Entry.Facts.Add({ LOCTEXT("WaterLabel", "Water"), WaterTypeLabel(Species.WaterType) });
 	}
 
+	/** Above this many, the bacteria fact says "many more" rather than a count. */
+	constexpr int32 ManyFish = 99;
+
+	/**
+	 * The tank's cycle (M33) for one more of a species: whether its filter's bacteria are ready,
+	 * and how many more of it they take.
+	 */
+	FAquariaFishFact BacteriaFact(const FAquariaCycleStatus& Cycle, const UAquariaSpeciesDefinition& Species, const FAquariaSimTuning& Tuning, bool bHasFish)
+	{
+		FAquariaFishFact Fact;
+		Fact.Label = LOCTEXT("FitBacteria", "Filter bacteria");
+		// A filter that is not running: its bacteria convert nothing, whatever their stage.
+		if (Cycle.Stage != EAquariaCycleStage::NoMedia && !Cycle.bFiltering)
+		{
+			Fact.Value = LOCTEXT("FitBacteriaStopped", "Its filter is not running: nothing converts its waste now (Filtration panel)");
+			Fact.Band = EAquariaWaterBand::Danger;
+			return Fact;
+		}
+		switch (Cycle.Stage)
+		{
+		case EAquariaCycleStage::NoMedia:
+			Fact.Value = LOCTEXT("FitBacteriaNone", "No filter media for bacteria: nothing would turn its waste into nitrate");
+			Fact.Band = EAquariaWaterBand::Danger;
+			break;
+		case EAquariaCycleStage::Ammonia:
+		case EAquariaCycleStage::Nitrite:
+			Fact.Value = FText::Format(LOCTEXT("FitBacteriaCycling", "Still cycling ({0} of the way): ammonia and nitrite would harm it (Tanks panel)"), Percent(Cycle.GetProgress()));
+			Fact.Band = EAquariaWaterBand::Danger;
+			break;
+		case EAquariaCycleStage::CatchingUp:
+			Fact.Value = LOCTEXT("FitBacteriaCatchingUp", "Catching up with the waste: ammonia or nitrite reads high now");
+			Fact.Band = EAquariaWaterBand::Caution;
+			break;
+		case EAquariaCycleStage::Cycled:
+		default:
+		{
+			// Bacteria grow to the waste they get: with fish in, they grow to them; an empty tank's
+			// grow to its food, so a fish too large for them needs smaller ones first, or more food.
+			const int32 Room = AquariaCycling::GetRoomForFish(Cycle, Species.Sim.AdultBodyMassG, Tuning);
+			Fact.Value = Room > ManyFish ? LOCTEXT("FitBacteriaMany", "Take the waste of many more of these now")
+				: Room > 0 ? FText::Format(LOCTEXT("FitBacteriaRoom", "Take the waste of about {0} more of these now"), FText::AsNumber(Room))
+				: bHasFish ? LOCTEXT("FitBacteriaFull", "Take no more waste now: wait until they grow to the fish here")
+				: LOCTEXT("FitBacteriaTooLarge", "Take less than one of these now: start with smaller fish, or feed the tank more for a while so they grow");
+			Fact.Band = Room > 0 ? EAquariaWaterBand::Safe : EAquariaWaterBand::Caution;
+			break;
+		}
+		}
+		return Fact;
+	}
+
 	/**
 	 * The species' fit in the tank in view: the water now, tankmates both ways (the simulation's
-	 * rules), its group and the stocking. Returns the fit without the stocking, the species' own
-	 * verdict, for the buy buttons (which judge the stocking for what they buy).
+	 * rules), its group, the stocking and the filter's bacteria (the tank's cycle, M33). Returns the
+	 * fit without the stocking and the bacteria, the species' own verdict, for the buy buttons
+	 * (which judge those for what they buy).
 	 */
-	EAquariaWaterBand AddFit(FAquariaSpeciesEntryView& Entry, const UAquariaSpeciesDefinition& Species, const FAquariaTankState& Tank, TConstArrayView<FTankmate> Tankmates, const FAquariaSimTuning& Tuning)
+	EAquariaWaterBand AddFit(FAquariaSpeciesEntryView& Entry, const UAquariaSpeciesDefinition& Species, const FAquariaTankState& Tank, TConstArrayView<FTankmate> Tankmates, const FAquariaSimTuning& Tuning,
+		const FAquariaCycleStatus& Cycle)
 	{
 		const FAquariaTankSpecies Candidate = Species.MakeTankSpecies();
 		const FAquariaWaterState& Water = Tank.Water;
@@ -167,6 +220,8 @@ namespace AquariaEncyclopediaViewImpl
 				AquariaStocking::GetBand(After) });
 			Entry.Fit = G::Worst(Entry.Fit, Stocking.Band);
 		}
+		const FAquariaFishFact& Bacteria = Entry.FitFacts.Add_GetRef(BacteriaFact(Cycle, Species, Tuning, !Tank.Fish.IsEmpty()));
+		Entry.Fit = G::Worst(Entry.Fit, Bacteria.Band);
 		Entry.FitSummary = Entry.Fit == EAquariaWaterBand::Danger ? LOCTEXT("FitDanger", "Unsuitable for this aquarium now")
 			: Entry.Fit == EAquariaWaterBand::Caution ? LOCTEXT("FitCaution", "Possible here, with care")
 			: LOCTEXT("FitSafe", "Suits this aquarium");
@@ -179,11 +234,12 @@ namespace AquariaEncyclopediaViewImpl
 	/**
 	 * The buy buttons (M21): one fish, and the rest of its group for a schooling species short of
 	 * it. Each says how stocked the aquarium would be, and asks for confirmation when the species
-	 * would not suit it (SpeciesFit, AddFit's verdict without the stocking) or the purchase would
-	 * overstock it. Runs after AddFit.
+	 * would not suit it (SpeciesFit, AddFit's verdict without the stocking), the purchase would
+	 * overstock it, or its filter's bacteria are not ready for them (M33: not cycled, catching up,
+	 * or more waste than they take now). Runs after AddFit.
 	 */
 	void AddBuys(FAquariaSpeciesEntryView& Entry, const UAquariaSpeciesDefinition& Species, EAquariaWaterBand SpeciesFit, const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning,
-		const FAquariaEconomyState* Economy, const FAquariaUnlockView& Lock)
+		const FAquariaCycleStatus& Cycle, const FAquariaEconomyState* Economy, const FAquariaUnlockView& Lock)
 	{
 		const FAquariaPriceView Each = AquariaPriceView::Make(Species.PriceCoins, Economy);
 		Entry.PriceLine = Species.PriceCoins > 0 ? FText::Format(LOCTEXT("PriceEach", "{0} a fish"), Each.Text) : Each.Text;
@@ -197,6 +253,7 @@ namespace AquariaEncyclopediaViewImpl
 		}
 		const int32 Room = AquariaStocking::GetRoomForFish(Tank);
 		const bool bHasCapacity = AquariaStocking::GetCapacityCm(Tank, Tuning) > 0.0;
+		const int32 BacteriaRoom = AquariaCycling::GetRoomForFish(Cycle, Species.Sim.AdultBodyMassG, Tuning);
 		const FText Name = MidSentence(Entry.CommonName);
 		for (const int32 Count : Counts)
 		{
@@ -220,7 +277,37 @@ namespace AquariaEncyclopediaViewImpl
 			{
 				Tip = FText::Format(LOCTEXT("BuyOverstocks", "{0}\nThat overstocks it: expect its water to foul faster than it can be kept clean."), Tip);
 			}
-			Buy.bNeedsConfirmation = bUnsuitable || bOverstocks;
+			// The filter's bacteria (M33): fish wait until the tank has cycled, and come a few at a time.
+			bool bBacteriaNotReady = true;
+			if (Cycle.Stage != EAquariaCycleStage::NoMedia && !Cycle.bFiltering)
+			{
+				Tip = FText::Format(LOCTEXT("BuyFilterStopped", "{0}\nIts filter is not running: nothing would turn their waste into nitrate until it runs again."), Tip);
+			}
+			else switch (Cycle.Stage)
+			{
+			case EAquariaCycleStage::NoMedia:
+				Tip = FText::Format(LOCTEXT("BuyNoBacteria", "{0}\nIts filter has no media for bacteria: nothing would turn their waste into nitrate."), Tip);
+				break;
+			case EAquariaCycleStage::Ammonia:
+			case EAquariaCycleStage::Nitrite:
+				Tip = FText::Format(LOCTEXT("BuyNotCycled", "{0}\nIts filter has not cycled yet ({1} of the way): they would meet ammonia and nitrite while its bacteria grow (Tanks panel)."), Tip, Percent(Cycle.GetProgress()));
+				break;
+			case EAquariaCycleStage::CatchingUp:
+				Tip = FText::Format(LOCTEXT("BuyCatchingUp", "{0}\nAmmonia or nitrite reads high now: its bacteria are still catching up with the waste."), Tip);
+				break;
+			case EAquariaCycleStage::Cycled:
+			default:
+				bBacteriaNotReady = Count > BacteriaRoom;
+				if (bBacteriaNotReady)
+				{
+					Tip = BacteriaRoom > 0
+						? FText::Format(LOCTEXT("BuyTooMuchWaste", "{0}\nIts bacteria take the waste of about {1} more of these now: {2} would raise ammonia and nitrite for a week or two while they grow. Fewer at a time is gentler."),
+							Tip, FText::AsNumber(BacteriaRoom), FText::AsNumber(Count))
+						: FText::Format(LOCTEXT("BuyNoMoreWaste", "{0}\nIts bacteria take no more waste now: these would raise ammonia and nitrite for a week or two while they grow."), Tip);
+				}
+				break;
+			}
+			Buy.bNeedsConfirmation = bUnsuitable || bOverstocks || bBacteriaNotReady;
 
 			const bool bWithinPriceLimit = AquariaEconomy::IsValidPrice(Buy.Price.Coins);
 			if (!bWithinPriceLimit)
@@ -331,6 +418,7 @@ FAquariaEncyclopediaView AquariaEncyclopediaView::Build(const FAquariaEncycloped
 	View.Filter = Filter;
 	const FAquariaSimTuning DefaultTuning;
 	const FAquariaSimTuning& Tuning = Input.Tuning ? *Input.Tuning : DefaultTuning;
+	const FAquariaCycleStatus Cycle = Input.Tank ? AquariaCycling::Assess(*Input.Tank, Tuning, Input.Guidance ? *Input.Guidance : FAquariaWaterGuidance()) : FAquariaCycleStatus();
 
 	View.DifficultyLabel = Filter.Difficulty.IsSet()
 		? FText::Format(LOCTEXT("FilterDifficulty", "Care: {0}"), AquariaFishView::DifficultyLabel(Filter.Difficulty.GetValue()))
@@ -402,8 +490,8 @@ FAquariaEncyclopediaView AquariaEncyclopediaView::Build(const FAquariaEncycloped
 		}
 		if (Input.Tank)
 		{
-			const EAquariaWaterBand SpeciesFit = AddFit(Entry, *Species, *Input.Tank, Tankmates, Tuning);
-			AddBuys(Entry, *Species, SpeciesFit, *Input.Tank, Tuning, Input.Economy, Lock);
+			const EAquariaWaterBand SpeciesFit = AddFit(Entry, *Species, *Input.Tank, Tankmates, Tuning, Cycle);
+			AddBuys(Entry, *Species, SpeciesFit, *Input.Tank, Tuning, Cycle, Input.Economy, Lock);
 		}
 		else
 		{

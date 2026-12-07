@@ -7,7 +7,11 @@
 class AAquariaTankActor;
 class UAquariaSimulationSubsystem;
 class UAquariaTankFormatDefinition;
+enum class EAquariaCycleStage : uint8;
+struct FAquariaCycleStatus;
+struct FAquariaSimTuning;
 struct FAquariaTankState;
+struct FAquariaWaterGuidance;
 
 /** One of the room's aquariums as the Tanks panel lists it (M23). */
 struct AQUARIA_API FAquariaRoomTankView
@@ -21,7 +25,11 @@ struct AQUARIA_API FAquariaRoomTankView
 	FText Contents;
 	/** "The room's own aquarium." or "Bought; it stands in place 2." */
 	FText Place;
-	/** Its filter's bacteria are still establishing: say so (fish wait until they are). Empty when they are established. */
+	/**
+	 * Its nitrogen cycle (M33, AquariaCycling): how far it is and, for an empty one, how to cycle it
+	 * (feed it as if it held fish) or that fish can go in. Empty for a stocked aquarium that is
+	 * cycled, and for one without filter media for bacteria.
+	 */
 	FText Cycling;
 	/** The camera shows it. */
 	bool bViewed = false;
@@ -100,12 +108,37 @@ struct AQUARIA_API FAquariaRoomViewInput
 	FGuid ViewedTankId;
 	/** How many more tanks the room has space for: its free slots. */
 	int32 FreeSlots = 0;
+	/** The simulation's tuning and water guidance, to judge each tank's cycle; null: the defaults. */
+	const FAquariaSimTuning* Tuning = nullptr;
+	const FAquariaWaterGuidance* Guidance = nullptr;
 };
 
 /** Builds the Tanks panel (M23) from the room's tanks and offers. */
 namespace AquariaRoomView
 {
 	AQUARIA_API FAquariaRoomView Build(const FAquariaRoomViewInput& Input);
+
+	/**
+	 * What the Tanks panel says of a tank's cycle (FAquariaRoomTankView::Cycling): for an empty one,
+	 * how to cycle it (about Tuning.CyclingFoodMgPerDay of food a day) or that fish can go in. A
+	 * filter that is not running is named first: its bacteria convert nothing, whatever their stage.
+	 */
+	AQUARIA_API FText CyclingText(const FAquariaCycleStatus& Status, bool bHasFish, const FAquariaSimTuning& Tuning);
+
+	/**
+	 * What the HUD says when a tank has just cycled (M33), Before being its stage when last noted
+	 * (null: not noted yet; see NotedStage). Empty unless it went from cycling (the ammonia or nitrite
+	 * stage) to cycled: a first look, and a return from catching up, are not news.
+	 */
+	AQUARIA_API FText CycledNotice(const EAquariaCycleStage* Before, const FAquariaCycleStatus& Now, bool bHasFish);
+
+	/**
+	 * The stage the HUD notes for a tank now at Now, Before being the one noted last. A tank cycling
+	 * usually passes through catching up (its bacteria grown, nitrite still high) on the way to
+	 * cycled: it stays noted as cycling then, so CycledNotice still speaks when it gets there. A tank
+	 * catching up after it had cycled, or first seen catching up, is noted as catching up.
+	 */
+	AQUARIA_API EAquariaCycleStage NotedStage(const EAquariaCycleStage* Before, EAquariaCycleStage Now);
 
 	/** Inside size and water: "120 × 45 × 50 cm · 252 L". */
 	AQUARIA_API FText SizeText(const FAquariaTankGeometry& Geometry);
