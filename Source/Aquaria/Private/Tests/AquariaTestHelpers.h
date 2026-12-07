@@ -11,7 +11,11 @@
 #include "Data/AquariaObjectiveDefinition.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
 #include "Fish/AquariaFishSchoolSim.h"
+#include "HAL/FileManager.h"
+#include "Misc/Paths.h"
 #include "Scape/AquariaScapePlacement.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaHeaterLayout.h"
@@ -30,6 +34,140 @@
 namespace AquariaTest
 {
 	inline constexpr EAutomationTestFlags Flags = EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter;
+
+	/**
+	 * Golden files (M30): files written by older builds of the game (Scripts/MakeGoldenFiles.ps1),
+	 * in Source/Aquaria/Private/Tests/Fixtures/<Kind>, named <Prefix>_vNN.json. Returns each one's
+	 * path by its version. A <Prefix>_v*.json whose version is not digits only, and a second file of
+	 * a version (save_v3 and save_v03), are left out and named in OutProblems.
+	 */
+	inline TMap<int32, FString> FindGoldenFiles(const TCHAR* Kind, const TCHAR* Prefix, TArray<FString>& OutProblems)
+	{
+		const FString Folder = FPaths::Combine(FPaths::ProjectDir(), TEXT("Source/Aquaria/Private/Tests/Fixtures"), Kind);
+		const FString Start = FString(Prefix) + TEXT("_v");
+		TArray<FString> Names;
+		IFileManager::Get().FindFiles(Names, *FPaths::Combine(Folder, Start + TEXT("*.json")), /*Files*/ true, /*Directories*/ false);
+		TMap<int32, FString> Files;
+		for (const FString& Name : Names)
+		{
+			const FString Number = FPaths::GetBaseFilename(Name).RightChop(Start.Len());
+			bool bDigits = !Number.IsEmpty() && Number.Len() <= 4;
+			for (const TCHAR Char : Number)
+			{
+				bDigits &= FChar::IsDigit(Char);
+			}
+			if (!bDigits)
+			{
+				OutProblems.Add(FString::Printf(TEXT("%s: its version is not a number"), *Name));
+				continue;
+			}
+			const int32 Version = FCString::Atoi(*Number);
+			if (const FString* Other = Files.Find(Version))
+			{
+				OutProblems.Add(FString::Printf(TEXT("%s: a second file of version %d (with %s)"), *Name, Version, *FPaths::GetCleanFilename(*Other)));
+				continue;
+			}
+			Files.Add(Version, FPaths::Combine(Folder, Name));
+		}
+		Files.KeySort(TLess<int32>());
+		return Files;
+	}
+
+	/** A JSON path with every list index written [*], as FindLostJson's Allowed paths are. */
+	inline FString WildcardJsonIndices(const FString& Path)
+	{
+		FString Out;
+		bool bInIndex = false;
+		for (const TCHAR Char : Path)
+		{
+			if (Char == TEXT('['))
+			{
+				bInIndex = true;
+				Out += TEXT("[*");
+			}
+			else if (Char == TEXT(']'))
+			{
+				bInIndex = false;
+				Out += Char;
+			}
+			else if (!bInIndex)
+			{
+				Out += Char;
+			}
+		}
+		return Out;
+	}
+
+	/**
+	 * What of Old is not in New as it was, one line each in OutLost: every field of every object in
+	 * Old must be in New with the same value (numbers exactly), and every list must be as long, its
+	 * items compared in order. New may hold more. A path looks like tanks[1].filters[0].flow_lph;
+	 * one in Allowed (list indices written [*]) is not compared, nor anything under it.
+	 */
+	inline void FindLostJson(const TSharedPtr<FJsonValue>& Old, const TSharedPtr<FJsonValue>& New, const FString& Path, const TSet<FString>& Allowed, TArray<FString>& OutLost)
+	{
+		if (!Old.IsValid() || Allowed.Contains(WildcardJsonIndices(Path)))
+		{
+			return;
+		}
+		const FString Where = Path.IsEmpty() ? FString(TEXT("(the file)")) : Path;
+		if (!New.IsValid())
+		{
+			OutLost.Add(Where + TEXT(": missing"));
+			return;
+		}
+		if (Old->Type != New->Type)
+		{
+			OutLost.Add(FString::Printf(TEXT("%s: was JSON type %d, is %d"), *Where, static_cast<int32>(Old->Type), static_cast<int32>(New->Type)));
+			return;
+		}
+		switch (Old->Type)
+		{
+		case EJson::Object:
+			// The map's key is an FString or a shared string, as the engine is configured.
+			for (const auto& Field : Old->AsObject()->Values)
+			{
+				const FString Key = *Field.Key;
+				FindLostJson(Field.Value, New->AsObject()->TryGetField(Key), Path.IsEmpty() ? Key : Path + TEXT(".") + Key, Allowed, OutLost);
+			}
+			break;
+		case EJson::Array:
+		{
+			const TArray<TSharedPtr<FJsonValue>>& OldItems = Old->AsArray();
+			const TArray<TSharedPtr<FJsonValue>>& NewItems = New->AsArray();
+			if (OldItems.Num() != NewItems.Num())
+			{
+				OutLost.Add(FString::Printf(TEXT("%s: had %d item(s), has %d"), *Where, OldItems.Num(), NewItems.Num()));
+				break;
+			}
+			for (int32 Index = 0; Index < OldItems.Num(); ++Index)
+			{
+				FindLostJson(OldItems[Index], NewItems[Index], FString::Printf(TEXT("%s[%d]"), *Path, Index), Allowed, OutLost);
+			}
+			break;
+		}
+		case EJson::Number:
+			if (Old->AsNumber() != New->AsNumber())
+			{
+				OutLost.Add(FString::Printf(TEXT("%s: was %.17g, is %.17g"), *Where, Old->AsNumber(), New->AsNumber()));
+			}
+			break;
+		case EJson::String:
+			if (Old->AsString() != New->AsString())
+			{
+				OutLost.Add(FString::Printf(TEXT("%s: was \"%s\", is \"%s\""), *Where, *Old->AsString(), *New->AsString()));
+			}
+			break;
+		case EJson::Boolean:
+			if (Old->AsBool() != New->AsBool())
+			{
+				OutLost.Add(FString::Printf(TEXT("%s: was %s, is %s"), *Where, Old->AsBool() ? TEXT("true") : TEXT("false"), New->AsBool() ? TEXT("true") : TEXT("false")));
+			}
+			break;
+		default:
+			break;
+		}
+	}
 
 	/** An objective definition (M19) named Name, asking Spec, with test words. Rooted for the lifetime of the pointer. */
 	inline TStrongObjectPtr<UAquariaObjectiveDefinition> MakeObjective(const FAquariaObjectiveSpec& Spec, const TCHAR* Name)

@@ -1,0 +1,333 @@
+{
+	"format": "aquaria.save",
+	"schema_version": 2,
+	"saved_at_utc": "2026-12-05T14:30:15.250Z",
+	"game_version": "0.0.1",
+	"map": "/Game/Maps/Test",
+	"clock":
+	{
+		"time_scale": 600,
+		"paused": true,
+		"accumulated_seconds": 17.123456789012344
+	},
+	"tanks": [
+		{
+			"tank_id": "11111111-2222-2222-3333-333344444444",
+			"sim_time_seconds": 172800,
+			"invalid_value_corrections": 0,
+			"water":
+			{
+				"volume_l": 226.80000000000001,
+				"temperature_c": 25.300000000000001,
+				"ph": 7.0999999999999996,
+				"ammonia_mg_n": 1.3359782841795269,
+				"nitrite_mg_n": 1.5821587258175225,
+				"nitrate_mg_n": 0.96573866418103371,
+				"dissolved_oxygen_mg": 1840.6244558253388,
+				"suspended_degradable_mg": 1.9302561377742025e-06,
+				"suspended_inert_mg": 8.9960222452971297e-07,
+				"suspended_organic_n_mg_n": 1.4633831247687586e-07
+			},
+			"ledger":
+			{
+				"added_as_food_mg_n": 9.9540000000000006,
+				"basal_excretion_mg_n": 0.30730000000002705,
+				"added_by_source_water_mg_n": 0,
+				"retained_by_fish_mg_n": 2.8200381999999937,
+				"removed_by_water_change_mg_n": 1.6645182087927408,
+				"removed_by_maintenance_mg_n": 1.286894349318338,
+				"sanitize_correction_mg_n": 0
+			},
+			"fish": [
+				{
+					"fish_id": "548d870a-60bf-3b1f-9127-b4fc079d5f07",
+					"species_id": "species.test",
+					"body_mass_g": 0.40000000000000002,
+					"hunger": 0.33333333333333232,
+					"pending_excretion_mg_n": 0.036947692395712897
+				},
+				{
+					"fish_id": "a86b1ae7-6c4a-32ef-b5b7-37a9c90aad44",
+					"species_id": "species.test",
+					"body_mass_g": 0.41300000000000003,
+					"hunger": 0.33333333333333232,
+					"pending_excretion_mg_n": 0.038165696230246314
+				},
+				{
+					"fish_id": "672d2201-ef34-38c4-8568-1bfeabfd2513",
+					"species_id": "species.test",
+					"body_mass_g": 0.42600000000000005,
+					"hunger": 0.33333333333333237,
+					"pending_excretion_mg_n": 0.039384783114715646
+				},
+				{
+					"fish_id": "fb9b091f-59f2-32e8-93bb-1bd43edcd0d5",
+					"species_id": "species.test",
+					"body_mass_g": 0.439,
+					"hunger": 0.33333333333333232,
+					"pending_excretion_mg_n": 0.04060495304912063
+				},
+				{
+					"fish_id": "7b5eaaf6-ad96-31d8-98be-f29329fbae85",
+					"species_id": "species.test",
+					"body_mass_g": 0.45200000000000001,
+					"hunger": 0.33333333333333243,
+					"pending_excretion_mg_n": 0.041826206033461349
+				},
+				{
+					"fish_id": "237597a7-6c4e-31e0-9cde-0eceb985cd6f",
+					"species_id": "species.test",
+					"body_mass_g": 0.46500000000000002,
+					"hunger": 0.33333333333333232,
+					"pending_excretion_mg_n": 0.043048542067738151
+				},
+				{
+					"fish_id": "5890d96f-094e-3522-8256-c86d29fd24c0",
+					"species_id": "species.test",
+					"body_mass_g": 0.47800000000000004,
+					"hunger": 0.33333333333333232,
+					"pending_excretion_mg_n": 0.044271961151950569
+				}
+			],
+			"filters": [
+				{
+					"filter_id": "bae98c94-b89c-3148-8847-5c670bc089a7",
+					"model_id": "filter.test_canister",
+					"nominal_flow_lph": 700,
+					"power_w": 10,
+					"rated_tank_volume_l": 250,
+					"media_resistance_factor": 1,
+					"powered": true,
+					"pump_condition": 1,
+					"current_flow_lph": 699.86084297612661,
+					"energy_used_wh": 480.00000000001961,
+					"media": [
+						{
+							"slot_id": "09bd2ffe-b6bf-3de8-b9af-855d4eb6b53f",
+							"media_id": "media.sponge",
+							"process": "mechanical",
+							"debris_capacity_mg": 2000,
+							"bio_capacity_mg_n_per_day": 15,
+							"chemical_capacity": 0,
+							"debris_degradable_mg": 4.3850076074624793,
+							"debris_inert_mg": 2.9231244096374587,
+							"debris_organic_n_mg_n": 0.3217235873295845,
+							"aob_maturity": 0.33091489088174375,
+							"nob_maturity": 0.1692759234904454,
+							"installed_at_sim_seconds": 0
+						},
+						{
+							"slot_id": "94956d27-3254-3d8f-86cf-5d02ef43c87e",
+							"media_id": "media.rings",
+							"process": "biological",
+							"debris_capacity_mg": 0,
+							"bio_capacity_mg_n_per_day": 120,
+							"chemical_capacity": 0,
+							"debris_degradable_mg": 0,
+							"debris_inert_mg": 0,
+							"debris_organic_n_mg_n": 0,
+							"aob_maturity": 0.36768321209082638,
+							"nob_maturity": 0.18808435943382823,
+							"installed_at_sim_seconds": 0
+						}
+					]
+				}
+			],
+			"scape_from_setup": false,
+			"scape": [
+				{
+					"item_id": "c6bea646-f9d1-33c9-b510-72f8f610e30c",
+					"definition_id": "scape.test",
+					"position_cm": [
+						-7.2999999999999998,
+						11.699999999999999,
+						4.2166666666666668
+					],
+					"yaw_deg": 0,
+					"scale": 0.69999999999999996
+				},
+				{
+					"item_id": "ee67a9cb-a434-32d5-9869-004ca9122592",
+					"definition_id": "scape.test",
+					"position_cm": [
+						-4.1999999999999993,
+						-2.2000000000000011,
+						4.2166666666666668
+					],
+					"yaw_deg": 12.333333333333334,
+					"scale": 0.71428571428571419
+				},
+				{
+					"item_id": "3e0981e1-0358-38d7-aa7d-6949d507cb82",
+					"definition_id": "scape.test",
+					"position_cm": [
+						-1.0999999999999996,
+						-16.100000000000001,
+						4.2166666666666668
+					],
+					"yaw_deg": 24.666666666666668,
+					"scale": 0.72857142857142854
+				}
+			]
+		},
+		{
+			"tank_id": "55555555-6666-6666-7777-777788888888",
+			"sim_time_seconds": 172800,
+			"invalid_value_corrections": 0,
+			"water":
+			{
+				"volume_l": 226.80000000000001,
+				"temperature_c": 25.300000000000001,
+				"ph": 7.0999999999999996,
+				"ammonia_mg_n": 1.3359782841795269,
+				"nitrite_mg_n": 1.5821587258175225,
+				"nitrate_mg_n": 0.96573866418103371,
+				"dissolved_oxygen_mg": 1840.6244558253388,
+				"suspended_degradable_mg": 1.9302561377742025e-06,
+				"suspended_inert_mg": 8.9960222452971297e-07,
+				"suspended_organic_n_mg_n": 1.4633831247687586e-07
+			},
+			"ledger":
+			{
+				"added_as_food_mg_n": 9.9540000000000006,
+				"basal_excretion_mg_n": 0.30730000000002705,
+				"added_by_source_water_mg_n": 0,
+				"retained_by_fish_mg_n": 2.8200381999999937,
+				"removed_by_water_change_mg_n": 1.6645182087927408,
+				"removed_by_maintenance_mg_n": 1.286894349318338,
+				"sanitize_correction_mg_n": 0
+			},
+			"fish": [
+				{
+					"fish_id": "abfe3cb2-afdc-3037-b8be-fb8a17233c2c",
+					"species_id": "species.test",
+					"body_mass_g": 0.40000000000000002,
+					"hunger": 0.33333333333333232,
+					"pending_excretion_mg_n": 0.036947692395712897
+				},
+				{
+					"fish_id": "56bba6de-d33f-3cbd-a645-080291af6463",
+					"species_id": "species.test",
+					"body_mass_g": 0.41300000000000003,
+					"hunger": 0.33333333333333232,
+					"pending_excretion_mg_n": 0.038165696230246314
+				},
+				{
+					"fish_id": "26e686a1-ac85-3a85-8efe-8a7c8903c46e",
+					"species_id": "species.test",
+					"body_mass_g": 0.42600000000000005,
+					"hunger": 0.33333333333333237,
+					"pending_excretion_mg_n": 0.039384783114715646
+				},
+				{
+					"fish_id": "430f2459-bf6b-3e31-a778-78a846a758c3",
+					"species_id": "species.test",
+					"body_mass_g": 0.439,
+					"hunger": 0.33333333333333232,
+					"pending_excretion_mg_n": 0.04060495304912063
+				},
+				{
+					"fish_id": "ea13a025-64db-323d-91f3-4834550e01e5",
+					"species_id": "species.test",
+					"body_mass_g": 0.45200000000000001,
+					"hunger": 0.33333333333333243,
+					"pending_excretion_mg_n": 0.041826206033461349
+				},
+				{
+					"fish_id": "6b8048ac-06b4-395e-96eb-ce786dfc85dc",
+					"species_id": "species.test",
+					"body_mass_g": 0.46500000000000002,
+					"hunger": 0.33333333333333232,
+					"pending_excretion_mg_n": 0.043048542067738151
+				},
+				{
+					"fish_id": "860c6039-3538-39e5-b90f-d3eb7986ad98",
+					"species_id": "species.test",
+					"body_mass_g": 0.47800000000000004,
+					"hunger": 0.33333333333333232,
+					"pending_excretion_mg_n": 0.044271961151950569
+				}
+			],
+			"filters": [
+				{
+					"filter_id": "402162a1-2bec-38f3-adca-b0f38a3666f1",
+					"model_id": "filter.test_canister",
+					"nominal_flow_lph": 700,
+					"power_w": 10,
+					"rated_tank_volume_l": 250,
+					"media_resistance_factor": 1,
+					"powered": true,
+					"pump_condition": 1,
+					"current_flow_lph": 699.86084297612661,
+					"energy_used_wh": 480.00000000001961,
+					"media": [
+						{
+							"slot_id": "46b1afb7-d65c-3ca6-bbf6-aa933e77092e",
+							"media_id": "media.sponge",
+							"process": "mechanical",
+							"debris_capacity_mg": 2000,
+							"bio_capacity_mg_n_per_day": 15,
+							"chemical_capacity": 0,
+							"debris_degradable_mg": 4.3850076074624793,
+							"debris_inert_mg": 2.9231244096374587,
+							"debris_organic_n_mg_n": 0.3217235873295845,
+							"aob_maturity": 0.33091489088174375,
+							"nob_maturity": 0.1692759234904454,
+							"installed_at_sim_seconds": 0
+						},
+						{
+							"slot_id": "a31f3417-3f46-34db-bbeb-d54ebed72d0c",
+							"media_id": "media.rings",
+							"process": "biological",
+							"debris_capacity_mg": 0,
+							"bio_capacity_mg_n_per_day": 120,
+							"chemical_capacity": 0,
+							"debris_degradable_mg": 0,
+							"debris_inert_mg": 0,
+							"debris_organic_n_mg_n": 0,
+							"aob_maturity": 0.36768321209082638,
+							"nob_maturity": 0.18808435943382823,
+							"installed_at_sim_seconds": 0
+						}
+					]
+				}
+			],
+			"scape_from_setup": false,
+			"scape": [
+				{
+					"item_id": "a507d946-9fe7-360b-b633-b3da7f275d6b",
+					"definition_id": "scape.test",
+					"position_cm": [
+						-7.2999999999999998,
+						11.699999999999999,
+						4.2166666666666668
+					],
+					"yaw_deg": 0,
+					"scale": 0.69999999999999996
+				},
+				{
+					"item_id": "3613ebb5-c92b-3fea-9423-3175c11277fa",
+					"definition_id": "scape.test",
+					"position_cm": [
+						-4.1999999999999993,
+						-2.2000000000000011,
+						4.2166666666666668
+					],
+					"yaw_deg": 12.333333333333334,
+					"scale": 0.71428571428571419
+				},
+				{
+					"item_id": "cc25f954-ddf1-33d7-a978-ccd11e6a40a2",
+					"definition_id": "scape.test",
+					"position_cm": [
+						-1.0999999999999996,
+						-16.100000000000001,
+						4.2166666666666668
+					],
+					"yaw_deg": 24.666666666666668,
+					"scale": 0.72857142857142854
+				}
+			]
+		}
+	]
+}

@@ -1,5 +1,6 @@
 // M4 save tests: the JSON layout (exact round trip, strict reading), migrations between layout
-// versions, and the files on disk (atomic write, backup, damaged saves). The world-level save
+// versions, and the files on disk (atomic write, backup, damaged saves). M30: golden saves, real
+// files of every older version (Aquaria.Save.GoldenFiles). The world-level save
 // and load is tested in AquariaWorldTests (Aquaria.World.SaveAndLoad).
 
 #include "AquariaTestHelpers.h"
@@ -1533,6 +1534,110 @@ bool FAquariaSaveStorageTest::RunTest(const FString& Parameters)
 		&& !Files.FileExists(*Storage.GetDamagedPath(Slot)) && !Files.FileExists(*Kept(TEXT(".damaged-2.json")))
 		&& !Files.FileExists(*Storage.GetNewerPath(Slot)) && !Files.FileExists(*Kept(TEXT(".newer-2.json"))));
 	TestTrue(TEXT("...leaving other slots alone"), Storage.HasMain(TEXT("real")));
+	return true;
+}
+
+// M30: golden saves. Each Fixtures/Saves/save_vNN.json was written by a build of its version (the
+// last one, for every older version; Scripts/MakeGoldenFiles.ps1: that commit's
+// AquariaSaveTests::MakeSave, codec and storage), so it is a real file of that version, not one
+// made by taking fields away from today's. Today's code must read each one as the save subsystem
+// reads a save (the storage, then the codec), upgrade it through every migration since, and keep
+// all it held: only what a migration changes on purpose (Changed, each with its reason) may
+// differ. What loading does after that (the room's check, applying it to the running tanks) needs
+// the content the save names, and is tested with made-up saves in AquariaWorldTests.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSaveGoldenFilesTest, "Aquaria.Save.GoldenFiles", AquariaTest::Flags)
+
+bool FAquariaSaveGoldenFilesTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSaveTests;
+	// The comparison itself: what it reports, and what it lets pass.
+	{
+		auto Parse = [this](const TCHAR* Json)
+		{
+			TSharedPtr<FJsonObject> Object;
+			TestTrue(TEXT("The comparison's sample is JSON"), FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Object) && Object.IsValid());
+			return MakeShared<FJsonValueObject>(Object.IsValid() ? Object : MakeShared<FJsonObject>());
+		};
+		const auto Old = Parse(TEXT("{\"same\":1,\"tank\":{\"name\":\"a\",\"fish\":[1,2]},\"on\":true,\"kind\":2,\"gone\":0,\"list\":[{\"x\":1,\"y\":2}],\"moved\":7}"));
+		const auto New = Parse(TEXT("{\"same\":1,\"tank\":{\"name\":\"b\",\"fish\":[1]},\"on\":false,\"kind\":\"2\",\"list\":[{\"x\":9,\"y\":2}],\"added\":3}"));
+		TArray<FString> Lost;
+		AquariaTest::FindLostJson(Old, New, FString(), { TEXT("list[*].x"), TEXT("moved") }, Lost);
+		const FString All = FString::Join(Lost, TEXT(" | "));
+		TestTrue(FString::Printf(TEXT("The comparison reports a changed string, a shorter list, a changed flag, a changed type and a missing field, and nothing else (%s)"), *All),
+			Lost.Num() == 5 && All.Contains(TEXT("tank.name: was \"a\", is \"b\"")) && All.Contains(TEXT("tank.fish: had 2 item(s), has 1")) && All.Contains(TEXT("on: was true, is false"))
+			&& All.Contains(TEXT("kind: was JSON type")) && All.Contains(TEXT("gone: missing")));
+		TArray<FString> Numbers;
+		AquariaTest::FindLostJson(Parse(TEXT("{\"v\":0.1}")), Parse(TEXT("{\"v\":0.10000000000000002}")), FString(), {}, Numbers);
+		TestTrue(TEXT("...a number that differs in its last digit"), Numbers.Num() == 1 && Numbers[0].StartsWith(TEXT("v: was")));
+	}
+
+	TArray<FString> Problems;
+	const TMap<int32, FString> Files = AquariaTest::FindGoldenFiles(TEXT("Saves"), TEXT("save"), Problems);
+	TestTrue(FString::Printf(TEXT("Every golden save's name gives its version, once (%s)"), *FString::Join(Problems, TEXT(" | "))), Problems.IsEmpty());
+	// Every older version must have one: those are the saves players can have. The current
+	// version's is written once a commit has it (Scripts/MakeGoldenFiles.ps1 -Commit HEAD), and
+	// read here when it is there.
+	for (int32 Version = 1; Version < AquariaSave::CurrentSchemaVersion; ++Version)
+	{
+		TestTrue(FString::Printf(TEXT("There is a golden save of version %d (Scripts/MakeGoldenFiles.ps1 writes it)"), Version), Files.Contains(Version));
+	}
+	TestFalse(TEXT("...and none of a version the game does not know"), Files.Contains(AquariaSave::CurrentSchemaVersion + 1));
+
+	// What the migrations change on purpose; everything else must come through as it was.
+	const TSet<FString> Changed = {
+		TEXT("schema_version"), // the upgrade itself
+	};
+	for (const TPair<int32, FString>& File : Files)
+	{
+		const int32 Version = File.Key;
+		const FString Slot = FPaths::GetBaseFilename(File.Value);
+		// Read as the game reads a save: through the storage, then the codec.
+		FString Text;
+		TArray<FString> Errors;
+		if (!TestTrue(FString::Printf(TEXT("Version %d: the file reads"), Version), FAquariaSaveStorage(FPaths::GetPath(File.Value)).Read(Slot, /*bBackup*/ false, Text, Errors)))
+		{
+			AddInfo(FString::Join(Errors, TEXT(" | ")));
+			continue;
+		}
+		TSharedPtr<FJsonObject> Old;
+		if (!TestTrue(FString::Printf(TEXT("Version %d: the file is JSON"), Version), FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Old) && Old.IsValid()))
+		{
+			continue;
+		}
+		int32 FileVersion = 0;
+		TestTrue(FString::Printf(TEXT("Version %d: the file says it is of version %d"), Version, Version), AquariaSaveCodec::ReadSchemaVersion(*Old, FileVersion) && FileVersion == Version);
+
+		FAquariaSaveData Loaded;
+		TArray<FString> Notes;
+		Errors.Reset();
+		if (!TestTrue(FString::Printf(TEXT("Version %d: today's code reads and upgrades it, as the save subsystem reads a save"), Version), AquariaSaveCodec::FromJsonString(Text, FAquariaSaveMigrator::MakeDefault(), Loaded, Notes, Errors)))
+		{
+			AddInfo(FString::Join(Errors, TEXT(" | ")));
+			continue;
+		}
+		TestEqual(FString::Printf(TEXT("Version %d: ...upgraded to version %d"), Version, AquariaSave::CurrentSchemaVersion), Loaded.SchemaVersion, AquariaSave::CurrentSchemaVersion);
+		bool bEveryStep = true;
+		for (int32 From = Version; From < AquariaSave::CurrentSchemaVersion; ++From)
+		{
+			bEveryStep &= AnyContains(Notes, *FString::Printf(TEXT("from version %d to %d"), From, From + 1));
+		}
+		TestTrue(FString::Printf(TEXT("Version %d: ...through every migration since, each reported (%d note(s))"), Version, Notes.Num()), bEveryStep && (Version < AquariaSave::CurrentSchemaVersion || Notes.IsEmpty()));
+
+		TArray<FString> Lost;
+		AquariaTest::FindLostJson(MakeShared<FJsonValueObject>(Old), MakeShared<FJsonValueObject>(AquariaSaveCodec::ToJson(Loaded)), FString(), Changed, Lost);
+		if (!TestTrue(FString::Printf(TEXT("Version %d: ...keeping everything the file held (%d difference(s))"), Version, Lost.Num()), Lost.IsEmpty()))
+		{
+			for (int32 Index = 0; Index < FMath::Min(Lost.Num(), 12); ++Index)
+			{
+				AddInfo(FString::Printf(TEXT("Version %d: %s"), Version, *Lost[Index]));
+			}
+		}
+
+		const FString Upgraded = AquariaSaveCodec::ToJsonString(Loaded);
+		FAquariaSaveData Again;
+		Errors.Reset();
+		TestTrue(FString::Printf(TEXT("Version %d: the upgraded save saves and loads again unchanged"), Version), Decode(Upgraded, Again, Errors) && AquariaSaveCodec::ToJsonString(Again) == Upgraded);
+	}
 	return true;
 }
 

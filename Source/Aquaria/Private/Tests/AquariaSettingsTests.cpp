@@ -1,7 +1,8 @@
 // M24 tests: the player's settings (their model, file and subsystem), the HUD's palettes and the
 // Settings panel's view; the graphics settings and what they come to (M28, Aquaria.Settings.Graphics). The panel widget is tested in AquariaHudTests
 // (Aquaria.UI.Hud.SettingsPanel), the settings in a running game in AquariaWorldTests
-// (Aquaria.World.Settings).
+// (Aquaria.World.Settings). M30: golden settings files of every older version
+// (Aquaria.Settings.GoldenFiles).
 
 #include "AquariaTestHelpers.h"
 
@@ -17,6 +18,7 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "Scalability.h"
+#include "Serialization/JsonSerializer.h"
 #include "Settings/AquariaGraphics.h"
 #include "Settings/AquariaSettings.h"
 #include "Settings/AquariaSettingsSubsystem.h"
@@ -775,6 +777,68 @@ bool FAquariaSettingsViewTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Without a game instance the settings cannot be changed, and it says so"), !Unavailable.bCanReset && AnyContains(Unavailable.Problems, TEXT("cannot be changed here")));
 	const FAquariaSettingsView Unwritten = AquariaSettingsView::Build(Large, {}, true, true);
 	TestTrue(TEXT("A failed write is shown"), Unwritten.Problems.Num() == 1 && AnyContains(Unwritten.Problems, TEXT("they apply until the game closes")));
+	return true;
+}
+
+// M30: golden settings files. Each Fixtures/Settings/settings_vNN.json was written by the last
+// build of its version (Scripts/MakeGoldenFiles.ps1: every setting stepped once from its default,
+// through that commit's AquariaSettings::ToJson, as its game writes the file). Today's game must
+// read each one without a note (what an older file lacks takes its default) and keep every value
+// it held.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSettingsGoldenFilesTest, "Aquaria.Settings.GoldenFiles", AquariaTest::Flags)
+
+bool FAquariaSettingsGoldenFilesTest::RunTest(const FString& Parameters)
+{
+	TArray<FString> Problems;
+	const TMap<int32, FString> Files = AquariaTest::FindGoldenFiles(TEXT("Settings"), TEXT("settings"), Problems);
+	TestTrue(FString::Printf(TEXT("Every golden settings file's name gives its version, once (%s)"), *FString::Join(Problems, TEXT(" | "))), Problems.IsEmpty());
+	// Every older version must have one; the current version's is read when it is there.
+	for (int32 Version = 1; Version < AquariaSettings::SchemaVersion; ++Version)
+	{
+		TestTrue(FString::Printf(TEXT("There is a golden settings file of version %d (Scripts/MakeGoldenFiles.ps1 writes it)"), Version), Files.Contains(Version));
+	}
+	TestFalse(TEXT("...and none of a version the game does not know"), Files.Contains(AquariaSettings::SchemaVersion + 1));
+
+	const TSet<FString> Changed = {
+		TEXT("version"), // the file's layout: today's
+	};
+	const FString Defaults = AquariaSettings::ToJson(FAquariaSettings());
+	for (const TPair<int32, FString>& File : Files)
+	{
+		const int32 Version = File.Key;
+		// Read as the settings subsystem reads its file.
+		FString Text;
+		if (!TestTrue(FString::Printf(TEXT("Version %d: the file reads"), Version), FFileHelper::LoadFileToString(Text, *File.Value)))
+		{
+			continue;
+		}
+		TSharedPtr<FJsonObject> Old;
+		if (!TestTrue(FString::Printf(TEXT("Version %d: the file is JSON of version %d"), Version, Version), FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Old) && Old.IsValid()
+			&& Old->HasTypedField<EJson::Number>(TEXT("version")) && static_cast<int32>(Old->GetNumberField(TEXT("version"))) == Version))
+		{
+			continue;
+		}
+		FAquariaSettings Read;
+		TArray<FString> Notes;
+		const bool bRead = AquariaSettings::FromJson(Text, Read, Notes);
+		TestTrue(FString::Printf(TEXT("Version %d: today's game reads it without a note (%s)"), Version, *FString::Join(Notes, TEXT(" | "))), bRead && Notes.IsEmpty());
+		const FString Written = AquariaSettings::ToJson(Read);
+		TestNotEqual(FString::Printf(TEXT("Version %d: ...and its settings are not the defaults"), Version), Written, Defaults);
+
+		TSharedPtr<FJsonObject> New;
+		TArray<FString> Lost;
+		if (TestTrue(FString::Printf(TEXT("Version %d: what it writes back is JSON"), Version), FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Written), New) && New.IsValid()))
+		{
+			AquariaTest::FindLostJson(MakeShared<FJsonValueObject>(Old), MakeShared<FJsonValueObject>(New), FString(), Changed, Lost);
+		}
+		if (!TestTrue(FString::Printf(TEXT("Version %d: ...keeping every value the file held (%d difference(s))"), Version, Lost.Num()), Lost.IsEmpty()))
+		{
+			for (const FString& Line : Lost)
+			{
+				AddInfo(FString::Printf(TEXT("Version %d: %s"), Version, *Line));
+			}
+		}
+	}
 	return true;
 }
 

@@ -4,6 +4,82 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-07 — M30: Save compatibility: golden files (Phase 7)
+
+### Decisions
+- **Old saves are tested with real old files.** The migration tests before M30 made each older version by taking fields away from today's save. That checks the migrations against what we believe each version wrote, not against what it did write. A golden file is the real thing: written by the last build of its version, through that build's own codec and storage.
+- **Each file comes from that commit's own code.** `Scripts/MakeGoldenFiles.ps1` builds the old commit in a git worktree and appends a small writer test to that commit's test file.
+  - The save writer uses `AquariaSaveTests::MakeSave`, the codec and the storage, all present since M4. The settings writer uses `Step`, `EAquariaSetting::Count` and `ToJson`, present since M24. One writer per kind therefore compiles at every version.
+  - The writer never enters that commit's history, and the worktree is removed afterwards.
+  - Writing the save through the storage gives the bytes the game writes. The settings are written as the settings subsystem writes them: UTF-8 without a BOM.
+- **The test data is the tests' own save, not a played game.** `MakeSave` is a lived-in state (two tanks after two days, fed, a water change, a rinsed medium), and it grew with each version, so each file holds every field its version had. A save from a played map would also need content and a running world at each old commit. Its extra worth for the format is small: the same codec writes both.
+- **"Nothing lost" is checked generically.** Every field of the old file must be in the upgraded save with the same value (`AquariaTest::FindLostJson`), and only paths a migration changes on purpose may differ. There are none today: no migration so far drops or alters anything, so only the version number is excepted.
+- **Golden files never change.** The script refuses to replace a file that differs. `.gitattributes` marks the fixtures `-text`, so git keeps their CRLF line ends byte for byte.
+- **The current version's file is optional for the tests.** It can only be written once a commit has the new version, so the tests require every *older* version's file and read the current one when it is there. The procedure is in CLAUDE.md: commit a version change, run the script with `-Commit HEAD`, commit the file.
+
+### Completed
+- `Scripts/MakeGoldenFiles.ps1`: `-Commit`, `-What Save|Settings` (both by default), `-WorkDir` (`%TEMP%\aquaria-golden`), `-Keep`, `-EngineDir`.
+  - It reads the commit's versions from its headers and refuses a commit without the kind asked.
+  - It creates or reuses a worktree, appends the writers and builds with the commit's own `Build.ps1`. It writes with the commit's own `RunTests.ps1 -Filter Aquaria.GoldenWriter`, the output folder named by `AQUARIA_GOLDEN_OUT`.
+  - It copies the new files in, or checks that existing ones are unchanged byte for byte. It removes the worktree and its output folder.
+- `Scripts/Golden/GoldenSaveWriter.inc`, `GoldenSettingsWriter.inc`: the writers.
+- Fixtures:
+  - `Source/Aquaria/Private/Tests/Fixtures/Saves/save_v01.json` to `save_v16.json`, 8 to 25 KB each;
+  - `Fixtures/Settings/settings_v01.json` to `settings_v03.json`.
+- `AquariaTestHelpers.h`: `FindGoldenFiles`, `WildcardJsonIndices`, `FindLostJson`.
+- `Aquaria.Save.GoldenFiles`:
+  - checks the comparison itself on samples;
+  - requires a file for every older version;
+  - reads each file as the game does (storage, then codec) and checks it says its version;
+  - loads it and checks every migration since is applied and reported;
+  - checks nothing it held is lost or changed;
+  - checks the upgraded save saves and loads again unchanged.
+- `Aquaria.Settings.GoldenFiles`: requires a file for every older version, reads each without a note, checks its values are not the defaults and that every value is kept.
+- Docs: `TECHNICAL_ARCHITECTURE.md` *Save and load*, *Golden files (M30)*, with the commits; CLAUDE.md's command and version-change rule; the status line in `SIMULATION_MODEL.md`.
+
+### Measured
+- Writing a commit's files took 113–174 s the first time: a worktree, a build of the game's modules from nothing (the engine's are prebuilt) and an editor run. All 18 commits took 41 minutes.
+- Rewriting version 1 from M4 a second time gave the same bytes.
+- Every older save (versions 1–15) and the current one loads with every value it held unchanged. Every older settings file reads without a note and keeps every value.
+
+### Review
+One review agent read the change (it ran nothing). It found two Medium, one Low-Medium and three Low issues; all were checked and are fixed. It confirmed the load path, the version table (against `git show` of each commit), that the tests cannot pass vacuously, and that `-text` is needed (the fixtures are CRLF, and `core.autocrlf` is on).
+- **Medium: one kind's mismatch blocked the other.** Both kinds are written by default, the save first. A differing `save_v16` threw before the settings were written, though any change to the simulation or the test data since M29 makes HEAD write a different `save_v16`. So the next settings version could not get its file by following CLAUDE.md. Now:
+  - an existing file that comes out different is kept and reported;
+  - the missing files are written all the same;
+  - only a writer that wrote nothing fails the run;
+  - CLAUDE.md says to pass `-What` for the kind that changed, and the advice to also run the old version's last commit is gone.
+- **Medium: the cleanup could remove a worktree it had not checked.** When the folder existed but was not the commit's worktree, the script threw, and its `finally` still force-removed the folder as a worktree, edits and all. It now removes only a worktree it made, or reused after checking it.
+- **Low-Medium: a reused worktree kept a stale writer.** The append was skipped when the marker was found, so an edited writer would not reach a kept worktree. The script now restores the commit's test files (`git checkout --`) and appends today's writers on every run.
+- **Low: a relative `-WorkDir`** meant different folders to git, PowerShell and .NET. It is made absolute first.
+- **Low: golden file names.** `IsNumeric` accepted a sign, and a second file of a version (`save_v3` beside `save_v03`) was dropped without a word. Versions are now digits only, and a name that gives no version or repeats one fails the test, naming the files.
+- **Low: wording.**
+  - The save writer named the script's old name.
+  - "the last build of its version" is not true of version 16's file. The docs now say every *older* version's file is from its last commit.
+  - "today's game loads it" overstated what the test does: it reads and upgrades the save as the save subsystem does. The room's check and applying the save to running tanks need the content the save names, so the world tests cover those with made-up saves. The docs say so.
+
+### Verification
+- **Builds:** the editor target and the standalone game target build with no warnings.
+- **Tests:** the full suite passed, 296 of 296 (294 and the two golden files tests), before and after the review's fixes.
+- **The tests can fail:**
+  - The comparison's own checks show it reports a changed string, a shorter list, a changed flag, a changed type, a missing field and a number that differs in its last digit. It lets through only the paths it is told to and fields that are new.
+  - A golden save with a field renamed failed `Aquaria.Save.GoldenFiles` ("today's game loads it"). The file was then restored from a copy, and its hash checked.
+- **The script:**
+  - The 18 first runs each exited 0 and left no worktree (`git worktree list` shows only the repository).
+  - After the review's fixes, four more runs checked:
+    - a relative `-WorkDir` from another folder, with `-Keep` (the worktree kept), then reused: the test file restored and the writer appended again. The settings file was unchanged, and the worktree and output folder were removed;
+    - a plain folder in the worktree's place: refused, and the folder and its file left as they were;
+    - version 16 from M23 (945c2bd): its save comes out byte for byte the same as M29's, as the test data has not changed since.
+  - The branch that keeps a golden file another commit writes differently has not met a real difference yet.
+- **The names:** a stray `save_v1a.json` and a second `save_v3.json` failed `Aquaria.Save.GoldenFiles`, which named both; the two copies were then deleted.
+
+### Known issues
+- **One state per version.** Each golden save is the tests' lived-in state, not a played game's. It holds every field, but not every combination a player can reach: an empty tank, a broken pump mid-repair, bought aquariums. The world tests cover loading some of those from made-up files.
+- **Version 16's file comes from M29 (81f1a53),** not from the last commit of version 16, which is still to come. That makes no difference to its format. It is the file the next version's migration will be tested against.
+- **The script needs the old commits to build** with today's engine and compiler. They all did today. An engine upgrade that breaks old code would stop new golden files from old commits, but not the ones already kept.
+
+---
+
 ## 2026-12-07 — M29: Packaging and Windows build verification (Phase 7)
 
 ### Decisions
