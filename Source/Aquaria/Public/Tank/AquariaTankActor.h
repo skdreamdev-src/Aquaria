@@ -4,6 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "Audio/AquariaTankSounds.h"
 #include "Data/AquariaScapeItemDefinition.h"
+#include "Effects/AquariaWaterEffectsComponent.h"
 #include "Fish/AquariaFishSchoolSim.h"
 #include "Scape/AquariaScapeHistory.h"
 #include "Scape/AquariaScapePlacement.h"
@@ -19,6 +20,7 @@ class UAquariaFilterComponent;
 class UAquariaHeaterDefinition;
 class UAquariaLightDefinition;
 class URectLightComponent;
+class UDecalComponent;
 class UAquariaFishSchoolComponent;
 class UAquariaSimulationSubsystem;
 class UInstancedStaticMeshComponent;
@@ -403,8 +405,16 @@ public:
 	/** The feeder's drawn parts (drum and clamp, M15). */
 	const UInstancedStaticMeshComponent* GetFeederPartsMesh() const { return FeederPartsMesh; }
 
-	/** The rising bubbles, drawn while an air pump runs. */
+	/** The bubbles rising from the air stone (M27, UAquariaWaterEffectsComponent). */
 	const UInstancedStaticMeshComponent* GetBubblesMesh() const { return BubblesMesh; }
+	/** The specks of suspended matter in the water (M27). */
+	const UInstancedStaticMeshComponent* GetMotesMesh() const { return MotesMesh; }
+	/** The light's ripples on the bottom (M27): a decal, shown while lit with its material. */
+	const UDecalComponent* GetCausticsDecal() const { return CausticsDecal; }
+	/** The water's effects (M27): started with the tank's simulation. */
+	UAquariaWaterEffectsComponent* GetWaterEffects() const { return WaterEffects; }
+	/** Where the water's effects are: the water, the air stone (in a sponge filter's lift tube or not), and the way the filter's flow runs along the top. */
+	FAquariaWaterEffectsPlaces GetWaterEffectsPlaces() const;
 
 	/** The light the bar casts into the tank, visible while the tank's lights are lit (placeholder look). */
 	const URectLightComponent* GetTankLight() const { return TankLight; }
@@ -569,6 +579,10 @@ private:
 	void StartFishSchool(const FAquariaTankState& State);
 	/** Makes the aquarium's sound (once, in a game world) and starts it at the state's levels (M26). */
 	void StartSounds(const FAquariaTankState& State);
+	/** Starts the water's effects at the state's levels (M27). */
+	void StartWaterEffects(const FAquariaTankState& State);
+	/** Passes the water's effects the state's levels, and their places first if bPlace (M27). */
+	void UpdateWaterEffects(const FAquariaTankState& State, bool bPlace);
 	UAquariaSimulationSubsystem* GetSimulationSubsystem() const;
 
 	/**
@@ -671,9 +685,20 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UInstancedStaticMeshComponent> FeederPartsMesh;
 
-	/** A column of bubbles above the air stone while the pump runs (placeholder spheres). */
+	/** Bubbles rising from the air stone while the pump runs (placeholder spheres, moved by WaterEffects). */
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UInstancedStaticMeshComponent> BubblesMesh;
+
+	/** Specks of suspended matter in the water (placeholder spheres, moved by WaterEffects, M27). */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UInstancedStaticMeshComponent> MotesMesh;
+
+	/** The light's ripples on the bottom, projected down through the water (M27). */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UDecalComponent> CausticsDecal;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UAquariaWaterEffectsComponent> WaterEffects;
 
 	/** The light bar's light, shining down into the water. */
 	UPROPERTY(VisibleAnywhere, Category = "Components")
@@ -730,9 +755,8 @@ private:
 	FName DrawnAirPumpModelId;
 	/** The feeder model last drawn, so a swap or a load redraws it. */
 	FName DrawnFeederModelId;
-	/** See GetDrawnLightLevel; and whether bubbles were last drawn. */
+	/** See GetDrawnLightLevel. */
 	double DrawnLightLevel = -1.0;
-	bool bDrawnBubbles = false;
 	FAquariaScapeHistory ScapeHistory;
 	/** How many unknown aquascape items the last warning was logged for, so it is logged once per change. */
 	int32 LoggedUnknownScapeItems = 0;

@@ -19,6 +19,7 @@ A beautiful, artistic aquarium simulator with rich aquatic life and a calm premi
 - Fish with distinct silhouettes, coloration, scale, and movement.
 - Volumetric light and restrained god rays.
 - Water caustics, subtle particles, believable glass reflections.
+  *Status (M27): caustics and particles are in, both made in code (`TECHNICAL_ARCHITECTURE.md` §11, *Water effects*): a decal of a tileable pattern generated at start, two copies drifting across each other, and instanced specks and bubbles. The material is built by `Scripts/Editor/BuildEffects.py`. Their look (opacity 0.35, a 24 cm tile, the specks' colour and sizes) is a first pass, not yet judged on screen. To judge then (M28): the decal blends what it falls on toward its pale tint rather than adding light, which may fade colourful fish and plants, and projecting straight down it streaks on steep faces; an emissive, light-scaled output faded on steep faces may suit better. Glass reflections, god rays and the water's surface are later polish.*
 - Natural gradients and depth cues.
 - Avoid excessive bloom that obscures fish or plants.
 

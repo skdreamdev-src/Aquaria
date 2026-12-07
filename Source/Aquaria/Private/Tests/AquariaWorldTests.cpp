@@ -47,6 +47,10 @@
 #include "Tank/AquariaTankActor.h"
 #include "UI/AquariaHUD.h"
 #include "Audio/AquariaSynthComponent.h"
+#include "Components/DecalComponent.h"
+#include "Effects/AquariaCaustics.h"
+#include "Effects/AquariaWaterEffectsComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "UI/AquariaPriceView.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/UnrealType.h"
@@ -83,6 +87,16 @@
 
 namespace AquariaWorldTests
 {
+	/** Moves a tank's water effects on by Seconds, as its ticks would (M27): the tests' worlds do not tick. */
+	void AdvanceEffects(const AAquariaTankActor* Tank, double Seconds)
+	{
+		UAquariaWaterEffectsComponent* Effects = Tank ? Tank->GetWaterEffects() : nullptr;
+		for (double Done = 0.0; Effects && Done < Seconds - 1e-9; Done += AquariaWaterMotion::MaxAdvanceSeconds)
+		{
+			Effects->Advance(AquariaWaterMotion::MaxAdvanceSeconds);
+		}
+	}
+
 	/** Transient content for one test: two species and a filter model. */
 	struct FContent
 	{
@@ -4130,8 +4144,10 @@ bool FAquariaLightAndAirWorldTest::RunTest(const FString& Parameters)
 	Simulation->SetAirPumpMode(TankId, PumpId, EAquariaAirPumpMode::LightsOff);
 	TestTrue(TEXT("Set to run at night, it runs before the light is on: bubbles rise"), PumpOf().Mode == EAquariaAirPumpMode::LightsOff && Tank->GetBubblesMesh()->GetInstanceCount() > 0);
 	Simulation->RunSteps(70); // 09:00 -> 10:10
-	TestTrue(FString::Printf(TEXT("Once the light is on the tank is lit (level %.2f) and the bubbles stop"), Tank->GetDrawnLightLevel()), Tank->GetDrawnLightLevel() == 1.0
-		&& Tank->GetTankLight()->IsVisible() && FMath::IsNearlyEqual(Tank->GetTankLight()->Intensity, 300.0f) && Tank->GetBubblesMesh()->GetInstanceCount() == 0);
+	AdvanceEffects(Tank, 3.0);
+	TestTrue(FString::Printf(TEXT("Once the light is on the tank is lit (level %.2f) and the bubbles stop (those rising reach the surface)"), Tank->GetDrawnLightLevel()),
+		Tank->GetDrawnLightLevel() == 1.0 && Tank->GetTankLight()->IsVisible() && FMath::IsNearlyEqual(Tank->GetTankLight()->Intensity, 300.0f)
+		&& Tank->GetBubblesMesh()->GetInstanceCount() == 0);
 	TestTrue(TEXT("...and the light uses energy"), LightOf().EnergyUsedWh > 0.0 && PumpOf().EnergyUsedWh > 0.0);
 
 	// Construction keeps clear of the air stone.
@@ -4219,7 +4235,9 @@ bool FAquariaLightAndAirWorldTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...says what it does"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("now runs all the time")) && Tank->GetBubblesMesh()->GetInstanceCount() > 0);
 	TestFalse(TEXT("The same mode again is refused"), Hud->SetAirPumpMode(PumpId, EAquariaAirPumpMode::Always));
 	TestFalse(TEXT("An unknown mode is refused"), Hud->SetAirPumpMode(PumpId, static_cast<EAquariaAirPumpMode>(9)));
-	TestTrue(TEXT("Switching the air pump off works"), Hud->SetAirPumpMode(PumpId, EAquariaAirPumpMode::Off) && PumpOf().Mode == EAquariaAirPumpMode::Off && Tank->GetBubblesMesh()->GetInstanceCount() == 0);
+	TestTrue(TEXT("Switching the air pump off works"), Hud->SetAirPumpMode(PumpId, EAquariaAirPumpMode::Off) && PumpOf().Mode == EAquariaAirPumpMode::Off);
+	AdvanceEffects(Tank, 3.0);
+	TestEqual(TEXT("...its last bubbles reach the surface"), Tank->GetBubblesMesh()->GetInstanceCount(), 0);
 	TestFalse(TEXT("A swap to a light too long is refused"), Hud->ReplaceLight(LightId, TEXT("light.test_too_long")));
 	Hud->RefreshNow();
 	TestTrue(TEXT("...saying why"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("longer than this tank is wide")));
@@ -6512,6 +6530,211 @@ bool FAquariaSoundWorldTest::RunTest(const FString& Parameters)
 	const UAquariaTankSoundscape* After = WeakSounds.Get(true);
 	TestTrue(TEXT("An aquarium taken away stops its sound, and no longer follows the settings"), (!After || !After->IsStarted())
 		&& !SoundSettings->OnSettingsChanged.IsBoundToObject(Sounds));
+
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaWaterEffectsWorldTest, "Aquaria.World.WaterEffects", AquariaTest::Flags)
+
+bool FAquariaWaterEffectsWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSettingsSubsystem* Settings = UAquariaSettingsSubsystem::Find(World.Get());
+	if (!Simulation || !TestNotNull(TEXT("The game instance keeps the settings"), Settings))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FContent Content;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	if (!Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	auto State = [&]() { return Simulation->FindTank(TankId); };
+	auto Expected = [&]() { return State() ? AquariaWaterEffects::ComputeEffects(*State(), Simulation->GetTuning()) : FAquariaWaterEffectLevels(); };
+	UAquariaWaterEffectsComponent* Effects = Tank->GetWaterEffects();
+	const UDecalComponent* Decal = Tank->GetCausticsDecal();
+	if (!TestNotNull(TEXT("The tank has its water effects"), Effects) || !TestNotNull(TEXT("...and its ripples' decal"), Decal) || !TestNotNull(TEXT("...and its specks"), Tank->GetMotesMesh()))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestTrue(TEXT("They start with the tank"), Effects->IsStarted());
+
+	// Where they are.
+	const FAquariaWaterEffectsPlaces Places = Tank->GetWaterEffectsPlaces();
+	const FBox Water = Tank->Setup.Geometry.GetWaterBox();
+	TestTrue(TEXT("In the water, with the air stone's place"), Places.Water.Equals(Water) && Places.bHasStone && Places.Stone.Equals(Tank->GetAirPumpLayout().Stone)
+		&& !Places.bStoneInTube && Effects->GetPlaces() == Places);
+	const double FilterY = Tank->GetFilterLayout().CanisterCenter.Y;
+	AddInfo(FString::Printf(TEXT("The filter is at Y %.1f cm, the water %.1f to %.1f"), FilterY, Water.Min.Y, Water.Max.Y));
+	TestTrue(TEXT("The filter sits towards one end of the tank's length"), FMath::Abs(FilterY - Water.GetCenter().Y) > 0.25 * Water.GetSize().Y);
+	TestEqual(TEXT("...and its flow runs along the top away from that end"), Places.TopFlowDirection, FilterY > Water.GetCenter().Y ? -1.0 : 1.0);
+	const FVector DecalAxis = Decal->GetRelativeRotation().RotateVector(FVector::ForwardVector);
+	TestTrue(TEXT("The ripples are projected straight down onto the bottom, over the water's floor, inside the glass"),
+		DecalAxis.Equals(FVector(0.0, 0.0, -1.0), 1e-6) && FMath::IsNearlyEqual(Decal->DecalSize.Z, 0.5 * Water.GetSize().X - 0.5, 1e-6)
+		&& FMath::IsNearlyEqual(Decal->DecalSize.Y, 0.5 * Water.GetSize().Y - 0.5, 1e-6)
+		&& Decal->GetRelativeLocation().Z - Decal->DecalSize.X < Water.Min.Z && Decal->GetRelativeLocation().Z + Decal->DecalSize.X >= Water.Max.Z - 1e-6);
+
+	// The levels follow the state.
+	Simulation->RunSteps(5); // 09:00 -> 09:05
+	FAquariaWaterEffectLevels Levels = Effects->GetLevels();
+	TestTrue(TEXT("Once it steps, its levels are its state's"), Levels == Expected());
+	TestTrue(TEXT("...the filter turning the water"), Levels.Circulation > 0.0f && Effects->GetMotes().GetShare() == Levels.Circulation);
+	const FVector TopFlow = Effects->GetMotes().GetFlowVelocity(FVector(Water.GetCenter().X, Water.GetCenter().Y, Water.Max.Z));
+	TestTrue(FString::Printf(TEXT("...along the top at the middle, away from the filter along the tank's length (%.2f cm/s)"), TopFlow.Y),
+		TopFlow.Y * (FilterY > Water.GetCenter().Y ? -1.0 : 1.0) > 0.0 && TopFlow.X == 0.0);
+	TestTrue(FString::Printf(TEXT("...%d specks in its water, drawn"), Levels.Motes), Levels.Motes > 0 && Effects->GetMotes().GetMotes().Num() == Levels.Motes
+		&& Tank->GetMotesMesh()->GetInstanceCount() == Levels.Motes);
+	TestTrue(TEXT("At 09:05 its light is off: no ripples"), Levels.Caustics == 0.0f && Effects->GetCausticsStrength() == 0.0f && !Decal->IsVisible());
+	TestTrue(TEXT("The specks move by the component's tick"), Effects->IsComponentTickEnabled());
+	const FVector Before = Effects->GetMotes().GetMotes()[0].Position;
+	AdvanceEffects(Tank, 1.0);
+	Effects->Advance(0.5 * AquariaWaterMotion::StepSeconds);
+	FTransform Drawn;
+	Tank->GetMotesMesh()->GetInstanceTransform(0, Drawn, /*bWorldSpace*/ false);
+	const FAquariaMoteField::FMote& First = Effects->GetMotes().GetMotes()[0];
+	TestTrue(TEXT("...each advance moving them on and redrawing them, grown in, between their last two steps"), !First.Position.Equals(Before, 1e-6)
+		&& FMath::IsNearlyEqual(Effects->GetMotes().GetBlend(), 0.5, 1e-9) && Drawn.GetLocation().Equals(FMath::Lerp(First.Previous, First.Position, 0.5), 1e-3)
+		&& !First.Previous.Equals(First.Position, 1e-6) && Drawn.GetScale3D().X > 0.0);
+	FTransform DrawnBefore = Drawn;
+	Effects->Advance(0.25 * AquariaWaterMotion::StepSeconds);
+	FTransform DrawnPrevious;
+	Tank->GetMotesMesh()->GetInstanceTransform(0, Drawn, /*bWorldSpace*/ false);
+	TestTrue(TEXT("...and a frame later the renderer has where each was drawn before: their motion"),
+		Tank->GetMotesMesh()->GetInstancePrevTransform(0, DrawnPrevious, /*bWorldSpace*/ false) && DrawnPrevious.GetLocation().Equals(DrawnBefore.GetLocation(), 1e-3)
+		&& !Drawn.GetLocation().Equals(DrawnBefore.GetLocation(), 1e-6));
+
+	// Bubbles, at the rate heard.
+	const FGuid PumpId = AquariaTankSetup::MakeAirPumpId(TankId);
+	Simulation->SetAirPumpMode(TankId, PumpId, EAquariaAirPumpMode::Always);
+	const int32 Rising = Tank->GetBubblesMesh()->GetInstanceCount();
+	TestTrue(FString::Printf(TEXT("An air pump switched on: %d bubbles rise at once, at the rate heard (%.1f a second)"), Rising, Effects->GetBubbles().GetRate()),
+		Rising > 0 && Rising == Effects->GetBubbles().GetBubbles().Num() && Tank->GetSounds()
+		&& Effects->GetBubbles().GetRate() == Tank->GetSounds()->GetLevels().BubbleRate && Effects->GetBubbles().GetRate() > 0.0);
+	{
+		FAquariaWaterEffectLevels Resting = Effects->GetLevels();
+		Resting.BubbleRate = 0.0f;
+		FAquariaWaterEffectsPlaces Moved = Places;
+		Moved.Stone += FVector(0.0, 5.0, 0.0);
+		Effects->PlaceEffects(Moved, Resting);
+		TestTrue(TEXT("Its stone moved with a pump that does not run now: no column of bubbles"), Effects->GetBubbles().GetBubbles().IsEmpty()
+			&& Effects->GetBubbles().GetRate() == 0.0 && Tank->GetBubblesMesh()->GetInstanceCount() == 0);
+		Effects->PlaceEffects(Places, Expected());
+		TestTrue(TEXT("...moved back with it running: the column at once"), Tank->GetBubblesMesh()->GetInstanceCount() > 0);
+	}
+	Simulation->SetAirPumpMode(TankId, PumpId, EAquariaAirPumpMode::Off);
+	TestTrue(TEXT("Switched off, those rising carry on"), Tank->GetBubblesMesh()->GetInstanceCount() > 0 && Effects->GetBubbles().GetRate() == 0.0);
+	AdvanceEffects(Tank, 3.0);
+	TestEqual(TEXT("...until they reach the surface"), Tank->GetBubblesMesh()->GetInstanceCount(), 0);
+
+	// Cloudy water shows more specks.
+	{
+		FAquariaSaveData Cloudy = Simulation->CaptureSaveData();
+		FAquariaTankState* CloudyTank = Cloudy.Tanks.FindByPredicate([&TankId](const FAquariaTankState& Each) { return Each.TankId == TankId; });
+		if (TestNotNull(TEXT("The tank is in the captured state"), CloudyTank))
+		{
+			// Particle clarity e^-1.
+			CloudyTank->Water.SuspendedInertMg += Simulation->GetTuning().ClaritySolidsScaleMgPerL * CloudyTank->Water.VolumeL;
+			FAquariaLoadReport Report;
+			TestTrue(TEXT("A tank with cloudy water loads"), Simulation->ApplySaveData(Cloudy, Report));
+		}
+	}
+	const int32 CloudyMotes = Effects->GetLevels().Motes;
+	AddInfo(FString::Printf(TEXT("Specks: %d in the starting water, %d at the particle clarity's e^-1"), Levels.Motes, CloudyMotes));
+	TestTrue(TEXT("Loaded with cloudy water, it shows more specks"), CloudyMotes > 2 * Levels.Motes && Effects->GetLevels() == Expected()
+		&& Effects->GetMotes().GetMotes().Num() == CloudyMotes);
+
+	// The ripples, once the light is on.
+	Simulation->RunSteps(70); // -> past 10:00
+	Levels = Effects->GetLevels();
+	const UMaterialInstanceDynamic* Ripples = Effects->GetCausticsInstance();
+	if (TestNotNull(TEXT("The ripples' material is loaded (Scripts/Editor/BuildEffects.py)"), Ripples))
+	{
+		float Strength = -1.0f;
+		float Speed = -1.0f;
+		FLinearColor Tiles;
+		FLinearColor Tint;
+		UTexture* Pattern = nullptr;
+		Ripples->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Strength")), Strength);
+		Ripples->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Speed")), Speed);
+		Ripples->GetVectorParameterValue(FMaterialParameterInfo(TEXT("Tiles")), Tiles);
+		Ripples->GetVectorParameterValue(FMaterialParameterInfo(TEXT("Tint")), Tint);
+		Ripples->GetTextureParameterValue(FMaterialParameterInfo(TEXT("Pattern")), Pattern);
+		AddInfo(FString::Printf(TEXT("Lit: ripples %.3f (opacity %.3f), drifting %.4f tiles a second, %.2f x %.2f tiles"), Levels.Caustics, Strength, Speed, Tiles.R, Tiles.G));
+		TestTrue(TEXT("Lit, the ripples show, as bright as the water is clear"), Levels.Caustics > 0.0f && Levels == Expected() && Decal->IsVisible()
+			&& FMath::IsNearlyEqual(Strength, UAquariaWaterEffectsComponent::CausticsOpacity * Levels.Caustics, 1e-6f));
+		TestTrue(TEXT("...drifting with the surface's motion"), FMath::IsNearlyEqual(Speed, UAquariaWaterEffectsComponent::CausticsDriftCmPerS * Levels.SurfaceMotion / UAquariaWaterEffectsComponent::CausticsTileCm, 1e-6f));
+		TestTrue(TEXT("...repeating every CausticsTileCm along the tank and across it"), FMath::IsNearlyEqual(Tiles.R, static_cast<float>(2.0 * Decal->DecalSize.Z / UAquariaWaterEffectsComponent::CausticsTileCm), 1e-4f)
+			&& FMath::IsNearlyEqual(Tiles.G, static_cast<float>(2.0 * Decal->DecalSize.Y / UAquariaWaterEffectsComponent::CausticsTileCm), 1e-4f));
+		TestTrue(TEXT("...the pattern made in code, tinted as the light"), Pattern && Pattern == Effects->GetCausticsPattern() && Effects->GetCausticsPattern()->GetSizeX() == AquariaCaustics::PatternSize
+			&& Tint.Equals(UAquariaWaterEffectsComponent::CausticsTint));
+		TestTrue(TEXT("...with its mips down to 1 x 1, blended between, so it does not shimmer from afar"), Effects->GetCausticsPattern()->GetNumMips() == FMath::FloorLog2(AquariaCaustics::PatternSize) + 1
+			&& Effects->GetCausticsPattern()->Filter == TF_Trilinear);
+		FLinearColor Ways;
+		Ripples->GetVectorParameterValue(FMaterialParameterInfo(TEXT("Ways")), Ways);
+		TestTrue(TEXT("...its two copies drifting the ways the drift is worked out with (GetCausticsDrift)"), FMath::IsNearlyEqual(Ways.R, static_cast<float>(UAquariaWaterEffectsComponent::CausticsFirstWay.X))
+			&& FMath::IsNearlyEqual(Ways.G, static_cast<float>(UAquariaWaterEffectsComponent::CausticsFirstWay.Y)) && FMath::IsNearlyEqual(Ways.B, static_cast<float>(UAquariaWaterEffectsComponent::CausticsSecondWay.X))
+			&& FMath::IsNearlyEqual(Ways.A, static_cast<float>(UAquariaWaterEffectsComponent::CausticsSecondWay.Y)));
+
+		// The material drifts them by the world's time: a new speed must not jump them.
+		auto SameTile = [](const FVector4& A, const FVector4& B)
+		{
+			bool bSame = true;
+			for (int32 Axis = 0; Axis < 4; ++Axis)
+			{
+				const double Difference = A[Axis] - B[Axis];
+				bSame &= FMath::Abs(Difference - FMath::RoundToDouble(Difference)) < 1e-6;
+			}
+			return bSame;
+		};
+		auto OffsetSet = [Ripples, Effects]()
+		{
+			FLinearColor Offset;
+			Ripples->GetVectorParameterValue(FMaterialParameterInfo(TEXT("Offset")), Offset);
+			const FVector4& Expected = Effects->GetCausticsOffset();
+			return FMath::IsNearlyEqual(Offset.R, static_cast<float>(Expected.X)) && FMath::IsNearlyEqual(Offset.G, static_cast<float>(Expected.Y))
+				&& FMath::IsNearlyEqual(Offset.B, static_cast<float>(Expected.Z)) && FMath::IsNearlyEqual(Offset.A, static_cast<float>(Expected.W));
+		};
+		const double MotesTime = Effects->GetMotes().GetTime();
+		World.Tick(2.0);
+		const double Now = World.Get()->GetTimeSeconds();
+		TestTrue(FString::Printf(TEXT("The world's ticks move the specks on (%.2f s in 2 s of frames)"), Effects->GetMotes().GetTime() - MotesTime),
+			Effects->GetMotes().GetTime() - MotesTime > 1.9);
+		const FVector4 Drifted = Effects->GetCausticsDrift(Now);
+
+		FAquariaSettings Reduced = Settings->GetSettings();
+		Reduced.bReducedMotion = true;
+		TestTrue(TEXT("Reduced motion is set"), Settings->SetSettings(Reduced));
+		Ripples->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Speed")), Speed);
+		Ripples->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Strength")), Strength);
+		TestTrue(TEXT("Reduced motion stills the ripples, and leaves them shown"), Effects->IsMotionReduced() && Speed == 0.0f && Strength > 0.0f && Decal->IsVisible());
+		AddInfo(FString::Printf(TEXT("At world time %.2f s the ripples had drifted %.3f, %.3f tiles; stilled, the offset is %.3f, %.3f"), Now, Drifted.X, Drifted.Y,
+			Effects->GetCausticsOffset().X, Effects->GetCausticsOffset().Y));
+		TestTrue(TEXT("...stilled where they had drifted to, not jumped back (the Offset parameter carries the drift)"), Now > 1.0
+			&& SameTile(Effects->GetCausticsDrift(Now), Drifted) && SameTile(Effects->GetCausticsDrift(Now + 30.0), Drifted) && OffsetSet());
+		Reduced.bReducedMotion = false;
+		Settings->SetSettings(Reduced);
+		Ripples->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Speed")), Speed);
+		TestTrue(TEXT("...and turned back off they drift again, from there"), !Effects->IsMotionReduced() && Speed > 0.0f
+			&& SameTile(Effects->GetCausticsDrift(Now), Drifted) && !SameTile(Effects->GetCausticsDrift(Now + 1.0), Drifted) && OffsetSet());
+	}
+
+	// A tank taken away stops its effects.
+	TestTrue(TEXT("A running aquarium's effects follow the settings"), Settings->OnSettingsChanged.IsBoundToObject(Effects));
+	Tank->Destroy();
+	TestTrue(TEXT("An aquarium taken away stops its effects, which no longer follow the settings"), !Effects->IsStarted() && !Effects->IsComponentTickEnabled()
+		&& !Settings->OnSettingsChanged.IsBoundToObject(Effects));
 
 	World.End(*this);
 	return true;

@@ -898,6 +898,7 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
   - M24 (Phase 6): the player's settings and accessibility, done. They change the presentation only (`TECHNICAL_ARCHITECTURE.md` §11, *Settings and accessibility*); the simulation and saves are unchanged.
   - M25 (Phase 6): camera views, drift and keyboard navigation of the HUD, done. Presentation only (`TECHNICAL_ARCHITECTURE.md` §11, *Camera views and keyboard navigation*); the simulation and saves are unchanged. Audio, visual effects and profiling follow.
   - M26 (Phase 6): sound, done. Presentation only (`TECHNICAL_ARCHITECTURE.md` §11, *Sound*): the sounds follow the state (`AquariaTankSounds::ComputeLevels`) and change nothing in it; saves are unchanged. The settings file is version 2. Visual effects and profiling follow.
+  - M27 (Phase 6): water effects, done. Presentation only (`TECHNICAL_ARCHITECTURE.md` §11, *Water effects*): the specks follow the particle clarity, the bubbles the running air pumps, the ripples the light and the clarity (`AquariaWaterEffects::ComputeEffects`); they change nothing in the state, and saves are unchanged. Profiling follows.
 - Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
 - Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
 

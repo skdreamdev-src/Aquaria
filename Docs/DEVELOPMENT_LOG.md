@@ -4,6 +4,99 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M27: Water effects (Phase 6)
+
+### Decisions
+- **The water shows what the simulation holds, and changes nothing in it.** Simplified for the game: the effects are chosen to be seen and read, quietly, not measured. None is a meter: the panels still give the numbers.
+  - **Specks of suspended matter** follow the particle clarity: 0.1 a litre in clear water, up to 2.5 a litre with none left, at most 256 (the starting 227 L tank shows 23). Only the particulates count, so floating algae and tint add no specks.
+  - **Bubbles** rise from the air stone at the rate heard: 0.2 a second per L/h of air from the pumps running at the light of now. The rule is shared with the sound (`AquariaTankSounds::BubblesPerLph` is the effects' constant), so what is seen and heard cannot drift apart.
+  - **The light's ripples** shimmer on everything under the surface while the light is on, as bright as the light × the water's clarity (particulates, floating algae and tint), so murky or green water dims them. They move faster as the filter's flow or the bubbles stir the surface.
+- **One slow roll along the tank's length carries the specks:** along the top away from the filter, down the far end, back along the bottom, at most 6 cm/s at full flow, still when the filter stops. It is a stream function's flow, so no speck leaves the water and none gather: they stay spread however long it runs.
+- **The motion is deterministic and frame-rate independent:** fixed 1/60 s steps, time counted in whole units of 1/60000 s, at most 0.1 s caught up at once (a hitch drops the rest). Each speck and bubble is drawn between its last two steps, so it glides at any frame rate, and the renderer gets its motion. The water keeps moving through the game's own pause and speeds, at real speed, as the fish do; it stops only when the world is paused.
+- **Everything is made in code:** the caustic pattern is generated once, when the first aquarium starts (a tileable 256 × 256 texture with its mips, 43–72 ms), shared by every aquarium; the material is built by a script, and the specks and bubbles are instanced spheres. The game ships no texture or particle asset, so none needs a licence.
+- **The ripples are a decal**, projecting straight down inside the glass onto the substrate, rocks, plants and fish; the specks and bubbles take no decals. Two copies of the pattern drift across each other and the material takes their minimum: the thin, shifting lines ripples make.
+- **Reduced motion stills the ripples**, which stay shown. The specks and bubbles still move: they show the filter's flow and the air.
+- **The material's shaders are checked on a real device.** `RunEditorScript.ps1 -Render` runs the editor offscreen with a graphics device (D3D11 on this machine); `BuildEffects.py` checks the material compiles only then.
+- **Not in M27:** the water's surface, glass reflections, god rays, fish wakes and a sand puff when food lands. Nothing has been looked at on screen: M28 renders on this machine.
+
+### Completed
+- **`Aquaria`:**
+  - `AquariaWaterEffects` (`Effects/AquariaWaterEffects.h`): `FAquariaWaterEffectLevels`, `ComputeEffects`, `GetFlowShare`, `GetAirflowLphNow`, `GetBubbleRate` and the constants.
+  - `AquariaWaterMotion` (`Effects/AquariaWaterMotion.h`): `FAquariaMoteField` (the specks, the flow, their wander, appearing and leaving) and `FAquariaBubbleStream` (the bubbles, a sponge filter's lift tube).
+  - `AquariaCaustics::MakePattern` and `HalveTile` (`Effects/AquariaCaustics.h`).
+  - `UAquariaWaterEffectsComponent`: start, stop, places with levels, levels, settings, the instances drawn between steps with their previous transforms, the shared pattern texture and its mips, the decal and its material's parameters, the drift's continuity (`GetCausticsDrift`).
+  - `AAquariaTankActor`: `MotesMesh`, `CausticsDecal` and `WaterEffects`, `GetWaterEffectsPlaces`, the levels and places passed on its simulation events. The static bubble column is gone.
+  - `AquariaTankSounds`: the bubble rate and the flow share from `AquariaWaterEffects`.
+- **Content and scripts:**
+  - `Scripts/Editor/BuildEffects.py` builds `/Game/Aquaria/Effects/M_AquariaCaustics` (a deferred decal material, 29 expressions, compiling to 296 pixel shader instructions on D3D11).
+  - `Scripts/RunEditorScript.ps1 -Render`.
+  - `Config/DefaultGame.ini` cooks `/Game/Aquaria/Effects` always.
+- **Tests:**
+
+  | What | Tests |
+  |---|---|
+  | The levels from a tank's state: clear and cloudy water, the cap, flow and a stopped filter, air pumps by mode and light, the ripples by light and clarity, the surface's motion, values that are not numbers (`Aquaria.Effects.Levels`) | 1 |
+  | The specks: the flow's direction, speed, sides and divergence, five minutes carried round (inside, spread, moved), still water's wander, appearing and leaving, determinism in any steps, hitches, bad times, thin water, drawn between steps (`Aquaria.Effects.Motes`) | 1 |
+  | The bubbles: none without air or a stone, a full column at once, the rate over a minute, their sizes, sway and offset, draining when switched off, a lift tube, a stone above the water, drawn between steps, determinism (`Aquaria.Effects.Bubbles`) | 1 |
+  | The pattern: its range, tiling (the edge among the inside's 255 column and row steps), contrast, determinism, and its mips (`Aquaria.Effects.Caustics`) | 1 |
+  | In a running game: the places, the levels on steps, the specks drawn between steps with their motion and moved by the world's ticks, the bubbles at the rate heard and draining, a stone moved with a pump at rest making none, cloudy water's specks, the lit ripples' parameters (the pattern's mips, the drift's ways), reduced motion stilling them where they were, a tank taken away stopping them (`Aquaria.World.WaterEffects`) | 1 |
+
+  Also changed: `Aquaria.World.LightAndAir` (the bubbles now drain to the surface when the pump stops).
+- **Docs:**
+  - `TECHNICAL_ARCHITECTURE.md`: §11 *Water effects*, the data flow (13), what ticks, the lights and air, `RunEditorScript.ps1 -Render`.
+  - `GAME_DESIGN_DOCUMENT.md` §14, `ART_AND_ASSET_PIPELINE.md` §3, `UI_UX_SPECIFICATION.md` §9 and `SIMULATION_MODEL.md` §9: status. `CLAUDE.md`: `-Render`.
+
+### Review
+An independent review read the M27 changes and the engine's instanced-mesh, decal, material-time and transient-texture sources; it did not build or run anything. It found these sound: the flow's maths (no divergence, nothing through the walls, its direction from the filter's side), the midpoint step, the stepping's guards, the specks' and bubbles' lifecycles, the material's time (the world's, so the Offset keeps the drift continuous) and its graph, the decal's orientation and extent, the texture's creation, the objects' lifetimes and the delegates, the ticking, the cook setting and the sound's refactor. None of its findings was High.
+
+Its findings:
+- **Medium, confirmed and fixed: every frame rebuilt both meshes' render state.** The instances were updated with `bMarkRenderStateDirty`, which throws away the proxy that the engine's in-place instance update already refreshes: up to 320 instances' proxies rebuilt every frame in each aquarium. They are now updated in place.
+- **Medium, confirmed in code and fixed: the motion stepped at 60 Hz with nothing between.** A frame of 16.4 ms ran no step and the next ran two, so a 0.6 cm bubble moving 0.37 cm a step would hitch, and above 60 Hz everything moved in jumps. Each speck and bubble now keeps where it was a step before and is drawn between the two (`GetBlend`). The instances also carry their previous transforms, so the renderer has their motion. The engine's `ClearInstances` keeps those, so they are turned off and on around a fresh draw.
+- **Low, confirmed and fixed: a stone moved before its new levels were set.** A pump swapped for one that does not run now (lights-off mode by day) showed a phantom column at the old rate. `PlaceEffects` now takes the levels with the places.
+- **Low, confirmed and fixed: the determinism claim was broader than the code.** Each advance is rounded to whole units of 1/60000 s; the docs now say that an advance split into whole units is the same however it is split.
+- **Low, confirmed and fixed, the docs:** the decal's U and V in `BuildEffects.py` were swapped (U runs along the tank's depth), the pattern's scaling (2.5 times the mean is full brightness), its timing (43–72 ms), "no seam" stated from a weak test, the missing material warning (once per aquarium), and a stale comment.
+- **Low, confirmed and fixed, tests that could pass with the feature broken:**
+  - The ways the two copies drift were written in C++ and in the material, with nothing to tie them. They are now the material's `Ways` parameter, set from the C++ constants, and the test checks it.
+  - "The specks move by the component's tick" checked only that it ticks; it now checks the world's ticks move them.
+  - The seam test let the edge's step be twice the inside's. The pattern tiles by construction (wrapping rays and blur), and the test now requires the edge's step to lie among the 255 steps between inside columns, and the same for rows.
+- **Low, confirmed and fixed: too few bubbles at the top rates.** At most 64 at once, where a full column at 40 a second in the 45 cm formats needs about 85–100, so fewer were seen than heard. Now 128, and `static_assert`s tie the effects' caps to the motion's.
+- **Low, confirmed and fixed: a pattern per aquarium.** 43–72 ms each on the game thread at start, and a texture each, for differences no one can see. One pattern is now shared.
+- **Low, plausible and fixed: no mips.** Seen small from the room's view, the thin curves would shimmer as they drift. The texture now has its mips, each the mean of the one above in linear light (`AquariaCaustics::HalveTile`, tested), sampled trilinearly.
+- **Low, plausible, left for M28: how the decal blends.** A translucent decal moves what it falls on toward its pale tint rather than adding light, which may fade colourful fish and plants, and it streaks on steep faces. This needs to be seen, so it is judged when M28 renders.
+- **Low, confirmed: the game target had not been built with M27.** It is now (below).
+
+### Verification (executed on this machine)
+- **Builds:** the editor target built with no warnings or errors before and after the review fixes; the game target built with none after them.
+- **Bugs found before the review, fixed:**
+  - The specks rolled front to back, across the tank's 45 cm depth (its local X), not along its 120 cm length (Y), and the flow's direction compared the filter's depth, not its end. The world test now checks the filter sits at one end (Y 44 of ±60) and the top flows away from it.
+  - The ripples would have jumped whenever their speed changed (by the world's time × the change: many tiles an hour in). The Offset parameter now carries the drift on.
+  - The first compile on a real device (D3D11, `-Render`) found an error `-nullrhi` runs had missed: a mask of a vector parameter's RGB output asked for its alpha. `BuildEffects.py` now compiles the material whenever it runs with a device, and rebuilds one that does not compile.
+- **Measured** (`Aquaria.Effects.*`, `Aquaria.World.WaterEffects`):
+  - The flow: at most 7e-16 cm/s through the sides; after 5 minutes at full flow 45, 49, 57 and 49 of 200 specks in the quarters, each 36.5 cm from where it started; still water's wander at most 2.6 cm in a minute.
+  - The bubbles: at 12 a second, 735 started in 60 s for 720 expected, 11–31 in the water at once, 0.60–0.69 cm across.
+  - The pattern: 43–72 ms to make, mean 0.32, 9.6% bright, 45% dark.
+  - In the starting tank: 23 specks, 256 at the particle clarity's e^-1; lit at 10:10, ripples 0.81 (opacity 0.28), drifting 0.051 tiles a second, 1.83 × 4.96 tiles.
+- **Full automation suite:**
+  - **Before the review fixes:** 289 of 289 passed (284 + 5 new), with nothing missing and no warnings.
+  - **After the review fixes, on the final code:** **289 of 289 passed**, with nothing missing and no warnings.
+  - The fixes' tests were not re-run with the fixes undone.
+- **Content:** `ImportContent.py` twice, then `BuildEffects.py -Render` twice, on the final code. All 55 `.uasset` and `.umap` files hashed the same after each run (the second `BuildEffects` logged the material unchanged, compiling to 296 pixel shader instructions); the 54 from before M27 are the same as after M23.
+- **Not verified:**
+  - How any of it looks: nothing has been rendered to the screen or a capture yet.
+  - The previous transforms reaching the renderer as motion vectors (checked on the component's data only).
+  - The runner's tolerance of a crash after the log closed: the two crashes (of 8 rendering runs) came before it was added, and none since.
+
+### Known issues and open items
+- **Nothing seen has been verified.** M28 renders on this machine (Intel UHD 630, D3D11, offscreen) to look at the effects and profile. To judge then: the decal blending toward its tint rather than adding light, its streaks on steep faces, the specks' colour and sizes, and the ripples' strength.
+- **The editor sometimes crashes on exit when rendering** (`-Render`, 2 of 8 runs), after it has shut down and closed its log, in the graphics driver's teardown. The runner reports it and does not count it.
+- **The game's content is not yet cooked or packaged:** `/Game/Aquaria/Effects` is set to cook always, which Phase 7's packaging checks.
+- **Nothing heard has been verified** (M26), unchanged.
+- **The 75% framing** holds at 21:9 only (61% at 16:9), unchanged.
+- **Pay is flat per aquarium,** and prices are placeholders, to balance in playtests.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+
+---
+
 ## 2026-12-06 — M26: Sound (Phase 6)
 
 ### Decisions

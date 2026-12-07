@@ -1,0 +1,148 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "Effects/AquariaWaterEffects.h"
+#include "Effects/AquariaWaterMotion.h"
+#include "AquariaWaterEffectsComponent.generated.h"
+
+class UDecalComponent;
+class UInstancedStaticMeshComponent;
+class UMaterialInstanceDynamic;
+class UMaterialInterface;
+class UTexture2D;
+class UAquariaSettingsSubsystem;
+struct FAquariaSettings;
+
+/** Where an aquarium's water effects are, in the tank's own frame (cm). */
+struct AQUARIA_API FAquariaWaterEffectsPlaces
+{
+	/** The water: the specks keep inside it, the bubbles burst at its top and the ripples light its bottom. */
+	FBox Water = FBox(FVector::ZeroVector, FVector::ZeroVector);
+	/** Where bubbles leave the air stone; none without an air pump. */
+	bool bHasStone = false;
+	FVector Stone = FVector::ZeroVector;
+	/** The stone is in a sponge filter's lift tube (M14): the bubbles rise straight up inside it. */
+	bool bStoneInTube = false;
+	/** Which way the filter's flow runs along the top, along the tank's length: +1 toward +Y (a filter at the -Y end), -1 toward -Y. */
+	double TopFlowDirection = 1.0;
+
+	bool operator==(const FAquariaWaterEffectsPlaces& Other) const = default;
+};
+
+/**
+ * An aquarium's water effects (M27): specks of suspended matter carried by the filter's flow,
+ * bubbles rising from the air stone, and the light's ripples on the bottom. The tank actor gives it
+ * the meshes and decal to draw with (SetTargets), its places, and its levels when its state
+ * changes (ApplyLevels); the component follows the reduced-motion setting itself.
+ *
+ * It ticks only while started in a game world with specks or bubbles to move, and not while the
+ * game is paused. Each tick moves them on (Advance) in fixed steps and redraws their instances.
+ * The ripples move in their material, by the material's time: nothing ticks for them.
+ */
+UCLASS(ClassGroup = (Aquaria))
+class AQUARIA_API UAquariaWaterEffectsComponent : public UActorComponent
+{
+	GENERATED_BODY()
+
+public:
+	UAquariaWaterEffectsComponent();
+
+	/** The ripples' brightest: the material's opacity at Caustics 1. */
+	static constexpr float CausticsOpacity = 0.35f;
+	/** The ripples' pattern repeats every this many cm. */
+	static constexpr float CausticsTileCm = 24.0f;
+	/** How fast they drift at full surface motion, cm/s. */
+	static constexpr float CausticsDriftCmPerS = 1.5f;
+	/** The ways the pattern's two copies drift, per tile of drift: the material's (Scripts/Editor/BuildEffects.py, FIRST_WAY and SECOND_WAY). */
+	static const FVector2D CausticsFirstWay;
+	static const FVector2D CausticsSecondWay;
+	/** The ripples' colour: the light's, a little cool. */
+	static const FLinearColor CausticsTint;
+	static const FLinearColor MoteColor;
+
+	/** The material the ripples are drawn with (Scripts/Editor/BuildEffects.py builds it). Without it, no ripples are drawn. */
+	UPROPERTY(EditAnywhere, Category = "Aquaria|Effects")
+	TSoftObjectPtr<UMaterialInterface> CausticsMaterial;
+
+	/** The tank's components it draws with: set once, before StartEffects. */
+	void SetTargets(UInstancedStaticMeshComponent* InMotes, UInstancedStaticMeshComponent* InBubbles, UDecalComponent* InCaustics);
+
+	/** Starts the effects at Places with Levels, and follows the reduced-motion setting. Seed varies their randomness between aquariums. */
+	void StartEffects(uint32 Seed, const FAquariaWaterEffectsPlaces& Places, const FAquariaWaterEffectLevels& InLevels);
+	/** Clears the effects and stops ticking (the tank stopped). */
+	void StopEffects();
+	bool IsStarted() const { return bStarted; }
+
+	/** Moves the effects (the tank's equipment or shape changed) and sets their levels: the specks in a new water start afresh, a running stream fills its new column at the new rate. */
+	void PlaceEffects(const FAquariaWaterEffectsPlaces& Places, const FAquariaWaterEffectLevels& InLevels);
+	void ApplyLevels(const FAquariaWaterEffectLevels& InLevels);
+	const FAquariaWaterEffectLevels& GetLevels() const { return Levels; }
+	const FAquariaWaterEffectsPlaces& GetPlaces() const { return Places; }
+
+	/** The reduced-motion setting stills the ripples; the specks and bubbles still move, as they show the flow and the air. */
+	void ApplySettings(const FAquariaSettings& Settings);
+	bool IsMotionReduced() const { return bReducedMotion; }
+
+	/** Moves the specks and bubbles on by Seconds (at most AquariaWaterMotion::MaxAdvanceSeconds) and redraws them, between their last two steps: what each tick does. */
+	void Advance(double Seconds);
+
+	const FAquariaMoteField& GetMotes() const { return Motes; }
+	const FAquariaBubbleStream& GetBubbles() const { return Bubbles; }
+	UMaterialInstanceDynamic* GetCausticsInstance() const { return CausticsInstance; }
+	UTexture2D* GetCausticsPattern() const { return CausticsPattern; }
+	/** The ripples' material parameters now: their opacity and their drift (tiles a second). */
+	float GetCausticsStrength() const;
+	float GetCausticsSpeed() const;
+	/**
+	 * How far each copy of the pattern has drifted at world time Time, in tiles (X and Y the first
+	 * copy's, Z and W the second's), as the material works it out: Time x the Speed set x the copy's
+	 * way + the Offset set. The material's time is the world's, so a new speed alone would jump the
+	 * pattern by Time x the change; the Offset is moved so the drift carries on from where it was.
+	 */
+	FVector4 GetCausticsDrift(double Time) const;
+	const FVector4& GetCausticsOffset() const { return CausticsOffset; }
+
+	// UActorComponent
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+protected:
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+private:
+	void DrawMotes();
+	void DrawBubbles();
+	void PlaceCaustics();
+	void UpdateCaustics();
+	void UpdateTicking();
+	void HandleSettingsChanged(const FAquariaSettings& Settings);
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInstancedStaticMeshComponent> MotesMesh;
+	UPROPERTY(Transient)
+	TObjectPtr<UInstancedStaticMeshComponent> BubblesMesh;
+	UPROPERTY(Transient)
+	TObjectPtr<UDecalComponent> CausticsDecal;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> CausticsInstance;
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> CausticsPattern;
+
+	FAquariaMoteField Motes;
+	FAquariaBubbleStream Bubbles;
+	FAquariaWaterEffectLevels Levels;
+	FAquariaWaterEffectsPlaces Places;
+	uint32 Seed = 1;
+	bool bStarted = false;
+	bool bReducedMotion = false;
+	bool bWarnedNoMaterial = false;
+	/** The Speed and Offset parameters last set. */
+	float SetSpeed = 0.0f;
+	FVector4 CausticsOffset = FVector4(0.0, 0.0, 0.0, 0.0);
+	TArray<FTransform> Scratch;
+	/** What each mesh's instances were last drawn at: their previous transforms. */
+	TArray<FTransform> DrawnMotes;
+	TArray<FTransform> DrawnBubbles;
+	TWeakObjectPtr<UAquariaSettingsSubsystem> BoundSettings;
+	FDelegateHandle SettingsChangedHandle;
+};

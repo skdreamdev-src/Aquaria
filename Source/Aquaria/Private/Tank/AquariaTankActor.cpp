@@ -4,6 +4,7 @@
 #include "AquariaStocking.h"
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
+#include "Components/DecalComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/RectLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -62,10 +63,7 @@ namespace AquariaTankActorImpl
 	constexpr float TankLightCandelasPerLevel = 300.0f;
 	/** The tank light's emitting depth (across the bar), cm. */
 	constexpr float TankLightSourceDepthCm = 8.0f;
-	/** The bubble column: how many bubbles, how far apart, how large. */
-	constexpr int32 BubbleCount = 10;
-	constexpr double BubbleSpacingCm = 4.0;
-	constexpr double BubbleDiameterCm = 0.8;
+	/** The bubbles' colour (the water effects draw them, M27). */
 	const FLinearColor BubbleColor(0.85f, 0.92f, 0.95f);
 
 	// Placeholder palette (linear colour).
@@ -536,6 +534,15 @@ AAquariaTankActor::AAquariaTankActor()
 	FeederPartsMesh = CreateInstancedMesh(this, TankRoot, TEXT("FeederParts"), CylinderMesh, ShapeMaterial);
 	BubblesMesh = CreateInstancedMesh(this, TankRoot, TEXT("Bubbles"), SphereMesh, ShapeMaterial);
 	BubblesMesh->SetCastShadow(false);
+	BubblesMesh->SetReceivesDecals(false);
+	MotesMesh = CreateInstancedMesh(this, TankRoot, TEXT("Motes"), SphereMesh, ShapeMaterial);
+	MotesMesh->SetCastShadow(false);
+	MotesMesh->SetReceivesDecals(false);
+	CausticsDecal = CreateDefaultSubobject<UDecalComponent>(TEXT("Caustics"));
+	CausticsDecal->SetupAttachment(TankRoot);
+	CausticsDecal->SetMobility(EComponentMobility::Movable);
+	CausticsDecal->SetVisibility(false);
+	WaterEffects = CreateDefaultSubobject<UAquariaWaterEffectsComponent>(TEXT("WaterEffects"));
 	TankLight = CreateDefaultSubobject<URectLightComponent>(TEXT("TankLight"));
 	TankLight->SetupAttachment(TankRoot);
 	TankLight->SetMobility(EComponentMobility::Movable);
@@ -920,7 +927,51 @@ void AAquariaTankActor::StartSimulation()
 		UpdateAlgaeLook(*Current, true);
 		UpdateLightAndAirLook(*Current, true);
 		StartSounds(*Current);
+		StartWaterEffects(*Current);
 	}
+}
+
+void AAquariaTankActor::StartWaterEffects(const FAquariaTankState& State)
+{
+	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	if (!WaterEffects || !Simulation)
+	{
+		return;
+	}
+	WaterEffects->SetTargets(MotesMesh, BubblesMesh, CausticsDecal);
+	WaterEffects->StartEffects(AquariaTankActorImpl::SeedFromId(ActiveTankId), GetWaterEffectsPlaces(), AquariaWaterEffects::ComputeEffects(State, Simulation->GetTuning()));
+}
+
+void AAquariaTankActor::UpdateWaterEffects(const FAquariaTankState& State, bool bPlace)
+{
+	const UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	if (!WaterEffects || !WaterEffects->IsStarted() || !Simulation)
+	{
+		return;
+	}
+	const FAquariaWaterEffectLevels Levels = AquariaWaterEffects::ComputeEffects(State, Simulation->GetTuning());
+	if (bPlace)
+	{
+		WaterEffects->PlaceEffects(GetWaterEffectsPlaces(), Levels);
+	}
+	else
+	{
+		WaterEffects->ApplyLevels(Levels);
+	}
+}
+
+FAquariaWaterEffectsPlaces AAquariaTankActor::GetWaterEffectsPlaces() const
+{
+	FAquariaWaterEffectsPlaces Places;
+	Places.Water = Setup.Geometry.GetWaterBox();
+	const FAquariaAirPumpLayout AirLayout = GetAirPumpLayout();
+	Places.bHasStone = !AirLayout.IsEmpty();
+	Places.Stone = AirLayout.Stone;
+	Places.bStoneInTube = AirLayout.bDrivesFilter;
+	// The filter returns its water along the top, away from its own end of the tank's length (Y).
+	const FAquariaFilterLayout FilterLayout = GetFilterLayout();
+	Places.TopFlowDirection = !FilterLayout.Parts.IsEmpty() && FilterLayout.CanisterCenter.Y > Places.Water.GetCenter().Y ? -1.0 : 1.0;
+	return Places;
 }
 
 void AAquariaTankActor::StartSounds(const FAquariaTankState& State)
@@ -2315,12 +2366,9 @@ void AAquariaTankActor::DrawLightAndAir()
 			Colour(AirPumpPartsMesh, Pump->BodyColor);
 		}
 	}
-	if (BubblesMesh)
-	{
-		// Cleared with the redraw: the next look update draws them again if a pump runs (at the new stone).
-		SetInstances(BubblesMesh, TArray<FTransform>());
-		Colour(BubblesMesh, BubbleColor);
-	}
+	// The bubbles and specks are placed and moved by the water's effects (M27).
+	Colour(BubblesMesh, BubbleColor);
+	Colour(MotesMesh, UAquariaWaterEffectsComponent::MoteColor);
 	if (TankLight)
 	{
 		TankLight->SetRelativeLocation(LightLayout.Emitter);
@@ -2332,7 +2380,6 @@ void AAquariaTankActor::DrawLightAndAir()
 			TankLight->SetLightColor(Light->LightColor);
 		}
 	}
-	bDrawnBubbles = false;
 	DrawnLightLevel = -1.0;
 }
 
@@ -2350,36 +2397,7 @@ void AAquariaTankActor::UpdateLightAndAirLook(const FAquariaTankState& State, bo
 			TankLight->SetVisibility(Level > 0.0 && !GetLightLayout().IsEmpty());
 		}
 	}
-	bool bRunning = false;
-	for (const FAquariaAirPumpState& Pump : State.AirPumps)
-	{
-		bRunning |= Pump.RunsAtLightLevel(Level) && Pump.GetEffectiveAirflowLph() > 0.0;
-	}
-	if ((bForce || bRunning != bDrawnBubbles) && BubblesMesh)
-	{
-		bDrawnBubbles = bRunning;
-		TArray<FTransform> Bubbles;
-		const FAquariaAirPumpLayout Layout = GetAirPumpLayout();
-		if (bRunning && !Layout.IsEmpty())
-		{
-			// A still column above the stone, swaying a little (a placeholder until a particle effect).
-			// In a sponge filter's lift tube (M14) the column keeps to the tube's axis, inside it.
-			const double Scale = BubbleDiameterCm / MeshSizeCm;
-			const double Offset = Layout.bDrivesFilter ? 0.0 : 0.5;
-			const double SwayCm = Layout.bDrivesFilter ? 0.0 : 0.6;
-			for (int32 Index = 0; Index < BubbleCount; ++Index)
-			{
-				const double Z = Layout.Stone.Z + (Index + 1) * BubbleSpacingCm;
-				if (Z > Setup.Geometry.WaterLevelCm - 0.5 * BubbleDiameterCm)
-				{
-					break;
-				}
-				const double Sway = (Index % 2 == 0 ? SwayCm : -SwayCm);
-				Bubbles.Add(FTransform(FQuat::Identity, FVector(Layout.Stone.X - Offset, Layout.Stone.Y + Sway, Z), FVector(Scale * (1.0 + 0.05 * Index))));
-			}
-		}
-		SetInstances(BubblesMesh, Bubbles);
-	}
+	// The bubbles rise in the water's effects (M27), at the rate heard.
 }
 
 void AAquariaTankActor::StartFishSchool(const FAquariaTankState& State)
@@ -2457,6 +2475,7 @@ void AAquariaTankActor::HandleTankReplaced(const FGuid& ReplacedTankId)
 			Sounds->PlaceVoices(GetSoundPlaces());
 			Sounds->ApplyLevels(AquariaTankSounds::ComputeLevels(*State));
 		}
+		UpdateWaterEffects(*State, /*bPlace*/ true);
 	}
 	RefreshScape();
 }
@@ -2555,6 +2574,7 @@ void AAquariaTankActor::HandleTankChanged(const FGuid& ChangedTankId)
 		}
 		Sounds->ApplyLevels(AquariaTankSounds::ComputeLevels(*State));
 	}
+	UpdateWaterEffects(*State, bFilterChanged || bLightOrAirChanged);
 	if (!Setup.ScapeCatalog)
 	{
 		return;
@@ -2621,6 +2641,10 @@ void AAquariaTankActor::StopSimulation(bool bRemoveState)
 	if (Sounds)
 	{
 		Sounds->StopSounds();
+	}
+	if (WaterEffects)
+	{
+		WaterEffects->StopEffects();
 	}
 	TankFedHandle.Reset();
 	TankReplacedHandle.Reset();

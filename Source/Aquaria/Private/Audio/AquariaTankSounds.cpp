@@ -20,19 +20,16 @@ FVector FAquariaTankSoundPlaces::Get(EAquariaTankVoice Voice) const
 
 FAquariaTankSoundLevels AquariaTankSounds::ComputeLevels(const FAquariaTankState& State)
 {
+	static_assert(AquariaWaterEffects::MaxBubbleRate == static_cast<double>(FAquariaSynth::MaxBubbleRate), "The bubbles seen and heard share a top rate");
 	FAquariaTankSoundLevels Levels;
-	double FlowShare = 0.0;
+	// The flow and the air as the water's effects see them (M27): a filter switched off or failed since the last step is still, now.
+	const double FlowShare = AquariaWaterEffects::GetFlowShare(State);
 	bool bMotor = false;
 	double Roughness = 0.0;
 	for (const FAquariaFilterState& Filter : State.Filters)
 	{
-		// The flow is the last step's: a filter switched off or failed since is still, now.
 		const bool bOwnPump = !Filter.IsAirDriven();
 		const bool bStopped = !Filter.bPowered || (bOwnPump && Filter.HasPumpFailed());
-		if (!bStopped && Filter.NominalFlowLph > 0.0 && FMath::IsFinite(Filter.CurrentFlowLph))
-		{
-			FlowShare = FMath::Max(FlowShare, FMath::Clamp(Filter.CurrentFlowLph / Filter.NominalFlowLph, 0.0, 1.0));
-		}
 		if (bOwnPump && !bStopped)
 		{
 			bMotor = true;
@@ -40,21 +37,11 @@ FAquariaTankSoundLevels AquariaTankSounds::ComputeLevels(const FAquariaTankState
 			Roughness = FMath::Max(Roughness, FMath::Clamp((RoughBelowCondition - Condition) / RoughBelowCondition, 0.0, 1.0));
 		}
 	}
-	// The pumps that run at the light of now, as the bubbles are drawn (a mode set takes effect at once).
-	const double LightLevel = FAquariaTankSimulator::GetLightLevel(State);
-	double AirLph = 0.0;
-	for (const FAquariaAirPumpState& Pump : State.AirPumps)
-	{
-		if (Pump.RunsAtLightLevel(LightLevel))
-		{
-			AirLph += Pump.GetEffectiveAirflowLph();
-		}
-	}
 	Levels.Water = static_cast<float>(StillWater + (1.0 - StillWater) * FlowShare);
 	Levels.Hum = bMotor ? 1.0f : 0.0f;
 	Levels.Roughness = static_cast<float>(Roughness);
 	Levels.Trickle = static_cast<float>(FlowShare);
-	Levels.BubbleRate = static_cast<float>(FMath::Clamp(AirLph * BubblesPerLph, 0.0, static_cast<double>(FAquariaSynth::MaxBubbleRate)));
+	Levels.BubbleRate = static_cast<float>(AquariaWaterEffects::GetBubbleRate(AquariaWaterEffects::GetAirflowLphNow(State)));
 	return Levels;
 }
 

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/SceneComponent.h"
+#include "Effects/AquariaWaterEffects.h"
 #include "Settings/AquariaSettings.h"
 #include "AquariaTankSounds.generated.h"
 
@@ -61,8 +62,8 @@ namespace AquariaTankSounds
 	inline constexpr float StillWater = 0.5f;
 	/** A pump sounds worn below this condition, more so until it fails (the wear warning comes at AquariaWear::ServiceSoonCondition). */
 	inline constexpr double RoughBelowCondition = 0.5;
-	/** Bubbles heard a second per litre of air an hour (a 60 L/h pump: 12 a second). */
-	inline constexpr double BubblesPerLph = 0.2;
+	/** Bubbles heard a second per litre of air an hour (a 60 L/h pump: 12 a second): the bubbles seen (M27). */
+	inline constexpr double BubblesPerLph = AquariaWaterEffects::BubblesPerLph;
 	/** Within this distance an aquarium's sounds play in full... */
 	inline constexpr float InnerRadiusCm = 300.0f;
 	/** ...and fade to nothing over this much further, so the next aquarium is heard faintly. */
