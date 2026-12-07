@@ -27,6 +27,8 @@
 #include "Serialization/JsonSerializer.h"
 #include "Tank/AquariaFeederLayout.h"
 #include "Tank/AquariaFilterComponent.h"
+#include "Tank/AquariaHeaterLayout.h"
+#include "Tank/AquariaLightAirLayout.h"
 #include "Tank/AquariaTankActor.h"
 #include "Tank/AquariaTankGeometry.h"
 #include <limits>
@@ -2809,7 +2811,7 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 			&& Catalog->BufferDoseCoins == Supplies.GetIntegerField(TEXT("buffer_dose_coins")));
 		TestTrue(TEXT("...and are priced (M18)"), Catalog->FoodCoinsPerGram > 0.0 && Catalog->BufferDoseCoins > 0);
 		TestEqual(TEXT("The slice offers four heaters"), Catalog->GetHeaters().Num(), 4);
-		TestEqual(TEXT("...three lights"), Catalog->GetLights().Num(), 3);
+		TestEqual(TEXT("...five lights"), Catalog->GetLights().Num(), 5);
 		TestEqual(TEXT("...two air pumps"), Catalog->GetAirPumps().Num(), 2);
 		TestEqual(TEXT("...two feeders"), Catalog->GetFeeders().Num(), 2);
 
@@ -2910,6 +2912,46 @@ bool FAquariaImportedTankFormatsTest::RunTest(const FString& Parameters)
 		}
 		TestEqual(TEXT("The slice sells four formats"), Catalog->GetFormats().Num(), 4);
 		TestEqual(TEXT("The room spaces tanks by the widest, the 120 cm format with its glass"), Catalog->GetWidestOuterWidthCm(), 122.0, 1e-9);
+
+		// A tank is bought bare (M23): the Equipment panel must offer every format a heater and a
+		// light rated for its water that fit it beside its starter filter (M32: the soak found no
+		// light short enough for the Nano 45 or the Cube 60).
+		const TSharedPtr<FJsonObject> EquipmentFile = LoadDataFile(*this, TEXT("equipment.json"));
+		const UAquariaEquipmentCatalog* Equipment = EquipmentFile
+			? LoadContent<UAquariaEquipmentCatalog>(EquipmentFolder, EquipmentFile->GetStringField(TEXT("catalog_asset_name"))) : nullptr;
+		if (TestNotNull(TEXT("The equipment catalog is imported"), Equipment))
+		{
+			for (const UAquariaTankFormatDefinition* Format : Catalog->GetFormats())
+			{
+				if (!Format)
+				{
+					continue;
+				}
+				const double VolumeL = Format->GetWaterVolumeL();
+				const FAquariaFilterLayout FilterLayout = UAquariaFilterComponent::ComputeLayout(Format->Geometry, Format->StarterFilter.Get());
+				TArray<FString> Heaters;
+				for (const UAquariaHeaterDefinition* Heater : Equipment->GetHeaters())
+				{
+					TArray<FString> Ignored;
+					if (Heater && Heater->SuitsTankVolume(VolumeL) && AquariaHeaterLayout::CheckFits(Format->Geometry, *Heater, FilterLayout, Ignored))
+					{
+						Heaters.Add(Heater->Spec.ModelId.ToString());
+					}
+				}
+				TArray<FString> Lights;
+				for (const UAquariaLightDefinition* Light : Equipment->GetLights())
+				{
+					TArray<FString> Ignored;
+					if (Light && Light->SuitsTankVolume(VolumeL) && AquariaLightLayout::CheckFits(Format->Geometry, *Light, Ignored))
+					{
+						Lights.Add(Light->Spec.ModelId.ToString());
+					}
+				}
+				TestTrue(FString::Printf(TEXT("%s (%.1f L) can take a heater rated for it that fits"), *Format->FormatId.ToString(), VolumeL), !Heaters.IsEmpty());
+				TestTrue(FString::Printf(TEXT("%s (%.1f L) can take a light rated for it that fits"), *Format->FormatId.ToString(), VolumeL), !Lights.IsEmpty());
+				AddInfo(FString::Printf(TEXT("%s: heaters %s; lights %s"), *Format->FormatId.ToString(), *FString::Join(Heaters, TEXT(", ")), *FString::Join(Lights, TEXT(", "))));
+			}
+		}
 	}
 	for (const FString& AssetName : AssetNamesOnDisk(TanksFolder))
 	{

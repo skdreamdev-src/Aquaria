@@ -747,7 +747,7 @@ The prices (placeholders, as for swaps):
 | Kind | Models and prices |
 |---|---|
 | Heater | Compact 50 W 25, 100 W 30, 200 W 40, 300 W 50 |
-| Light | Basic LED bar 40, Planted LED bar 90, High-output LED bar 160 |
+| Light | Compact LED 30, Compact planted LED 70 (M32), Basic LED bar 40, Planted LED bar 90, High-output LED bar 160 |
 | Air pump | Small 20, 150 L/h 35 |
 | Automatic feeder | Automatic feeder 30, Large automatic feeder 50 |
 
@@ -791,7 +791,7 @@ Its state is built, then moved to the room's game time (`FAquariaTankSimulator::
 - If the aquarium in view was taken away, the camera turns to the room's own.
 - A version 15 save loads with no bought aquariums.
 
-**Balancing note (M23).** The prices are placeholders. Daily pay is flat per aquarium (60 coins at full care, §7.10) and does not grow with size, so a small aquarium is the cheapest way to more income. A Nano 45 with a heater and a basic light costs about 155 coins before fish, and pays it back in a few well-kept days. Larger formats offer room for more and bigger fish, and steadier water, but no more pay. Scaling pay with stocking or volume is left for playtests.
+**Balancing note (M23).** The prices are placeholders. Daily pay is flat per aquarium (60 coins at full care, §7.10) and does not grow with size, so a small aquarium is the cheapest way to more income. A Nano 45 with a heater and a compact light costs about 145 coins before fish, and pays it back in a few well-kept days. A light bar must not be longer than the tank is wide (§7.15's 90 to 110 cm bars suit only the Classic formats), so M32 added two short lights, 40 and 55 cm, for the Nano 45 and the Cube 60: the M32 soak found that neither could take a light. `Aquaria.Content.ImportedTankFormatsMatchJson` checks that every format can take a heater and a light rated for its water that fit it. Larger formats offer room for more and bigger fish, and steadier water, but no more pay. Scaling pay with stocking or volume is left for playtests.
 
 ## 8. Simplifications (intentional, gameplay-first)
 - The tank is well mixed, and there is no settling of particulates onto the substrate. Shed plant leaves are the exception: they settle as litter, which is not drawn, not cleanable yet (substrate vacuuming arrives with maintenance) and not removed by water changes.

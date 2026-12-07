@@ -72,6 +72,38 @@
       "heater": { "power_w": 300.0, "min_setpoint_c": 18.0, "max_setpoint_c": 32.0, "thermostat_band_c": 0.5, "default_setpoint_c": 25.0, "length_cm": 35.0, "diameter_cm": 2.8, "life_hours": 1440.0 }
     },
     {
+      "id": "light.led_compact",
+      "asset_name": "DA_Light_LedCompact",
+      "kind": "light",
+      "display_name": "Compact LED",
+      "data_status": "placeholder",
+      "unlock": { "min_reputation": 0, "objectives": [] },
+      "description": "A short LED bar for nano and cube tanks: enough for undemanding plants such as ferns and mosses, and gentle on algae.",
+      "care_notes": "Keep it on a timer: plants need a steady day, and algae thrive on long days. Eight to ten hours suits most planted tanks; shorten the day if algae grow fast.",
+      "min_tank_volume_l": 10.0,
+      "max_tank_volume_l": 80.0,
+      "price_coins": 30,
+      "service_coins": 0,
+      "body_color": [0.06, 0.07, 0.08],
+      "light": { "power_w": 7.0, "intensity": 0.6, "default_on_hour": 10.0, "default_off_hour": 20.0, "length_cm": 40.0, "light_color": [1.0, 0.96, 0.88] }
+    },
+    {
+      "id": "light.led_compact_planted",
+      "asset_name": "DA_Light_LedCompactPlanted",
+      "kind": "light",
+      "display_name": "Compact planted LED",
+      "data_status": "placeholder",
+      "unlock": { "min_reputation": 0, "objectives": [] },
+      "description": "A brighter short LED bar for cube tanks: most plants grow well under it.",
+      "care_notes": "Keep it on a timer: plants need a steady day, and algae thrive on long days. Eight to ten hours suits most planted tanks; shorten the day if algae grow fast.",
+      "min_tank_volume_l": 30.0,
+      "max_tank_volume_l": 120.0,
+      "price_coins": 70,
+      "service_coins": 0,
+      "body_color": [0.06, 0.07, 0.08],
+      "light": { "power_w": 12.0, "intensity": 1.0, "default_on_hour": 10.0, "default_off_hour": 20.0, "length_cm": 55.0, "light_color": [1.0, 0.97, 0.92] }
+    },
+    {
       "id": "light.led_bar_basic",
       "asset_name": "DA_Light_LedBarBasic",
       "kind": "light",
