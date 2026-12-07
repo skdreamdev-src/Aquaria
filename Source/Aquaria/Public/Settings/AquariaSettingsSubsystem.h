@@ -1,6 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/Ticker.h"
+#include "Settings/AquariaDisplay.h"
 #include "Settings/AquariaGraphics.h"
 #include "Settings/AquariaSettings.h"
 #include "Subsystems/GameInstanceSubsystem.h"
@@ -8,6 +10,20 @@
 
 /** Broadcast when the player's settings change, with the new settings. */
 DECLARE_MULTICAST_DELEGATE_OneParam(FAquariaOnSettingsChanged, const FAquariaSettings&);
+
+/** Broadcast when a display change went back by itself, not kept in time (M31), with the display it went back to. */
+DECLARE_MULTICAST_DELEGATE_OneParam(FAquariaOnDisplayReverted, const FAquariaDisplayPlan&);
+
+/**
+ * Tests (M31): the display applied through Apply in place of the engine, on Screen, at the real
+ * time Now gives. With these set, the display settings apply even while tests run.
+ */
+struct FAquariaDisplayTestHooks
+{
+	TFunction<void(const FAquariaDisplayPlan&, AquariaDisplay::EApply)> Apply;
+	TFunction<double()> Now;
+	FAquariaScreen Screen;
+};
 
 /**
  * The player's settings (M24), for the game instance: read from the settings file when the game
@@ -23,6 +39,15 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAquariaOnSettingsChanged, const FAquariaSet
  * While automation tests run, the player's file is neither read nor written, even by a game
  * instance that started before them: the settings stay in memory unless a test points the
  * subsystem at its own directory (SetDirectoryOverride).
+ *
+ * The display (M31): the window mode and resolution are applied once the game's window exists
+ * (the engine opens it from its own user settings, which are kept in step), then whenever the
+ * player changes them. A change waits to be kept (KeepDisplay) and goes back by itself after
+ * AquariaDisplay::ConfirmSeconds of real time; until it is kept, the file and the engine's user
+ * settings hold the display kept before, so a game closed meanwhile starts with that one. When the
+ * command line sets the window (-windowed, -ResX...), it is left so at start. The engine's Alt+Enter
+ * and F11 switch the window mode too: the settings follow, kept at once (Fullscreen at the screen's
+ * own resolution).
  */
 UCLASS()
 class AQUARIA_API UAquariaSettingsSubsystem : public UGameInstanceSubsystem
@@ -31,6 +56,7 @@ class AQUARIA_API UAquariaSettingsSubsystem : public UGameInstanceSubsystem
 
 public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
 
 	/** The settings subsystem of WorldContext's game instance, or null (no game instance). */
 	static UAquariaSettingsSubsystem* Find(const UObject* WorldContext);
@@ -43,7 +69,7 @@ public:
 	 */
 	bool SetSettings(const FAquariaSettings& New);
 
-	/** Moves one setting a step (AquariaSettings::Step) and applies it as SetSettings does. */
+	/** Moves one setting a step (AquariaSettings::Step, on GetScreen) and applies it as SetSettings does. */
 	bool StepSetting(EAquariaSetting Setting, int32 Direction);
 
 	/** Back to the default settings. Returns false when they already are. */
@@ -77,9 +103,52 @@ public:
 	 */
 	static bool AppliesGraphics();
 
+	/** Whether the display settings reach the window: where the graphics settings do, or in a test with display hooks. */
+	bool AppliesDisplay() const;
+
+	/** The screen the resolution is chosen from: this computer's, read when the game's window opens (the default screen before, and in the editor). */
+	const FAquariaScreen& GetScreen() const;
+
+	/** Whether a display change waits to be kept (M31). */
+	bool IsDisplayPending() const { return DisplayConfirm.IsPending(); }
+
+	/** Whole seconds until a waiting display change goes back; 0 when none waits. */
+	int32 GetDisplaySecondsLeft() const;
+
+	/** The display a waiting change goes back to (the one last kept), as it applies on GetScreen. */
+	FAquariaDisplayPlan GetKeptDisplay() const;
+
+	/** Keeps a waiting display change: written to the file and to the engine's settings. False when none waits. */
+	bool KeepDisplay();
+
+	/** Goes back to the display last kept at once. False when no change waits. */
+	bool RevertDisplay();
+
+	/** Goes back if a waiting display change's time is up (the subsystem's ticker calls it; tests may too). Returns whether it went back. */
+	bool CheckDisplayConfirm();
+
+	FAquariaOnDisplayReverted OnDisplayReverted;
+
+	/** Tests: display hooks (FAquariaDisplayTestHooks), or none to go back to the engine. Ends any waiting change without applying it. */
+	void SetDisplayTestHooks(const TOptional<FAquariaDisplayTestHooks>& Hooks);
+
 private:
 	/** Sets the renderer to the graphics settings (AquariaGraphics::Apply), when AppliesGraphics and they changed. */
 	void ApplyGraphics();
+
+	/** Sets the window to the display settings, when AppliesDisplay and they come to a plan other than the one applied. */
+	void ApplyDisplay(AquariaDisplay::EApply How);
+
+	/** The game's window exists: read the screen, apply the display, follow Alt+Enter and F11. */
+	void HandleViewportCreated();
+
+	/** The engine switched the window mode (Alt+Enter, F11): the settings take its mode (Fullscreen at the largest resolution), kept. */
+	void HandleToggleFullscreen(bool bFullscreen);
+
+	bool TickDisplayConfirm(float DeltaSeconds);
+	double GetNowSeconds() const;
+	/** Stops the ticker of a waiting display change. */
+	void StopDisplayTicker();
 
 	/** Reads the file into Settings (the defaults when there is none or it cannot be used). */
 	void Load();
@@ -93,4 +162,16 @@ private:
 	bool bLastWriteFailed = false;
 	/** What ApplyGraphics last set, so other settings' changes leave the renderer alone. */
 	TOptional<FAquariaGraphicsPlan> AppliedGraphics;
+
+	FAquariaScreen Screen;
+	/** The game's window exists, so the display can be applied (HandleViewportCreated). */
+	bool bWindowReady = false;
+	/** What ApplyDisplay last set. */
+	TOptional<FAquariaDisplayPlan> AppliedDisplay;
+	FAquariaDisplayConfirm DisplayConfirm;
+	FTSTicker::FDelegateHandle DisplayTicker;
+	TOptional<FAquariaDisplayTestHooks> DisplayHooks;
+	FDelegateHandle ViewportCreatedHandle;
+	FDelegateHandle ToggleFullscreenHandle;
+	TWeakObjectPtr<class UGameViewportClient> BoundViewport;
 };

@@ -34,6 +34,17 @@ enum class EAquariaAntiAliasing : uint8
 	Off
 };
 
+/** How the game's window is shown (M31). */
+enum class EAquariaWindowMode : uint8
+{
+	/** A window without a border that fills the screen at the screen's own resolution: switching to other programs is instant. The default. */
+	Borderless,
+	/** The screen given to the game alone, at the resolution chosen. */
+	Fullscreen,
+	/** A window of the size chosen, with a title bar. */
+	Windowed
+};
+
 /** One of the player's settings, as the Settings panel's buttons name it. */
 enum class EAquariaSetting : uint8
 {
@@ -60,6 +71,9 @@ enum class EAquariaSetting : uint8
 	ResolutionScale,
 	FrameRateLimit,
 	VSync,
+	/** The display settings (M31). */
+	WindowMode,
+	Resolution,
 	Count
 };
 
@@ -130,19 +144,32 @@ struct AQUARIA_API FAquariaSettings
 	/** Frames wait for the screen's refresh: no tearing, at the cost of a frame's delay. */
 	bool bVSync = true;
 
+	// The display (M31), applied in a game by UAquariaSettingsSubsystem. A change goes back by
+	// itself unless the player keeps it (AquariaDisplay::ConfirmSeconds).
+
+	EAquariaWindowMode WindowMode = EAquariaWindowMode::Borderless;
+	/**
+	 * Fullscreen's resolution, or Windowed's window size, pixels. (0, 0) is the largest: the
+	 * screen's own resolution in Fullscreen, the largest window that fits in Windowed. Borderless
+	 * always uses the screen's own (AquariaDisplay::Resolve picks what the screen offers).
+	 */
+	FIntPoint Resolution = FIntPoint::ZeroValue;
+
 	bool operator==(const FAquariaSettings& Other) const;
 	bool operator!=(const FAquariaSettings& Other) const { return !(*this == Other); }
 };
+
+struct FAquariaScreen;
 
 /** The settings' ranges and steps, their file format and their changes (M24). */
 namespace AquariaSettings
 {
 	/**
 	 * The settings file's layout; a file of a later version is not read. Version 2 (M26) added the
-	 * sound, version 3 (M28) the graphics: an earlier file is read with what it lacks at its
-	 * defaults, without a note.
+	 * sound, version 3 (M28) the graphics, version 4 (M31) the window mode and resolution: an
+	 * earlier file is read with what it lacks at its defaults, without a note.
 	 */
-	inline constexpr int32 SchemaVersion = 3;
+	inline constexpr int32 SchemaVersion = 4;
 
 	inline constexpr double MinUiScale = 0.8;
 	inline constexpr double MaxUiScale = 1.5;
@@ -161,6 +188,8 @@ namespace AquariaSettings
 	inline constexpr int32 FrameRateLimits[] = { 30, 60, 90, 120, 144, 0 };
 	inline constexpr int32 MinFrameRateLimit = 20;
 	inline constexpr int32 MaxFrameRateLimit = 360;
+	/** A resolution's width or height above this is not one (Sanitize). */
+	inline constexpr int32 MaxResolutionSide = 16384;
 
 	/** The gain a sound of Category plays at: 0 when muted, else the master volume times the category's. */
 	AQUARIA_API double GetSoundVolume(const FAquariaSettings& Settings, EAquariaSoundCategory Category);
@@ -177,6 +206,9 @@ namespace AquariaSettings
 	/** "Auto", "TSR", "TAA", "FXAA", "Off". */
 	AQUARIA_API FText GetAntiAliasingName(EAquariaAntiAliasing AntiAliasing);
 
+	/** "Borderless", "Fullscreen", "Windowed". */
+	AQUARIA_API FText GetWindowModeName(EAquariaWindowMode Mode);
+
 	/** Whether a setting is a switch (on or off) rather than a value stepped up and down. */
 	AQUARIA_API bool IsSwitch(EAquariaSetting Setting);
 
@@ -192,11 +224,17 @@ namespace AquariaSettings
 	/**
 	 * Moves a setting one step: Direction > 0 up, < 0 down (a value off the steps moves to the next
 	 * step that way); a switch flips for any Direction other than 0. Returns false, changing
-	 * nothing, when it is already at that end.
+	 * nothing, when it is already at that end. The resolution steps through what Screen offers in
+	 * the window mode (AquariaDisplay::GetResolutionChoices), the largest stored as (0, 0); it does
+	 * not step in Borderless, which always uses the screen's own.
 	 */
+	AQUARIA_API bool Step(FAquariaSettings& Settings, EAquariaSetting Setting, int32 Direction, const FAquariaScreen& Screen);
+
+	/** Step on the default screen (FAquariaScreen(): 1920 x 1080 with the common resolutions), for code that has no screen. */
 	AQUARIA_API bool Step(FAquariaSettings& Settings, EAquariaSetting Setting, int32 Direction);
 
 	/** Whether Step would change the setting. */
+	AQUARIA_API bool CanStep(const FAquariaSettings& Settings, EAquariaSetting Setting, int32 Direction, const FAquariaScreen& Screen);
 	AQUARIA_API bool CanStep(const FAquariaSettings& Settings, EAquariaSetting Setting, int32 Direction);
 
 	/** The settings file's text (JSON, version SchemaVersion). */

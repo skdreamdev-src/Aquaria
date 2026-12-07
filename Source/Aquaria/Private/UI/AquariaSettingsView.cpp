@@ -31,6 +31,8 @@ namespace AquariaSettingsViewImpl
 		case EAquariaSetting::ResolutionScale: return LOCTEXT("ResolutionScale", "Resolution scale");
 		case EAquariaSetting::FrameRateLimit: return LOCTEXT("FrameRateLimit", "Frame rate limit");
 		case EAquariaSetting::VSync:          return LOCTEXT("VSync", "Vertical sync");
+		case EAquariaSetting::WindowMode:     return LOCTEXT("WindowMode", "Window");
+		case EAquariaSetting::Resolution:     return LOCTEXT("Resolution", "Resolution");
 		default:                              return FText::GetEmpty();
 		}
 	}
@@ -81,6 +83,10 @@ namespace AquariaSettingsViewImpl
 			return LOCTEXT("FrameRateLimitTip", "The most pictures a second drawn. An aquarium moves gently, so 60 is plenty; a lower limit keeps a computer cooler and quieter.");
 		case EAquariaSetting::VSync:
 			return LOCTEXT("VSyncTip", "Each picture waits for the screen to refresh: no tearing, a little more delay.");
+		case EAquariaSetting::WindowMode:
+			return LOCTEXT("WindowModeTip", "How the game is shown. Borderless fills the screen at its own resolution, and switching to another program is instant; Fullscreen gives the screen to the game at the resolution below; Windowed shows it in a window of that size. Alt+Enter or F11 switches between a window and the full screen.");
+		case EAquariaSetting::Resolution:
+			return LOCTEXT("ResolutionTip", "In Fullscreen, the screen's resolution, up to its own; in Windowed, the window's size. Borderless always uses the screen's own: to draw fewer pixels there, lower the resolution scale.");
 		default:
 			return FText::GetEmpty();
 		}
@@ -92,33 +98,34 @@ namespace AquariaSettingsViewImpl
 		return FText::Format(LOCTEXT("Percent", "{0}%"), FText::AsNumber(FMath::RoundToInt32(100.0 * Value)));
 	}
 
-	FAquariaSettingRowView MakeRow(const FAquariaSettings& Settings, EAquariaSetting Setting, bool bIntegratedGpu)
+	FAquariaSettingRowView MakeRow(const FAquariaSettings& Settings, EAquariaSetting Setting, bool bIntegratedGpu, const FAquariaScreen& Screen)
 	{
 		FAquariaSettingRowView Row;
 		Row.Setting = Setting;
 		Row.Label = Label(Setting);
 		Row.Tooltip = Tooltip(Setting);
-		Row.Value = AquariaSettingsView::ValueText(Settings, Setting, bIntegratedGpu);
+		Row.Value = AquariaSettingsView::ValueText(Settings, Setting, bIntegratedGpu, Screen);
 		Row.bSwitch = AquariaSettings::IsSwitch(Setting);
 		Row.bOn = AquariaSettings::IsOn(Settings, Setting);
-		Row.bCanDecrease = !Row.bSwitch && AquariaSettings::CanStep(Settings, Setting, -1);
-		Row.bCanIncrease = !Row.bSwitch && AquariaSettings::CanStep(Settings, Setting, 1);
+		Row.bCanDecrease = !Row.bSwitch && AquariaSettings::CanStep(Settings, Setting, -1, Screen);
+		Row.bCanIncrease = !Row.bSwitch && AquariaSettings::CanStep(Settings, Setting, 1, Screen);
 		return Row;
 	}
 
-	FAquariaSettingsSectionView MakeSection(const FAquariaSettings& Settings, const FText& Title, std::initializer_list<EAquariaSetting> Rows, bool bIntegratedGpu = false)
+	FAquariaSettingsSectionView MakeSection(const FAquariaSettings& Settings, const FText& Title, std::initializer_list<EAquariaSetting> Rows, bool bIntegratedGpu = false,
+		const FAquariaScreen& Screen = FAquariaScreen())
 	{
 		FAquariaSettingsSectionView Section;
 		Section.Title = Title;
 		for (const EAquariaSetting Setting : Rows)
 		{
-			Section.Rows.Add(MakeRow(Settings, Setting, bIntegratedGpu));
+			Section.Rows.Add(MakeRow(Settings, Setting, bIntegratedGpu, Screen));
 		}
 		return Section;
 	}
 }
 
-FText AquariaSettingsView::ValueText(const FAquariaSettings& Settings, EAquariaSetting Setting, bool bIntegratedGpu)
+FText AquariaSettingsView::ValueText(const FAquariaSettings& Settings, EAquariaSetting Setting, bool bIntegratedGpu, const FAquariaScreen& Screen)
 {
 	if (AquariaSettings::IsSwitch(Setting))
 	{
@@ -156,13 +163,29 @@ FText AquariaSettingsView::ValueText(const FAquariaSettings& Settings, EAquariaS
 	case EAquariaSetting::FrameRateLimit:
 		return Settings.FrameRateLimit <= 0 ? LOCTEXT("NoLimit", "None")
 			: FText::Format(LOCTEXT("Fps", "{0} FPS"), FText::AsNumber(Settings.FrameRateLimit));
+	case EAquariaSetting::WindowMode:
+		return AquariaSettings::GetWindowModeName(Settings.WindowMode);
+	case EAquariaSetting::Resolution:
+	{
+		const FText Size = AquariaDisplay::FormatSize(AquariaDisplay::ResolveResolution(Settings, Screen));
+		if (Settings.WindowMode == EAquariaWindowMode::Borderless)
+		{
+			return FText::Format(LOCTEXT("ResolutionScreen", "The screen's: {0}"), Size);
+		}
+		if (Settings.Resolution == FIntPoint::ZeroValue)
+		{
+			return Settings.WindowMode == EAquariaWindowMode::Fullscreen ? FText::Format(LOCTEXT("ResolutionOwn", "{0} (the screen's)"), Size)
+				: FText::Format(LOCTEXT("ResolutionLargest", "{0} (the largest)"), Size);
+		}
+		return Size;
+	}
 	default:
 		return FText::GetEmpty();
 	}
 }
 
 FAquariaSettingsView AquariaSettingsView::Build(const FAquariaSettings& Settings, const TArray<FString>& LoadNotes, bool bAvailable, bool bWriteFailed,
-	bool bIntegratedGpu, bool bGraphicsApplied)
+	bool bIntegratedGpu, bool bGraphicsApplied, const FAquariaDisplayStatus& Display)
 {
 	using namespace AquariaSettingsViewImpl;
 	FAquariaSettingsView View;
@@ -173,8 +196,18 @@ FAquariaSettingsView AquariaSettingsView::Build(const FAquariaSettings& Settings
 	View.Sections.Add(MakeSection(Settings, LOCTEXT("Sound", "Sound"),
 		{ EAquariaSetting::MasterVolume, EAquariaSetting::AmbienceVolume, EAquariaSetting::EquipmentVolume, EAquariaSetting::InterfaceVolume, EAquariaSetting::Mute }));
 	View.Sections.Add(MakeSection(Settings, LOCTEXT("Graphics", "Graphics"),
-		{ EAquariaSetting::GraphicsQuality, EAquariaSetting::AntiAliasing, EAquariaSetting::ResolutionScale, EAquariaSetting::FrameRateLimit, EAquariaSetting::VSync },
-		bIntegratedGpu));
+		{ EAquariaSetting::WindowMode, EAquariaSetting::Resolution, EAquariaSetting::GraphicsQuality, EAquariaSetting::AntiAliasing, EAquariaSetting::ResolutionScale,
+			EAquariaSetting::FrameRateLimit, EAquariaSetting::VSync },
+		bIntegratedGpu, Display.Screen));
+	if (bAvailable && Display.bPending)
+	{
+		View.bDisplayPending = true;
+		View.DisplaySecondsLeft = FMath::Max(0, Display.SecondsLeft);
+		View.DisplayQuestion = FText::Format(LOCTEXT("DisplayQuestion", "Keep this display? Unless you keep it, it goes back to {0} in {1} s."),
+			AquariaDisplay::Describe(Display.Kept), FText::AsNumber(FMath::Max(0, Display.SecondsLeft)));
+		View.KeepTooltip = LOCTEXT("KeepTip", "Keep the window and resolution as they are now.");
+		View.RevertTooltip = FText::Format(LOCTEXT("RevertTip", "Go back to {0} now."), AquariaDisplay::Describe(Display.Kept));
+	}
 	View.bCanReset = bAvailable && Settings != FAquariaSettings();
 	View.ResetTooltip = View.bCanReset
 		? LOCTEXT("ResetTip", "Put every setting back to its default.")
@@ -194,10 +227,12 @@ FAquariaSettingsView AquariaSettingsView::Build(const FAquariaSettings& Settings
 		View.Problems.Add(LOCTEXT("WriteFailed", "The settings could not be written to their file: they apply until the game closes."));
 	}
 	View.Notes.Add(LOCTEXT("NoteWhere", "Settings are kept for you on this computer, apart from saved games: loading a game does not change them."));
-	if (!bGraphicsApplied)
+	if (!bGraphicsApplied || !Display.bApplied)
 	{
-		View.Notes.Add(LOCTEXT("NoteGraphicsEditor", "The graphics settings apply when the game runs on its own: here (in the editor) they are kept but the editor's own are used."));
+		View.Notes.Add(LOCTEXT("NoteGraphicsEditor", "The graphics and window settings apply when the game runs on its own: here (in the editor) they are kept but the editor's own are used."));
 	}
+	View.Notes.Add(FText::Format(LOCTEXT("NoteDisplay", "A change to the window or resolution goes back by itself after {0} seconds unless you keep it, in case the screen cannot show it."),
+		FText::AsNumber(FMath::RoundToInt32(AquariaDisplay::ConfirmSeconds))));
 	View.Notes.Add(LOCTEXT("NoteAlways", "A fish dying, a part failing and a missed feeding are always said, in any aquarium of the room, whatever the message settings; a message you did not ask for waits until they have been on screen for the message time."));
 	return View;
 }

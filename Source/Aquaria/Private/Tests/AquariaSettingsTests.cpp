@@ -19,6 +19,7 @@
 #include "Misc/ScopeExit.h"
 #include "Scalability.h"
 #include "Serialization/JsonSerializer.h"
+#include "Settings/AquariaDisplay.h"
 #include "Settings/AquariaGraphics.h"
 #include "Settings/AquariaSettings.h"
 #include "Settings/AquariaSettingsSubsystem.h"
@@ -63,6 +64,8 @@ namespace AquariaSettingsTests
 		Settings.ResolutionScale = 80;
 		Settings.FrameRateLimit = 144;
 		Settings.bVSync = false;
+		Settings.WindowMode = EAquariaWindowMode::Windowed;
+		Settings.Resolution = FIntPoint(1600, 900);
 		return Settings;
 	}
 }
@@ -82,6 +85,7 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 		&& Defaults.EquipmentVolume == 1.0 && Defaults.InterfaceVolume == 1.0);
 	TestTrue(TEXT("...and the graphics chosen for the computer, at most 60 frames a second, in step with the screen (M28)"), Defaults.GraphicsQuality == EAquariaGraphicsQuality::Auto
 		&& Defaults.AntiAliasing == EAquariaAntiAliasing::Auto && Defaults.ResolutionScale == 0 && Defaults.FrameRateLimit == 60 && Defaults.bVSync);
+	TestTrue(TEXT("...in a borderless window at the largest resolution (M31)"), Defaults.WindowMode == EAquariaWindowMode::Borderless && Defaults.Resolution == FIntPoint::ZeroValue);
 
 	// Switches flip; values step on their grid and stop at their ends.
 	int32 Switches = 0;
@@ -226,6 +230,29 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 		GraphicsNotes.Reset();
 		AquariaSettings::Sanitize(WildGraphics, &GraphicsNotes);
 		TestTrue(TEXT("Auto scale and no limit are kept"), WildGraphics.ResolutionScale == 0 && WildGraphics.FrameRateLimit == 0 && GraphicsNotes.IsEmpty());
+
+		// The display (M31): an unknown window mode is borderless; a resolution must have both sides.
+		FAquariaSettings WildDisplay;
+		WildDisplay.WindowMode = static_cast<EAquariaWindowMode>(9);
+		WildDisplay.Resolution = FIntPoint(1600, 0);
+		TArray<FString> DisplayNotes;
+		AquariaSettings::Sanitize(WildDisplay, &DisplayNotes);
+		TestTrue(TEXT("An unknown window mode becomes borderless, a resolution without a height the largest"), WildDisplay.WindowMode == EAquariaWindowMode::Borderless
+			&& WildDisplay.Resolution == FIntPoint::ZeroValue && DisplayNotes.Num() == 2 && AnyContains(DisplayNotes, TEXT("window_mode is not a window mode"))
+			&& AnyContains(DisplayNotes, TEXT("resolution 1600x0 is not a resolution")));
+		for (const FIntPoint Bad : { FIntPoint(-1280, 720), FIntPoint(20000, 1080) })
+		{
+			FAquariaSettings Odd;
+			Odd.Resolution = Bad;
+			DisplayNotes.Reset();
+			AquariaSettings::Sanitize(Odd, &DisplayNotes);
+			TestTrue(FString::Printf(TEXT("%dx%d is not a resolution either"), Bad.X, Bad.Y), Odd.Resolution == FIntPoint::ZeroValue && DisplayNotes.Num() == 1);
+		}
+		FAquariaSettings Kept;
+		Kept.Resolution = FIntPoint(1024, 600);
+		DisplayNotes.Reset();
+		AquariaSettings::Sanitize(Kept, &DisplayNotes);
+		TestTrue(TEXT("...while one the screen may not offer is kept (Resolve settles it)"), Kept.Resolution == FIntPoint(1024, 600) && DisplayNotes.IsEmpty());
 	}
 
 	// Out-of-range values are brought back, and say so.
@@ -253,7 +280,8 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	// The file: every value comes back.
 	const FAquariaSettings Changed = MakeChanged();
 	const FString Json = AquariaSettings::ToJson(Changed);
-	TestTrue(TEXT("The file names its version and its values"), Json.Contains(TEXT("\"version\": 3")) && Json.Contains(TEXT("\"text_size\": \"larger\"")) && Json.Contains(TEXT("\"ui_scale\""))
+	TestTrue(TEXT("The file names its version and its values"), Json.Contains(TEXT("\"version\": 4")) && Json.Contains(TEXT("\"text_size\": \"larger\"")) && Json.Contains(TEXT("\"ui_scale\""))
+		&& Json.Contains(TEXT("\"window_mode\": \"windowed\"")) && Json.Contains(TEXT("\"resolution\": \"1600x900\""))
 		&& Json.Contains(TEXT("\"master_volume\"")) && Json.Contains(TEXT("\"muted\": true")) && Json.Contains(TEXT("\"graphics_quality\": \"medium\""))
 		&& Json.Contains(TEXT("\"anti_aliasing\": \"fxaa\"")) && Json.Contains(TEXT("\"resolution_scale\": 80")) && Json.Contains(TEXT("\"frame_rate_limit\": 144")) && Json.Contains(TEXT("\"vsync\": false")));
 	FAquariaSettings Read;
@@ -263,6 +291,8 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...without a note"), Notes.IsEmpty());
 	Notes.Reset();
 	TestTrue(TEXT("So do the defaults"), AquariaSettings::FromJson(AquariaSettings::ToJson(Defaults), Read, Notes) && Read == Defaults && Notes.IsEmpty());
+	TestTrue(TEXT("...the largest resolution written as a word"), AquariaSettings::ToJson(Defaults).Contains(TEXT("\"resolution\": \"largest\""))
+		&& AquariaSettings::ToJson(Defaults).Contains(TEXT("\"window_mode\": \"borderless\"")));
 
 	auto ReadOnly = [&](const TCHAR* Text, FAquariaSettings& Out, TArray<FString>& OutNotes)
 	{
@@ -276,8 +306,8 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...which says so"), Read == Defaults && AnyContains(Notes, TEXT("has no version")));
 	TestFalse(TEXT("Nor one with a broken version"), ReadOnly(TEXT("{ \"version\": 1.5 }"), Read, Notes) || ReadOnly(TEXT("{ \"version\": \"1\" }"), Read, Notes)
 		|| ReadOnly(TEXT("{ \"version\": 0 }"), Read, Notes));
-	TestFalse(TEXT("Nor one from a later game"), ReadOnly(TEXT("{ \"version\": 4, \"ui_scale\": 1.2 }"), Read, Notes));
-	TestTrue(TEXT("...which says so"), Read == Defaults && AnyContains(Notes, TEXT("is of version 4, from a later version")));
+	TestFalse(TEXT("Nor one from a later game"), ReadOnly(TEXT("{ \"version\": 5, \"ui_scale\": 1.2 }"), Read, Notes));
+	TestTrue(TEXT("...which says so"), Read == Defaults && AnyContains(Notes, TEXT("is of version 5, from a later version")));
 
 	TestTrue(TEXT("A file of this version missing values is used"), ReadOnly(TEXT("{ \"version\": 1, \"ui_scale\": 1.3, \"day_reports\": false }"), Read, Notes));
 	TestTrue(TEXT("...with what it has"), FMath::IsNearlyEqual(Read.UiScale, 1.3, 1e-9) && !Read.bDayReports);
@@ -294,8 +324,10 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...its settings kept"), FMath::IsNearlyEqual(Read.UiScale, 1.2, 1e-9) && Read.TextSize == EAquariaTextSize::Large && Read.bHighContrast && !Read.bGoalMessages);
 	TestTrue(TEXT("...and the sound at its defaults"), Read.MasterVolume == 0.8 && Read.AmbienceVolume == 1.0 && Read.EquipmentVolume == 1.0 && !Read.bMuted);
 	TestTrue(TEXT("...and the graphics at theirs"), Read.GraphicsQuality == EAquariaGraphicsQuality::Auto && Read.FrameRateLimit == 60 && Read.bVSync);
-	TestTrue(TEXT("Written again, it is version 3 with the sound and the graphics"), AquariaSettings::ToJson(Read).Contains(TEXT("\"version\": 3")) && AquariaSettings::ToJson(Read).Contains(TEXT("\"interface_volume\""))
-		&& AquariaSettings::ToJson(Read).Contains(TEXT("\"graphics_quality\": \"auto\"")));
+	TestTrue(TEXT("...and the display at its own"), Read.WindowMode == EAquariaWindowMode::Borderless && Read.Resolution == FIntPoint::ZeroValue);
+	TestTrue(TEXT("Written again, it is version 4 with the sound, the graphics and the display"), AquariaSettings::ToJson(Read).Contains(TEXT("\"version\": 4"))
+		&& AquariaSettings::ToJson(Read).Contains(TEXT("\"interface_volume\"")) && AquariaSettings::ToJson(Read).Contains(TEXT("\"graphics_quality\": \"auto\""))
+		&& AquariaSettings::ToJson(Read).Contains(TEXT("\"window_mode\": \"borderless\"")));
 
 	TestTrue(TEXT("A version 2 file missing the sound is used"), ReadOnly(TEXT("{ \"version\": 2, \"master_volume\": 0.3 }"), Read, Notes));
 	TestTrue(TEXT("...with what it has"), FMath::IsNearlyEqual(Read.MasterVolume, 0.3, 1e-9) && Read.AmbienceVolume == 1.0);
@@ -312,6 +344,22 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...a scale is rounded to a whole percent, a limit too high brought down"), Read.ResolutionScale == 73 && Read.FrameRateLimit == AquariaSettings::MaxFrameRateLimit
 		&& AnyContains(Notes, TEXT("resolution_scale 72.6 is not a whole number")) && AnyContains(Notes, TEXT("frame_rate_limit 1000 is outside")));
 	TestTrue(TEXT("...and the switch kept"), !Read.bVSync);
+	TestFalse(TEXT("...and a version 3 file, from before the display settings, notes nothing about them"), AnyContains(Notes, TEXT("window_mode")) || AnyContains(Notes, TEXT("resolution is")));
+
+	// Version 4 (M31): the window mode and the resolution, read and checked.
+	TestTrue(TEXT("A version 4 file with a window and a resolution is read"), ReadOnly(TEXT("{ \"version\": 4, \"window_mode\": \"fullscreen\", \"resolution\": \"2560x1440\" }"), Read, Notes)
+		&& Read.WindowMode == EAquariaWindowMode::Fullscreen && Read.Resolution == FIntPoint(2560, 1440));
+	TestTrue(TEXT("...and \"largest\" is (0, 0)"), ReadOnly(TEXT("{ \"version\": 4, \"window_mode\": \"windowed\", \"resolution\": \"largest\" }"), Read, Notes)
+		&& Read.WindowMode == EAquariaWindowMode::Windowed && Read.Resolution == FIntPoint::ZeroValue && !AnyContains(Notes, TEXT("window_mode")) && !AnyContains(Notes, TEXT("resolution is")));
+	for (const TCHAR* Bad : { TEXT("\"1920 x 1080\""), TEXT("\"1920X1080\""), TEXT("\"-1x5\""), TEXT("\"1920x\""), TEXT("\"x1080\""), TEXT("\"123456x1\""), TEXT("1920"), TEXT("\"screen\"") })
+	{
+		const FString File = FString::Printf(TEXT("{ \"version\": 4, \"window_mode\": \"maximised\", \"resolution\": %s }"), Bad);
+		TestTrue(FString::Printf(TEXT("A wrong window mode and resolution %s are read as the defaults, each noted"), Bad), ReadOnly(*File, Read, Notes)
+			&& Read.WindowMode == EAquariaWindowMode::Borderless && Read.Resolution == FIntPoint::ZeroValue
+			&& AnyContains(Notes, TEXT("window_mode is not one of borderless, fullscreen, windowed")) && AnyContains(Notes, TEXT("resolution is not WIDTHxHEIGHT")));
+	}
+	TestTrue(TEXT("A version 4 file without them notes both missing"), ReadOnly(TEXT("{ \"version\": 4 }"), Read, Notes) && AnyContains(Notes, TEXT("window_mode is missing"))
+		&& AnyContains(Notes, TEXT("resolution is missing")));
 
 	TestTrue(TEXT("A file with wrong values is used"), ReadOnly(TEXT("{ \"version\": 1, \"ui_scale\": \"big\", \"text_size\": \"huge\", \"high_contrast\": 1, \"camera_speed\": 7,"
 		" \"invert_camera_y\": true, \"reduced_motion\": false, \"message_seconds\": 12, \"day_reports\": true, \"goal_messages\": true, \"feeding_reports\": \"no\", \"wear_warnings\": true }"), Read, Notes));
@@ -672,8 +720,10 @@ bool FAquariaSettingsViewTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("...display, camera, messages, sound and graphics"), View.Sections[0].Title.ToString() == TEXT("Display") && View.Sections[1].Title.ToString() == TEXT("Camera")
 		&& View.Sections[2].Title.ToString() == TEXT("Messages") && View.Sections[3].Title.ToString() == TEXT("Sound") && View.Sections[4].Title.ToString() == TEXT("Graphics"));
-	TestTrue(TEXT("...of 3, 3, 5, 5 and 5 settings"), View.Sections[0].Rows.Num() == 3 && View.Sections[1].Rows.Num() == 3 && View.Sections[2].Rows.Num() == 5
-		&& View.Sections[3].Rows.Num() == 5 && View.Sections[4].Rows.Num() == 5);
+	TestTrue(TEXT("...of 3, 3, 5, 5 and 7 settings"), View.Sections[0].Rows.Num() == 3 && View.Sections[1].Rows.Num() == 3 && View.Sections[2].Rows.Num() == 5
+		&& View.Sections[3].Rows.Num() == 5 && View.Sections[4].Rows.Num() == 7);
+	TestTrue(TEXT("...the graphics starting with the window and the resolution (M31)"), View.Sections[4].Rows[0].Setting == EAquariaSetting::WindowMode
+		&& View.Sections[4].Rows[1].Setting == EAquariaSetting::Resolution);
 	TSet<EAquariaSetting> Shown;
 	for (const FAquariaSettingsSectionView& Section : View.Sections)
 	{
@@ -764,6 +814,39 @@ bool FAquariaSettingsViewTest::RunTest(const FString& Parameters)
 		Unlimited.FrameRateLimit = 0;
 		TestEqual(TEXT("No limit shows as None"), RowOf(AquariaSettingsView::Build(Unlimited, {}), EAquariaSetting::FrameRateLimit)->Value.ToString(), FString(TEXT("None")));
 	}
+	// The display (M31): the window mode by name; the resolution as it comes to on the screen.
+	TestTrue(TEXT("By default the window is borderless at the screen's resolution, which cannot be stepped"), RowOf(View, EAquariaSetting::WindowMode)->Value.ToString() == TEXT("Borderless")
+		&& RowOf(View, EAquariaSetting::Resolution)->Value.ToString() == FString(TEXT("The screen's: 1920 \u00D7 1080")) && !RowOf(View, EAquariaSetting::Resolution)->bCanDecrease
+		&& !RowOf(View, EAquariaSetting::Resolution)->bCanIncrease && !RowOf(View, EAquariaSetting::WindowMode)->bCanDecrease && RowOf(View, EAquariaSetting::WindowMode)->bCanIncrease);
+	{
+		const FAquariaSettingsView Windowed = AquariaSettingsView::Build(MakeChanged(), {});
+		TestTrue(TEXT("A chosen window shows its size, and steps either way"), RowOf(Windowed, EAquariaSetting::WindowMode)->Value.ToString() == TEXT("Windowed")
+			&& RowOf(Windowed, EAquariaSetting::Resolution)->Value.ToString() == FString(TEXT("1600 \u00D7 900")) && RowOf(Windowed, EAquariaSetting::Resolution)->bCanDecrease
+			&& !RowOf(Windowed, EAquariaSetting::Resolution)->bCanIncrease);
+		FAquariaSettings Largest;
+		Largest.WindowMode = EAquariaWindowMode::Fullscreen;
+		FAquariaScreen Screen;
+		Screen.Desktop = FIntPoint(2560, 1440);
+		FAquariaDisplayStatus Status;
+		Status.Screen = Screen;
+		const FAquariaSettingsView OnLarge = AquariaSettingsView::Build(Largest, {}, true, false, false, true, Status);
+		TestEqual(TEXT("The largest in Fullscreen is the screen's own, on the screen given"), RowOf(OnLarge, EAquariaSetting::Resolution)->Value.ToString(),
+			FString(TEXT("2560 \u00D7 1440 (the screen's)")));
+		Largest.WindowMode = EAquariaWindowMode::Windowed;
+		TestEqual(TEXT("...in Windowed, the largest window"), RowOf(AquariaSettingsView::Build(Largest, {}, true, false, false, true, Status), EAquariaSetting::Resolution)->Value.ToString(),
+			FString(TEXT("1920 \u00D7 1200 (the largest)")));
+		TestFalse(TEXT("Nothing waits to be kept"), OnLarge.bDisplayPending || !OnLarge.DisplayQuestion.IsEmpty());
+		Status.bPending = true;
+		Status.SecondsLeft = 12;
+		Status.Kept.Mode = EAquariaWindowMode::Borderless;
+		Status.Kept.Size = FIntPoint(2560, 1440);
+		const FAquariaSettingsView Waiting = AquariaSettingsView::Build(Largest, {}, true, false, false, true, Status);
+		TestTrue(TEXT("A change waiting to be kept asks, saying what it goes back to and when"), Waiting.bDisplayPending && Waiting.DisplaySecondsLeft == 12
+			&& Waiting.DisplayQuestion.ToString() == FString(TEXT("Keep this display? Unless you keep it, it goes back to Borderless, 2560 \u00D7 1440 in 12 s.")));
+		TestTrue(TEXT("...each answer with a tooltip"), !Waiting.KeepTooltip.IsEmpty() && Waiting.RevertTooltip.ToString().Contains(TEXT("Go back to Borderless")));
+		TestFalse(TEXT("...not without a game instance to keep it"), AquariaSettingsView::Build(Largest, {}, false, false, false, true, Status).bDisplayPending);
+	}
+	TestTrue(TEXT("The notes say a display change goes back unless kept"), AnyContains(View.Notes, TEXT("goes back by itself after 15 seconds")));
 	TestFalse(TEXT("Where the graphics settings apply, nothing is said about the editor"), AnyContains(View.Notes, TEXT("in the editor")));
 	TestTrue(TEXT("...where they do not (the editor), the panel says so"), AnyContains(AquariaSettingsView::Build(FAquariaSettings(), {}, true, false, false, /*bGraphicsApplied*/ false).Notes,
 		TEXT("in the editor")));
@@ -777,6 +860,238 @@ bool FAquariaSettingsViewTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Without a game instance the settings cannot be changed, and it says so"), !Unavailable.bCanReset && AnyContains(Unavailable.Problems, TEXT("cannot be changed here")));
 	const FAquariaSettingsView Unwritten = AquariaSettingsView::Build(Large, {}, true, true);
 	TestTrue(TEXT("A failed write is shown"), Unwritten.Problems.Num() == 1 && AnyContains(Unwritten.Problems, TEXT("they apply until the game closes")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSettingsDisplayTest, "Aquaria.Settings.Display", AquariaTest::Flags)
+
+bool FAquariaSettingsDisplayTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSettingsTests;
+	auto Sizes = [](std::initializer_list<FIntPoint> List) { return TArray<FIntPoint>(List); };
+	auto Text = [](const TArray<FIntPoint>& List)
+	{
+		TArray<FString> Parts;
+		for (const FIntPoint Size : List)
+		{
+			Parts.Add(AquariaDisplay::ToText(Size));
+		}
+		return FString::Join(Parts, TEXT(" "));
+	};
+
+	// The default screen (1920 x 1080, listing none): the engine then takes only the screen's own
+	// for Fullscreen; a window can be any size.
+	const FAquariaScreen Default;
+	TestEqual(TEXT("Fullscreen offers only the screen's own on a screen listing none"),
+		Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Fullscreen, Default)), FString(TEXT("1920x1080")));
+	TestEqual(TEXT("A window must fit within 90% of the screen (1728 x 972)"),
+		Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Windowed, Default)), FString(TEXT("1280x720 1280x800 1366x768 1440x900 1600x900")));
+	TestTrue(TEXT("Borderless offers none: it is the screen's"), AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Borderless, Default).IsEmpty());
+	// The same screen listing the common resolutions, as a graphics card does.
+	FAquariaScreen Listing;
+	Listing.Modes = TArray<FIntPoint>(AquariaDisplay::GetCommonResolutions());
+	TestEqual(TEXT("Fullscreen offers what it lists up to its own, which is last"),
+		Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Fullscreen, Listing)), FString(TEXT("1280x720 1280x800 1366x768 1440x900 1600x900 1680x1050 1920x1080")));
+	TestEqual(TEXT("...and a window the same as before"), Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Windowed, Listing)),
+		Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Windowed, Default)));
+
+	// A screen that lists its own: duplicates and sizes below 1280 x 720 or above the screen go.
+	FAquariaScreen Large;
+	Large.Desktop = FIntPoint(2560, 1440);
+	Large.Modes = Sizes({ { 3840, 2160 }, { 800, 600 }, { 1920, 1080 }, { 1024, 768 }, { 2560, 1440 }, { 1280, 720 }, { 1920, 1080 } });
+	TestEqual(TEXT("Fullscreen offers what the screen lists, from 1280 x 720 up to its own"),
+		Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Fullscreen, Large)), FString(TEXT("1280x720 1920x1080 2560x1440")));
+	TestEqual(TEXT("A window may be any size that fits: the listed and the common ones"),
+		Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Windowed, Large)), FString(TEXT("1280x720 1280x800 1366x768 1440x900 1600x900 1680x1050 1920x1080 1920x1200")));
+	FAquariaScreen Small;
+	Small.Desktop = FIntPoint(1366, 768);
+	Small.Modes = { FIntPoint(1280, 720), FIntPoint(1366, 768) };
+	TestEqual(TEXT("On a small screen Fullscreen still offers its own"), Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Fullscreen, Small)), FString(TEXT("1280x720 1366x768")));
+	TestEqual(TEXT("...and a window the one size that fits"), Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Windowed, Small)), FString(TEXT("1229x691")));
+	FAquariaScreen None;
+	None.Desktop = FIntPoint::ZeroValue;
+	TestTrue(TEXT("A screen of no size offers nothing"), AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Fullscreen, None).IsEmpty()
+		&& AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Windowed, None).IsEmpty());
+
+	// What the settings come to.
+	auto At = [](EAquariaWindowMode Mode, FIntPoint Resolution)
+	{
+		FAquariaSettings Settings;
+		Settings.WindowMode = Mode;
+		Settings.Resolution = Resolution;
+		return Settings;
+	};
+	TestEqual(TEXT("Borderless is the screen's, whatever the resolution"), AquariaDisplay::ToText(AquariaDisplay::ResolveResolution(At(EAquariaWindowMode::Borderless, FIntPoint(1280, 720)), Large)), AquariaDisplay::ToText(FIntPoint(2560, 1440)));
+	TestEqual(TEXT("The largest in Fullscreen is the screen's own"), AquariaDisplay::ToText(AquariaDisplay::ResolveResolution(At(EAquariaWindowMode::Fullscreen, FIntPoint::ZeroValue), Large)), AquariaDisplay::ToText(FIntPoint(2560, 1440)));
+	TestEqual(TEXT("...in Windowed, the largest window that fits"), AquariaDisplay::ToText(AquariaDisplay::ResolveResolution(At(EAquariaWindowMode::Windowed, FIntPoint::ZeroValue), Large)), AquariaDisplay::ToText(FIntPoint(1920, 1200)));
+	TestEqual(TEXT("A resolution offered is used"), AquariaDisplay::ToText(AquariaDisplay::ResolveResolution(At(EAquariaWindowMode::Fullscreen, FIntPoint(1920, 1080)), Large)), AquariaDisplay::ToText(FIntPoint(1920, 1080)));
+	TestEqual(TEXT("One the screen does not offer becomes the nearest in area"), AquariaDisplay::ToText(AquariaDisplay::ResolveResolution(At(EAquariaWindowMode::Fullscreen, FIntPoint(2560, 1440)), Default)), AquariaDisplay::ToText(FIntPoint(1920, 1080)));
+	TestEqual(TEXT("...a small one the smallest"), AquariaDisplay::ToText(AquariaDisplay::ResolveResolution(At(EAquariaWindowMode::Windowed, FIntPoint(1000, 700)), Default)), AquariaDisplay::ToText(FIntPoint(1280, 720)));
+	const FAquariaDisplayPlan Plan = AquariaDisplay::Resolve(At(EAquariaWindowMode::Windowed, FIntPoint(1600, 900)), Default);
+	TestTrue(TEXT("The plan is the mode and the size"), Plan.Mode == EAquariaWindowMode::Windowed && Plan.Size == FIntPoint(1600, 900));
+	TestEqual(TEXT("...said with a times sign, without grouping"), AquariaDisplay::Describe(Plan).ToString(), FString(TEXT("Windowed, 1600 \u00D7 900")));
+
+	// Stepping: the window mode in its order, the resolution through the choices.
+	FAquariaSettings Settings;
+	TestFalse(TEXT("Borderless has no resolution to step"), AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, 1, Default)
+		|| AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, -1, Default));
+	TestFalse(TEXT("Borderless is the first window mode"), AquariaSettings::CanStep(Settings, EAquariaSetting::WindowMode, -1));
+	TestTrue(TEXT("The window mode steps to Fullscreen"), AquariaSettings::Step(Settings, EAquariaSetting::WindowMode, 1) && Settings.WindowMode == EAquariaWindowMode::Fullscreen);
+	TestFalse(TEXT("On a screen listing none, its own is all Fullscreen offers"), AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, 1, Default)
+		|| AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, -1, Default));
+	TestFalse(TEXT("At the screen's own, the resolution cannot go up"), AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, 1, Listing));
+	TestTrue(TEXT("...it goes down to the next offered"), AquariaSettings::Step(Settings, EAquariaSetting::Resolution, -1, Listing) && Settings.Resolution == FIntPoint(1680, 1050));
+	int32 Steps = 0;
+	while (AquariaSettings::Step(Settings, EAquariaSetting::Resolution, -1, Listing) && Steps < 20)
+	{
+		++Steps;
+	}
+	TestTrue(TEXT("...down to 1280 x 720 in five more"), Steps == 5 && Settings.Resolution == FIntPoint(1280, 720));
+	Steps = 0;
+	while (AquariaSettings::Step(Settings, EAquariaSetting::Resolution, 1, Listing) && Steps < 20)
+	{
+		++Steps;
+	}
+	TestTrue(TEXT("...and up again in six to the largest, kept as (0, 0)"), Steps == 6 && Settings.Resolution == FIntPoint::ZeroValue);
+	Settings.Resolution = FIntPoint(2560, 1440);
+	TestTrue(TEXT("A resolution from another screen steps from the one it comes to"), AquariaSettings::Step(Settings, EAquariaSetting::Resolution, -1, Listing) && Settings.Resolution == FIntPoint(1680, 1050));
+	TestTrue(TEXT("The window mode steps to Windowed, the last"), AquariaSettings::Step(Settings, EAquariaSetting::WindowMode, 1) && Settings.WindowMode == EAquariaWindowMode::Windowed
+		&& !AquariaSettings::CanStep(Settings, EAquariaSetting::WindowMode, 1));
+	TestEqual(TEXT("...where 1680 x 1050 does not fit: the nearest window that does"), AquariaDisplay::ToText(AquariaDisplay::ResolveResolution(Settings, Default)), AquariaDisplay::ToText(FIntPoint(1600, 900)));
+	TestTrue(TEXT("...the largest window already, so it cannot go up; down goes to the next window"), !AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, 1, Default)
+		&& AquariaSettings::Step(Settings, EAquariaSetting::Resolution, -1, Default) && Settings.Resolution == FIntPoint(1440, 900));
+	TestTrue(TEXT("...and up again the largest window, (0, 0)"), AquariaSettings::Step(Settings, EAquariaSetting::Resolution, 1, Default) && Settings.Resolution == FIntPoint::ZeroValue);
+	TestFalse(TEXT("Neither the window mode nor the resolution is a switch"), AquariaSettings::IsSwitch(EAquariaSetting::WindowMode) || AquariaSettings::IsSwitch(EAquariaSetting::Resolution));
+
+	// The file's form of a resolution.
+	FIntPoint Parsed;
+	TestTrue(TEXT("1920x1080 reads"), AquariaDisplay::ParseText(TEXT("1920x1080"), Parsed) && Parsed == FIntPoint(1920, 1080));
+	TestTrue(TEXT("largest reads as (0, 0)"), AquariaDisplay::ParseText(TEXT("largest"), Parsed) && Parsed == FIntPoint::ZeroValue);
+	for (const TCHAR* Bad : { TEXT("1920 x 1080"), TEXT("1920X1080"), TEXT("-1x5"), TEXT("1920x"), TEXT("x1080"), TEXT("123456x1"), TEXT("1920x1080x2"), TEXT(""), TEXT("Largest") })
+	{
+		TestFalse(FString::Printf(TEXT("\"%s\" does not read"), Bad), AquariaDisplay::ParseText(Bad, Parsed));
+	}
+	TestTrue(TEXT("Each is written back the same"), AquariaDisplay::ToText(FIntPoint(1920, 1080)) == TEXT("1920x1080") && AquariaDisplay::ToText(FIntPoint::ZeroValue) == TEXT("largest"));
+
+	// The wait to keep a change.
+	FAquariaDisplayConfirm Confirm;
+	TestTrue(TEXT("Nothing waits at first"), !Confirm.IsPending() && Confirm.GetSecondsLeft(0.0) == 0 && !Confirm.HasExpired(1.0e9));
+	const FAquariaSettings Kept = At(EAquariaWindowMode::Borderless, FIntPoint::ZeroValue);
+	Confirm.Start(Kept, 100.0);
+	TestTrue(TEXT("A change waits 15 s"), Confirm.IsPending() && Confirm.GetSecondsLeft(100.0) == 15 && Confirm.GetSecondsLeft(100.2) == 15 && Confirm.GetSecondsLeft(114.5) == 1);
+	TestTrue(TEXT("...and then is up"), !Confirm.HasExpired(114.99) && Confirm.HasExpired(115.0) && Confirm.GetSecondsLeft(116.0) == 0);
+	Confirm.Start(At(EAquariaWindowMode::Fullscreen, FIntPoint(1600, 900)), 110.0);
+	TestTrue(TEXT("A second change restarts the time but goes back to the first kept"), Confirm.GetSecondsLeft(110.0) == 15 && !Confirm.HasExpired(124.0)
+		&& AquariaDisplay::IsSameDisplay(Confirm.GetKept(), Kept));
+	Confirm.Clear();
+	TestTrue(TEXT("Cleared, nothing waits"), !Confirm.IsPending() && !Confirm.HasExpired(1.0e9));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSettingsDisplaySubsystemTest, "Aquaria.Settings.DisplaySubsystem", AquariaTest::Flags)
+
+bool FAquariaSettingsDisplaySubsystemTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSettingsTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSettingsSubsystem* Subsystem = UAquariaSettingsSubsystem::Find(World.Get());
+	if (!TestNotNull(TEXT("The game instance keeps the settings"), Subsystem))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SettingsTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	Subsystem->SetDirectoryOverride(Directory);
+
+	TestFalse(TEXT("In a test, without hooks, the display does not apply"), Subsystem->AppliesDisplay());
+	TestTrue(TEXT("...so a change does not wait to be kept"), Subsystem->StepSetting(EAquariaSetting::WindowMode, 1) && !Subsystem->IsDisplayPending()
+		&& Subsystem->GetSettings().WindowMode == EAquariaWindowMode::Fullscreen);
+	TestTrue(TEXT("...and is written at once"), Subsystem->ResetToDefaults());
+
+	// Hooks: the plans applied, and a clock of our own.
+	TArray<FAquariaDisplayPlan> Applied;
+	double Now = 1000.0;
+	FAquariaDisplayTestHooks Hooks;
+	Hooks.Apply = [&Applied](const FAquariaDisplayPlan& Plan, AquariaDisplay::EApply How) { Applied.Add(Plan); };
+	Hooks.Now = [&Now]() { return Now; };
+	// A 1920 x 1080 screen listing the common resolutions, as a graphics card does.
+	Hooks.Screen.Modes = TArray<FIntPoint>(AquariaDisplay::GetCommonResolutions());
+	Subsystem->SetDisplayTestHooks(Hooks);
+	int32 Reverts = 0;
+	FAquariaDisplayPlan RevertedTo;
+	const FDelegateHandle RevertHandle = Subsystem->OnDisplayReverted.AddLambda([&](const FAquariaDisplayPlan& Kept) { ++Reverts; RevertedTo = Kept; });
+	auto FileSettings = [&]()
+	{
+		FString Written;
+		FAquariaSettings FromFile;
+		TArray<FString> Notes;
+		FFileHelper::LoadFileToString(Written, *Subsystem->GetFilePath());
+		AquariaSettings::FromJson(Written, FromFile, Notes);
+		return FromFile;
+	};
+	auto PlanOf = [](EAquariaWindowMode Mode, FIntPoint Size)
+	{
+		FAquariaDisplayPlan Plan;
+		Plan.Mode = Mode;
+		Plan.Size = Size;
+		return Plan;
+	};
+	const FAquariaDisplayPlan Borderless = PlanOf(EAquariaWindowMode::Borderless, FIntPoint(1920, 1080));
+
+	TestTrue(TEXT("With hooks the display applies, on their screen"), Subsystem->AppliesDisplay() && Subsystem->GetScreen() == Hooks.Screen);
+	TestTrue(TEXT("Fullscreen is tried"), Subsystem->StepSetting(EAquariaSetting::WindowMode, 1) && Applied.Num() == 1 && Applied.Last() == PlanOf(EAquariaWindowMode::Fullscreen, FIntPoint(1920, 1080)));
+	TestTrue(TEXT("...and waits 15 s to be kept, else back to borderless"), Subsystem->IsDisplayPending() && Subsystem->GetDisplaySecondsLeft() == 15 && Subsystem->GetKeptDisplay() == Borderless);
+	TestTrue(TEXT("...the file still holding borderless"), FileSettings().WindowMode == EAquariaWindowMode::Borderless);
+	Now += 5.0;
+	TestTrue(TEXT("A lower resolution is tried"), Subsystem->StepSetting(EAquariaSetting::Resolution, -1) && Applied.Last() == PlanOf(EAquariaWindowMode::Fullscreen, FIntPoint(1680, 1050)));
+	TestTrue(TEXT("...the time restarted, still going back to borderless"), Subsystem->GetDisplaySecondsLeft() == 15 && Subsystem->GetKeptDisplay() == Borderless);
+	TestTrue(TEXT("Another setting meanwhile is written"), Subsystem->StepSetting(EAquariaSetting::UiScale, 1) && FMath::IsNearlyEqual(FileSettings().UiScale, 1.1, 1e-9));
+	TestTrue(TEXT("...with the kept display, not the one tried"), FileSettings().WindowMode == EAquariaWindowMode::Borderless && Applied.Num() == 2);
+	int32 Changes = 0;
+	const FDelegateHandle ChangeHandle = Subsystem->OnSettingsChanged.AddLambda([&](const FAquariaSettings&) { ++Changes; });
+	TestTrue(TEXT("Keep keeps it"), Subsystem->KeepDisplay() && !Subsystem->IsDisplayPending() && Subsystem->GetDisplaySecondsLeft() == 0 && Changes == 1);
+	TestTrue(TEXT("...in the file"), FileSettings().WindowMode == EAquariaWindowMode::Fullscreen && FileSettings().Resolution == FIntPoint(1680, 1050));
+	TestFalse(TEXT("Keep with nothing waiting does nothing"), Subsystem->KeepDisplay() || Subsystem->RevertDisplay());
+
+	TestTrue(TEXT("Windowed is tried"), Subsystem->StepSetting(EAquariaSetting::WindowMode, 1) && Applied.Last() == PlanOf(EAquariaWindowMode::Windowed, FIntPoint(1600, 900)));
+	Now += 14.9;
+	TestFalse(TEXT("...not back before its time"), Subsystem->CheckDisplayConfirm() || !Subsystem->IsDisplayPending());
+	TestEqual(TEXT("...with a second left"), Subsystem->GetDisplaySecondsLeft(), 1);
+	Now += 0.1;
+	TestTrue(TEXT("...back by itself when it is up"), Subsystem->CheckDisplayConfirm() && !Subsystem->IsDisplayPending());
+	TestTrue(TEXT("...to the display kept"), Subsystem->GetSettings().WindowMode == EAquariaWindowMode::Fullscreen && Subsystem->GetSettings().Resolution == FIntPoint(1680, 1050)
+		&& Applied.Last() == PlanOf(EAquariaWindowMode::Fullscreen, FIntPoint(1680, 1050)));
+	TestTrue(TEXT("...which is said"), Reverts == 1 && RevertedTo == PlanOf(EAquariaWindowMode::Fullscreen, FIntPoint(1680, 1050)));
+	TestTrue(TEXT("...the file unchanged"), FileSettings().WindowMode == EAquariaWindowMode::Fullscreen);
+
+	TestTrue(TEXT("Borderless is tried"), Subsystem->StepSetting(EAquariaSetting::WindowMode, -1) && Subsystem->IsDisplayPending());
+	TestTrue(TEXT("Back at the display kept, nothing waits"), Subsystem->StepSetting(EAquariaSetting::WindowMode, 1) && !Subsystem->IsDisplayPending()
+		&& Applied.Last() == PlanOf(EAquariaWindowMode::Fullscreen, FIntPoint(1680, 1050)));
+	TestTrue(TEXT("Go back answers a change at once"), Subsystem->StepSetting(EAquariaSetting::Resolution, 1) && Subsystem->RevertDisplay() && !Subsystem->IsDisplayPending()
+		&& Subsystem->GetSettings().Resolution == FIntPoint(1680, 1050) && Reverts == 1);
+	const int32 AppliedBefore = Applied.Num();
+	FAquariaSettings SamePlan = Subsystem->GetSettings();
+	SamePlan.WindowMode = EAquariaWindowMode::Borderless;
+	SamePlan.Resolution = FIntPoint(1280, 720);
+	Subsystem->SetSettings(SamePlan);
+	TestTrue(TEXT("Borderless with another resolution waits like any change"), Subsystem->IsDisplayPending() && Applied.Num() == AppliedBefore + 1);
+	FAquariaSettings SameAgain = Subsystem->GetSettings();
+	SameAgain.Resolution = FIntPoint(1600, 900);
+	TestTrue(TEXT("...but a resolution that changes nothing in borderless is not tried again"), Subsystem->SetSettings(SameAgain) && Applied.Num() == AppliedBefore + 1);
+	TestTrue(TEXT("A reset that changes nothing on screen leaves the change waiting"), Subsystem->ResetToDefaults() && Subsystem->IsDisplayPending() && Subsystem->KeepDisplay());
+	TestTrue(TEXT("...and kept, the file holds the defaults"), FileSettings() == FAquariaSettings());
+
+	// Before the world (and its game instance) goes: the hooks hold this test's locals.
+	Subsystem->OnSettingsChanged.Remove(ChangeHandle);
+	Subsystem->OnDisplayReverted.Remove(RevertHandle);
+	Subsystem->SetDisplayTestHooks({});
+	Subsystem->SetDirectoryOverride(FString());
+	World.End(*this);
 	return true;
 }
 

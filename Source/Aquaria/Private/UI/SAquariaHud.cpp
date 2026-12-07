@@ -495,7 +495,7 @@ namespace AquariaHudImpl
 
 	const TCHAR* FocusPartName(int32 Part)
 	{
-		static const TCHAR* Names[] = { TEXT("status"), TEXT("items"), TEXT("panel"), TEXT("toolbar") };
+		static const TCHAR* Names[] = { TEXT("status"), TEXT("items"), TEXT("panel"), TEXT("toolbar"), TEXT("display") };
 		return Part >= 0 && Part < static_cast<int32>(UE_ARRAY_COUNT(Names)) ? Names[Part] : TEXT("?");
 	}
 
@@ -755,6 +755,20 @@ FAquariaHudAction FAquariaHudAction::MakeResetSettings()
 	return Action;
 }
 
+FAquariaHudAction FAquariaHudAction::MakeKeepDisplay()
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::KeepDisplay;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeRevertDisplay()
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::RevertDisplay;
+	return Action;
+}
+
 FAquariaHudAction FAquariaHudAction::MakeReplaceFeeder(const FGuid& InFeederId, FName InModelId)
 {
 	FAquariaHudAction Action;
@@ -958,6 +972,11 @@ void SAquariaHud::Construct(const FArguments& InArgs, FAquariaHudCallbacks InCal
 		[
 			SAssignNew(FocusHintSlot, SBox).MaxDesiredWidth(FeedbackWidth).Visibility(EVisibility::Collapsed)
 		]
+		// A display change waiting to be kept (M31), over everything: it must be answerable whatever is shown.
+		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center).Padding(Margin)
+		[
+			SAssignNew(DisplaySlot, SBox).MaxDesiredWidth(PanelWidth).Visibility(EVisibility::Collapsed)
+		]
 		]
 	];
 	Rebuild();
@@ -1120,7 +1139,7 @@ EActiveTimerReturnType SAquariaHud::HandleDeferredRebuild(double InCurrentTime, 
 
 void SAquariaHud::Rebuild()
 {
-	if (!StatusSlot || !ToolbarSlot || !PanelSlot || !ItemsSlot || !FeedbackSlot)
+	if (!StatusSlot || !ToolbarSlot || !PanelSlot || !ItemsSlot || !FeedbackSlot || !DisplaySlot)
 	{
 		return;
 	}
@@ -1134,6 +1153,7 @@ void SAquariaHud::Rebuild()
 		ToolbarSignature = FPartSignature();
 		PanelSignature = FPartSignature();
 		ItemsSignature = FPartSignature();
+		DisplaySignature = FPartSignature();
 	}
 	if (Scaler)
 	{
@@ -1145,6 +1165,7 @@ void SAquariaHud::Rebuild()
 	PanelSlot->SetWidthOverride(PanelWidthNow);
 	ItemsSlot->SetWidthOverride(AquariaHudStyle::Scaled(AquariaHudStyle::ItemPanelWidth));
 	FeedbackSlot->SetMaxDesiredWidth(AquariaHudStyle::Scaled(AquariaHudStyle::FeedbackWidth));
+	DisplaySlot->SetMaxDesiredWidth(AquariaHudStyle::Scaled(AquariaHudStyle::PanelWidth));
 	const EVisibility Shown = State.bHidden ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
 	StatusSlot->SetVisibility(Shown);
 	ToolbarSlot->SetVisibility(Shown);
@@ -1230,6 +1251,21 @@ void SAquariaHud::Rebuild()
 				AquariaHudStyle::MakeText(State.Feedback, 10)
 			])
 		: SNullWidget::NullWidget);
+
+	// Shown even with the interface hidden: unanswered, the display goes back by itself.
+	const bool bDisplayQuestion = State.Settings.bDisplayPending;
+	DisplaySlot->SetVisibility(bDisplayQuestion ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed);
+	if (bDisplayQuestion)
+	{
+		BuildKeys.Reset();
+		const TSharedRef<SWidget> Question = BuildDisplayQuestion();
+		UpdatePart(DisplaySlot, Question, DisplaySignature);
+	}
+	else
+	{
+		DisplaySlot->SetContent(SNullWidget::NullWidget);
+		DisplaySignature = FPartSignature();
+	}
 
 	// Keyboard navigation (M25) stays on the same button through a rebuild, by its id.
 	if (bKeyboardNavigating)
@@ -1474,6 +1510,12 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 		break;
 	case EKind::ResetSettings:
 		if (Callbacks.ResetSettings) { Callbacks.ResetSettings(); }
+		break;
+	case EKind::KeepDisplay:
+		if (Callbacks.KeepDisplay) { Callbacks.KeepDisplay(); }
+		break;
+	case EKind::RevertDisplay:
+		if (Callbacks.RevertDisplay) { Callbacks.RevertDisplay(); }
 		break;
 	}
 	if (Action.bNeedsConfirmation)
@@ -3182,6 +3224,30 @@ TSharedRef<SWidget> SAquariaHud::BuildTanksPanel()
 	return Box;
 }
 
+TSharedRef<SWidget> SAquariaHud::BuildDisplayQuestion()
+{
+	using namespace AquariaHudStyle;
+	const FAquariaSettingsView& View = State.Settings;
+	return SNew(SBorder)
+		.BorderImage(CardBrush())
+		.OnMouseButtonDown_Static(&BlockClick)
+		.Padding(FMargin(12.0f, 10.0f))
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()[MakeText(View.DisplayQuestion, 10, Advice, false, true)]
+			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 8.0f, 0.0f, 0.0f))
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.0f)
+				+ SHorizontalBox::Slot().AutoWidth()[BuildActionButton(LOCTEXT("KeepDisplay", "Keep"), View.KeepTooltip, FAquariaHudAction::MakeKeepDisplay(), true, true)]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+				[
+					BuildActionButton(LOCTEXT("RevertDisplay", "Go back"), View.RevertTooltip, FAquariaHudAction::MakeRevertDisplay(), false, true)
+				]
+			]
+		];
+}
+
 TSharedRef<SWidget> SAquariaHud::BuildSettingsPanel()
 {
 	using namespace AquariaHudStyle;
@@ -3192,6 +3258,7 @@ TSharedRef<SWidget> SAquariaHud::BuildSettingsPanel()
 		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
 	};
 
+	// A display change waiting to be kept is asked in the middle of the screen (BuildDisplayQuestion).
 	for (const FText& Problem : View.Problems)
 	{
 		Add(MakeText(Problem, 9, Advice), 2.0f);
@@ -3478,7 +3545,8 @@ TArray<SAquariaHud::FFocusable> SAquariaHud::CollectFocusables() const
 		return Out;
 	}
 	// Reading order: the strip, construction's items on the left, the panel on the right, the toolbar.
-	const TPair<EFocusPart, TSharedPtr<SBox>> Parts[] = {
+	// The display question (M31) first: it is answered or goes back by itself.
+	const TPair<EFocusPart, TSharedPtr<SBox>> Parts[] = { { EFocusPart::Display, DisplaySlot },
 		{ EFocusPart::Status, StatusSlot }, { EFocusPart::Items, ItemsSlot }, { EFocusPart::Panel, PanelSlot }, { EFocusPart::Toolbar, ToolbarSlot } };
 	for (const TPair<EFocusPart, TSharedPtr<SBox>>& Part : Parts)
 	{
@@ -3561,6 +3629,11 @@ void SAquariaHud::RestoreKeyboardFocus()
 
 const SAquariaHud::FFocusable* SAquariaHud::FindEntryControl(const TArray<FFocusable>& Controls) const
 {
+	// A display change waiting to be kept: its Keep first.
+	if (const FFocusable* Found = Controls.FindByPredicate([](const FFocusable& Control) { return Control.Part == EFocusPart::Display; }))
+	{
+		return Found;
+	}
 	if (PanelScroll)
 	{
 		// The panel's body is its scroll box; its Close sits beside the title, above it.

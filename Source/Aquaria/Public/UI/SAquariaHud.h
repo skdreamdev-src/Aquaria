@@ -198,7 +198,11 @@ struct AQUARIA_API FAquariaHudAction
 		/** Turn the camera to its next view (M25). */
 		NextCameraView,
 		/** Start or stop the camera's drift (M25). */
-		ToggleCameraDrift
+		ToggleCameraDrift,
+		/** Keep the display change waiting to be kept (M31). */
+		KeepDisplay,
+		/** Go back to the display last kept (M31). */
+		RevertDisplay
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -294,6 +298,9 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeChangeSetting(EAquariaSetting Setting, int32 Direction);
 	/** Resetting undoes every setting at once, so it asks for confirmation. */
 	static FAquariaHudAction MakeResetSettings();
+	/** Keeping is itself the answer to a question: no confirmation. */
+	static FAquariaHudAction MakeKeepDisplay();
+	static FAquariaHudAction MakeRevertDisplay();
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -347,6 +354,8 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void()> ResetSettings;
 	TFunction<void()> NextCameraView;
 	TFunction<void()> ToggleCameraDrift;
+	TFunction<void()> KeepDisplay;
+	TFunction<void()> RevertDisplay;
 	/** A button's sound (M26): Click when one is used, Arm when one asks to be confirmed, Refuse when the keyboard presses one that cannot be used. */
 	TFunction<void(EAquariaSynthCue)> PlaySound;
 };
@@ -507,6 +516,8 @@ private:
 	TSharedRef<SWidget> BuildSpeciesPanel();
 	TSharedRef<SWidget> BuildTanksPanel();
 	TSharedRef<SWidget> BuildSettingsPanel();
+	/** A display change waiting to be kept (M31): the question and its two answers, in the middle of the screen. */
+	TSharedRef<SWidget> BuildDisplayQuestion();
 	TSharedRef<SWidget> BuildConstructionToolbar();
 	TSharedRef<SWidget> BuildItemPanel();
 	TSharedRef<SWidget> BuildPropertiesPanel();
@@ -527,7 +538,7 @@ private:
 	static TSharedRef<FAquariaHudFocusMeta> MakeFocusMeta(const FString& Id, const FText& Label, const FText& Description, const FAquariaHudAction& Action, bool bEnabled);
 
 	/** The parts keyboard navigation goes through, in reading order. */
-	enum class EFocusPart : uint8 { Status, Items, Panel, Toolbar, Count };
+	enum class EFocusPart : uint8 { Status, Items, Panel, Toolbar, Display, Count };
 	struct FFocusable
 	{
 		TSharedPtr<SWidget> Widget;
@@ -559,6 +570,8 @@ private:
 	TSharedPtr<SBox> PanelSlot;
 	TSharedPtr<SBox> ItemsSlot;
 	TSharedPtr<SBox> FeedbackSlot;
+	/** The display question (M31): shown whenever a change waits, the panel open or not, the interface hidden or not. */
+	TSharedPtr<SBox> DisplaySlot;
 	/** What the button the keyboard is on does (M25). */
 	TSharedPtr<SBox> FocusHintSlot;
 	/** Scales the whole widget (the interface size setting). */
@@ -578,6 +591,7 @@ private:
 	FPartSignature ToolbarSignature;
 	FPartSignature PanelSignature;
 	FPartSignature ItemsSignature;
+	FPartSignature DisplaySignature;
 	/** Keys noted while the current part is built. */
 	FString BuildKeys;
 	int32 ReplacementCount = 0;

@@ -902,6 +902,7 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
   - M28 (Phase 6): profiling and graphics settings, done. Presentation only (`TECHNICAL_ARCHITECTURE.md` §11, *Graphics settings and profiling*): the simulation and saves are unchanged; the settings file is version 3. Measured on this machine, the frame is limited by its integrated graphics chip, not by the simulation or the game thread. Phase 7 (packaging and release checks) follows.
   - M29 (Phase 7): packaging and Windows build verification, done (`TECHNICAL_ARCHITECTURE.md` §11, *Packaging*). The simulation is unchanged. Measured in a packaged game with four aquariums, the game thread takes 1.6 ms a frame paused and 2.2 ms at the fastest speed: the simulation costs about 0.6 ms.
   - M30 (Phase 7): save compatibility, done. Golden files: a real save of every version from 1 to 16 and a real settings file of every version, each written by the last build of its version, load through today's migrations with every value they held unchanged (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*, *Golden files*).
+  - M31 (Phase 7): window mode and resolution settings, done (`TECHNICAL_ARCHITECTURE.md` §11, *Display settings*). The simulation and saves are unchanged; the settings file is version 4.
 - Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
 - Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
 

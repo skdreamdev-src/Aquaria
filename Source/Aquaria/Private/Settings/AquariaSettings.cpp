@@ -1,6 +1,7 @@
 #include "Settings/AquariaSettings.h"
 
 #include "Dom/JsonObject.h"
+#include "Settings/AquariaDisplay.h"
 #include "Policies/PrettyJsonPrintPolicy.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -77,8 +78,19 @@ namespace AquariaSettingsImpl
 		return false;
 	}
 
+	const TCHAR* WindowModeKey(EAquariaWindowMode Mode)
+	{
+		switch (Mode)
+		{
+		case EAquariaWindowMode::Fullscreen: return TEXT("fullscreen");
+		case EAquariaWindowMode::Windowed:   return TEXT("windowed");
+		default:                             return TEXT("borderless");
+		}
+	}
+
 	constexpr int32 QualityCount = static_cast<int32>(EAquariaGraphicsQuality::Epic) + 1;
 	constexpr int32 AntiAliasingCount = static_cast<int32>(EAquariaAntiAliasing::Off) + 1;
+	constexpr int32 WindowModeCount = static_cast<int32>(EAquariaWindowMode::Windowed) + 1;
 
 	/** A frame rate limit's place in order: no limit (0) is above every other. */
 	int64 FrameRateOrder(int32 Limit)
@@ -193,6 +205,9 @@ namespace AquariaSettingsImpl
 	const TCHAR* const KeyResolutionScale = TEXT("resolution_scale");
 	const TCHAR* const KeyFrameRateLimit = TEXT("frame_rate_limit");
 	const TCHAR* const KeyVSync = TEXT("vsync");
+	// Version 4 (M31).
+	const TCHAR* const KeyWindowMode = TEXT("window_mode");
+	const TCHAR* const KeyResolution = TEXT("resolution");
 
 	/** A volume setting's value, or null for another setting. */
 	double* FindVolume(FAquariaSettings& Settings, EAquariaSetting Setting)
@@ -290,7 +305,8 @@ bool FAquariaSettings::operator==(const FAquariaSettings& Other) const
 		&& MasterVolume == Other.MasterVolume && AmbienceVolume == Other.AmbienceVolume && EquipmentVolume == Other.EquipmentVolume
 		&& InterfaceVolume == Other.InterfaceVolume && bMuted == Other.bMuted
 		&& GraphicsQuality == Other.GraphicsQuality && AntiAliasing == Other.AntiAliasing && ResolutionScale == Other.ResolutionScale
-		&& FrameRateLimit == Other.FrameRateLimit && bVSync == Other.bVSync;
+		&& FrameRateLimit == Other.FrameRateLimit && bVSync == Other.bVSync
+		&& WindowMode == Other.WindowMode && Resolution == Other.Resolution;
 }
 
 double AquariaSettings::GetSoundVolume(const FAquariaSettings& Settings, EAquariaSoundCategory Category)
@@ -354,6 +370,16 @@ FText AquariaSettings::GetAntiAliasingName(EAquariaAntiAliasing AntiAliasing)
 	case EAquariaAntiAliasing::Fxaa: return LOCTEXT("AntiAliasingFxaa", "FXAA");
 	case EAquariaAntiAliasing::Off:  return LOCTEXT("AntiAliasingOff", "Off");
 	default:                         return LOCTEXT("AntiAliasingAuto", "Auto");
+	}
+}
+
+FText AquariaSettings::GetWindowModeName(EAquariaWindowMode Mode)
+{
+	switch (Mode)
+	{
+	case EAquariaWindowMode::Fullscreen: return LOCTEXT("WindowFullscreen", "Fullscreen");
+	case EAquariaWindowMode::Windowed:   return LOCTEXT("WindowWindowed", "Windowed");
+	default:                             return LOCTEXT("WindowBorderless", "Borderless");
 	}
 }
 
@@ -425,15 +451,44 @@ void AquariaSettings::Sanitize(FAquariaSettings& Settings, TArray<FString>* OutN
 			OutNotes->Add(FString::Printf(TEXT("%s %d is outside %d..%d (or 0, none): %d is used."), KeyFrameRateLimit, Was, MinFrameRateLimit, MaxFrameRateLimit, Settings.FrameRateLimit));
 		}
 	}
+	if (static_cast<int32>(Settings.WindowMode) >= WindowModeCount)
+	{
+		Settings.WindowMode = Defaults.WindowMode;
+		if (OutNotes)
+		{
+			OutNotes->Add(TEXT("window_mode is not a window mode: borderless is used."));
+		}
+	}
+	// (0, 0) is the largest; any other must have both sides. Whether the screen offers it is
+	// AquariaDisplay::Resolve's to settle, as the screen can change.
+	const FIntPoint Size = Settings.Resolution;
+	if (Size != FIntPoint::ZeroValue && (Size.X < 1 || Size.Y < 1 || Size.X > MaxResolutionSide || Size.Y > MaxResolutionSide))
+	{
+		Settings.Resolution = Defaults.Resolution;
+		if (OutNotes)
+		{
+			OutNotes->Add(FString::Printf(TEXT("%s %dx%d is not a resolution (each side 1..%d): the largest is used."), KeyResolution, Size.X, Size.Y, MaxResolutionSide));
+		}
+	}
+}
+
+bool AquariaSettings::CanStep(const FAquariaSettings& Settings, EAquariaSetting Setting, int32 Direction, const FAquariaScreen& Screen)
+{
+	FAquariaSettings Copy = Settings;
+	return Step(Copy, Setting, Direction, Screen);
 }
 
 bool AquariaSettings::CanStep(const FAquariaSettings& Settings, EAquariaSetting Setting, int32 Direction)
 {
-	FAquariaSettings Copy = Settings;
-	return Step(Copy, Setting, Direction);
+	return CanStep(Settings, Setting, Direction, FAquariaScreen());
 }
 
 bool AquariaSettings::Step(FAquariaSettings& Settings, EAquariaSetting Setting, int32 Direction)
+{
+	return Step(Settings, Setting, Direction, FAquariaScreen());
+}
+
+bool AquariaSettings::Step(FAquariaSettings& Settings, EAquariaSetting Setting, int32 Direction, const FAquariaScreen& Screen)
 {
 	using namespace AquariaSettingsImpl;
 	if (Direction == 0)
@@ -476,6 +531,25 @@ bool AquariaSettings::Step(FAquariaSettings& Settings, EAquariaSetting Setting, 
 	case EAquariaSetting::FrameRateLimit:
 		Settings.FrameRateLimit = StepThrough(Settings.FrameRateLimit, FrameRateLimits, &FrameRateOrder, Direction);
 		break;
+	case EAquariaSetting::WindowMode:
+		Settings.WindowMode = static_cast<EAquariaWindowMode>(FMath::Clamp(static_cast<int32>(Settings.WindowMode) + (Direction > 0 ? 1 : -1), 0, WindowModeCount - 1));
+		break;
+	case EAquariaSetting::Resolution:
+	{
+		// Through what the screen offers in this mode, from the resolution it comes to now; the
+		// largest is kept as (0, 0), so it follows the screen. Borderless has none to step.
+		const TArray<FIntPoint> Choices = AquariaDisplay::GetResolutionChoices(Settings.WindowMode, Screen);
+		const int32 Here = Choices.IndexOfByKey(AquariaDisplay::ResolveResolution(Settings, Screen));
+		if (Here != INDEX_NONE)
+		{
+			const int32 Next = FMath::Clamp(Here + (Direction > 0 ? 1 : -1), 0, Choices.Num() - 1);
+			if (Next != Here)
+			{
+				Settings.Resolution = Next == Choices.Num() - 1 ? FIntPoint::ZeroValue : Choices[Next];
+			}
+		}
+		break;
+	}
 	default:
 		if (double* Volume = FindVolume(Settings, Setting))
 		{
@@ -516,6 +590,8 @@ FString AquariaSettings::ToJson(const FAquariaSettings& Settings)
 	Root->SetNumberField(KeyResolutionScale, Settings.ResolutionScale);
 	Root->SetNumberField(KeyFrameRateLimit, Settings.FrameRateLimit);
 	Root->SetBoolField(KeyVSync, Settings.bVSync);
+	Root->SetStringField(KeyWindowMode, WindowModeKey(Settings.WindowMode));
+	Root->SetStringField(KeyResolution, AquariaDisplay::ToText(Settings.Resolution));
 	FString Json;
 	const TSharedRef<TJsonWriter<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>::Create(&Json);
 	FJsonSerializer::Serialize(Root, Writer);
@@ -586,6 +662,22 @@ bool AquariaSettings::FromJson(const FString& Json, FAquariaSettings& Out, TArra
 		ReadWhole(*Root, KeyResolutionScale, Out.ResolutionScale, OutNotes);
 		ReadWhole(*Root, KeyFrameRateLimit, Out.FrameRateLimit, OutNotes);
 		ReadBool(*Root, KeyVSync, Out.bVSync, OutNotes);
+	}
+	// A version 1 to 3 file is from before the display settings (M31): they take their defaults.
+	if (Version >= 4.0)
+	{
+		const FAquariaSettings Defaults;
+		ReadKey(*Root, KeyWindowMode, WindowModeCount, &WindowModeKey, Defaults.WindowMode, Out.WindowMode, OutNotes);
+		FString Text;
+		if (!Root->HasField(KeyResolution))
+		{
+			OutNotes.Add(FString::Printf(TEXT("%s is missing: its default is used."), KeyResolution));
+		}
+		else if (!Root->TryGetStringField(KeyResolution, Text) || !AquariaDisplay::ParseText(Text, Out.Resolution))
+		{
+			OutNotes.Add(FString::Printf(TEXT("%s is not WIDTHxHEIGHT (1920x1080) or %s: %s is used."), KeyResolution, AquariaDisplay::LargestText, AquariaDisplay::LargestText));
+			Out.Resolution = Defaults.Resolution;
+		}
 	}
 	Sanitize(Out, &OutNotes);
 	return true;

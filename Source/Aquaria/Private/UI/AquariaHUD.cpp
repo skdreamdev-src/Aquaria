@@ -175,6 +175,7 @@ void AAquariaHUD::BeginPlay()
 	{
 		BoundSettings = Settings;
 		SettingsChangedHandle = Settings->OnSettingsChanged.AddUObject(this, &AAquariaHUD::HandleSettingsChanged);
+		DisplayRevertedHandle = Settings->OnDisplayReverted.AddUObject(this, &AAquariaHUD::HandleDisplayReverted);
 		FeedbackSeconds = static_cast<float>(Settings->GetSettings().MessageSeconds);
 	}
 	if (UAquariaConstructionComponent* Construction = GetConstruction())
@@ -209,9 +210,11 @@ void AAquariaHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (UAquariaSettingsSubsystem* Settings = BoundSettings.Get())
 	{
 		Settings->OnSettingsChanged.Remove(SettingsChangedHandle);
+		Settings->OnDisplayReverted.Remove(DisplayRevertedHandle);
 	}
 	BoundSettings.Reset();
 	SettingsChangedHandle.Reset();
+	DisplayRevertedHandle.Reset();
 	if (UAquariaConstructionComponent* Construction = BoundConstruction.Get())
 	{
 		Construction->OnChanged.Remove(ConstructionChangedHandle);
@@ -347,6 +350,14 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.ResetSettings = [WeakThis]()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ResetSettings(); }
+	};
+	Callbacks.KeepDisplay = [WeakThis]()
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->KeepDisplay(); }
+	};
+	Callbacks.RevertDisplay = [WeakThis]()
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->RevertDisplay(); }
 	};
 	Callbacks.BuyTank = [WeakThis](FName FormatId)
 	{
@@ -517,6 +528,14 @@ void AAquariaHUD::RemoveHudWidget()
 
 void AAquariaHUD::HandleRefreshTimer()
 {
+	// A display change waiting to be kept counts down in the Settings panel (M31).
+	if (const UAquariaSettingsSubsystem* Settings = BoundSettings.Get())
+	{
+		if (Settings->GetDisplaySecondsLeft() != ShownDisplaySeconds)
+		{
+			bUIDirty = true;
+		}
+	}
 	if (!Feedback.IsEmpty() && FPlatformTime::Seconds() - FeedbackShownAtSeconds > FeedbackSeconds)
 	{
 		Feedback = FText::GetEmpty();
@@ -533,6 +552,7 @@ void AAquariaHUD::HandleRefreshTimer()
 void AAquariaHUD::RefreshNow()
 {
 	HudState = BuildHudState();
+	ShownDisplaySeconds = HudState.Settings.bDisplayPending ? HudState.Settings.DisplaySecondsLeft : 0;
 	bUIDirty = false;
 	if (HudWidget)
 	{
@@ -1433,6 +1453,42 @@ bool AAquariaHUD::ResetSettings()
 	ShowFeedback(LOCTEXT("SettingsReset", "Every setting is back to its default."));
 	RefreshNow();
 	return true;
+}
+
+bool AAquariaHUD::KeepDisplay()
+{
+	UAquariaSettingsSubsystem* Settings = GetSettingsSubsystem();
+	if (!Settings || !Settings->KeepDisplay())
+	{
+		ShowFeedback(LOCTEXT("DisplayNothingWaits", "No display change is waiting to be kept."));
+		RefreshNow();
+		return false;
+	}
+	ShowFeedback(FText::Format(LOCTEXT("DisplayKept", "The display is kept: {0}."), AquariaDisplay::Describe(AquariaDisplay::Resolve(Settings->GetSettings(), Settings->GetScreen()))));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::RevertDisplay()
+{
+	UAquariaSettingsSubsystem* Settings = GetSettingsSubsystem();
+	if (!Settings || !Settings->RevertDisplay())
+	{
+		ShowFeedback(LOCTEXT("DisplayNothingToRevert", "No display change is waiting: there is nothing to go back from."));
+		RefreshNow();
+		return false;
+	}
+	ShowFeedback(FText::Format(LOCTEXT("DisplayReverted", "The display is back to {0}."), AquariaDisplay::Describe(AquariaDisplay::Resolve(Settings->GetSettings(), Settings->GetScreen()))));
+	RefreshNow();
+	return true;
+}
+
+void AAquariaHUD::HandleDisplayReverted(const FAquariaDisplayPlan& Kept)
+{
+	// Said even with the interface hidden: the screen changed under the player.
+	ShowFeedback(FText::Format(LOCTEXT("DisplayTimedOut", "The display went back to {0}: it was not kept within {1} seconds."), AquariaDisplay::Describe(Kept),
+		FText::AsNumber(FMath::RoundToInt32(AquariaDisplay::ConfirmSeconds))), true);
+	RefreshNow();
 }
 
 bool AAquariaHUD::ViewTank(const FGuid& TankId)
@@ -2563,8 +2619,17 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	const UAquariaSettingsSubsystem* SettingsSubsystem = GetSettingsSubsystem();
 	const FAquariaSettings Settings = GetSettings();
 	State.Display = AquariaHudTheme::MakeDisplay(Settings);
+	FAquariaDisplayStatus Display;
+	if (SettingsSubsystem)
+	{
+		Display.Screen = SettingsSubsystem->GetScreen();
+		Display.bPending = SettingsSubsystem->IsDisplayPending();
+		Display.SecondsLeft = SettingsSubsystem->GetDisplaySecondsLeft();
+		Display.Kept = SettingsSubsystem->GetKeptDisplay();
+		Display.bApplied = SettingsSubsystem->AppliesDisplay();
+	}
 	State.Settings = AquariaSettingsView::Build(Settings, SettingsSubsystem ? SettingsSubsystem->GetLoadNotes() : TArray<FString>(),
-		SettingsSubsystem != nullptr, SettingsSubsystem && SettingsSubsystem->DidLastWriteFail(), AquariaGraphics::IsIntegratedGpu(), UAquariaSettingsSubsystem::AppliesGraphics());
+		SettingsSubsystem != nullptr, SettingsSubsystem && SettingsSubsystem->DidLastWriteFail(), AquariaGraphics::IsIntegratedGpu(), UAquariaSettingsSubsystem::AppliesGraphics(), Display);
 	for (const double Preset : AAquariaPlayerController::TimeScalePresets)
 	{
 		State.SpeedLabels.Add(FText::FromString(AquariaDebugText::FormatTimeScale(Preset).Replace(TEXT("game "), TEXT(""))));

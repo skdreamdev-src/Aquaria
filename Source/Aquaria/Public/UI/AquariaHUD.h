@@ -137,6 +137,12 @@ public:
 	/** Puts every setting back to its default (M24). Returns false if they already were. */
 	bool ResetSettings();
 
+	/** Keeps the display change waiting to be kept (M31). Returns false, saying so, if none waits. */
+	bool KeepDisplay();
+
+	/** Goes back to the display last kept (M31). Returns false, saying so, if no change waits. */
+	bool RevertDisplay();
+
 	/** The player's settings: the settings subsystem's, or the defaults without one. */
 	FAquariaSettings GetSettings() const;
 
@@ -292,6 +298,8 @@ private:
 	UAquariaSettingsSubsystem* GetSettingsSubsystem() const;
 	/** Takes the settings that are not drawn (the message time), and rebuilds the HUD with them. */
 	void HandleSettingsChanged(const FAquariaSettings& Settings);
+	/** A display change went back by itself, not kept in time (M31): say so. */
+	void HandleDisplayReverted(const FAquariaDisplayPlan& Kept);
 	/** The owning player controller's construction mode, or null. */
 	UAquariaConstructionComponent* GetConstruction() const;
 	void HandleConstructionMessage(const FText& Message);
@@ -393,6 +401,9 @@ private:
 	FDelegateHandle RoomChangedHandle;
 	TWeakObjectPtr<UAquariaSettingsSubsystem> BoundSettings;
 	FDelegateHandle SettingsChangedHandle;
+	FDelegateHandle DisplayRevertedHandle;
+	/** The seconds a waiting display change had left when the HUD was last built (M31): the panel's count follows. */
+	int32 ShownDisplaySeconds = 0;
 	TWeakObjectPtr<UAquariaConstructionComponent> BoundConstruction;
 	FDelegateHandle ConstructionChangedHandle;
 	FDelegateHandle ConstructionMessageHandle;

@@ -6199,6 +6199,34 @@ bool FAquariaSettingsWorldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("...and says so"), Feedback(), FString(TEXT("Every setting is already at its default.")));
 	TestFalse(TEXT("A setting that cannot step further does not change"), Hud->ChangeSetting(EAquariaSetting::TextSize, 1) && Hud->ChangeSetting(EAquariaSetting::TextSize, 1)
 		&& Hud->ChangeSetting(EAquariaSetting::TextSize, 1));
+
+	// The display (M31), through test hooks in place of the window: a change waits to be kept.
+	TestFalse(TEXT("Keep with nothing waiting does nothing"), Hud->KeepDisplay());
+	TestEqual(TEXT("...and says so"), Feedback(), FString(TEXT("No display change is waiting to be kept.")));
+	TArray<FAquariaDisplayPlan> Applied;
+	double Now = 50.0;
+	FAquariaDisplayTestHooks Hooks;
+	Hooks.Apply = [&Applied](const FAquariaDisplayPlan& Plan, AquariaDisplay::EApply) { Applied.Add(Plan); };
+	Hooks.Now = [&Now]() { return Now; };
+	Settings->SetDisplayTestHooks(Hooks);
+	Hud->OpenPanel(EAquariaHudPanel::Settings);
+	TestTrue(TEXT("Fullscreen is chosen in the panel"), Hud->ChangeSetting(EAquariaSetting::WindowMode, 1) && Applied.Num() == 1);
+	TestTrue(TEXT("...and the panel asks to keep it"), Hud->GetHudState().Settings.bDisplayPending
+		&& Hud->GetHudState().Settings.DisplayQuestion.ToString().Contains(TEXT("goes back to Borderless, 1920 × 1080 in 15 s")));
+	Now += 3.2;
+	Hud->RefreshNow();
+	TestTrue(TEXT("...counting down"), Hud->GetHudState().Settings.DisplayQuestion.ToString().Contains(TEXT("in 12 s")));
+	TestTrue(TEXT("Keep keeps it"), Hud->KeepDisplay() && !Hud->GetHudState().Settings.bDisplayPending);
+	TestEqual(TEXT("...and says so"), Feedback(), FString(TEXT("The display is kept: Fullscreen, 1920 × 1080.")));
+	TestTrue(TEXT("Windowed is chosen, then Go back"), Hud->ChangeSetting(EAquariaSetting::WindowMode, 1) && Hud->RevertDisplay()
+		&& Hud->GetSettings().WindowMode == EAquariaWindowMode::Fullscreen);
+	TestEqual(TEXT("...which says where it went"), Feedback(), FString(TEXT("The display is back to Fullscreen, 1920 × 1080.")));
+	TestTrue(TEXT("Windowed is chosen and left"), Hud->ChangeSetting(EAquariaSetting::WindowMode, 1));
+	Now += AquariaDisplay::ConfirmSeconds;
+	TestTrue(TEXT("...going back when its time is up"), Settings->CheckDisplayConfirm() && Hud->GetSettings().WindowMode == EAquariaWindowMode::Fullscreen);
+	TestEqual(TEXT("...which the HUD says"), Feedback(), FString(TEXT("The display went back to Fullscreen, 1920 × 1080: it was not kept within 15 seconds.")));
+	TestTrue(TEXT("...with Applied each time"), Applied.Num() == 5);
+	Settings->SetDisplayTestHooks({});
 	World.End(*this);
 	return true;
 }

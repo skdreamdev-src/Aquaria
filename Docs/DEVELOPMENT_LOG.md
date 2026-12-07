@@ -4,6 +4,103 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-07 — M31: Window mode and resolution settings (Phase 7)
+
+### Decisions
+- **Three window modes, Borderless by default.**
+  - Borderless fills the screen at its own resolution, and switching to another program is instant. The resolution scale (M28) already sets how many pixels it draws.
+  - Fullscreen gives the screen to the game at a resolution the graphics card lists for it, up to the screen's own. The engine replaces any other (with the screen's own when the card lists none, as over Remote Desktop), so nothing else is offered.
+  - Windowed shows a window of a common size that fits within 90% of the screen, leaving room for the title bar and the taskbar.
+  - Nothing below 1280 × 720 is offered: the interface is laid out for at least that.
+- **"Largest" is stored, not a size.** A resolution of (0, 0) means the largest choice: the screen's own in Fullscreen, the largest window in Windowed. Stepping up to the largest stores (0, 0), so the setting follows a new screen. A stored size the screen does not offer comes to the choice nearest it in area.
+- **A change must be kept, or it goes back.** A mode or resolution the screen cannot show may leave it black, with no way to see the panel.
+  - A change applies at once and asks to be kept. It goes back by itself after 15 s of real time, not game time, as the game may be paused or fast.
+  - Until kept, the settings file and the engine's user settings hold the display kept before, so a game closed meanwhile starts with a display known to show. The engine saves its user settings as the game closes (`UGameEngine::PreExit`), so a change is only requested of the window (`UGameUserSettings::RequestResolutionChange`) and put in them when kept.
+- **Applied when the window exists.** The engine opens the game's window from its own user settings (`GameUserSettings.ini`) after the game instance starts. The subsystem therefore applies the display at `UGameViewportClient::OnViewportCreated`, and saves it in the engine's settings when kept, so the next start opens the window that way at once.
+  - When the command line sets the window (the smoke-test runs pass `-windowed -ResX -ResY`), nothing is applied or saved at start: the run's window must not become the player's.
+  - The display applies where the graphics do: in a game, not the editor, the tests or a capture run.
+- **Alt+Enter and F11 stay.** The engine switches the window mode itself and keeps it. The settings follow and keep it at once, since the player chose it. Exclusive Fullscreen goes to the screen's own resolution, as the engine's switch does, so a size chosen for a window is never tried in Fullscreen without asking; a window keeps its size.
+- **The settings file is version 4** (`window_mode`, `resolution` as `"1920x1080"` or `"largest"`). An older file is read with them at their defaults and no note, as before.
+- **Checked offscreen by a script, on screens by hand.**
+  - A development-only console command, `Aquaria.Display`, changes, keeps, reverts and logs the display.
+  - `Scripts/DisplayCheck.ps1` drives it in a packaged game.
+  - Offscreen the engine has a null window, so what a monitor shows is left to `Docs/RELEASE_CHECKLIST.md`, started here and to be extended in the release milestone.
+
+### Completed
+- `FAquariaSettings`: `WindowMode` (`EAquariaWindowMode`) and `Resolution`. `EAquariaSetting::WindowMode` and `Resolution`. Sanitize, Step (through the screen's choices) and the file (version 4).
+- `Settings/AquariaDisplay.h/.cpp`:
+  - `FAquariaScreen`, `GetResolutionChoices`, `ResolveResolution`, `Resolve`;
+  - `FAquariaDisplayConfirm`, the 15 s wait;
+  - the file's text form;
+  - `QueryScreen` (the monitor the engine's settings name, else the main one: Slate's display metrics and `RHIGetAvailableResolutionsForDisplay`), `IsWindowSetByCommandLine`, `Apply`, `KeepInEngine`, `GetEngineDisplay` (`GSystemResolution`).
+- `UAquariaSettingsSubsystem`:
+  - the display applied when the window opens, and on a change;
+  - `KeepDisplay`, `RevertDisplay`, `CheckDisplayConfirm` (a core ticker while a change waits) and `OnDisplayReverted`;
+  - the kept display written while one waits;
+  - Alt+Enter and F11 followed;
+  - test hooks (`FAquariaDisplayTestHooks`);
+  - the `Aquaria.Display` console command (not in Shipping).
+- Settings panel:
+  - Window and Resolution open the Graphics section. In Borderless, Resolution shows "The screen's: W × H" and cannot be stepped.
+  - A waiting change asks "Keep this display? Unless you keep it, it goes back to … in N s." in a card in the middle of the screen, with Keep and Go back, whether the panel is open or the interface hidden; keyboard navigation begins on Keep. It counts down.
+  - A change gone back by itself is said, even with the interface hidden.
+- `Scripts/DisplayCheck.ps1`; `Docs/RELEASE_CHECKLIST.md` (the display's checks on a screen).
+- Tests:
+  - new: `Aquaria.Settings.Display` (choices, resolving, stepping, the file's form, the wait) and `Aquaria.Settings.DisplaySubsystem` (try, keep, go back by itself, go back, the file while waiting);
+  - extended: `Aquaria.Settings.Model` (version 4), `Aquaria.UI.SettingsView`, `Aquaria.UI.Hud.SettingsPanel` (the question with the panel closed and the interface hidden, Keep and Go back, the keyboard on Keep) and `Aquaria.World.Settings` (the HUD's answers and messages).
+- Docs:
+  - `TECHNICAL_ARCHITECTURE.md`: *Display settings (M31)*, data flow 15, the file's versions;
+  - `UI_UX_SPECIFICATION.md` status, `SIMULATION_MODEL.md` status, a `RISK_REGISTER.md` row;
+  - CLAUDE.md's DisplayCheck line.
+
+### Measured
+- Packaging Development took 1.8–2.5 min of UAT (the cook mostly cached); the package is 998 MB.
+- Offscreen, the engine's null window has a 1280 × 720 screen whose monitor lists no resolutions, so Fullscreen offers only 1280 × 720 there. The largest window is 1152 × 648, and the viewport took each size asked for.
+- When the window has just opened (`OnViewportCreated`), the viewport is not sized yet (0 × 0); it is by the first frame.
+
+### Review
+One review agent read the change (no build or runs); each finding was checked against the engine's sources before fixing.
+- **Medium, fixed:** a change not kept reached `GameUserSettings.ini` when the game closed. The engine saves its user settings as it exits (`UGameEngine::PreExit`), and the next start opens the window from `FullscreenMode` and `ResolutionSize`, not the confirmed values, so a game closed while a change waited opened in the change and then switched back. A try now only requests the window (`UGameUserSettings::RequestResolutionChange`); Keep puts the display in the engine's user settings. DisplayCheck's new run 2 quits while a change waits and checks both files.
+- **Medium, fixed:** Fullscreen offered the common resolutions when the card listed none (over Remote Desktop, or a laptop whose discrete GPU drives no screen). The engine silently replaces those with the screen's own, while the panel, the file and the engine's system resolution still showed the one asked for. The list also came from the adapter's first output, not the window's monitor. Now the monitor is the one the engine uses, with its list (`RHIGetAvailableResolutionsForDisplay`), and only its own resolution when it lists none. The log adds the viewport's size, which shows a replaced resolution.
+- **Medium, fixed:** `Aquaria.Display`'s keep, revert and set ran inside `UE_LOG` arguments, which are not evaluated in a build without logging (Test) or with the category quiet.
+- **Medium, fixed:** Alt+Enter into Fullscreen applied the stored resolution, which may have been chosen for a window, in exclusive mode and kept it without asking. Every Fullscreen try, even one gone back, also set the mode Alt+Enter switches to (`r.FullScreenMode`). The toggle into Fullscreen now goes to the screen's own resolution, and only a display applied at start or kept sets `r.FullScreenMode`.
+- **Low-medium, fixed:** a start whose window the command line sets (`-windowed -ResX -ResY`) saved its plan, resolved on that run's screen, in the engine's user settings. A Shipping smoke test shares `%LOCALAPPDATA%`, so it would have changed the player's display. Nothing is applied or saved at such a start now.
+- **Low-medium (UX), fixed:** Keep and Go back were only in the Settings panel. With the panel closed or the interface hidden, a change could not be kept. The question is now a card of its own.
+- **Low-medium, fixed:** DisplayCheck waited fixed times. It now waits for each run's last line, and a token on the command line tells the run's log from the last run's.
+- **Low, fixed:** in DisplayCheck,
+  - the engine check could not fail (the engine's system resolution is set from the same request), so the viewport's size is now checked too;
+  - a failed pattern returned an earlier match;
+  - an empty settings file was deleted instead of restored.
+- **Low, fixed:** the docs.
+  - The claim about a game closed while a change waits is now true.
+  - Capture runs never apply the display.
+  - A window is offered the listed sizes too.
+  - The screen is read only when the window opens.
+- **Not changed:** the reviewer could not confirm that the null window's viewport takes the size asked for. DisplayCheck now shows it does: each status line has the viewport at the engine's size.
+
+### Verification
+- **Builds:** the editor target and the standalone game target build with no warnings, after the review's fixes.
+- **Tests:** the full suite, 298 of 298, passes (`Scripts/RunTests.ps1`), before and after the review's fixes; the settings, view, HUD and world tests also ran on their own, 20 of 20, after them. The settings golden files of versions 1 to 3 still load, with no notes.
+- **`Scripts/DisplayCheck.ps1`** on the Development package built after the review (offscreen), OK in four runs:
+  - **Not kept:** the game started borderless at 1280 × 720, and a status line had the engine and the viewport at 1280 × 720. Windowed at the largest, 1152 × 648, was tried, and the engine and the viewport took it; the status said "waiting 15 s to be kept". 15 s later the log said "not kept within 15 s", and the game went back to borderless at 1280 × 720, the viewport too.
+  - **Closed while waiting:** windowed was tried and the game quit at once ("Closing by request"). Afterwards `settings.json` held `"window_mode": "borderless"`, and `GameUserSettings.ini` held `FullscreenMode=1` and `LastConfirmedFullscreenMode=1`, the borderless kept, as the engine saved it on closing. Before the fix the engine would have saved the windowed try.
+  - **Kept:** fullscreen was tried and kept. `settings.json` held `"window_mode": "fullscreen"` and `"resolution": "largest"`. `GameUserSettings.ini` held `FullscreenMode=0` and `LastConfirmedFullscreenMode=0` at 1280 × 720.
+  - **Next start, then the engine's `FULLSCREEN` toggle twice:** the game applied fullscreen 1280 × 720 at start. The first toggle went to a window, followed as Windowed 1152 × 648; the second went back to Fullscreen 1280 × 720 (exclusive, as kept). Each was kept, with the engine and the viewport agreeing, and both files ended at fullscreen, largest.
+  - The package's two files were put back afterwards.
+- **`Scripts/SmokeTest.ps1`** (30 s, `-windowed -ResX=1280 -ResY=720`): OK, with no crash report. The log says "at start, the command line sets the window (the engine has Windowed, 1280 × 720 …); Borderless, 1280 × 720 applies when the display settings change", and no `GameUserSettings.ini` was written.
+- **Runs that failed first:**
+  - The first DisplayCheck, before the review, expected the offscreen screen to be larger and asked for a 1280 × 720 window, which did not fit there. It now starts from the defaults and uses the largest sizes, so it holds on any screen.
+  - The first run after the review failed only on the start lines: the viewport is not sized when the window has just opened, and a (0, 0) size was printed as "largest". It is now printed as 0x0, and a status line on the first frame checks the viewport at start.
+
+### Known issues
+- **Not seen on a screen.** Offscreen the window is a null one. Whether each mode shows as it should on a monitor — the black-screen fallback, Alt+Tab from Fullscreen, the window's place — is unchecked: `Docs/RELEASE_CHECKLIST.md` lists the checks.
+- **The monitor cannot be chosen.** The choices are those of the monitor the engine's settings name, else the main one, and the engine places the window where it remembers. A desktop resolution changed while the game runs is seen at the next start.
+- **Offscreen the monitor lists no resolutions,** so DisplayCheck's Fullscreen is always the screen's own. Stepping through a card's Fullscreen list is checked only by the tests (with a screen given) and on a real screen.
+- **No refresh rate or HDR choice.** Fullscreen uses the card's default refresh rate for the resolution.
+- **The Alt+Enter switch can resize twice.** The engine picks a size of its own (for a window, or the monitor's largest mode for Fullscreen), then the settings apply theirs when it differs.
+
+---
+
 ## 2026-12-07 — M30: Save compatibility: golden files (Phase 7)
 
 ### Decisions

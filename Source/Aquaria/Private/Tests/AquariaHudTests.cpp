@@ -233,6 +233,8 @@ namespace AquariaHudTests
 			Callbacks.BuyTank = [this](FName FormatId) { Calls.Add(TEXT("buy tank ") + FormatId.ToString()); };
 			Callbacks.ChangeSetting = [this](EAquariaSetting Setting, int32 Direction) { Calls.Add(FString::Printf(TEXT("setting %d %d"), static_cast<int32>(Setting), Direction)); };
 			Callbacks.ResetSettings = [this]() { Calls.Add(TEXT("reset settings")); };
+			Callbacks.KeepDisplay = [this]() { Calls.Add(TEXT("keep display")); };
+			Callbacks.RevertDisplay = [this]() { Calls.Add(TEXT("revert display")); };
 			return Callbacks;
 		}
 
@@ -1706,11 +1708,15 @@ bool FAquariaHudSettingsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The Settings button closes it again"), Click(TEXT("Settings")), FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::None)));
 
 	// Values have - and + in the panel's order: interface size, text size, camera speed, message time,
-	// then the four volumes (M26), then quality, smoothing, resolution scale and frame limit (M28).
-	TestEqual(TEXT("Twelve values have a + button"), Count(TEXT("+")), 12);
-	TestEqual(TEXT("...and a - button"), Count(TEXT("-")), 12);
-	TestEqual(TEXT("+ raises the graphics quality"), ClickButton(Nth(TEXT("+"), 8), TEXT("+")), Setting(EAquariaSetting::GraphicsQuality, 1));
-	TestEqual(TEXT("- lowers the frame rate limit"), ClickButton(Nth(TEXT("-"), 11), TEXT("-")), Setting(EAquariaSetting::FrameRateLimit, -1));
+	// then the four volumes (M26), then the window and resolution (M31), quality, smoothing,
+	// resolution scale and frame limit (M28).
+	TestEqual(TEXT("Fourteen values have a + button"), Count(TEXT("+")), 14);
+	TestEqual(TEXT("...and a - button"), Count(TEXT("-")), 14);
+	TestEqual(TEXT("+ changes the window"), ClickButton(Nth(TEXT("+"), 8), TEXT("+")), Setting(EAquariaSetting::WindowMode, 1));
+	TestTrue(TEXT("...while borderless's resolution cannot be changed"), Nth(TEXT("+"), 9).IsValid() && !Nth(TEXT("+"), 9)->IsEnabled() && !Nth(TEXT("-"), 9)->IsEnabled());
+	TestEqual(TEXT("+ raises the graphics quality"), ClickButton(Nth(TEXT("+"), 10), TEXT("+")), Setting(EAquariaSetting::GraphicsQuality, 1));
+	TestEqual(TEXT("- lowers the frame rate limit"), ClickButton(Nth(TEXT("-"), 13), TEXT("-")), Setting(EAquariaSetting::FrameRateLimit, -1));
+	TestFalse(TEXT("Nothing waits to be kept, so there is no Keep"), FindButton(Hud, TEXT("Keep")).IsValid() || FindButton(Hud, TEXT("Go back")).IsValid());
 	TestEqual(TEXT("+ grows the interface"), ClickButton(Nth(TEXT("+"), 0), TEXT("+")), Setting(EAquariaSetting::UiScale, 1));
 	TestEqual(TEXT("- shrinks the text"), ClickButton(Nth(TEXT("-"), 1), TEXT("-")), Setting(EAquariaSetting::TextSize, -1));
 	TestEqual(TEXT("+ speeds up the camera"), ClickButton(Nth(TEXT("+"), 2), TEXT("+")), Setting(EAquariaSetting::CameraSpeed, 1));
@@ -1742,6 +1748,39 @@ bool FAquariaHudSettingsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Reset asks first: the first click only arms it"), Click(TEXT("Reset to defaults")), FString());
 	TestTrue(TEXT("...its button asking for confirmation"), Hud->IsArmed(FAquariaHudAction::MakeResetSettings()));
 	TestEqual(TEXT("...and the confirmation resets"), Click(TEXT("Confirm: Reset to defaults?")), FString(TEXT("reset settings")));
+
+	// A display change waiting to be kept (M31): the question at the top, and its two answers.
+	{
+		FAquariaDisplayStatus Waiting;
+		Waiting.bPending = true;
+		Waiting.SecondsLeft = 9;
+		Waiting.Kept.Mode = EAquariaWindowMode::Borderless;
+		Waiting.Kept.Size = FIntPoint(1920, 1080);
+		FAquariaSettings Tried = Changed;
+		Tried.WindowMode = EAquariaWindowMode::Windowed;
+		State.Settings = AquariaSettingsView::Build(Tried, {}, true, false, false, true, Waiting);
+		Hud->SetState(State);
+		TestTrue(TEXT("The HUD asks whether to keep the display"), AnyContains(Hud->CollectTexts(), TEXT("Keep this display? Unless you keep it, it goes back to Borderless")));
+		TestEqual(TEXT("Keep keeps it, at once"), Click(TEXT("Keep")), FString(TEXT("keep display")));
+		TestEqual(TEXT("Go back goes back"), Click(TEXT("Go back")), FString(TEXT("revert display")));
+		TestTrue(TEXT("The keyboard begins on Keep"), Hud->BeginKeyboardNavigation() && Hud->GetFocusedControlId().StartsWith(TEXT("display:"))
+			&& Hud->GetFocusedControlLabel().ToString() == TEXT("Keep"));
+		Hud->EndKeyboardNavigation(false);
+		State.Panel = EAquariaHudPanel::None;
+		Hud->SetState(State);
+		TestTrue(TEXT("The question stays with the panel closed"), AnyContains(Hud->CollectTexts(), TEXT("Keep this display?")));
+		State.bHidden = true;
+		Hud->SetState(State);
+		const TArray<FString> Hidden = Hud->CollectTexts();
+		TestTrue(TEXT("...and with the interface hidden, alone"), AnyContains(Hidden, TEXT("Keep this display?")) && AnyContains(Hidden, TEXT("Keep"))
+			&& !AnyContains(Hidden, TEXT("Graphics")));
+		TestEqual(TEXT("...where Keep still answers it"), Click(TEXT("Keep")), FString(TEXT("keep display")));
+		State.bHidden = false;
+		State.Panel = EAquariaHudPanel::Settings;
+		State.Settings = AquariaSettingsView::Build(Changed, {});
+		Hud->SetState(State);
+		TestFalse(TEXT("Answered, it goes"), AnyContains(Hud->CollectTexts(), TEXT("Keep this display?")));
+	}
 
 	State.Settings = AquariaSettingsView::Build(Changed, { TEXT("ui_scale 7 is outside 0.8..1.5: 1.5 is used.") }, true, true);
 	Hud->SetState(State);
