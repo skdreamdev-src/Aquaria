@@ -4,6 +4,133 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M25: Camera views and keyboard navigation (Phase 6)
+
+### Decisions
+- **Four preset views, each framed in perspective.**
+  - Front is the default view. Top looks down from the lowest pitch, now −80° (was −70°). The two side views look level from the yaw limit, 80° off the front.
+  - C and the toolbar's View button go through them; the button's tooltip names the next view, and each view says what it shows.
+  - A view other than the front is framed by the shortest arm at which all eight corners of the tank stay within 90% of the view's width and height. The bounding-box framing tried first left the side views at 37–48% × 63–68%; the exact fit gives 46% × 90%, and the top view 90% × 60%.
+  - A view follows the window's shape until the player zooms, as the default view does.
+- **The drift is opt-in and stops at a touch.**
+  - V or the Drift button sways the camera ±25° about the front, one sway there and back in 60 s, keeping its pitch, arm and focus. It starts from the camera's yaw, so it does not jump.
+  - Any orbit, pan, zoom, view or reset stops it, and says so on the toolbar. Turning to another aquarium does not.
+  - Reduced motion does not stop it: the player asked for it, and it moves slowly in any case.
+- **Other tanks are obstacles to the camera.** Before M25, a free orbit could put the camera inside or behind a bought tank, unrecorded since M23. The room's other tanks (glass, frame and stand, plus the keep-out margin) now shorten the arm to where the view would enter them, never inside this tank's own keep-out box.
+- **Pan is in screen space.** Up is the camera's up, not world Z, so the scene moves on screen as far as it is panned at any pitch, which the top view needs.
+- **The HUD takes the keyboard, not its buttons.**
+  - Enter gives the keyboard to the HUD widget, which holds Slate's focus itself. Its buttons stay unfocusable, so a click never leaves Space pressing a button instead of pausing (the M3 rule).
+  - Tab and Shift+Tab, or the arrows, go through every button shown in reading order (the strip, construction's items, the panel, the toolbar), wrapping. Enter or Space uses a button as a click does. Esc gives the keyboard back.
+  - Any other key, and any Ctrl or Alt chord, goes on to the game, so the camera keys and hotkeys still work while navigating.
+- **The keyboard keeps its place.**
+  - Each button carries an id that stays the same while it does the same thing. A rebuild finds the same button again, else the one now in its place, else the open panel's first button below its title (not its Close).
+  - A confirmation keeps the keyboard on its button, and so does a value changed in place: the button's name follows it ("Interface size: 110%").
+- **A ring and a line say where the keyboard is.**
+  - The ring is the palette's focus colour, at least 3:1 against every surface it is drawn on, in both palettes.
+  - The line, above the feedback line, says what the focused button does, or why it cannot be used, since keyboard players never see tooltips. It also says which keys to press.
+  - Disabled buttons can be focused so their reason can be read; Enter on them does nothing.
+- **Not in M25:** starting navigation from a gamepad (a gamepad works once the HUD has the keyboard), picking fish or items in the scene by keyboard, key rebinding and screen-reader support.
+
+### Completed
+- **`Aquaria`:**
+  - `FAquariaOrbitCamera`:
+    - `EAquariaCameraView`, `SetView`, `MakeViewState` and `ComputeViewArm`;
+    - the drift (`SetDrifting`, `DriftAmplitudeDeg`, `DriftPeriodSeconds`);
+    - obstacles (`FAquariaOrbitCameraScene::Obstacles`, `SetObstacles`, `RayEntryDistance`, in `ApplyLimits` and `SatisfiesLimits`);
+    - the screen-space pan, and the −80° minimum pitch.
+  - `AAquariaCameraPawn`: `SetView`, `CycleView`, `SetDrifting`, `OnCameraModeChanged`, and `MakeObstacles`, rebuilt on the room's `OnRoomChanged`.
+  - `FAquariaInputSet`: `NextView` (C), `ToggleDrift` (V) and `FocusHud` (Enter).
+  - `AAquariaPlayerController`: `CycleCameraView`, `ToggleCameraDrift` and `FocusHudButtons`; it listens to the pawn's `OnCameraModeChanged`.
+  - `AAquariaHUD`: `ShowCameraView`, `ShowCameraDrift`, `NotifyCameraChanged` and `BeginKeyboardNavigation`.
+  - `SAquariaHud`:
+    - the toolbar's View and Drift buttons;
+    - keyboard navigation (`BeginKeyboardNavigation`, `EndKeyboardNavigation`, `HandleNavigationKey`, `OnKeyDown`, `OnFocusLost`), with the buttons' metadata (`FAquariaHudFocusMeta`), copied on in-place updates;
+    - the focus ring (`OnPaint`), the focus line, and the settings rows' keyboard names.
+  - `AquariaHudTheme`: `FocusRing` and `FocusRingWidth` in both palettes.
+  - The controls help lists C, V and Enter.
+- **6 new automation tests (278 in all):**
+
+  | Area | New tests |
+  |---|---|
+  | The views' framing for each aspect, their limits, a turned tank's left and right (`Aquaria.Camera.Views`) | 1 |
+  | Other tanks: the ray test, the side view in front of a neighbour, a tank bought or taken away while in view, the chosen arm coming back after an orbit and a drift past one, and 12,000 random moves between two neighbours (`Aquaria.Camera.KeepsClearOfOtherTanks`) | 1 |
+  | The drift's sway, speed, limits, pick-up and what stops it (`Aquaria.Camera.Drift`) | 1 |
+  | The keyboard's order, wrap, Enter, Space, held keys, chords, a disabled button, a confirmation, a value changed in place, a panel closing, hiding, Esc and construction's items (`Aquaria.UI.Hud.KeyboardNavigation`) | 1 |
+  | Through Slate in a virtual window: the focus, Tab, Shift+Tab, Enter and Esc as key events, keys that are not the HUD's reaching a parent, losing the focus, and the ring painted round the button, scrolled into view and unclipped on the panel's Close (`Aquaria.UI.Hud.KeyboardFocusRouting`) | 1 |
+  | In a running game: C through the views, the View and Drift buttons, V and what stops it, Enter through the real binding, Tab to Drift and Enter, and Enter with the UI hidden (`Aquaria.World.CameraViews`) | 1 |
+
+  Also extended:
+  - `Aquaria.UI.InputBindings` checks C, V and Enter (53 mappings).
+  - `Aquaria.UI.HudTheme` checks the focus ring's contrast, at least 3:1 over panels, cards, every button colour, black and a bright scene, in both palettes.
+  - `Aquaria.World.Room.ViewingAndBuyingFromTheHud` checks that a bought tank becomes the camera's obstacle and that the side view toward it stays clear.
+  - `Aquaria.World.ControllerCommandsAndHud` measures the pan along the camera's up.
+- **Docs:**
+  - `TECHNICAL_ARCHITECTURE.md`: §11 *Camera views and keyboard navigation*, the camera, controller and §9 entries, and the data flow.
+  - `UI_UX_SPECIFICATION.md` §9: what is built.
+  - `SIMULATION_MODEL.md` §9: the plan.
+
+### Review
+An independent review read the M25 changes and the engine sources it relies on; it did not build or run anything. It found these sound:
+- **The camera's maths:**
+  - the per-corner framing condition, for a perspective view with the horizontal field of view kept;
+  - the sides' sign convention, and the ray-box entry test;
+  - the neighbour's box taken through the world into this tank's frame (exact or larger);
+  - the drift's phase wrap, capped step and pick-up;
+  - `SatisfiesLimits` agreeing with `ApplyLimits`.
+- **Delegates.** The pawn's `OnRoomChanged` and the controller's `OnCameraModeChanged` bind and unbind across possession, `EndPlay` and a destroyed pawn.
+- **Slate's routing:**
+  - Keys the HUD leaves, and their key-ups, bubble to the viewport; no key is handled twice.
+  - A click on a HUD button keeps the keyboard on the HUD, and a click in the scene moves it to the viewport.
+  - The focus-loss path cannot re-enter.
+  - The action is copied before it is carried out, so a rebuild during it is safe.
+  - Copying the metadata in place is safe.
+- **The rest.** The ring's geometry holds under the interface scale and scrolling, and the new code has no shadowing.
+
+Its findings:
+- **Medium, confirmed and fixed: Slate would have drawn its own focus rectangle round the whole screen.**
+  - Focus set by navigation shows Slate's focus brush on the focused widget, and the HUD fills the viewport. `SViewport` turns its own off; the HUD did not.
+  - The HUD now has no focus brush (`GetFocusBrush`); it draws only its ring.
+- **Medium, confirmed and fixed: the panel's Close had no ring and logged a warning.**
+  - Close sits beside the title, outside the panel's scroll box. The ring was clipped to the scroll box, so it vanished, and asking the scroll box to scroll to Close logs "not a child of the scrollbox".
+  - Each button now keeps the scroll box it was found in, and only those are scrolled to and clipped.
+  - Painting a virtual window in the routing test now checks the ring on Close, on a setting, and on a button scrolled into view. That test also found the scroll box's one-off scroll undone a frame later by the panel's text settling, which left the button out of view. The HUD now repeats the request for three frames.
+- **Low, confirmed and fixed: a tank in the way shortened the arm for good.**
+  - The shortening was kept in the goal, so a drift or orbit past a bought tank, or a tank taken away, left the camera close in.
+  - The camera now keeps the arm the player or the view chose, and each move works the goal's arm out from it again (`Aquaria.Camera.KeepsClearOfOtherTanks`).
+- **Low, confirmed and fixed:**
+  - The limit passes' comment still said every rule only lengthens the arm.
+  - The docs said a drift never jumps; from a side view it goes to the sway's nearer end, and with reduced motion it jumps there.
+- **Low, confirmed and fixed: a test claimed more than it showed.** "A key that is not the HUD's is left for the game" only showed the HUD leaving it. A parent widget standing for the viewport now records the keys that reach it: F and Ctrl+Z do, and Tab, Enter and Esc do not.
+- **Low, plausible and fixed: a HUD widget removed while it held the keyboard would have left keys going nowhere.** Removing it now ends navigation first.
+- **Low, fixed or kept:**
+  - The ring's paint arranged the whole HUD each frame while navigating. It now uses the button's painted place and searches only its scroll box.
+  - A delegate only tests used was removed.
+  - A panel rebuilt under the keyboard still brings the focused button back into view, by choice: the keyboard's place should be visible.
+
+### Verification (executed on this machine)
+- **Builds:** the editor target built with no warnings or errors before and after the review fixes; the game target built with none after them.
+- **Bugs the new tests found, fixed:**
+  - Before the review: the side views filled only 37–48% of the view's width and 63–68% of its height under a projected bounding-box framing, which the exact per-corner fit replaced.
+  - During the review fixes: the scroll box's one-off scroll was undone a frame later (above).
+- **Full automation suite:**
+  - **Before the review fixes:** 278 of 278 passed, with no declared test missing and no warnings.
+  - **After the review fixes, on the final code:** **278 of 278 passed**, with nothing missing and no warnings.
+  - The fixes' tests were not re-run with the fixes undone, except the scroll: its test failed before the repeated request (offset 447 of 644, the button below the visible area) and passed after (566 of 644, the ring round the button where it was painted).
+- **Import:** `ImportContent.py` ran twice on the final code. All 54 `.uasset` and `.umap` files hashed the same after each run, and the same as after M23 and M24: M25 changes no content.
+- **Not verified:**
+  - Anything on screen. The views' framing is computed, and the ring's place is checked in a virtual window painted without a renderer.
+  - The game viewport's real routing of the keys the HUD leaves (`SViewport` to Enhanced Input). It was checked by reading the engine source, and through a stand-in parent widget in the test.
+
+### Known issues and open items
+- **Nothing rendered has been verified.** This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver. The views, the drift, the focus ring and the focus line need a check by eye on a machine with a working GPU.
+- **Keyboard navigation starts from the keyboard only.** A gamepad moves through the buttons once Enter has given the HUD the keyboard, but nothing on a gamepad starts it. Fish and items in the scene are still picked with the mouse.
+- **The 75% framing** holds at 21:9 only (61% at 16:9, 55% at 16:10, 46% at 4:3), unchanged by M25.
+- **Not yet settings:** key rebinding, gamepad, audio (with the audio milestone) and graphics (with profiling).
+- **Pay is flat per aquarium,** and prices are placeholders, to balance in playtests.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+
+---
+
 ## 2026-12-06 — M24: Settings and accessibility (Phase 6)
 
 ### Decisions

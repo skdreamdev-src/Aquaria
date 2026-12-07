@@ -358,6 +358,28 @@ bool FAquariaHudThemeTest::RunTest(const FString& Parameters)
 		TestTrue(FString::Printf(TEXT("Standard text on a panel over a scene of luminance %.2f is at least 4.5:1 (%.2f)"), AquariaHudTheme::RelativeLuminance(Scene), Ratio), Ratio >= 4.5);
 	}
 
+	// The keyboard's focus ring (M25) stands out at least 3:1 from everything it is drawn over, in both looks and over any scene.
+	for (const FAquariaHudPalette* Palette : { &Standard, &High })
+	{
+		const TCHAR* Look = Palette->bHighContrast ? TEXT("high contrast") : TEXT("standard");
+		TestTrue(FString::Printf(TEXT("The %s focus ring is opaque and at least 2 px wide"), Look), Palette->FocusRing.A == 1.0f && Palette->FocusRingWidth >= 2.0f);
+		const FNamed Under[] = { { TEXT("panel"), Palette->Surface }, { TEXT("card"), Palette->Card }, { TEXT("button"), Palette->ButtonNormal },
+			{ TEXT("hovered button"), Palette->ButtonHovered }, { TEXT("active button"), Palette->ButtonActive }, { TEXT("armed button"), Palette->ButtonArmed },
+			{ TEXT("disabled button"), Palette->ButtonDisabled } };
+		for (const FLinearColor& Scene : { FLinearColor::Black, FLinearColor(0.6f, 0.7f, 0.75f) })
+		{
+			for (const FNamed& Background : Under)
+			{
+				// What it is drawn over: the colour over the panel over the scene (opaque colours hide what is behind).
+				const FLinearColor Drawn = AquariaHudTheme::Over(Background.Color, AquariaHudTheme::Over(Palette->Surface, Scene));
+				const double Ratio = ContrastRatio(Palette->FocusRing, Drawn);
+				TestTrue(FString::Printf(TEXT("The %s focus ring on a %s over a scene of luminance %.2f is at least 3:1 (%.2f)"), Look, Background.Name,
+					AquariaHudTheme::RelativeLuminance(Scene), Ratio), Ratio >= 3.0);
+			}
+		}
+	}
+	TestTrue(TEXT("The high-contrast ring is wider than its outlines"), High.FocusRingWidth > 1.0f);
+
 	FAquariaSettings Settings;
 	Settings.UiScale = 1.3;
 	Settings.TextSize = EAquariaTextSize::Large;

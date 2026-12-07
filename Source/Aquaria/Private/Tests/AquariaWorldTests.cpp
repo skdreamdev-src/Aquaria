@@ -2444,7 +2444,10 @@ bool FAquariaControllerAndHudTest::RunTest(const FString& Parameters)
 		Before = Orbit.GetGoal();
 		TestEqual(TEXT("The pan drag binding fires again"), Fire(Keys.PanDrag, FVector(0.0, 20.0, 0.0)), 1);
 		Moved = Orbit.GetGoal().Focus - Before.Focus;
-		TestEqual(TEXT("A 20 px upward drag moves the focus down by 20 px of the view's width"), Moved.Z, -20.0 / ViewportWidth * VisibleWidth(), 1e-6);
+		// Up and down follow the screen (M25): along the camera's up, not world Z.
+		auto UpAxis = [&Orbit]() { return FRotationMatrix(Orbit.GetGoal().GetRotation()).GetUnitAxis(EAxis::Z); };
+		TestEqual(TEXT("A 20 px upward drag moves the focus down the screen by 20 px of the view's width"), FVector::DotProduct(Moved, UpAxis()), -20.0 / ViewportWidth * VisibleWidth(), 1e-6);
+		TestTrue(TEXT("...along the camera's up"), Moved.Equals(UpAxis() * FVector::DotProduct(Moved, UpAxis()), 1e-6));
 		TestEqual(TEXT("An upward drag does not move the focus sideways"), FVector::DotProduct(Moved, RightAxis()), 0.0, 1e-6);
 
 		// Two steps per notch (this controller only; restored after), so a notch that ignored the
@@ -2469,13 +2472,13 @@ bool FAquariaControllerAndHudTest::RunTest(const FString& Parameters)
 		Before = Orbit.GetGoal();
 		TestEqual(TEXT("The pan keys binding fires for pan-up"), Fire(Keys.PanKeys, FVector(0.0, 1.0, 0.0)), 1);
 		Moved = Orbit.GetGoal().Focus - Before.Focus;
-		TestEqual(TEXT("Holding pan-up for a frame moves the focus up by the same step"), Moved.Z, KeyStep * VisibleWidth(), 1e-6);
+		TestEqual(TEXT("Holding pan-up for a frame moves the focus up the screen by the same step"), FVector::DotProduct(Moved, UpAxis()), KeyStep * VisibleWidth(), 1e-6);
 		TestEqual(TEXT("Pan-up does not move the focus sideways"), FVector::DotProduct(Moved, RightAxis()), 0.0, 1e-6);
 		Before = Orbit.GetGoal();
 		TestEqual(TEXT("The pan keys binding fires for a diagonal"), Fire(Keys.PanKeys, FVector(1.0, 1.0, 0.0)), 1);
 		Moved = Orbit.GetGoal().Focus - Before.Focus;
 		TestTrue(FString::Printf(TEXT("Holding right and up together pans no faster than one key (each way 1 / sqrt(2) of the step; moved %s)"), *Moved.ToString()),
-			FMath::IsNearlyEqual(FVector::DotProduct(Moved, RightAxis()), UE_DOUBLE_INV_SQRT_2 * KeyStep * VisibleWidth(), 1e-6) && FMath::IsNearlyEqual(Moved.Z, UE_DOUBLE_INV_SQRT_2 * KeyStep * VisibleWidth(), 1e-6));
+			FMath::IsNearlyEqual(FVector::DotProduct(Moved, RightAxis()), UE_DOUBLE_INV_SQRT_2 * KeyStep * VisibleWidth(), 1e-6) && FMath::IsNearlyEqual(FVector::DotProduct(Moved, UpAxis()), UE_DOUBLE_INV_SQRT_2 * KeyStep * VisibleWidth(), 1e-6));
 		Before = Orbit.GetGoal();
 		TestEqual(TEXT("The orbit keys binding fires"), Fire(Keys.OrbitKeys, FVector(1.0, 0.0, 0.0)), 1);
 		TestEqual(TEXT("Holding orbit for a frame turns the view KeyOrbitDegreesPerSec x frame time"), FMath::FindDeltaAngleDegrees(Before.YawDeg, Orbit.GetGoal().YawDeg), Controller->KeyOrbitDegreesPerSec * FrameSeconds, 1e-9);
@@ -6175,6 +6178,151 @@ bool FAquariaSettingsWorldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("...and says so"), Feedback(), FString(TEXT("Every setting is already at its default.")));
 	TestFalse(TEXT("A setting that cannot step further does not change"), Hud->ChangeSetting(EAquariaSetting::TextSize, 1) && Hud->ChangeSetting(EAquariaSetting::TextSize, 1)
 		&& Hud->ChangeSetting(EAquariaSetting::TextSize, 1));
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaCameraViewsWorldTest, "Aquaria.World.CameraViews", AquariaTest::Flags)
+
+bool FAquariaCameraViewsWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	const FContent Content;
+	AAquariaTankActor* Tank = GetSimulation(World.Get()) ? SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0))) : nullptr;
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!Tank || !TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	Pawn->FocusOnTank(Tank);
+	int32 ModeChanges = 0;
+	const FDelegateHandle Counter = Pawn->OnCameraModeChanged.AddLambda([&ModeChanges]() { ++ModeChanges; });
+	TestTrue(TEXT("The controller listens to its camera"), Pawn->OnCameraModeChanged.IsBoundToObject(Controller));
+	auto Refreshed = [Hud]() -> const FAquariaHudState& { Hud->RefreshNow(); return Hud->GetHudState(); };
+	TestEqual(TEXT("The camera starts at the front"), Pawn->GetView(), EAquariaCameraView::Front);
+	TestEqual(TEXT("...so the View button offers the top view next"), Refreshed().NextCameraView.ToString(), FString(TEXT("top")));
+	TestFalse(TEXT("...and nothing drifts"), Refreshed().bCameraDrifting);
+
+	Controller->InitInputSystem();
+	const UEnhancedInputComponent* Input = Cast<UEnhancedInputComponent>(Controller->InputComponent);
+	const FAquariaInputSet& Keys = Controller->GetInputSet();
+	struct FTriggeredInstance : FInputActionInstance
+	{
+		FTriggeredInstance(const UInputAction* InAction, const FVector& InValue)
+			: FInputActionInstance(InAction)
+		{
+			Value = FInputActionValue(InAction->ValueType, InValue);
+			TriggerEvent = ETriggerEvent::Triggered;
+		}
+	};
+	auto Fire = [Input](const UInputAction* Action, const FVector& Value = FVector::ZeroVector)
+	{
+		int32 Fired = 0;
+		if (!Input || !Action)
+		{
+			return Fired;
+		}
+		const FTriggeredInstance Instance(Action, Value);
+		for (const TUniquePtr<FEnhancedInputActionEventBinding>& Binding : Input->GetActionEventBindings())
+		{
+			if (Binding->GetAction() == Action && Binding->GetTriggerEvent() == ETriggerEvent::Triggered)
+			{
+				Binding->Execute(Instance);
+				++Fired;
+			}
+		}
+		return Fired;
+	};
+	if (!TestNotNull(TEXT("The controller binds its actions"), Input) || !TestTrue(TEXT("...all of them"), Keys.IsComplete()))
+	{
+		Pawn->OnCameraModeChanged.Remove(Counter);
+		World.End(*this);
+		return false;
+	}
+
+	// C goes through the views, saying each.
+	const FAquariaOrbitCamera& Orbit = Pawn->GetOrbitCamera();
+	TestTrue(TEXT("C turns the camera to the top view"), Fire(Keys.NextView) == 1 && Pawn->GetView() == EAquariaCameraView::Top);
+	TestTrue(TEXT("...gliding there"), Orbit.GetGoal().PitchDeg == Orbit.GetSettings().MinPitchDeg && Orbit.GetCurrent().PitchDeg > Orbit.GetGoal().PitchDeg);
+	TestTrue(TEXT("...saying so"), Refreshed().Feedback.ToString().StartsWith(TEXT("Top view")));
+	TestEqual(TEXT("...and the View button now offers the left side"), Refreshed().NextCameraView.ToString(), FString(TEXT("left side")));
+	World.Tick(5.0);
+	TestTrue(TEXT("The drawn camera reaches the view"), Orbit.SatisfiesLimits(Orbit.GetCurrent()) && FMath::IsNearlyEqual(Orbit.GetCurrent().PitchDeg, Orbit.GetGoal().PitchDeg, 1e-3)
+		&& Pawn->GetCamera()->GetComponentLocation().Equals(Orbit.GetCurrent().GetCameraLocation(), 1e-3));
+	TestTrue(TEXT("C again: the left side"), Fire(Keys.NextView) == 1 && Pawn->GetView() == EAquariaCameraView::Left && Refreshed().Feedback.ToString().StartsWith(TEXT("Left side view")));
+	TestTrue(TEXT("...the right side"), Fire(Keys.NextView) == 1 && Pawn->GetView() == EAquariaCameraView::Right);
+	TestTrue(TEXT("...and the front again"), Fire(Keys.NextView) == 1 && Pawn->GetView() == EAquariaCameraView::Front && Refreshed().Feedback.ToString() == TEXT("Front view."));
+	TestEqual(TEXT("Each view told the HUD"), ModeChanges, 4);
+
+	// The toolbar's View button does what C does.
+	TSharedPtr<SAquariaHud> Widget = Hud->GetHudWidget();
+	if (TestTrue(TEXT("The Slate UI exists"), Widget.IsValid()))
+	{
+		const TArray<FString> Texts = Widget->CollectTexts();
+		TestTrue(TEXT("The toolbar shows View and Drift"), Texts.Contains(TEXT("View")) && Texts.Contains(TEXT("Drift")));
+		FAquariaHudAction NextView;
+		NextView.Kind = FAquariaHudAction::EKind::NextCameraView;
+		TestTrue(TEXT("The View button turns the camera to the top view"), Widget->HandleAction(NextView) && Pawn->GetView() == EAquariaCameraView::Top);
+	}
+
+	// V: the drift, which any camera move stops.
+	ModeChanges = 0;
+	TestTrue(TEXT("V starts the drift"), Fire(Keys.ToggleDrift) == 1 && Pawn->IsDrifting());
+	TestTrue(TEXT("...saying how it stops"), Refreshed().Feedback.ToString().StartsWith(TEXT("Drift:")) && Refreshed().bCameraDrifting);
+	const double YawBefore = Orbit.GetGoal().YawDeg;
+	World.Tick(2.0);
+	TestTrue(TEXT("...and the camera sways"), !FMath::IsNearlyEqual(Orbit.GetGoal().YawDeg, YawBefore, 1e-3) && Orbit.SatisfiesLimits(Orbit.GetCurrent()));
+	TestTrue(TEXT("Orbiting with Q/E stops it"), Fire(Keys.OrbitKeys, FVector(1.0, 0.0, 0.0)) == 1 && !Pawn->IsDrifting());
+	TestFalse(TEXT("...which the toolbar shows"), Refreshed().bCameraDrifting);
+	TestEqual(TEXT("Starting and stopping each told the HUD"), ModeChanges, 2);
+	TestTrue(TEXT("V again starts it"), Fire(Keys.ToggleDrift) == 1 && Pawn->IsDrifting());
+	TestTrue(TEXT("...and V stops it, saying so"), Fire(Keys.ToggleDrift) == 1 && !Pawn->IsDrifting() && Refreshed().Feedback.ToString() == TEXT("Drift stopped."));
+	TestTrue(TEXT("A drift carries on round the next aquarium in view"), (Pawn->SetDrifting(true), Pawn->FocusOnTank(Tank), Pawn->IsDrifting()));
+	TestTrue(TEXT("R (reset) stops it"), Fire(Keys.ResetView) == 1 && !Pawn->IsDrifting());
+	if (Widget.IsValid())
+	{
+		FAquariaHudAction Drift;
+		Drift.Kind = FAquariaHudAction::EKind::ToggleCameraDrift;
+		TestTrue(TEXT("The Drift button starts it"), Widget->HandleAction(Drift) && Pawn->IsDrifting());
+		Hud->RefreshNow();
+		TestTrue(TEXT("...and is lit while it runs"), Widget->GetState().bCameraDrifting);
+		TestTrue(TEXT("...and stops it"), Widget->HandleAction(Drift) && !Pawn->IsDrifting());
+
+		// Enter: the HUD's buttons by keyboard (M25), reaching the controller as clicks do.
+		Hud->OpenPanel(EAquariaHudPanel::Water);
+		TestTrue(TEXT("Enter gives the keyboard to the HUD"), Fire(Keys.FocusHud) == 1 && Widget->IsKeyboardNavigating());
+		TestTrue(TEXT("...on the open panel"), Widget->GetFocusedControlId().StartsWith(TEXT("panel:")));
+		const FKeyEvent Tab(EKeys::Tab, FModifierKeysState(), 0, false, 0, 0);
+		for (int32 Step = 0; Step < 200 && Widget->GetFocusedControlLabel().ToString() != TEXT("Drift"); ++Step)
+		{
+			Widget->HandleNavigationKey(Tab);
+		}
+		TestEqual(TEXT("Tab reaches the toolbar's Drift"), Widget->GetFocusedControlLabel().ToString(), FString(TEXT("Drift")));
+		TestTrue(TEXT("...and Enter starts the drift"), Widget->HandleNavigationKey(FKeyEvent(EKeys::Enter, FModifierKeysState(), 0, false, 0, 0)) && Pawn->IsDrifting());
+		TestTrue(TEXT("...keeping the keyboard on it through the HUD's refresh"), (Hud->RefreshNow(), Widget->GetFocusedControlLabel().ToString() == TEXT("Drift")));
+		Pawn->SetDrifting(false);
+		Hud->SetUIHidden(true);
+		TestFalse(TEXT("Hiding the UI ends keyboard navigation"), Widget->IsKeyboardNavigating());
+		TestTrue(TEXT("Enter with the UI hidden says how to show it"), Fire(Keys.FocusHud) == 1 && !Widget->IsKeyboardNavigating()
+			&& Refreshed().Feedback.ToString() == TEXT("The interface is hidden: H shows it."));
+		Hud->SetUIHidden(false);
+	}
+	Pawn->OnCameraModeChanged.Remove(Counter);
 	World.End(*this);
 	return true;
 }

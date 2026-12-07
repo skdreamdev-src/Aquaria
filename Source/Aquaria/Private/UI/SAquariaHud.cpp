@@ -7,6 +7,7 @@
 #include "Rendering/DrawElements.h"
 #include "Styling/CoreStyle.h"
 #include "Styling/SlateTypes.h"
+#include "Types/ISlateMetaData.h"
 #include "UI/AquariaHudTheme.h"
 #include "UI/AquariaUIFormat.h"
 #include "Widgets/Input/SButton.h"
@@ -24,6 +25,27 @@
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "SAquariaHud"
+
+/** What keyboard navigation (M25) knows of one of the HUD's buttons, kept on the button as Slate metadata. */
+class FAquariaHudFocusMeta : public ISlateMetaData
+{
+public:
+	SLATE_METADATA_TYPE(FAquariaHudFocusMeta, ISlateMetaData)
+
+	FAquariaHudFocusMeta(const FString& InId, const FText& InLabel, const FText& InDescription, const FAquariaHudAction& InAction, bool bInEnabled)
+		: Id(InId), Label(InLabel), Description(InDescription), Action(InAction), bEnabled(bInEnabled)
+	{
+	}
+
+	/** Stable while the button does the same thing (a confirmation armed or a label changed keeps it). */
+	FString Id;
+	FText Label;
+	/** Its tooltip: a keyboard user never sees tooltips, so the focus line shows this. */
+	FText Description;
+	/** What Enter does: what a click does. */
+	FAquariaHudAction Action;
+	bool bEnabled = true;
+};
 
 namespace AquariaHudStyle
 {
@@ -130,6 +152,15 @@ namespace AquariaHudStyle
 		static const FSlateRoundedBoxBrush Standard = MakeBox(AquariaHudTheme::Standard(), AquariaHudTheme::Standard().Card, 6.0f);
 		static const FSlateRoundedBoxBrush High = MakeBox(AquariaHudTheme::HighContrast(), AquariaHudTheme::HighContrast().Card, 6.0f);
 		return ActivePalette().bHighContrast ? &High : &Standard;
+	}
+
+	/** The ring round the button the keyboard is on (M25), for a palette; drawn by SAquariaHud::OnPaint, outside any build. */
+	const FSlateBrush* FocusRingBrush(bool bHighContrast)
+	{
+		auto Make = [](const FAquariaHudPalette& Palette) { return FSlateRoundedBoxBrush(FLinearColor::Transparent, 6.0f, Palette.FocusRing, Palette.FocusRingWidth); };
+		static const FSlateRoundedBoxBrush Standard = Make(AquariaHudTheme::Standard());
+		static const FSlateRoundedBoxBrush High = Make(AquariaHudTheme::HighContrast());
+		return bHighContrast ? &High : &Standard;
 	}
 
 	/** A tooltip's background: the panel's colour, opaque (a tooltip window has nothing behind it to blend with). */
@@ -409,6 +440,65 @@ namespace AquariaHudImpl
 		}
 	}
 
+	/** A button keyboard navigation can reach, and the scroll box it is in. */
+	struct FFoundButton
+	{
+		TSharedRef<SWidget> Widget;
+		TSharedRef<FAquariaHudFocusMeta> Meta;
+		TSharedPtr<SScrollBox> Scroll;
+	};
+
+	/** The HUD's buttons under Widget that are shown, in layout order (M25). A button's content holds no other button. */
+	void CollectFocusMetas(const TSharedRef<SWidget>& Widget, const TSharedPtr<SScrollBox>& Scroll, TArray<FFoundButton>& Out)
+	{
+		if (!Widget->GetVisibility().IsVisible())
+		{
+			return;
+		}
+		if (const TSharedPtr<FAquariaHudFocusMeta> Meta = Widget->GetMetaData<FAquariaHudFocusMeta>())
+		{
+			Out.Add(FFoundButton{ Widget, Meta.ToSharedRef(), Scroll });
+			return;
+		}
+		const TSharedPtr<SScrollBox> Inner = Widget->GetType() == FName(TEXT("SScrollBox")) ? StaticCastSharedRef<SScrollBox>(Widget).ToSharedPtr() : Scroll;
+		if (FChildren* Children = Widget->GetChildren())
+		{
+			for (int32 Index = 0; Index < Children->Num(); ++Index)
+			{
+				CollectFocusMetas(Children->GetChildAt(Index), Inner, Out);
+			}
+		}
+	}
+
+	/** Where Wanted is laid out under Root (at RootGeometry), searching Root's subtree only; false if it is not there. */
+	bool FindLaidOutGeometry(const TSharedRef<SWidget>& Root, const FGeometry& RootGeometry, const TSharedRef<SWidget>& Wanted, FGeometry& Out)
+	{
+		FArrangedChildren Arranged(EVisibility::Visible);
+		Root->ArrangeChildren(RootGeometry, Arranged);
+		for (int32 Index = 0; Index < Arranged.Num(); ++Index)
+		{
+			if (Arranged[Index].Widget == Wanted)
+			{
+				Out = Arranged[Index].Geometry;
+				return true;
+			}
+		}
+		for (int32 Index = 0; Index < Arranged.Num(); ++Index)
+		{
+			if (FindLaidOutGeometry(Arranged[Index].Widget, Arranged[Index].Geometry, Wanted, Out))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	const TCHAR* FocusPartName(int32 Part)
+	{
+		static const TCHAR* Names[] = { TEXT("status"), TEXT("items"), TEXT("panel"), TEXT("toolbar") };
+		return Part >= 0 && Part < static_cast<int32>(UE_ARRAY_COUNT(Names)) ? Names[Part] : TEXT("?");
+	}
+
 	/** Copies the texts and trend lines of New into Old, two trees of the same structure. */
 	void CopyTexts(const TSharedRef<SWidget>& Old, const TSharedRef<SWidget>& New)
 	{
@@ -424,6 +514,17 @@ namespace AquariaHudImpl
 			if (!OldText->GetText().ToString().Equals(NewText.ToString(), ESearchCase::CaseSensitive))
 			{
 				OldText->SetText(NewText);
+			}
+		}
+		else if (Type == FName(TEXT("SButton")))
+		{
+			// What keyboard navigation knows of a button follows its texts: its label, tooltip and
+			// action can change while the structure stays (a fish list in a new order).
+			const TSharedPtr<FAquariaHudFocusMeta> OldMeta = Old->GetMetaData<FAquariaHudFocusMeta>();
+			const TSharedPtr<FAquariaHudFocusMeta> NewMeta = New->GetMetaData<FAquariaHudFocusMeta>();
+			if (OldMeta && NewMeta)
+			{
+				*OldMeta = *NewMeta;
 			}
 		}
 		else if (Type == FName(TEXT("SAquariaSparkline")))
@@ -831,8 +932,9 @@ void SAquariaHud::Construct(const FArguments& InArgs, FAquariaHudCallbacks InCal
 		.Padding(TAttribute<FMargin>::CreateLambda([this]()
 		{
 			const float Feedback = FeedbackSlot && FeedbackSlot->GetVisibility() != EVisibility::Collapsed ? FeedbackSlot->GetDesiredSize().Y + 8.0f : 0.0f;
+			const float Hint = FocusHintSlot && FocusHintSlot->GetVisibility() != EVisibility::Collapsed ? FocusHintSlot->GetDesiredSize().Y + 6.0f : 0.0f;
 			const float Status = StatusSlot && StatusSlot->GetVisibility() != EVisibility::Collapsed ? StatusSlot->GetDesiredSize().Y : 0.0f;
-			return FMargin(Margin, FMath::Max(64.0f, Margin + Status + 8.0f), Margin, FMath::Max(150.0f, Margin + GetToolbarHeight() + 8.0f + Feedback));
+			return FMargin(Margin, FMath::Max(64.0f, Margin + Status + 8.0f), Margin, FMath::Max(150.0f, Margin + GetToolbarHeight() + 8.0f + Feedback + Hint));
 		}))
 		[
 			SAssignNew(ItemsSlot, SBox).WidthOverride(ItemPanelWidth).Visibility(EVisibility::Collapsed)
@@ -845,6 +947,16 @@ void SAquariaHud::Construct(const FArguments& InArgs, FAquariaHudCallbacks InCal
 		.Padding(TAttribute<FMargin>::CreateLambda([this]() { return FMargin(Margin, Margin, Margin, FMath::Max(64.0f, Margin + GetToolbarHeight() + 8.0f)); }))
 		[
 			SAssignNew(FeedbackSlot, SBox).MaxDesiredWidth(FeedbackWidth).Visibility(EVisibility::Collapsed)
+		]
+		// Keyboard navigation's line (M25), just above the feedback line.
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom)
+		.Padding(TAttribute<FMargin>::CreateLambda([this]()
+		{
+			const float Feedback = FeedbackSlot && FeedbackSlot->GetVisibility() != EVisibility::Collapsed ? FeedbackSlot->GetDesiredSize().Y + 6.0f : 0.0f;
+			return FMargin(Margin, Margin, Margin, FMath::Max(64.0f, Margin + GetToolbarHeight() + 8.0f) + Feedback);
+		}))
+		[
+			SAssignNew(FocusHintSlot, SBox).MaxDesiredWidth(FeedbackWidth).Visibility(EVisibility::Collapsed)
 		]
 		]
 	];
@@ -861,6 +973,17 @@ void SAquariaHud::Tick(const FGeometry& AllottedGeometry, const double InCurrent
 	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
 	// Only the width is kept: the wrap widths read it at layout, so a resized window rewraps.
 	LastAllottedWidth = AllottedGeometry.GetLocalSize().X;
+	if (FocusScrollFrames > 0)
+	{
+		// Ticked before its children, so the scroll box carries this out in the same frame.
+		--FocusScrollFrames;
+		const TSharedPtr<SScrollBox> Scroll = FocusedScroll.Pin();
+		const TSharedPtr<SWidget> Focused = FocusedWidget.Pin();
+		if (bKeyboardNavigating && Scroll && Focused)
+		{
+			Scroll->ScrollDescendantIntoView(Focused, /*bAnimateScroll*/ false, EDescendantScrollDestination::IntoView, 8.0f);
+		}
+	}
 }
 
 float SAquariaHud::GetLogicalWidth() const
@@ -1107,6 +1230,20 @@ void SAquariaHud::Rebuild()
 				AquariaHudStyle::MakeText(State.Feedback, 10)
 			])
 		: SNullWidget::NullWidget);
+
+	// Keyboard navigation (M25) stays on the same button through a rebuild, by its id.
+	if (bKeyboardNavigating)
+	{
+		if (State.bHidden)
+		{
+			EndKeyboardNavigation();
+		}
+		else
+		{
+			RestoreKeyboardFocus();
+		}
+	}
+	UpdateFocusHint();
 }
 
 TSharedRef<SWidget> SAquariaHud::BuildWearRow(const FAquariaWearView& Wear, const FGuid& EquipmentId)
@@ -1121,16 +1258,19 @@ TSharedRef<SWidget> SAquariaHud::BuildWearRow(const FAquariaWearView& Wear, cons
 		];
 }
 
-TSharedRef<SWidget> SAquariaHud::BuildActionButton(const FText& Label, const FText& Tooltip, const FAquariaHudAction& Action, bool bHighlighted, bool bEnabled)
+TSharedRef<SWidget> SAquariaHud::BuildActionButton(const FText& Label, const FText& Tooltip, const FAquariaHudAction& Action, bool bHighlighted, bool bEnabled,
+	const FText& FocusLabel)
 {
 	using namespace AquariaHudStyle;
 	const bool bArmed = Action.bNeedsConfirmation && IsArmed(Action);
 	const FText Shown = bArmed ? FText::Format(LOCTEXT("ConfirmLabel", "Confirm: {0}?"), Label) : Label;
-	const FText Tip = bArmed ? FText::Format(LOCTEXT("ConfirmTooltip", "{0}\nClick again to confirm."), Tooltip) : Tooltip;
+	const FText Tip = bArmed ? FText::Format(LOCTEXT("ConfirmTooltip", "{0}\nClick again, or press Enter, to confirm."), Tooltip) : Tooltip;
+	const FText Named = FocusLabel.IsEmpty() ? Shown : bArmed ? FText::Format(LOCTEXT("ConfirmLabel", "Confirm: {0}?"), FocusLabel) : FocusLabel;
 	// The action, highlight, enabled state and tooltip are not texts the panel can update in place.
 	NoteKey(FString::Printf(TEXT("button %s h%d a%d e%d %s"), *Action.GetKey(), bHighlighted ? 1 : 0, bArmed ? 1 : 0, bEnabled ? 1 : 0, *Tip.ToString()));
 	return SNew(SButton)
 		.IsFocusable(false)
+		.AddMetaData(MakeFocusMeta(TEXT("button ") + Action.GetKey(), Named, Tip, Action, bEnabled))
 		.IsEnabled(bEnabled)
 		.ButtonStyle(&Button(bHighlighted, bArmed))
 		.ToolTip(AquariaHudStyle::MakeTip(Tip))
@@ -1189,6 +1329,12 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 		break;
 	case EKind::HideUI:
 		if (Callbacks.HideUI) { Callbacks.HideUI(); }
+		break;
+	case EKind::NextCameraView:
+		if (Callbacks.NextCameraView) { Callbacks.NextCameraView(); }
+		break;
+	case EKind::ToggleCameraDrift:
+		if (Callbacks.ToggleCameraDrift) { Callbacks.ToggleCameraDrift(); }
 		break;
 	case EKind::SelectFish:
 		if (Callbacks.SelectFish) { Callbacks.SelectFish(Action.FishId); }
@@ -1357,6 +1503,8 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 		[
 			SNew(SButton)
 			.IsFocusable(false)
+			.AddMetaData(MakeFocusMeta(FString::Printf(TEXT("chip %d"), static_cast<int32>(Panel)), Label, Tooltip,
+				FAquariaHudAction::MakeOpenPanel(State.Panel == Panel ? EAquariaHudPanel::None : Panel), true))
 			.ButtonStyle(&Button(State.Panel == Panel))
 			.ToolTip(AquariaHudStyle::MakeTip(Tooltip))
 			.OnClicked_Lambda([this, Panel]()
@@ -1379,6 +1527,8 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 		[
 			SNew(SButton)
 			.IsFocusable(false)
+			.AddMetaData(MakeFocusMeta(TEXT("chip tanks"), State.Room.Chip, State.Room.ChipTooltip,
+				FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Tanks), true))
 			.ButtonStyle(&Button(bOpen))
 			.ToolTip(AquariaHudStyle::MakeTip(State.Room.ChipTooltip))
 			.OnClicked_Lambda([this, bOpen]()
@@ -1458,6 +1608,8 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 		[
 			SNew(SButton)
 			.IsFocusable(false)
+			.AddMetaData(MakeFocusMeta(TEXT("chip coins"), State.Finance.Chip, State.Finance.ChipTooltip,
+				FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Finance), true))
 			.ButtonStyle(&Button(bOpen))
 			.ToolTip(AquariaHudStyle::MakeTip(State.Finance.ChipTooltip))
 			.OnClicked_Lambda([this, bOpen]()
@@ -1479,6 +1631,8 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 		[
 			SNew(SButton)
 			.IsFocusable(false)
+			.AddMetaData(MakeFocusMeta(TEXT("chip goals"), State.Objectives.Chip, State.Objectives.ChipTooltip,
+				FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Goals), true))
 			.ButtonStyle(&Button(bOpen))
 			.ToolTip(AquariaHudStyle::MakeTip(State.Objectives.ChipTooltip))
 			.OnClicked_Lambda([this, bOpen]()
@@ -1499,6 +1653,9 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 		[
 			SNew(SButton)
 			.IsFocusable(false)
+			.AddMetaData(MakeFocusMeta(TEXT("chip settings"), LOCTEXT("SettingsChip", "Settings"),
+				LOCTEXT("SettingsChipTip", "Settings (O): the interface's size, text and contrast, the camera, and the messages."),
+				FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Settings), true))
 			.ButtonStyle(&Button(bOpen))
 			.ToolTip(AquariaHudStyle::MakeTip(LOCTEXT("SettingsChipTip", "Settings (O): the interface's size, text and contrast, the camera, and the messages.")))
 			.OnClicked_Lambda([this, bOpen]()
@@ -1589,9 +1746,21 @@ TSharedRef<SWidget> SAquariaHud::BuildToolbar()
 	Load.bNeedsConfirmation = true;
 	Add(BuildActionButton(LOCTEXT("LoadButton", "Load"), LOCTEXT("LoadButtonTip", "Load the last save (F9). Anything since then is lost."), Load));
 
+	FAquariaHudAction NextView;
+	NextView.Kind = FAquariaHudAction::EKind::NextCameraView;
+	Add(BuildActionButton(LOCTEXT("ViewButton", "View"),
+		FText::Format(LOCTEXT("ViewButtonTip", "Turn the camera to the {0} view (C). The views: front, top, left side, right side; R goes back to the front."), State.NextCameraView),
+		NextView), 16.0f);
+	FAquariaHudAction Drift;
+	Drift.Kind = FAquariaHudAction::EKind::ToggleCameraDrift;
+	Add(BuildActionButton(LOCTEXT("DriftButton", "Drift"),
+		State.bCameraDrifting
+			? LOCTEXT("DriftOnTip", "The camera is drifting. V, this button or moving the camera stops it.")
+			: LOCTEXT("DriftOffTip", "Let the camera sway slowly about the front, to show the aquarium off (V). Moving the camera stops it; with Hide UI, nothing covers the aquarium."),
+		Drift, State.bCameraDrifting));
 	FAquariaHudAction Hide;
 	Hide.Kind = FAquariaHudAction::EKind::HideUI;
-	Add(BuildActionButton(LOCTEXT("HideButton", "Hide UI"), LOCTEXT("HideButtonTip", "Hide every panel to enjoy the aquarium (H shows them again)."), Hide), 16.0f);
+	Add(BuildActionButton(LOCTEXT("HideButton", "Hide UI"), LOCTEXT("HideButtonTip", "Hide every panel to enjoy the aquarium (H shows them again)."), Hide));
 	NoteKey(TEXT("keys ") + State.ControlsHint.ToString());
 	Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(8.0f, 5.0f)).ToolTip(AquariaHudStyle::MakeTip(State.ControlsHint))
 		[
@@ -2381,6 +2550,7 @@ TSharedRef<SWidget> SAquariaHud::BuildFishPanel()
 		NoteKey(FString::Printf(TEXT("fish %s s%d"), *Select.GetKey(), bSelected ? 1 : 0));
 		Add(SNew(SButton)
 			.IsFocusable(false)
+			.AddMetaData(MakeFocusMeta(TEXT("fish ") + Entry.FishId.ToString(), Entry.Name, LOCTEXT("SelectFishTip", "Show this fish's needs."), Select, true))
 			.ButtonStyle(&Button(bSelected))
 			.ToolTip(AquariaHudStyle::MakeTip(LOCTEXT("SelectFishTip", "Show this fish's needs.")))
 			.OnClicked_Lambda([this, Select]()
@@ -2824,6 +2994,9 @@ TSharedRef<SWidget> SAquariaHud::BuildSpeciesPanel()
 		}
 		Add(SNew(SButton)
 			.IsFocusable(false)
+			.AddMetaData(MakeFocusMeta(TEXT("species ") + Select.DefinitionId.ToString(), Entry.CommonName,
+				Entry.bSelected ? LOCTEXT("SpeciesHideTip", "Hide this species' facts.") : LOCTEXT("SpeciesShowTip", "Show this species' care facts and how it would suit this aquarium."),
+				Select, true))
 			.ButtonStyle(&Button(Entry.bSelected))
 			.ToolTip(AquariaHudStyle::MakeTip(Entry.bSelected ? LOCTEXT("SpeciesHideTip", "Hide this species' facts.") : LOCTEXT("SpeciesShowTip", "Show this species' care facts and how it would suit this aquarium.")))
 			.OnClicked_Lambda([this, Select]()
@@ -3013,6 +3186,8 @@ TSharedRef<SWidget> SAquariaHud::BuildSettingsPanel()
 		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
 		for (const FAquariaSettingRowView& Row : Section.Rows)
 		{
+			// Keyboard navigation's name for the row's buttons: "+" alone says nothing (M25).
+			const FText RowName = FText::Format(LOCTEXT("SettingFocusName", "{0}: {1}"), Row.Label, Row.Value);
 			TSharedRef<SHorizontalBox> Line = SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
 				[
@@ -3026,7 +3201,7 @@ TSharedRef<SWidget> SAquariaHud::BuildSettingsPanel()
 				// One button that shows the state and flips it; highlighted while on.
 				Line->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
 				[
-					BuildActionButton(Row.Value, Row.Tooltip, FAquariaHudAction::MakeChangeSetting(Row.Setting, 1), Row.bOn)
+					BuildActionButton(Row.Value, Row.Tooltip, FAquariaHudAction::MakeChangeSetting(Row.Setting, 1), Row.bOn, true, RowName)
 				];
 			}
 			else
@@ -3034,7 +3209,7 @@ TSharedRef<SWidget> SAquariaHud::BuildSettingsPanel()
 				Line->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
 				[
 					BuildActionButton(LOCTEXT("SettingDown", "-"), FText::Format(LOCTEXT("SettingDownTip", "Less: {0}"), Row.Tooltip),
-						FAquariaHudAction::MakeChangeSetting(Row.Setting, -1), false, Row.bCanDecrease)
+						FAquariaHudAction::MakeChangeSetting(Row.Setting, -1), false, Row.bCanDecrease, RowName)
 				];
 				Line->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 6.0f, 0.0f))
 				[
@@ -3043,7 +3218,7 @@ TSharedRef<SWidget> SAquariaHud::BuildSettingsPanel()
 				Line->AddSlot().AutoWidth().VAlign(VAlign_Center)
 				[
 					BuildActionButton(LOCTEXT("SettingUp", "+"), FText::Format(LOCTEXT("SettingUpTip", "More: {0}"), Row.Tooltip),
-						FAquariaHudAction::MakeChangeSetting(Row.Setting, 1), false, Row.bCanIncrease)
+						FAquariaHudAction::MakeChangeSetting(Row.Setting, 1), false, Row.bCanIncrease, RowName)
 				];
 			}
 			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f))[Line];
@@ -3100,6 +3275,11 @@ TSharedRef<SWidget> SAquariaHud::BuildConstructionToolbar()
 		Command(EAquariaBuildCommand::Delete), false, View.bCanDelete));
 	Add(BuildActionButton(View.bSnap ? LOCTEXT("SnapOnButton", "Snap: on") : LOCTEXT("SnapOffButton", "Snap: off"),
 		FText::Format(LOCTEXT("SnapTip", "Snapping (G). Now: {0}."), View.SnapDetail), Command(EAquariaBuildCommand::ToggleSnap), View.bSnap), 16.0f);
+	FAquariaHudAction NextView;
+	NextView.Kind = FAquariaHudAction::EKind::NextCameraView;
+	Add(BuildActionButton(LOCTEXT("BuildViewButton", "View"),
+		FText::Format(LOCTEXT("BuildViewButtonTip", "Turn the camera to the {0} view (C), to see where things stand: from the top for the layout, from a side for how far back. R goes back to the front."), State.NextCameraView),
+		NextView), 16.0f);
 	Add(BuildActionButton(LOCTEXT("CancelButton", "Cancel"), LOCTEXT("CancelTip", "Esc: puts away the item in hand; with nothing in hand, clears the selection; then leaves construction mode."),
 		Command(EAquariaBuildCommand::Cancel)));
 	NoteKey(TEXT("keys ") + View.KeysHint.ToString());
@@ -3143,6 +3323,7 @@ TSharedRef<SWidget> SAquariaHud::BuildItemPanel()
 			[
 				SNew(SButton)
 				.IsFocusable(false)
+				.AddMetaData(MakeFocusMeta(TEXT("card ") + Item.DefinitionId.ToString(), Item.Name, Tip, Action, bCardEnabled))
 				.IsEnabled(bCardEnabled)
 				.ButtonStyle(&Button(Item.bInHand))
 				.ToolTip(AquariaHudStyle::MakeTip(Tip))
@@ -3262,6 +3443,424 @@ TSharedRef<SWidget> SAquariaHud::BuildPropertiesPanel()
 	Add(MakeFact(LOCTEXT("SnapLabel", "Snapping"), FText::Format(View.bSnap ? LOCTEXT("SnapOnFact", "On: {0}") : LOCTEXT("SnapOffFact", "Off: {0}"), View.SnapDetail)));
 	Add(MakeText(View.KeysHint, 9, DimText), 8.0f);
 	return Box;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keyboard navigation (M25)
+// ---------------------------------------------------------------------------------------------
+
+TSharedRef<FAquariaHudFocusMeta> SAquariaHud::MakeFocusMeta(const FString& Id, const FText& Label, const FText& Description, const FAquariaHudAction& Action, bool bEnabled)
+{
+	return MakeShared<FAquariaHudFocusMeta>(Id, Label, Description, Action, bEnabled);
+}
+
+TArray<SAquariaHud::FFocusable> SAquariaHud::CollectFocusables() const
+{
+	TArray<FFocusable> Out;
+	if (State.bHidden)
+	{
+		return Out;
+	}
+	// Reading order: the strip, construction's items on the left, the panel on the right, the toolbar.
+	const TPair<EFocusPart, TSharedPtr<SBox>> Parts[] = {
+		{ EFocusPart::Status, StatusSlot }, { EFocusPart::Items, ItemsSlot }, { EFocusPart::Panel, PanelSlot }, { EFocusPart::Toolbar, ToolbarSlot } };
+	for (const TPair<EFocusPart, TSharedPtr<SBox>>& Part : Parts)
+	{
+		if (!Part.Value)
+		{
+			continue;
+		}
+		TArray<AquariaHudImpl::FFoundButton> Found;
+		AquariaHudImpl::CollectFocusMetas(Part.Value.ToSharedRef(), nullptr, Found);
+		TMap<FString, int32> Seen;
+		for (int32 Index = 0; Index < Found.Num(); ++Index)
+		{
+			FFocusable Control;
+			Control.Widget = Found[Index].Widget;
+			Control.Meta = Found[Index].Meta;
+			Control.Scroll = Found[Index].Scroll;
+			Control.Part = Part.Key;
+			Control.IndexInPart = Index;
+			// Two buttons alike in one part (the same action twice) are told apart by their order.
+			const int32 Repeat = ++Seen.FindOrAdd(Control.Meta->Id);
+			Control.Id = FString::Printf(TEXT("%s:%s"), AquariaHudImpl::FocusPartName(static_cast<int32>(Part.Key)), *Control.Meta->Id);
+			if (Repeat > 1)
+			{
+				Control.Id += FString::Printf(TEXT("#%d"), Repeat);
+			}
+			Out.Add(MoveTemp(Control));
+		}
+	}
+	return Out;
+}
+
+void SAquariaHud::FocusControl(const FFocusable& Control, bool bScrollIntoView)
+{
+	FocusedId = Control.Id;
+	FocusedPart = Control.Part;
+	FocusedIndex = Control.IndexInPart;
+	FocusedWidget = Control.Widget;
+	FocusedScroll = Control.Scroll;
+	FocusedMeta = Control.Meta;
+	if (bScrollIntoView && Control.Scroll && Control.Widget)
+	{
+		// At the scroll box's next tick, when the button has its place. Only a button inside it:
+		// the panel's Close sits above its scroll box, which would warn that it is not its child.
+		Control.Scroll->ScrollDescendantIntoView(Control.Widget, /*bAnimateScroll*/ false, EDescendantScrollDestination::IntoView, 8.0f);
+		FocusScrollFrames = 3;
+	}
+	UpdateFocusHint();
+	Invalidate(EInvalidateWidgetReason::Paint);
+}
+
+void SAquariaHud::RestoreKeyboardFocus()
+{
+	const TArray<FFocusable> Controls = CollectFocusables();
+	if (Controls.Num() == 0)
+	{
+		EndKeyboardNavigation();
+		return;
+	}
+	if (const FFocusable* Same = Controls.FindByPredicate([this](const FFocusable& Control) { return Control.Id == FocusedId; }))
+	{
+		// A button rebuilt under the keyboard is brought into view; one left in place is where the player put it.
+		FocusControl(*Same, Same->Widget != FocusedWidget.Pin());
+		return;
+	}
+	// The button went: the one now in its place in the same part, else the panel's first, else the toolbar's.
+	TArray<const FFocusable*> ByPart[static_cast<int32>(EFocusPart::Count)];
+	for (const FFocusable& Control : Controls)
+	{
+		ByPart[static_cast<int32>(Control.Part)].Add(&Control);
+	}
+	const int32 Part = static_cast<int32>(FocusedPart);
+	if (Part >= 0 && Part < static_cast<int32>(EFocusPart::Count) && ByPart[Part].Num() > 0)
+	{
+		FocusControl(*ByPart[Part][FMath::Clamp(FocusedIndex, 0, ByPart[Part].Num() - 1)], true);
+		return;
+	}
+	const FFocusable* Entry = FindEntryControl(Controls);
+	FocusControl(Entry ? *Entry : Controls[0], true);
+}
+
+const SAquariaHud::FFocusable* SAquariaHud::FindEntryControl(const TArray<FFocusable>& Controls) const
+{
+	if (PanelScroll)
+	{
+		// The panel's body is its scroll box; its Close sits beside the title, above it.
+		if (const FFocusable* Found = Controls.FindByPredicate([this](const FFocusable& Control) { return Control.Part == EFocusPart::Panel && Control.Scroll == PanelScroll; }))
+		{
+			return Found;
+		}
+	}
+	for (const EFocusPart Part : { EFocusPart::Panel, EFocusPart::Toolbar })
+	{
+		if (const FFocusable* Found = Controls.FindByPredicate([Part](const FFocusable& Control) { return Control.Part == Part; }))
+		{
+			return Found;
+		}
+	}
+	return Controls.Num() > 0 ? &Controls[0] : nullptr;
+}
+
+void SAquariaHud::MoveKeyboardFocus(int32 Direction)
+{
+	const TArray<FFocusable> Controls = CollectFocusables();
+	if (Controls.Num() == 0)
+	{
+		EndKeyboardNavigation();
+		return;
+	}
+	const int32 Count = Controls.Num();
+	const int32 Current = Controls.IndexOfByPredicate([this](const FFocusable& Control) { return Control.Id == FocusedId; });
+	const int32 Next = Current == INDEX_NONE ? (Direction >= 0 ? 0 : Count - 1) : ((Current + Direction) % Count + Count) % Count;
+	FocusControl(Controls[Next], true);
+}
+
+void SAquariaHud::UpdateFocusHint()
+{
+	if (!FocusHintSlot)
+	{
+		return;
+	}
+	const bool bShow = bKeyboardNavigating && FocusedMeta.IsValid() && !State.bHidden;
+	FText Line;
+	if (bShow)
+	{
+		// A keyboard player never sees tooltips: the line says what the focused button does, or why it cannot.
+		const FText Label = FocusedMeta->Label.IsEmptyOrWhitespace() ? LOCTEXT("FocusUnnamed", "Button") : FocusedMeta->Label;
+		if (FocusedMeta->Description.IsEmptyOrWhitespace())
+		{
+			Line = FocusedMeta->bEnabled ? Label : FText::Format(LOCTEXT("FocusOff", "{0} (unavailable)"), Label);
+		}
+		else
+		{
+			// "Interface size: 100%. Less: the size of…"; a label that ends a sentence ("Confirm: Reset?") takes no stop.
+			const FString LabelString = Label.ToString().TrimEnd();
+			const bool bEndsSentence = LabelString.EndsWith(TEXT("?")) || LabelString.EndsWith(TEXT("!")) || LabelString.EndsWith(TEXT("."));
+			Line = !FocusedMeta->bEnabled ? FText::Format(LOCTEXT("FocusLineOff", "{0} (unavailable). {1}"), Label, FocusedMeta->Description)
+				: bEndsSentence ? FText::Format(LOCTEXT("FocusLineQ", "{0} {1}"), Label, FocusedMeta->Description)
+				: FText::Format(LOCTEXT("FocusLine", "{0}. {1}"), Label, FocusedMeta->Description);
+		}
+	}
+	const FString Text = bShow ? Line.ToString() : FString();
+	if (Text == FocusHintText && (!bShow || State.Display == FocusHintDisplay))
+	{
+		return;
+	}
+	FocusHintText = Text;
+	FocusHintDisplay = State.Display;
+	if (!bShow)
+	{
+		FocusHintSlot->SetVisibility(EVisibility::Collapsed);
+		FocusHintSlot->SetContent(SNullWidget::NullWidget);
+		return;
+	}
+	using namespace AquariaHudStyle;
+	const FScopedTheme Theme(State.Display);
+	FocusHintSlot->SetMaxDesiredWidth(Scaled(FeedbackWidth));
+	FocusHintSlot->SetVisibility(EVisibility::SelfHitTestInvisible);
+	FocusHintSlot->SetContent(SNew(SBorder)
+		.BorderImage(CardBrush())
+		.OnMouseButtonDown_Static(&BlockClick)
+		.Padding(FMargin(10.0f, 6.0f))
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				MakeText(Line, 10)
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 3.0f, 0.0f, 0.0f)
+			[
+				MakeText(LOCTEXT("FocusKeys", "Tab or the arrows: next button. Enter or Space: use it. Esc: back to the aquarium."), 9, DimText)
+			]
+		]);
+}
+
+bool SAquariaHud::BeginKeyboardNavigation()
+{
+	const TArray<FFocusable> Controls = CollectFocusables();
+	if (Controls.Num() == 0)
+	{
+		return false;
+	}
+	const bool bWasNavigating = bKeyboardNavigating;
+	bKeyboardNavigating = true;
+	if (!bWasNavigating || !Controls.ContainsByPredicate([this](const FFocusable& Control) { return Control.Id == FocusedId; }))
+	{
+		// The open panel's first button, as that is what the player is looking at; else the toolbar's.
+		const FFocusable* Entry = FindEntryControl(Controls);
+		FocusControl(Entry ? *Entry : Controls[0], true);
+	}
+	if (FSlateApplication::IsInitialized())
+	{
+		// In a window (the game's viewport) the widget takes Slate's focus so the keys come to it
+		// first; a widget in no window (a test) is driven through HandleNavigationKey.
+		FWidgetPath Path;
+		if (FSlateApplication::Get().FindPathToWidget(AsShared(), Path))
+		{
+			FSlateApplication::Get().SetKeyboardFocus(AsShared(), EFocusCause::Navigation);
+			if (!HasKeyboardFocus())
+			{
+				EndKeyboardNavigation(/*bReturnFocusToGame*/ false);
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+void SAquariaHud::EndKeyboardNavigation(bool bReturnFocusToGame)
+{
+	if (!bKeyboardNavigating)
+	{
+		return;
+	}
+	// Cleared first: giving the focus away calls OnFocusLost, which must find navigation over.
+	bKeyboardNavigating = false;
+	FocusedId.Reset();
+	FocusedPart = EFocusPart::Count;
+	FocusedIndex = INDEX_NONE;
+	FocusedWidget.Reset();
+	FocusedScroll.Reset();
+	FocusedMeta.Reset();
+	FocusScrollFrames = 0;
+	UpdateFocusHint();
+	Invalidate(EInvalidateWidgetReason::Paint);
+	if (bReturnFocusToGame && FSlateApplication::IsInitialized() && HasAnyUserFocus().IsSet())
+	{
+		FSlateApplication::Get().SetAllUserFocusToGameViewport(EFocusCause::Navigation);
+	}
+}
+
+bool SAquariaHud::HandleNavigationKey(const FKeyEvent& KeyEvent)
+{
+	if (!bKeyboardNavigating)
+	{
+		return false;
+	}
+	// Chords stay the game's (Ctrl+Z undoes in construction).
+	if (KeyEvent.IsControlDown() || KeyEvent.IsAltDown() || KeyEvent.IsCommandDown())
+	{
+		return false;
+	}
+	const FKey Key = KeyEvent.GetKey();
+	int32 Direction = 0;
+	bool bAccept = false;
+	bool bBack = false;
+	if (Key == EKeys::Tab)
+	{
+		Direction = KeyEvent.IsShiftDown() ? -1 : 1;
+	}
+	else if (Key == EKeys::Down || Key == EKeys::Right)
+	{
+		Direction = 1;
+	}
+	else if (Key == EKeys::Up || Key == EKeys::Left)
+	{
+		Direction = -1;
+	}
+	else if (Key == EKeys::Enter || Key == EKeys::SpaceBar)
+	{
+		bAccept = true;
+	}
+	else if (Key == EKeys::Escape)
+	{
+		bBack = true;
+	}
+	else if (Key.IsGamepadKey() && FSlateApplication::IsInitialized())
+	{
+		// A gamepad goes through Slate's navigation settings (the d-pad, the stick, the face buttons).
+		switch (FSlateApplication::Get().GetNavigationDirectionFromKey(KeyEvent))
+		{
+		case EUINavigation::Next:
+		case EUINavigation::Down:
+		case EUINavigation::Right:
+			Direction = 1;
+			break;
+		case EUINavigation::Previous:
+		case EUINavigation::Up:
+		case EUINavigation::Left:
+			Direction = -1;
+			break;
+		default:
+			break;
+		}
+		const EUINavigationAction NavAction = FSlateApplication::Get().GetNavigationActionFromKey(KeyEvent);
+		bAccept = NavAction == EUINavigationAction::Accept;
+		bBack = NavAction == EUINavigationAction::Back;
+	}
+
+	if (Direction != 0)
+	{
+		MoveKeyboardFocus(Direction);
+		return true;
+	}
+	if (bBack)
+	{
+		if (!KeyEvent.IsRepeat())
+		{
+			EndKeyboardNavigation();
+		}
+		return true;
+	}
+	if (bAccept)
+	{
+		// A held key does not press the button again (nor the one the Enter that began navigation lands on).
+		if (!KeyEvent.IsRepeat())
+		{
+			if (!FocusedMeta)
+			{
+				RestoreKeyboardFocus();
+			}
+			if (FocusedMeta && FocusedMeta->bEnabled)
+			{
+				// A copy: carrying it out can rebuild the part and replace the button and its metadata.
+				const FAquariaHudAction Action = FocusedMeta->Action;
+				HandleAction(Action);
+			}
+		}
+		return true;
+	}
+	return false;
+}
+
+FReply SAquariaHud::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
+{
+	// Not SWidget's: it turns unhandled arrow keys into Slate navigation. Keys that are not the
+	// HUD's go on up to the game's viewport (the camera, pause, the hotkeys).
+	return HandleNavigationKey(InKeyEvent) ? FReply::Handled() : FReply::Unhandled();
+}
+
+void SAquariaHud::OnFocusLost(const FFocusEvent& InFocusEvent)
+{
+	SCompoundWidget::OnFocusLost(InFocusEvent);
+	if (bKeyboardNavigating)
+	{
+		// The keyboard went elsewhere (a click on the aquarium gives it to the viewport): it is not taken back.
+		EndKeyboardNavigation(/*bReturnFocusToGame*/ false);
+	}
+}
+
+int32 SAquariaHud::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
+	int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
+{
+	int32 MaxLayer = SCompoundWidget::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+	LastFocusRing = FSlateRect();
+	LastFocusRingClip = FSlateRect();
+	const TSharedPtr<SWidget> Focused = bKeyboardNavigating ? FocusedWidget.Pin() : nullptr;
+	if (!Focused)
+	{
+		return MaxLayer;
+	}
+	// The children were painted just now, so a button's painted place is this frame's. A button in a
+	// scroll box may be scrolled out of view and not painted: its place is found through the scroll
+	// box's layout (only that subtree), and the ring is clipped to the scroll box.
+	const TSharedPtr<SScrollBox> Scroll = FocusedScroll.Pin();
+	FGeometry ButtonGeometry = Focused->GetPaintSpaceGeometry();
+	if (Scroll)
+	{
+		if (!AquariaHudImpl::FindLaidOutGeometry(Scroll.ToSharedRef(), Scroll->GetPaintSpaceGeometry(), Focused.ToSharedRef(), ButtonGeometry))
+		{
+			return MaxLayer;
+		}
+		OutDrawElements.PushClip(FSlateClippingZone(Scroll->GetPaintSpaceGeometry()));
+		LastFocusRingClip = Scroll->GetPaintSpaceGeometry().GetRenderBoundingRect();
+	}
+	LastFocusRing = ButtonGeometry.GetRenderBoundingRect();
+	++MaxLayer;
+	FSlateDrawElement::MakeBox(OutDrawElements, MaxLayer, ButtonGeometry.ToInflatedPaintGeometry(FVector2D(2.0, 2.0)),
+		AquariaHudStyle::FocusRingBrush(State.Display.bHighContrast), ESlateDrawEffect::None, FLinearColor::White);
+	if (Scroll)
+	{
+		OutDrawElements.PopClip();
+	}
+	return MaxLayer;
+}
+
+FString SAquariaHud::GetFocusedControlId() const
+{
+	return bKeyboardNavigating ? FocusedId : FString();
+}
+
+FText SAquariaHud::GetFocusedControlLabel() const
+{
+	return bKeyboardNavigating && FocusedMeta ? FocusedMeta->Label : FText::GetEmpty();
+}
+
+FText SAquariaHud::GetFocusedControlDescription() const
+{
+	return bKeyboardNavigating && FocusedMeta ? FocusedMeta->Description : FText::GetEmpty();
+}
+
+TArray<FString> SAquariaHud::GetFocusableControlIds() const
+{
+	TArray<FString> Ids;
+	for (const FFocusable& Control : CollectFocusables())
+	{
+		Ids.Add(Control.Id);
+	}
+	return Ids;
 }
 
 #undef LOCTEXT_NAMESPACE

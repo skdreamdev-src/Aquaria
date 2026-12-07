@@ -661,6 +661,28 @@ bool FAquariaRoomTanksPanelTest::RunTest(const FString& Parameters)
 	Hud->RefreshNow();
 	TestTrue(TEXT("...which the HUD shows"), Hud->GetHudState().bHasTank && Hud->GetHudState().TankId == OwnId && Hud->GetHudState().Room.Tanks.Num() == 1);
 	TestFalse(TEXT("With one aquarium left, Page Down has nowhere to go"), Controller->CycleTank(1));
+
+	// The camera keeps clear of the room's other aquariums (M25): the room says when one comes or goes.
+	const FAquariaOrbitCamera& Orbit = Pawn->GetOrbitCamera();
+	TestEqual(TEXT("With the bought aquarium gone, the camera has nothing to keep clear of"), Orbit.GetScene().Obstacles.Num(), 0);
+	FText BuyReason;
+	AAquariaTankActor* Beside = Room->BuyTank(TEXT("tank.test_small"), BuyReason);
+	if (TestNotNull(TEXT("An aquarium is bought while the room's own is in view"), Beside))
+	{
+		TestTrue(TEXT("...which stays in view"), Controller->GetFocusedTank() == Own);
+		TestEqual(TEXT("...and the camera learns that the new one stands beside it"), Orbit.GetScene().Obstacles.Num(), 1);
+		FBox BesideBox = Beside->Setup.Geometry.GetOuterBox();
+		BesideBox.Min.Z = Beside->Setup.Geometry.GetFloorZ();
+		const FBox BesideWorld = BesideBox.TransformBy(Beside->GetActorTransform()).ExpandBy(Orbit.GetSettings().KeepOutMarginCm - 1e-3);
+		const FVector OwnRight = FRotator(0.0, Own->GetFrontYawDeg(), 0.0).RotateVector(FVector::RightVector);
+		const bool bOnTheRight = FVector::DotProduct(Beside->GetActorLocation() - Own->GetActorLocation(), OwnRight) > 0.0;
+		Pawn->SetView(bOnTheRight ? EAquariaCameraView::Right : EAquariaCameraView::Left);
+		const FAquariaOrbitCameraState Toward = Orbit.GetGoal();
+		TestTrue(TEXT("The side view towards it satisfies every limit"), Orbit.SatisfiesLimits(Toward));
+		TestFalse(TEXT("...standing outside it, with the margin"), BesideWorld.IsInside(Toward.GetCameraLocation()));
+		TestTrue(TEXT("...with nothing of it between the camera and the focus"),
+			FAquariaOrbitCamera::RayEntryDistance(BesideWorld, Toward.Focus, -Toward.GetRotation().Vector()) >= Toward.ArmCm - 1e-3);
+	}
 	World.End(*this);
 	return true;
 }

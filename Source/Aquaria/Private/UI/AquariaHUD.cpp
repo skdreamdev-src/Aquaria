@@ -8,6 +8,7 @@
 #include "AquariaWaterGuidance.h"
 #include "Core/AquariaPlayerController.h"
 #include "AquariaTankSimulator.h"
+#include "Camera/AquariaCameraPawn.h"
 #include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterMediaDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
@@ -263,6 +264,16 @@ void AAquariaHUD::CreateHudWidget()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->SetUIHidden(true); }
 	};
+	Callbacks.NextCameraView = [WeakThis]()
+	{
+		AAquariaHUD* Hud = WeakThis.Get();
+		if (AAquariaPlayerController* Controller = Hud ? Cast<AAquariaPlayerController>(Hud->GetOwningPlayerController()) : nullptr) { Controller->CycleCameraView(); }
+	};
+	Callbacks.ToggleCameraDrift = [WeakThis]()
+	{
+		AAquariaHUD* Hud = WeakThis.Get();
+		if (AAquariaPlayerController* Controller = Hud ? Cast<AAquariaPlayerController>(Hud->GetOwningPlayerController()) : nullptr) { Controller->ToggleCameraDrift(); }
+	};
 	Callbacks.SelectFish = [WeakThis](const FGuid& FishId)
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->SelectFish(FishId); }
@@ -459,6 +470,8 @@ void AAquariaHUD::RemoveHudWidget()
 {
 	if (HudWidget)
 	{
+		// The keyboard goes back to the game first: a removed widget holding it would leave keys going nowhere.
+		HudWidget->EndKeyboardNavigation();
 		if (UGameViewportClient* Viewport = WidgetViewport.Get())
 		{
 			Viewport->RemoveViewportWidgetContent(HudWidget.ToSharedRef());
@@ -922,6 +935,18 @@ void AAquariaHUD::HandleUIReplaced(const FGuid& TankId)
 
 namespace AquariaHUDImpl
 {
+	/** A camera view in words, as the View button's tooltip names the next one. */
+	FText CameraViewName(EAquariaCameraView View)
+	{
+		switch (View)
+		{
+		case EAquariaCameraView::Top:   return LOCTEXT("ViewTopName", "top");
+		case EAquariaCameraView::Left:  return LOCTEXT("ViewLeftName", "left side");
+		case EAquariaCameraView::Right: return LOCTEXT("ViewRightName", "right side");
+		default:                        return LOCTEXT("ViewFrontName", "front");
+		}
+	}
+
 	/** The first message of a list, or a fallback. */
 	FText FirstOf(const TArray<FString>& Messages, const FText& Fallback)
 	{
@@ -1175,6 +1200,48 @@ void AAquariaHUD::ToggleSettingsPanel()
 	}
 	bUIHidden = false;
 	OpenPanel(EAquariaHudPanel::Settings);
+}
+
+void AAquariaHUD::ShowCameraView(EAquariaCameraView View)
+{
+	switch (View)
+	{
+	case EAquariaCameraView::Top:
+		ShowFeedback(LOCTEXT("ViewTop", "Top view: the aquascape's layout from above."));
+		break;
+	case EAquariaCameraView::Left:
+		ShowFeedback(LOCTEXT("ViewLeft", "Left side view: how far back things stand."));
+		break;
+	case EAquariaCameraView::Right:
+		ShowFeedback(LOCTEXT("ViewRight", "Right side view: how far back things stand."));
+		break;
+	default:
+		ShowFeedback(LOCTEXT("ViewFront", "Front view."));
+		break;
+	}
+}
+
+void AAquariaHUD::ShowCameraDrift(bool bDrifting)
+{
+	ShowFeedback(bDrifting
+		? LOCTEXT("DriftOn", "Drift: the camera sways slowly about the front. V or moving the camera stops it.")
+		: LOCTEXT("DriftOff", "Drift stopped."));
+}
+
+bool AAquariaHUD::BeginKeyboardNavigation()
+{
+	if (!HudWidget)
+	{
+		return false;
+	}
+	if (bUIHidden)
+	{
+		ShowFeedback(LOCTEXT("NavigateHidden", "The interface is hidden: H shows it."), /*bEvenWhenUIHidden*/ true);
+		return false;
+	}
+	// The buttons focused are the ones the player sees: a refresh waiting is pushed first.
+	RefreshNow();
+	return HudWidget->BeginKeyboardNavigation();
 }
 
 void AAquariaHUD::SetUIHidden(bool bHide)
@@ -2417,6 +2484,13 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	State.Feedback = Feedback;
 	State.bFeedbackWhenHidden = bFeedbackWhenHidden;
 	State.ControlsHint = FText::FromString(AquariaDebugText::GetControlsHelp());
+	// The camera (M25): the view the View button turns to next, and the drift.
+	const AAquariaPlayerController* CameraController = Cast<AAquariaPlayerController>(GetOwningPlayerController());
+	const AAquariaCameraPawn* CameraPawn = CameraController ? CameraController->GetCameraPawn() : nullptr;
+	const int32 ViewCount = static_cast<int32>(EAquariaCameraView::Count);
+	const EAquariaCameraView ViewNow = CameraPawn ? CameraPawn->GetView() : EAquariaCameraView::Front;
+	State.NextCameraView = AquariaHUDImpl::CameraViewName(static_cast<EAquariaCameraView>((static_cast<int32>(ViewNow) + 1) % ViewCount));
+	State.bCameraDrifting = CameraPawn && CameraPawn->IsDrifting();
 	// The player's settings (M24): how the HUD is drawn, and the Settings panel.
 	const UAquariaSettingsSubsystem* SettingsSubsystem = GetSettingsSubsystem();
 	const FAquariaSettings Settings = GetSettings();

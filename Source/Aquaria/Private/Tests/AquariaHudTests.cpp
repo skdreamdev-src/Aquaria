@@ -24,8 +24,10 @@
 #include "UI/AquariaSettingsView.h"
 #include "UI/AquariaWearView.h"
 #include "UI/SAquariaHud.h"
+#include "Misc/ScopeExit.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
+#include "Widgets/SVirtualWindow.h"
 
 namespace AquariaHudTests
 {
@@ -1789,6 +1791,329 @@ bool FAquariaHudSettingsTest::RunTest(const FString& Parameters)
 	const TSharedPtr<STextBlock> LabelBack = FindText(Hud, TEXT("Interface size"));
 	TestTrue(TEXT("Back to the standard display, everything is as before"), Hud->GetUiScale() == 1.0f && LabelBack.IsValid() && LabelBack->GetFont().Size == NormalSize
 		&& LabelBack->GetColorAndOpacity().GetSpecifiedColor().Equals(AquariaHudTheme::Standard().Text) && AnyBorderTinted(Hud, AquariaHudTheme::Standard().Surface));
+	return true;
+}
+
+namespace AquariaHudTests
+{
+	FKeyEvent MakeKey(const FKey& Key, bool bShift = false, bool bRepeat = false, bool bControl = false)
+	{
+		const FModifierKeysState Modifiers(bShift, false, bControl, false, false, false, false, false, false);
+		return FKeyEvent(Key, Modifiers, 0, bRepeat, 0, 0);
+	}
+
+	/** Stands where the game's viewport does, above the HUD: records the keys that bubble up to it. */
+	class SKeyCatcher : public SCompoundWidget
+	{
+	public:
+		SLATE_BEGIN_ARGS(SKeyCatcher) {}
+			SLATE_DEFAULT_SLOT(FArguments, Content)
+		SLATE_END_ARGS()
+
+		void Construct(const FArguments& InArgs)
+		{
+			ChildSlot[InArgs._Content.Widget];
+		}
+
+		virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override
+		{
+			Keys.Add(InKeyEvent.GetKey());
+			return FReply::Handled();
+		}
+
+		TArray<FKey> Keys;
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHudKeyboardTest, "Aquaria.UI.Hud.KeyboardNavigation", AquariaTest::Flags)
+
+bool FAquariaHudKeyboardTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaHudTests;
+	FAquariaHudState State;
+	State.bHasTank = true;
+	State.Settings = AquariaSettingsView::Build(FAquariaSettings(), {});
+	State.Panel = EAquariaHudPanel::Settings;
+	FRecorder Recorder;
+	const TSharedRef<SAquariaHud> Hud = SNew(SAquariaHud, Recorder.MakeCallbacks()).ConfirmDelaySeconds(0.0);
+	Hud->SetState(State);
+	auto Press = [&](const FKey& Key, bool bShift = false, bool bRepeat = false, bool bControl = false)
+	{
+		Recorder.Calls.Reset();
+		return Hud->HandleNavigationKey(MakeKey(Key, bShift, bRepeat, bControl));
+	};
+	auto LastCall = [&]() { return Recorder.Calls.IsEmpty() ? FString() : Recorder.Calls.Last(); };
+	auto Focused = [&]() { return Hud->GetFocusedControlLabel().ToString(); };
+	auto LineShown = [&]() { return AnyContains(Hud->CollectTexts(), TEXT("Tab or the arrows: next button")); };
+	auto Setting = [](EAquariaSetting Which, int32 Direction) { return FString::Printf(TEXT("setting %d %d"), static_cast<int32>(Which), Direction); };
+	/** Tabs forward until the focused button's label is Label; false if it is never reached. */
+	auto TabTo = [&](const FString& Label)
+	{
+		for (int32 Step = 0; Step <= Hud->GetFocusableControlIds().Num(); ++Step)
+		{
+			if (Focused() == Label)
+			{
+				return true;
+			}
+			Press(EKeys::Tab);
+		}
+		return false;
+	};
+
+	// Until Enter, every key is the game's.
+	TestFalse(TEXT("Before navigation the HUD takes no key"), Press(EKeys::Tab));
+	TestFalse(TEXT("...nor Slate's focus"), Hud->SupportsKeyboardFocus());
+	TestFalse(TEXT("...and shows no focus line"), LineShown());
+	TestTrue(TEXT("...nor a focused button"), Hud->GetFocusedControlId().IsEmpty() && Focused().IsEmpty());
+
+	TestTrue(TEXT("Navigation begins"), Hud->BeginKeyboardNavigation());
+	TestTrue(TEXT("...taking the keyboard"), Hud->IsKeyboardNavigating() && Hud->SupportsKeyboardFocus());
+	TestEqual(TEXT("The keyboard enters the open panel at its first setting, not its Close"), Focused(), FString(TEXT("Interface size: 100%")));
+	TestTrue(TEXT("...its id names the panel"), Hud->GetFocusedControlId().StartsWith(TEXT("panel:")));
+	TestTrue(TEXT("A line says what it does, as its tooltip would"), AnyContains(Hud->CollectTexts(), TEXT("Interface size: 100%. Less: The size of the whole interface")) && LineShown());
+
+	// Every button, in reading order: the strip, the panel, the toolbar.
+	const TArray<FString> Ids = Hud->GetFocusableControlIds();
+	auto PartRank = [](const FString& Id) { return Id.StartsWith(TEXT("status:")) ? 0 : Id.StartsWith(TEXT("items:")) ? 1 : Id.StartsWith(TEXT("panel:")) ? 2 : Id.StartsWith(TEXT("toolbar:")) ? 3 : -1; };
+	bool bOrdered = Ids.Num() > 10;
+	TSet<FString> Unique;
+	for (int32 Index = 0; Index < Ids.Num(); ++Index)
+	{
+		Unique.Add(Ids[Index]);
+		bOrdered &= PartRank(Ids[Index]) >= 0 && (Index == 0 || PartRank(Ids[Index]) >= PartRank(Ids[Index - 1]));
+	}
+	TestTrue(FString::Printf(TEXT("%d buttons, strip first and toolbar last"), Ids.Num()), bOrdered && PartRank(Ids[0]) == 0 && PartRank(Ids.Last()) == 3);
+	TestEqual(TEXT("...each with its own id"), Unique.Num(), Ids.Num());
+	const int32 Start = Ids.IndexOfByKey(Hud->GetFocusedControlId());
+	TArray<FString> Labels;
+	for (int32 Step = 0; Step < Ids.Num(); ++Step)
+	{
+		Labels.Add(Focused());
+		TestTrue(TEXT("Tab is the HUD's"), Press(EKeys::Tab));
+	}
+	TestEqual(TEXT("Tab goes round every button and back"), Hud->GetFocusedControlId(), Ids[Start]);
+	TestTrue(TEXT("...the strip's Settings, the panel's Close, switches and Reset, and the toolbar's"), Labels.Contains(TEXT("Settings")) && Labels.Contains(TEXT("High contrast: Off"))
+		&& Labels.Contains(TEXT("Reset to defaults")) && Labels.Contains(TEXT("Drift")) && Labels.Contains(TEXT("Hide UI")));
+	TestTrue(TEXT("Shift+Tab goes back"), Press(EKeys::Tab, true) && Hud->GetFocusedControlId() == Ids[(Start - 1 + Ids.Num()) % Ids.Num()]);
+	TestTrue(TEXT("Down goes on"), Press(EKeys::Down) && Hud->GetFocusedControlId() == Ids[Start]);
+	TestTrue(TEXT("Up goes back"), Press(EKeys::Up) && Hud->GetFocusedControlId() == Ids[(Start - 1 + Ids.Num()) % Ids.Num()]);
+	TestTrue(TEXT("Right goes on"), Press(EKeys::Right) && Hud->GetFocusedControlId() == Ids[Start]);
+	{
+		// The panel's Close, beside its title, comes just before its first setting; it is not in the panel's scroll box.
+		const TSharedPtr<SScrollBox> SettingScroll = Hud->GetFocusedScrollBox();
+		TestTrue(TEXT("The first setting is in the panel's scroll box"), SettingScroll.IsValid());
+		Press(EKeys::Tab, true);
+		TestTrue(TEXT("Before it, the panel's Close, outside the scroll box (it is never asked to scroll there)"),
+			Focused() == TEXT("Close") && Hud->GetFocusedControlId().StartsWith(TEXT("panel:")) && !Hud->GetFocusedScrollBox().IsValid());
+		Press(EKeys::Tab);
+	}
+	{
+		// From the first button back to the last.
+		while (Hud->GetFocusedControlId() != Ids[0] && Press(EKeys::Up)) {}
+		TestTrue(TEXT("Left from the first button wraps to the last"), Press(EKeys::Left) && Hud->GetFocusedControlId() == Ids.Last());
+		while (Hud->GetFocusedControlId() != Ids[Start] && Press(EKeys::Tab)) {}
+	}
+
+	// Enter and Space use the button, as a click does; a held key does not repeat it.
+	TestTrue(TEXT("Enter is the HUD's"), Press(EKeys::Enter));
+	TestEqual(TEXT("...and makes the interface smaller"), LastCall(), Setting(EAquariaSetting::UiScale, -1));
+	TestTrue(TEXT("A held Enter is taken"), Press(EKeys::Enter, false, /*bRepeat*/ true));
+	TestTrue(TEXT("...but does nothing"), Recorder.Calls.IsEmpty());
+	Press(EKeys::Tab);
+	TestTrue(TEXT("Space uses the next button: larger"), Press(EKeys::SpaceBar) && LastCall() == Setting(EAquariaSetting::UiScale, 1));
+
+	// Other keys and chords stay the game's.
+	TestFalse(TEXT("F (feed) goes on to the game"), Press(EKeys::F));
+	TestFalse(TEXT("...and Ctrl+Z (undo)"), Press(EKeys::Z, false, false, /*bControl*/ true));
+	TestFalse(TEXT("...and Ctrl+Tab"), Press(EKeys::Tab, false, false, true));
+
+	// A button that cannot be used says why, and Enter leaves it.
+	TestTrue(TEXT("Tab reaches Reset"), TabTo(TEXT("Reset to defaults")));
+	TestTrue(TEXT("...which says it cannot be used now, and why"), AnyContains(Hud->CollectTexts(), TEXT("Reset to defaults (unavailable). Every setting is at its default.")));
+	TestTrue(TEXT("Enter on it does nothing"), Press(EKeys::Enter) && Recorder.Calls.IsEmpty());
+
+	// A new state keeps the place: Reset can now be used, and asks first.
+	FAquariaSettings Changed;
+	Changed.bReducedMotion = true;
+	State.Settings = AquariaSettingsView::Build(Changed, {});
+	const FString ResetId = Hud->GetFocusedControlId();
+	Hud->SetState(State);
+	TestEqual(TEXT("The keyboard stays on Reset through the rebuild"), Hud->GetFocusedControlId(), ResetId);
+	TestTrue(TEXT("Enter arms it"), Press(EKeys::Enter) && Recorder.Calls.IsEmpty() && Hud->IsArmed(FAquariaHudAction::MakeResetSettings()));
+	TestEqual(TEXT("...still on it, now asking"), Focused(), FString(TEXT("Confirm: Reset to defaults?")));
+	TestTrue(TEXT("...which the line says"), AnyContains(Hud->CollectTexts(), TEXT("Confirm: Reset to defaults? Put every setting back")) && AnyContains(Hud->CollectTexts(), TEXT("press Enter, to confirm")));
+	TestTrue(TEXT("Enter again resets"), Press(EKeys::Enter) && LastCall() == TEXT("reset settings"));
+
+	// A value changed in place: the button and its name follow it.
+	while (Hud->GetFocusedControlId() != Ids[Start] && Press(EKeys::Tab)) {}
+	const int32 Replacements = Hud->GetReplacementCount();
+	FAquariaSettings Larger = Changed;
+	Larger.UiScale = 1.1;
+	State.Settings = AquariaSettingsView::Build(Larger, {});
+	Hud->SetState(State);
+	TestEqual(TEXT("The panel is updated in place"), Hud->GetReplacementCount(), Replacements);
+	TestTrue(TEXT("...the keyboard stays on the button"), Hud->GetFocusedControlId() == Ids[Start]);
+	TestEqual(TEXT("...whose name shows the new value"), Focused(), FString(TEXT("Interface size: 110%")));
+
+	// The panel closes under the keyboard: it goes to the toolbar.
+	State.Panel = EAquariaHudPanel::None;
+	Hud->SetState(State);
+	TestTrue(TEXT("With the panel closed the keyboard is on the toolbar"), Hud->IsKeyboardNavigating() && Hud->GetFocusedControlId().StartsWith(TEXT("toolbar:")));
+
+	// Hiding the UI ends navigation; Esc ends it too, by the player's choice.
+	State.bHidden = true;
+	Hud->SetState(State);
+	TestTrue(TEXT("Hiding the UI ends navigation"), !Hud->IsKeyboardNavigating() && !LineShown());
+	TestFalse(TEXT("...and it cannot begin while hidden"), Hud->BeginKeyboardNavigation());
+	State.bHidden = false;
+	Hud->SetState(State);
+	TestTrue(TEXT("Shown again, it begins on the toolbar"), Hud->BeginKeyboardNavigation() && Hud->GetFocusedControlId().StartsWith(TEXT("toolbar:")));
+	TestTrue(TEXT("Esc is the HUD's"), Press(EKeys::Escape));
+	TestTrue(TEXT("...and gives the keyboard back"), !Hud->IsKeyboardNavigating() && !LineShown() && Hud->GetFocusedControlId().IsEmpty());
+	TestFalse(TEXT("Esc after that is the game's"), Press(EKeys::Escape));
+
+	// Construction: its items come between the strip and the panel.
+	State.Construction.bActive = true;
+	FAquariaScapeCategoryView& Rocks = State.Construction.Categories.AddDefaulted_GetRef();
+	Rocks.Title = FText::FromString(TEXT("Rocks"));
+	Rocks.Items.SetNum(2);
+	Rocks.Items[0].DefinitionId = TEXT("rock_a");
+	Rocks.Items[0].Name = FText::FromString(TEXT("Rock A"));
+	Rocks.Items[1].DefinitionId = TEXT("rock_b");
+	Rocks.Items[1].Name = FText::FromString(TEXT("Rock B"));
+	Hud->SetState(State);
+	const TArray<FString> BuildIds = Hud->GetFocusableControlIds();
+	const int32 FirstItem = BuildIds.IndexOfByPredicate([](const FString& Id) { return Id.StartsWith(TEXT("items:")); });
+	TestTrue(TEXT("Construction's items are reached after the strip"), FirstItem > 0 && BuildIds[FirstItem - 1].StartsWith(TEXT("status:"))
+		&& BuildIds.ContainsByPredicate([](const FString& Id) { return Id == TEXT("items:card rock_b"); }));
+	TestTrue(TEXT("Navigation begins in construction"), Hud->BeginKeyboardNavigation());
+	TestTrue(TEXT("Tab reaches Rock B"), TabTo(TEXT("Rock B")));
+	TestTrue(TEXT("...and Enter takes it in hand"), Press(EKeys::Enter) && LastCall() == TEXT("place rock_b"));
+	Hud->EndKeyboardNavigation();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHudKeyboardRoutingTest, "Aquaria.UI.Hud.KeyboardFocusRouting", AquariaTest::Flags)
+
+bool FAquariaHudKeyboardRoutingTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaHudTests;
+	if (!FSlateApplication::IsInitialized())
+	{
+		AddError(TEXT("This test needs Slate's application, which this run does not have."));
+		return false;
+	}
+	FSlateApplication& Slate = FSlateApplication::Get();
+	FAquariaHudState State;
+	State.bHasTank = true;
+	State.Settings = AquariaSettingsView::Build(FAquariaSettings(), {});
+	State.Panel = EAquariaHudPanel::Settings;
+	FRecorder Recorder;
+	const TSharedRef<SAquariaHud> Hud = SNew(SAquariaHud, Recorder.MakeCallbacks()).ConfirmDelaySeconds(0.0);
+	Hud->SetState(State);
+
+	// The HUD in a window of its own that Slate knows, under a widget standing for the game's viewport.
+	const TSharedRef<SKeyCatcher> Game = SNew(SKeyCatcher)[Hud];
+	const TSharedRef<SVirtualWindow> Window = SNew(SVirtualWindow).Size(FVector2D(1920.0, 1080.0));
+	Window->SetContent(Game);
+	Slate.RegisterVirtualWindow(Window);
+	ON_SCOPE_EXIT
+	{
+		Hud->EndKeyboardNavigation(false);
+		if (Hud->HasAnyUserFocus().IsSet())
+		{
+			Slate.ClearAllUserFocus(EFocusCause::Cleared);
+		}
+		Slate.UnregisterVirtualWindow(Window);
+	};
+	Window->SlatePrepass(1.0f);
+
+	TestTrue(TEXT("Navigation begins"), Hud->BeginKeyboardNavigation());
+	TestTrue(TEXT("...with Slate's keyboard focus on the HUD"), Hud->HasKeyboardFocus());
+	const FString Start = Hud->GetFocusedControlId();
+	TestTrue(TEXT("Tab through Slate is the HUD's"), Slate.ProcessKeyDownEvent(MakeKey(EKeys::Tab)));
+	TestTrue(TEXT("...and moves the keyboard on"), !Start.IsEmpty() && Hud->GetFocusedControlId() != Start);
+	TestTrue(TEXT("Shift+Tab through Slate moves it back"), Slate.ProcessKeyDownEvent(MakeKey(EKeys::Tab, true)) && Hud->GetFocusedControlId() == Start);
+	Recorder.Calls.Reset();
+	TestTrue(TEXT("Enter through Slate uses the button"), Slate.ProcessKeyDownEvent(MakeKey(EKeys::Enter))
+		&& Recorder.Calls.Num() == 1 && Recorder.Calls[0] == FString::Printf(TEXT("setting %d -1"), static_cast<int32>(EAquariaSetting::UiScale)));
+	TestTrue(TEXT("None of the HUD's keys went on to the game"), Game->Keys.IsEmpty());
+	TestTrue(TEXT("A key that is not the HUD's goes on up to the game"), Slate.ProcessKeyDownEvent(MakeKey(EKeys::F)) && Game->Keys.Num() == 1 && Game->Keys[0] == EKeys::F);
+	TestTrue(TEXT("...and so does Ctrl+Z"), Slate.ProcessKeyDownEvent(MakeKey(EKeys::Z, false, false, true)) && Game->Keys.Num() == 2 && Game->Keys[1] == EKeys::Z);
+	TestTrue(TEXT("...and the HUD keeps the keyboard"), Hud->HasKeyboardFocus() && Hud->IsKeyboardNavigating());
+	TestTrue(TEXT("Esc through Slate gives it back"), Slate.ProcessKeyDownEvent(MakeKey(EKeys::Escape)) && !Hud->IsKeyboardNavigating() && Game->Keys.Num() == 2);
+
+	// Painted (making the draw elements needs no renderer; painting also ticks the widgets, which
+	// scrolls a scroll box to the button asked for), at 125% in a short window so the panel scrolls.
+	State.Display.UiScale = 1.25;
+	Hud->SetState(State);
+	Window->Resize(FVector2D(1280.0, 560.0));
+	auto Paint = [&]()
+	{
+		Window->SlatePrepass(1.0f);
+		FSlateWindowElementList Elements(Window);
+		Window->PaintWindow(Slate.GetCurrentTime(), 1.0f / 60.0f, Elements, FWidgetStyle(), true);
+	};
+	auto Near = [](const FSlateRect& A, const FSlateRect& B)
+	{
+		return A.IsValid() && B.IsValid() && FMath::IsNearlyEqual(A.Left, B.Left, 0.5f) && FMath::IsNearlyEqual(A.Top, B.Top, 0.5f)
+			&& FMath::IsNearlyEqual(A.Right, B.Right, 0.5f) && FMath::IsNearlyEqual(A.Bottom, B.Bottom, 0.5f);
+	};
+	auto Within = [](const FSlateRect& Inner, const FSlateRect& Outer)
+	{
+		return Inner.IsValid() && Outer.IsValid() && Inner.Left >= Outer.Left - 0.5f && Inner.Top >= Outer.Top - 0.5f && Inner.Right <= Outer.Right + 0.5f && Inner.Bottom <= Outer.Bottom + 0.5f;
+	};
+	auto Describe = [](const FSlateRect& Rect) { return FString::Printf(TEXT("(%.0f, %.0f)-(%.0f, %.0f)"), Rect.Left, Rect.Top, Rect.Right, Rect.Bottom); };
+	TestTrue(TEXT("Navigation begins again"), Hud->BeginKeyboardNavigation() && Hud->HasKeyboardFocus());
+	Paint();
+	{
+		TArray<TSharedRef<SButton>> Minus;
+		FindButtons(Hud, TEXT("-"), Minus);
+		const FSlateRect Button = Minus.Num() > 0 ? Minus[0]->GetPaintSpaceGeometry().GetRenderBoundingRect() : FSlateRect();
+		TestTrue(FString::Printf(TEXT("The ring goes round the first setting's button %s, where it was painted %s"), *Describe(Hud->GetLastFocusRing()), *Describe(Button)),
+			Near(Hud->GetLastFocusRing(), Button));
+		TestTrue(TEXT("...within the panel's scroll box, which clips it"), Within(Hud->GetLastFocusRing(), Hud->GetLastFocusRingClip()));
+	}
+	{
+		// The last button of the panel, below the fold: the scroll box brings it into view.
+		for (int32 Step = 0; Step < 100 && Hud->GetFocusedControlLabel().ToString() != TEXT("Reset to defaults"); ++Step)
+		{
+			Hud->HandleNavigationKey(MakeKey(EKeys::Tab));
+		}
+		const TSharedPtr<SScrollBox> Scroll = Hud->GetFocusedScrollBox();
+		// A few frames: the layout settles a frame after the panel's texts learn their width.
+		for (int32 Frame = 0; Frame < 4; ++Frame)
+		{
+			Paint();
+		}
+		const TSharedPtr<SButton> Reset = FindButton(Hud, TEXT("Reset to defaults"));
+		const FSlateRect Button = Reset.IsValid() ? Reset->GetPaintSpaceGeometry().GetRenderBoundingRect() : FSlateRect();
+		AddInfo(FString::Printf(TEXT("Panel scrolled to %.0f of %.0f; ring %s, clip %s."), Scroll ? Scroll->GetScrollOffset() : -1.0f, Scroll ? Scroll->GetScrollOffsetOfEnd() : -1.0f,
+			*Describe(Hud->GetLastFocusRing()), *Describe(Hud->GetLastFocusRingClip())));
+		TestTrue(TEXT("The panel is taller than its space here"), Scroll.IsValid() && Scroll->GetScrollOffsetOfEnd() > 1.0f);
+		TestTrue(TEXT("...so it scrolled to Reset"), Scroll.IsValid() && Scroll->GetScrollOffset() > 1.0f);
+		TestTrue(TEXT("...and the ring goes round it, in view"), Near(Hud->GetLastFocusRing(), Button) && Within(Hud->GetLastFocusRing(), Hud->GetLastFocusRingClip()));
+	}
+	{
+		// The panel's Close, above its scroll box: ringed, unclipped, never scrolled to.
+		for (int32 Step = 0; Step < 100 && Hud->GetFocusedControlLabel().ToString() != TEXT("Close"); ++Step)
+		{
+			Hud->HandleNavigationKey(MakeKey(EKeys::Tab));
+		}
+		Paint();
+		Paint();
+		const TSharedPtr<SButton> Close = FindButton(Hud, TEXT("Close"));
+		const FSlateRect Button = Close.IsValid() ? Close->GetPaintSpaceGeometry().GetRenderBoundingRect() : FSlateRect();
+		TestTrue(FString::Printf(TEXT("The ring goes round the panel's Close %s"), *Describe(Button)), Near(Hud->GetLastFocusRing(), Button) && !Hud->GetLastFocusRingClip().IsValid());
+	}
+	TestTrue(TEXT("Slate draws no focus rectangle of its own round the HUD"), Hud->GetFocusBrush() == nullptr);
+
+	// The keyboard taken elsewhere (a click on the aquarium focuses the viewport) ends navigation.
+	Slate.ClearKeyboardFocus(EFocusCause::Mouse);
+	TestTrue(TEXT("Losing the focus ends navigation"), !Hud->IsKeyboardNavigating());
+	Paint();
+	TestFalse(TEXT("...and the ring is gone"), Hud->GetLastFocusRing().IsValid());
+	TestFalse(TEXT("...and the HUD no longer takes it"), Hud->SupportsKeyboardFocus());
 	return true;
 }
 

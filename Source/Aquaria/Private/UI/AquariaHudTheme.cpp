@@ -25,6 +25,9 @@ namespace AquariaHudThemeImpl
 		Palette.Danger = FLinearColor(1.0f, 0.45f, 0.38f);
 		Palette.Unknown = FLinearColor(0.62f, 0.68f, 0.72f);
 		Palette.Outline = FLinearColor::Transparent;
+		// Near-white: apart from the teal of the current choice and the warm colours of alerts.
+		Palette.FocusRing = FLinearColor(0.92f, 0.97f, 1.0f, 1.0f);
+		Palette.FocusRingWidth = 2.0f;
 		Palette.BadgeAlpha = 0.2f;
 		Palette.bSolidBadges = false;
 		Palette.BadgeText = Palette.Text;
@@ -53,6 +56,9 @@ namespace AquariaHudThemeImpl
 		Palette.Danger = FLinearColor(1.0f, 0.35f, 0.3f);
 		Palette.Unknown = FLinearColor(0.75f, 0.75f, 0.75f);
 		Palette.Outline = FLinearColor(0.55f, 0.6f, 0.65f, 1.0f);
+		// Yellow, as high-contrast themes mark focus, and wider than the grey outlines.
+		Palette.FocusRing = FLinearColor(1.0f, 1.0f, 0.0f, 1.0f);
+		Palette.FocusRingWidth = 3.0f;
 		Palette.BadgeAlpha = 1.0f;
 		Palette.bSolidBadges = true;
 		Palette.BadgeText = FLinearColor(0.0f, 0.0f, 0.0f, 1.0f);

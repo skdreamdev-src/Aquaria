@@ -5,12 +5,21 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Room/AquariaRoomSubsystem.h"
 #include "Tank/AquariaTankActor.h"
 #include "UnrealClient.h"
 
 namespace AquariaCameraPawnImpl
 {
 	constexpr double FallbackViewportWidth = 1920.0;
+
+	/** A tank's glass box extended down to the floor, so the camera also stays out of the stand (tank frame). */
+	FBox MakeKeepOutBox(const AAquariaTankActor& Tank)
+	{
+		FBox Box = Tank.Setup.Geometry.GetOuterBox();
+		Box.Min.Z = Tank.Setup.Geometry.GetFloorZ();
+		return Box;
+	}
 }
 
 AAquariaCameraPawn::AAquariaCameraPawn()
@@ -56,10 +65,8 @@ FAquariaOrbitCameraScene AAquariaCameraPawn::MakeScene(const AAquariaTankActor& 
 	FAquariaOrbitCameraScene Scene;
 	Scene.TankToWorld = TankToWorld;
 	Scene.FocusBounds = Geometry.GetWaterBox();
-	// The glass box extended down to the floor, so the camera also stays out of the stand.
-	FBox KeepOutLocal = OuterLocal;
-	KeepOutLocal.Min.Z = Geometry.GetFloorZ();
-	Scene.KeepOutBounds = KeepOutLocal;
+	Scene.KeepOutBounds = AquariaCameraPawnImpl::MakeKeepOutBox(Tank);
+	Scene.Obstacles = MakeObstacles(Tank);
 	Scene.FloorZ = TankToWorld.TransformPosition(FVector(0.0, 0.0, Geometry.GetFloorZ())).Z;
 	Scene.DefaultFocus = TankToWorld.TransformPosition(FVector(0.0, 0.0, OuterLocal.GetCenter().Z));
 	Scene.FrontYawDeg = Tank.GetFrontYawDeg();
@@ -70,12 +77,46 @@ FAquariaOrbitCameraScene AAquariaCameraPawn::MakeScene(const AAquariaTankActor& 
 	return Scene;
 }
 
+TArray<FBox> AAquariaCameraPawn::MakeObstacles(const AAquariaTankActor& Tank)
+{
+	TArray<FBox> Obstacles;
+	const UWorld* World = Tank.GetWorld();
+	if (!World)
+	{
+		return Obstacles;
+	}
+	const FTransform TankToWorld(Tank.GetActorQuat(), Tank.GetActorLocation());
+	for (TActorIterator<AAquariaTankActor> It(World); It; ++It)
+	{
+		const AAquariaTankActor* Other = *It;
+		if (!IsValid(Other) || Other == &Tank)
+		{
+			continue;
+		}
+		// The other tank's box in this tank's frame: its corners, boxed (exact when the tanks are turned alike, as the room places them).
+		const FBox OtherBox = AquariaCameraPawnImpl::MakeKeepOutBox(*Other);
+		const FTransform OtherToWorld(Other->GetActorQuat(), Other->GetActorLocation());
+		FBox InTankFrame(ForceInit);
+		for (int32 Corner = 0; Corner < 8; ++Corner)
+		{
+			const FVector Local((Corner & 1) ? OtherBox.Max.X : OtherBox.Min.X, (Corner & 2) ? OtherBox.Max.Y : OtherBox.Min.Y, (Corner & 4) ? OtherBox.Max.Z : OtherBox.Min.Z);
+			InTankFrame += TankToWorld.InverseTransformPositionNoScale(OtherToWorld.TransformPositionNoScale(Local));
+		}
+		Obstacles.Add(InTankFrame);
+	}
+	return Obstacles;
+}
+
 void AAquariaCameraPawn::BeginPlay()
 {
 	Super::BeginPlay();
 
 	Camera->SetFieldOfView(static_cast<float>(HorizontalFovDeg));
 	ViewportResizedHandle = FViewport::ViewportResizedEvent.AddUObject(this, &AAquariaCameraPawn::HandleViewportResized);
+	if (UAquariaRoomSubsystem* Room = GetWorld()->GetSubsystem<UAquariaRoomSubsystem>())
+	{
+		RoomChangedHandle = Room->OnRoomChanged.AddUObject(this, &AAquariaCameraPawn::HandleRoomChanged);
+	}
 
 	AAquariaTankActor* Tank = FindNearestTank();
 	if (!Tank)
@@ -89,6 +130,11 @@ void AAquariaCameraPawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	FViewport::ViewportResizedEvent.Remove(ViewportResizedHandle);
 	ViewportResizedHandle.Reset();
+	if (UAquariaRoomSubsystem* Room = GetWorld() ? GetWorld()->GetSubsystem<UAquariaRoomSubsystem>() : nullptr)
+	{
+		Room->OnRoomChanged.Remove(RoomChangedHandle);
+	}
+	RoomChangedHandle.Reset();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -122,14 +168,64 @@ void AAquariaCameraPawn::FocusOnTank(AAquariaTankActor* Tank)
 		Scene.FocusBounds = FBox(FVector::ZeroVector, FVector::ZeroVector);
 		Scene.KeepOutBounds = FBox(ForceInit);
 	}
+	// A drift is the player's showcase: it carries on round the next tank.
+	const bool bWasDrifting = OrbitCamera.IsDrifting();
+	const EAquariaCameraView ViewBefore = OrbitCamera.GetView();
 	OrbitCamera.Configure(Scene, MakeOrbitSettings());
 	OrbitCamera.ResetView(GetViewportAspectRatio());
+	OrbitCamera.SetDrifting(bWasDrifting);
 	ApplyCurrentState();
+	if (ViewBefore != OrbitCamera.GetView())
+	{
+		OnCameraModeChanged.Broadcast();
+	}
 }
 
 void AAquariaCameraPawn::Orbit(double DeltaYawDeg, double DeltaPitchDeg)
 {
+	const bool bWasDrifting = IsDrifting();
 	OrbitCamera.Orbit(DeltaYawDeg, DeltaPitchDeg);
+	NoteDriftStopped(bWasDrifting);
+}
+
+void AAquariaCameraPawn::SetView(EAquariaCameraView View)
+{
+	OrbitCamera.SetView(View, GetViewportAspectRatio());
+	OnCameraModeChanged.Broadcast();
+}
+
+EAquariaCameraView AAquariaCameraPawn::CycleView()
+{
+	const int32 Count = static_cast<int32>(EAquariaCameraView::Count);
+	const EAquariaCameraView Next = static_cast<EAquariaCameraView>((static_cast<int32>(GetView()) + 1) % Count);
+	SetView(Next);
+	return Next;
+}
+
+void AAquariaCameraPawn::SetDrifting(bool bInDrifting)
+{
+	if (bInDrifting != IsDrifting())
+	{
+		OrbitCamera.SetDrifting(bInDrifting);
+		OnCameraModeChanged.Broadcast();
+	}
+}
+
+void AAquariaCameraPawn::NoteDriftStopped(bool bWasDrifting)
+{
+	if (bWasDrifting && !IsDrifting())
+	{
+		OnCameraModeChanged.Broadcast();
+	}
+}
+
+void AAquariaCameraPawn::HandleRoomChanged()
+{
+	if (const AAquariaTankActor* Tank = FocusedTank.Get())
+	{
+		OrbitCamera.SetObstacles(MakeObstacles(*Tank));
+		ApplyCurrentState();
+	}
 }
 
 void AAquariaCameraPawn::PanByPixels(const FVector2D& DeltaPixels, double ViewportWidthPixels)
@@ -145,18 +241,28 @@ void AAquariaCameraPawn::PanByViewFraction(double RightFraction, double UpFracti
 {
 	// Visible width at the focus distance.
 	const double VisibleWidth = 2.0 * OrbitCamera.GetGoal().ArmCm * FMath::Tan(FMath::DegreesToRadians(0.5 * OrbitCamera.GetSettings().HorizontalFovDeg));
+	const bool bWasDrifting = IsDrifting();
 	OrbitCamera.Pan(RightFraction * VisibleWidth, UpFraction * VisibleWidth);
+	NoteDriftStopped(bWasDrifting);
 }
 
 void AAquariaCameraPawn::Zoom(double Steps)
 {
+	const bool bWasDrifting = IsDrifting();
 	OrbitCamera.Zoom(Steps);
+	NoteDriftStopped(bWasDrifting);
 }
 
 void AAquariaCameraPawn::ResetView()
 {
+	const bool bWasDrifting = IsDrifting();
+	const EAquariaCameraView ViewBefore = GetView();
 	OrbitCamera.ResetView(GetViewportAspectRatio());
 	ApplyCurrentState();
+	if (bWasDrifting || ViewBefore != GetView())
+	{
+		OnCameraModeChanged.Broadcast();
+	}
 }
 
 double AAquariaCameraPawn::GetViewportAspectRatio() const

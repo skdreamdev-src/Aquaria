@@ -7,6 +7,7 @@
 #include "UI/SAquariaHud.h"
 #include "AquariaHUD.generated.h"
 
+enum class EAquariaCameraView : uint8;
 class AAquariaTankActor;
 class UAquariaConstructionComponent;
 class UAquariaRoomSubsystem;
@@ -55,6 +56,21 @@ public:
 
 	/** The settings key (O, M24): opens the Settings panel, showing a hidden UI, or closes it when it is open. */
 	void ToggleSettingsPanel();
+
+	/** Says which view the camera turned to (C or the View button, M25). */
+	void ShowCameraView(EAquariaCameraView View);
+
+	/** Says that the camera's drift started or stopped (V or the Drift button, M25). */
+	void ShowCameraDrift(bool bDrifting);
+
+	/** The camera's view or drift changed: the toolbar shows them at the next refresh. */
+	void NotifyCameraChanged() { MarkUIDirty(); }
+
+	/**
+	 * Gives the keyboard to the HUD's buttons (Enter, M25): see SAquariaHud::BeginKeyboardNavigation.
+	 * Returns false without a widget, or when the UI is hidden (which it says).
+	 */
+	bool BeginKeyboardNavigation();
 
 	EAquariaHudPanel GetPanel() const { return Panel; }
 

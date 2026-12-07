@@ -58,7 +58,7 @@ namespace AquariaInputSetImpl
 bool FAquariaInputSet::IsComplete() const
 {
 	bool bComplete = Context && OrbitHold && PanHold && OrbitDrag && PanDrag && Zoom && PanKeys && OrbitKeys
-		&& Feed && TogglePause && ResetView && ToggleOverlay && Select && CyclePanel && ToggleUI && QuickSave && QuickLoad && NextTank && PreviousTank && ToggleSettings
+		&& Feed && TogglePause && ResetView && ToggleOverlay && Select && CyclePanel && ToggleUI && QuickSave && QuickLoad && NextTank && PreviousTank && ToggleSettings && NextView && ToggleDrift && FocusHud
 		&& TimeScalePresets.Num() == NumTimeScalePresets
 		&& ToggleBuild && CtrlHold && BuildCommands.Num() == NumBuildCommands;
 	for (const TObjectPtr<UInputAction>& Action : TimeScalePresets)
@@ -104,6 +104,9 @@ FAquariaInputSet FAquariaInputSet::Create(UObject* Outer)
 	Set.NextTank = MakeAction(Outer, TEXT("IA_NextTank"), EInputActionValueType::Boolean);
 	Set.PreviousTank = MakeAction(Outer, TEXT("IA_PreviousTank"), EInputActionValueType::Boolean);
 	Set.ToggleSettings = MakeAction(Outer, TEXT("IA_ToggleSettings"), EInputActionValueType::Boolean);
+	Set.NextView = MakeAction(Outer, TEXT("IA_NextView"), EInputActionValueType::Boolean);
+	Set.FocusHud = MakeAction(Outer, TEXT("IA_FocusHud"), EInputActionValueType::Boolean);
+	Set.ToggleDrift = MakeAction(Outer, TEXT("IA_ToggleDrift"), EInputActionValueType::Boolean);
 	for (int32 Index = 0; Index < NumTimeScalePresets; ++Index)
 	{
 		Set.TimeScalePresets.Add(MakeAction(Outer, *FString::Printf(TEXT("IA_TimeScale%d"), Index + 1), EInputActionValueType::Boolean));
@@ -150,6 +153,9 @@ FAquariaInputSet FAquariaInputSet::Create(UObject* Outer)
 	MapPressed(Context, Set.NextTank, EKeys::PageDown);
 	MapPressed(Context, Set.PreviousTank, EKeys::PageUp);
 	MapPressed(Context, Set.ToggleSettings, EKeys::O);
+	MapPressed(Context, Set.NextView, EKeys::C);
+	MapPressed(Context, Set.FocusHud, EKeys::Enter);
+	MapPressed(Context, Set.ToggleDrift, EKeys::V);
 
 	const FKey SpeedKeys[NumTimeScalePresets] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four };
 	for (int32 Index = 0; Index < NumTimeScalePresets; ++Index)

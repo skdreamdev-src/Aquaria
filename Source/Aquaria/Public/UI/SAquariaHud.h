@@ -21,6 +21,7 @@
 
 class SBox;
 class SDPIScaler;
+class FAquariaHudFocusMeta;
 
 /** The detail panel shown at the side of the aquarium (one at a time). */
 enum class EAquariaHudPanel : uint8
@@ -100,6 +101,10 @@ struct AQUARIA_API FAquariaHudState
 	TArray<FText> Problems;
 	/** The keys, in one short line. */
 	FText ControlsHint;
+	/** The camera view C and the View button turn to next, in words ("top", M25). */
+	FText NextCameraView;
+	/** The camera is drifting (M25): the Drift button is lit. */
+	bool bCameraDrifting = false;
 };
 
 /** A request from the HUD widget: every click is turned into one of these and routed through SAquariaHud::HandleAction. */
@@ -188,7 +193,11 @@ struct AQUARIA_API FAquariaHudAction
 		/** Move setting Setting a step: Count > 0 up, < 0 down; a switch flips (M24). */
 		ChangeSetting,
 		/** Put every setting back to its default (M24). */
-		ResetSettings
+		ResetSettings,
+		/** Turn the camera to its next view (M25). */
+		NextCameraView,
+		/** Start or stop the camera's drift (M25). */
+		ToggleCameraDrift
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -335,6 +344,8 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(FName /*FormatId*/)> BuyTank;
 	TFunction<void(EAquariaSetting, int32 /*Direction*/)> ChangeSetting;
 	TFunction<void()> ResetSettings;
+	TFunction<void()> NextCameraView;
+	TFunction<void()> ToggleCameraDrift;
 };
 
 /**
@@ -350,6 +361,11 @@ struct AQUARIA_API FAquariaHudCallbacks
  *  - a feedback line for the result of the last action.
  * Bands are shown with a word and a symbol as well as a colour. The widget does not poll: its
  * owner pushes a new state with SetState when the simulation reports a change.
+ *
+ * Keyboard navigation (M25): BeginKeyboardNavigation gives the HUD the keyboard. The widget itself
+ * then holds Slate's focus (its buttons never take it, so a click never leaves Space pressing a
+ * button) and keeps which button the keyboard is on by a stable id, so a part rebuilt under it
+ * keeps the place. A ring marks that button and a line above the toolbar says what it does.
  */
 class AQUARIA_API SAquariaHud : public SCompoundWidget
 {
@@ -397,8 +413,49 @@ public:
 	FVector2D GetStatusSize() const;
 	FVector2D GetPanelSize() const;
 
+	/**
+	 * Gives the HUD the keyboard (M25: Enter in the game): the first button of the open panel, or of
+	 * the toolbar, is focused. Tab and Shift+Tab, or the arrow keys, then move through every button in
+	 * reading order (status strip, construction items, panel, toolbar, and round again); Enter or
+	 * Space uses the one focused, as a click does; Esc gives the keyboard back to the game. Any other
+	 * key still reaches the game (the camera keys, pause, hotkeys). Returns false when there is no
+	 * button to focus (the UI is hidden).
+	 */
+	bool BeginKeyboardNavigation();
+
+	/** Ends keyboard navigation; with bReturnFocusToGame the keyboard goes back to the game's viewport. */
+	void EndKeyboardNavigation(bool bReturnFocusToGame = true);
+
+	bool IsKeyboardNavigating() const { return bKeyboardNavigating; }
+
+	/** Handles a key as OnKeyDown does while navigating (for tests too). Returns true if the key was the HUD's. */
+	bool HandleNavigationKey(const FKeyEvent& KeyEvent);
+
+	/** The button the keyboard is on: its id (stable within its part), its label and what it does; empty when not navigating. */
+	FString GetFocusedControlId() const;
+	FText GetFocusedControlLabel() const;
+	FText GetFocusedControlDescription() const;
+
+	/** Every button keyboard navigation reaches now, in order (for tests). */
+	TArray<FString> GetFocusableControlIds() const;
+
+	/** The scroll box the focused button is in (the panel's or the items'), or null (for tests). */
+	TSharedPtr<class SScrollBox> GetFocusedScrollBox() const { return FocusedScroll.Pin(); }
+
+	/** The button the focus ring went round at the last paint, in paint space, and the scroll box area it was clipped to; invalid rects when none (for tests). */
+	FSlateRect GetLastFocusRing() const { return LastFocusRing; }
+	FSlateRect GetLastFocusRingClip() const { return LastFocusRingClip; }
+
 	// SWidget: keeps the width the wrapping toolbar and strip are laid out against.
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+	// SWidget: keyboard navigation (M25).
+	virtual bool SupportsKeyboardFocus() const override { return bKeyboardNavigating; }
+	/** None: Slate's own focus rectangle would frame the whole screen; the HUD rings the button instead. */
+	virtual const FSlateBrush* GetFocusBrush() const override { return nullptr; }
+	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
+	virtual void OnFocusLost(const FFocusEvent& InFocusEvent) override;
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
+		int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 
 private:
 	/** ShownPanelId of the construction properties panel. */
@@ -448,7 +505,9 @@ private:
 	TSharedRef<SWidget> BuildConstructionToolbar();
 	TSharedRef<SWidget> BuildItemPanel();
 	TSharedRef<SWidget> BuildPropertiesPanel();
-	TSharedRef<SWidget> BuildActionButton(const FText& Label, const FText& Tooltip, const FAquariaHudAction& Action, bool bHighlighted = false, bool bEnabled = true);
+	/** FocusLabel: what keyboard navigation's line calls the button when its label alone says too little ("+"); empty: its label. */
+	TSharedRef<SWidget> BuildActionButton(const FText& Label, const FText& Tooltip, const FAquariaHudAction& Action, bool bHighlighted = false, bool bEnabled = true,
+		const FText& FocusLabel = FText::GetEmpty());
 	/** The toolbar's height at the last layout (0 while hidden). */
 	float GetToolbarHeight() const;
 	/** The width the toolbar wraps at: the screen's, less margins (one line before the first tick). */
@@ -459,6 +518,34 @@ private:
 	TSharedRef<SWidget> BuildWearRow(const FAquariaWearView& Wear, const FGuid& EquipmentId);
 	EActiveTimerReturnType HandleArmExpiry(double InCurrentTime, float InDeltaTime);
 
+	/** What keyboard navigation (M25) knows of a button: what it does, and the id it is kept by. */
+	static TSharedRef<FAquariaHudFocusMeta> MakeFocusMeta(const FString& Id, const FText& Label, const FText& Description, const FAquariaHudAction& Action, bool bEnabled);
+
+	/** The parts keyboard navigation goes through, in reading order. */
+	enum class EFocusPart : uint8 { Status, Items, Panel, Toolbar, Count };
+	struct FFocusable
+	{
+		TSharedPtr<SWidget> Widget;
+		TSharedPtr<FAquariaHudFocusMeta> Meta;
+		/** The scroll box it is in: the panel's body or the items, not the panel's title row. */
+		TSharedPtr<class SScrollBox> Scroll;
+		/** The part's name, the button's own id and, if the part has two alike, which one. */
+		FString Id;
+		EFocusPart Part = EFocusPart::Count;
+		int32 IndexInPart = INDEX_NONE;
+	};
+	TArray<FFocusable> CollectFocusables() const;
+	/** Puts the keyboard on Control, scrolling it into view if asked. */
+	void FocusControl(const FFocusable& Control, bool bScrollIntoView);
+	/** After a rebuild: the same button again, else the one in its place, else the entry control. */
+	void RestoreKeyboardFocus();
+	/** Where the keyboard enters: the open panel's first button in its body (not its Close), else the toolbar's first. */
+	const FFocusable* FindEntryControl(const TArray<FFocusable>& Controls) const;
+	/** Moves the keyboard Direction buttons on (+1 next, -1 previous), wrapping. */
+	void MoveKeyboardFocus(int32 Direction);
+	/** The line that says what the focused button does (collapsed when not navigating). */
+	void UpdateFocusHint();
+
 	FAquariaHudCallbacks Callbacks;
 	FAquariaHudState State;
 	FAquariaConfirmGate Confirm;
@@ -467,6 +554,8 @@ private:
 	TSharedPtr<SBox> PanelSlot;
 	TSharedPtr<SBox> ItemsSlot;
 	TSharedPtr<SBox> FeedbackSlot;
+	/** What the button the keyboard is on does (M25). */
+	TSharedPtr<SBox> FocusHintSlot;
 	/** Scales the whole widget (the interface size setting). */
 	TSharedPtr<SDPIScaler> Scaler;
 	float AppliedUiScale = 1.0f;
@@ -489,4 +578,23 @@ private:
 	int32 ReplacementCount = 0;
 	TSharedPtr<FActiveTimerHandle> ArmExpiryTimer;
 	TSharedPtr<FActiveTimerHandle> DeferredRebuildTimer;
+
+	bool bKeyboardNavigating = false;
+	FString FocusedId;
+	EFocusPart FocusedPart = EFocusPart::Count;
+	int32 FocusedIndex = INDEX_NONE;
+	TWeakPtr<SWidget> FocusedWidget;
+	TWeakPtr<class SScrollBox> FocusedScroll;
+	TSharedPtr<FAquariaHudFocusMeta> FocusedMeta;
+	mutable FSlateRect LastFocusRing;
+	mutable FSlateRect LastFocusRingClip;
+	/**
+	 * Frames the focused button is still brought into view for: a layout settles a frame or two
+	 * after it changes (wrapped text learns its width, the toolbar rewraps), which can push the
+	 * button out of view again after the scroll box's one-off scroll.
+	 */
+	int32 FocusScrollFrames = 0;
+	/** The focus line shown, and the display it was built with (empty when hidden): an unchanged line is not rebuilt. */
+	FString FocusHintText;
+	FAquariaHudDisplay FocusHintDisplay;
 };

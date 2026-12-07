@@ -65,6 +65,15 @@ public:
 	/** Opens or closes the Settings panel (O, M24). */
 	void ToggleSettings();
 
+	/** Turns the camera to its next view (C, M25) and says which. Returns false without a camera. */
+	bool CycleCameraView();
+
+	/** Starts or stops the camera's drift (V, M25) and says so. Returns false without a camera. */
+	bool ToggleCameraDrift();
+
+	/** Gives the keyboard to the HUD's buttons (Enter, M25). Returns false when there is no HUD or its UI is hidden (which it says). */
+	bool FocusHudButtons();
+
 	/** Simulation speeds for keys 1-4, game seconds per real second. */
 	static const double TimeScalePresets[FAquariaInputSet::NumTimeScalePresets];
 
@@ -168,6 +177,11 @@ private:
 	void HandleToggleBuild();
 	void HandleBuildCommand(int32 Index);
 	void HandleToggleSettings();
+	void HandleNextView();
+	void HandleToggleDrift();
+	void HandleFocusHud();
+	/** The camera's view or drift changed (also when a camera command stopped the drift): the HUD shows both. */
+	void HandleCameraModeChanged();
 
 	/** Real seconds since the last frame, for key-held camera moves (independent of simulation speed). */
 	double GetRealDeltaSeconds() const;
@@ -184,4 +198,6 @@ private:
 	bool bReducedMotion = false;
 	TWeakObjectPtr<UAquariaSettingsSubsystem> BoundSettings;
 	FDelegateHandle SettingsChangedHandle;
+	TWeakObjectPtr<AAquariaCameraPawn> BoundCameraPawn;
+	FDelegateHandle CameraModeHandle;
 };

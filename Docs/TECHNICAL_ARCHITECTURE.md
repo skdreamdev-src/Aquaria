@@ -109,7 +109,7 @@ Validate references and required ranges in editor or automated tests.
 Implemented in M4: see §11, *Save and load*.
 
 ## 9. UI architecture
-*As built in M3 and M6: see §11 (`AAquariaHUD`, the view builders, `SAquariaHud` and `UAquariaConstructionComponent`); the player's display settings since M24 (§11, *Settings and accessibility*). Keyboard navigation is by hotkeys for now: the HUD's buttons don't take focus, so they can't be reached by Tab.*
+*As built in M3 and M6: see §11 (`AAquariaHUD`, the view builders, `SAquariaHud` and `UAquariaConstructionComponent`); the player's display settings since M24 (§11, *Settings and accessibility*); keyboard navigation of the HUD's buttons since M25 (§11, *Camera views and keyboard navigation*).*
 - Widgets observe view-model/state providers.
 - Do not have widgets directly own simulation rules.
 - Use events/delegates for refresh.
@@ -126,7 +126,7 @@ Implemented in M4: see §11, *Save and load*.
 - Avoid per-frame full-world scans.
 - Use Unreal Insights and built-in profiling tools before optimization.
 
-## 11. Implemented structure (as of M24)
+## 11. Implemented structure (as of M25)
 Sections 1–10 are the original proposal. This section records what exists.
 
 ### Modules
@@ -266,8 +266,8 @@ Sections 1–10 are the original proposal. This section records what exists.
   - Hunger and eating are decided by the simulation; the feed result says which fish eat.
   - Health shows (M9): `SyncWithTank` runs on `OnTankChanged` and matches the school to the state. A living fish's vigor (from its health and stress) slows it and makes it rest more; a fish that died is shown dead (`SetFishDead`): it stops, hands its pellets to other fish, sinks and rolls onto its side, resting on the bottom or on whatever it lands on; a dead fish taken out or rotted away is hidden (`HideFish`). Fish stay in the school's array, because pellets refer to fish by index. A loaded dead fish is put where it would come to rest, at once. The resting height band comes from `AquariaFishBodyPlan::GetRestingHalfHeightCm`, so a dead fish's drawn shape stays in the water and clear of obstacles like a swimming one's.
   - Bought fish (M21): `SyncWithTank` also adds the state's living fish that the school lacks (`FAquariaFishSchoolSim::AddFish`), each with a body and a tail instance of its species, hidden until its first draw. It counts those that found no place: hidden fish keep theirs, so a school can fill before the tank does. The tank then starts a fresh school.
-- `AAquariaCameraPawn` with `FAquariaOrbitCamera`: frames the nearest tank. Orbit, pan and zoom have limits that keep the camera outside the glass and above the floor. With reduced motion (M24, `SetReducedMotion`; `FAquariaOrbitCameraSettings::bInstant`) the view reaches its goal on the next tick instead of gliding.
-- `AAquariaPlayerController` with `FAquariaInputSet`: Enhanced Input actions and mapping context created in code (no input assets). Commands: feed the focused tank, pause, speed presets, reset view, the debug overlay, a click into the scene (left click: construction mode's click while it is on, otherwise selecting the fish under the cursor), cycle the panels (Tab), hide the UI (H), save (F5), load (F9, two presses), construction mode (B), the room's aquariums (Page Down and Page Up, M23) and the settings (O, M24). It applies the player's camera settings (M24, below).
+- `AAquariaCameraPawn` with `FAquariaOrbitCamera`: frames the nearest tank. Orbit, pan and zoom have limits that keep the camera outside the glass and above the floor, and since M25 outside and in front of the room's other tanks. With reduced motion (M24, `SetReducedMotion`; `FAquariaOrbitCameraSettings::bInstant`) the view reaches its goal on the next tick instead of gliding. Preset views and the drift: M25, below.
+- `AAquariaPlayerController` with `FAquariaInputSet`: Enhanced Input actions and mapping context created in code (no input assets). Commands: feed the focused tank, pause, speed presets, reset view, the debug overlay, a click into the scene (left click: construction mode's click while it is on, otherwise selecting the fish under the cursor), cycle the panels (Tab), hide the UI (H), save (F5), load (F9, two presses), construction mode (B), the room's aquariums (Page Down and Page Up, M23), the settings (O, M24), the camera's views (C) and drift (V), and the HUD's buttons by keyboard (Enter, M25). It applies the player's camera settings (M24, below).
   - Construction mode's keys act only while it is on: `[` or `,` and `]` or `.` turn, `-` and `=` (or the keypad's) size, the arrow keys nudge, M moves, Delete or Backspace removes, Ctrl+Z undoes, Ctrl+Y redoes, Esc steps back and G toggles snapping. Ctrl+Z and Ctrl+Y are chords on a held Ctrl action. In PIE, Esc also stops play (the editor's binding); in a packaged game it is construction's alone.
   - Entering construction mode shows the UI if it was hidden and closes an open detail panel, so the construction panels show.
   - Picking deprojects the cursor and asks the fish school for the nearest fish along the ray (`UAquariaFishSchoolComponent::FindFishAlongWorldRay`, which works in tank-local space), up to `MaxPickDistanceCm`.
@@ -349,6 +349,31 @@ Sections 1–10 are the original proposal. This section records what exists.
   - The toolbars are wrap boxes that wrap at the screen's width (kept from the widget's tick), and the status strip wraps short of an open panel. The space kept clear for the toolbar, the strip and the feedback line follows their real size, never less than before M24. At 150% and Larger text on a 1920 px screen, the toolbar, 1450 units on one line, wraps to two lines within the 1280 available (`Aquaria.UI.Hud.SettingsPanel`, measured, not drawn).
 - The Settings panel (`AquariaSettingsView`, the strip's Settings button or O; not in Tab's cycle) shows the three sections, each setting with what it changes written under it, a switch as one On/Off button, a value as - and + (disabled at its ends), Reset to defaults (confirmed), the file's problems and where settings are kept.
 
+**Camera views and keyboard navigation (M25, `Aquaria`)**
+- Preset views (`EAquariaCameraView`; `FAquariaOrbitCamera::SetView`, `MakeViewState`): front (the default view), top, left side and right side. C and the toolbar's View button go through them; the button's tooltip names the next one, and each says what it shows.
+  - The top view looks down from the lowest pitch (−80°, was −70°). The side views look level from the yaw limit (80° off the front).
+  - Each is framed by `ComputeViewArm`: the shortest arm at which all eight corners of the tank stay within the fill caps (90% of the view's width and height), in perspective. Measured at 1080p: the side views cover 46% × 90% of the view, the top view 90% × 60%, every corner on screen (`Aquaria.Camera.Views`, computed, not drawn).
+  - A view follows the window's shape (`OnAspectRatioChanged`) until the player zooms, as the default view does. Reduced motion jumps there.
+- Drift (`SetDrifting`; V or the toolbar's Drift button, lit while it runs): the camera sways ±25° about the front, one sway there and back in 60 s, keeping its pitch, arm and focus. It starts from the camera's yaw; from further round than the sway (a side view), at the sway's nearer end, which the camera glides to (or jumps to, with reduced motion). Any orbit, pan, zoom, view or reset stops it; turning to another aquarium does not. The camera pawn's `OnCameraModeChanged` tells the controller, which refreshes the toolbar.
+- Other tanks are obstacles (`FAquariaOrbitCameraScene::Obstacles`, from `AAquariaCameraPawn::MakeObstacles`: every other valid tank's keep-out box, its glass, frame and stand plus the margin, in this tank's frame). The pawn rebuilds them on the room's `OnRoomChanged`.
+  - `ApplyLimits` shortens the arm to where the line from the focus first enters one (`RayEntryDistance`), never shorter than this tank's own keep-out exit. So a free orbit, a side view or a drift toward a bought tank stops in front of it, never inside or behind it. Before M25 the camera could go inside or behind a bought tank.
+  - The camera keeps the arm the player (zooming) or the view chose (`ChosenArmCm`), and each move works the goal's arm out from it again. So the arm a tank shortened, or the keep-out rule lengthened, comes back once the camera turns away, and so does the arm of a view whose neighbouring tank is taken away.
+- Pan is in screen space: up is the camera's up, not world Z, so the scene moves on screen as far as it is panned at any pitch.
+- Keyboard navigation (`SAquariaHud`): Enter (`FAquariaInputSet::FocusHud`, through `AAquariaHUD::BeginKeyboardNavigation`, which pushes a waiting refresh first) gives the keyboard to the HUD.
+  - The widget itself takes Slate's focus. Its buttons stay unfocusable, so a click never leaves Space pressing a button instead of pausing.
+  - Each button carries Slate metadata (`FAquariaHudFocusMeta`): an id that is stable while it does the same thing, its label, its tooltip, its action and whether it can be used.
+  - The keyboard enters the open panel at its first button below the title (not its Close), else the toolbar.
+  - Tab and Shift+Tab, or the arrows, move through every button shown, in reading order (status strip, construction's items, panel, toolbar), wrapping. Enter or Space uses one as a click does (a held key does not repeat it; a disabled one does nothing). Esc gives the keyboard back to the game's viewport.
+  - Any other key, and any Ctrl or Alt chord, bubbles on to the viewport and the game's bindings: the camera keys, the hotkeys, Ctrl+Z. While navigating, Tab, the arrows, Space and Esc are the HUD's, not the panel cycle's, the nudges', pause's or construction's.
+  - A gamepad's d-pad, stick and face buttons work through Slate's navigation settings once the HUD has the keyboard. Nothing on a gamepad starts navigation.
+  - A rebuild keeps the place by id: the same button again, else the one now at its place in the same part, else the entry point. An in-place update copies the metadata with the texts, so a button's name and action follow its values ("Interface size: 110%").
+  - A ring (the palette's `FocusRing`, at least 3:1 against every surface it is drawn on, tested) marks the button. It is drawn after the HUD's children, at the place the button was just painted. A button in a scroll box (the panel's body, the items) may be scrolled out of view and not painted, so its place is found through that scroll box's layout (`FindChildGeometries`, only its subtree), and the ring is clipped to it.
+  - Each button keeps the scroll box it is in, so only those are scrolled into view (`ScrollDescendantIntoView`) and clipped. The panel's Close, beside its title, is neither. The scroll box scrolls once, but a layout settles a frame or two after it changes (wrapped text learns its width), so the HUD's tick asks again for three frames. A panel rebuilt under the keyboard brings its button back into view.
+  - Tested painted: a virtual window is painted without a renderer (`Aquaria.UI.Hud.KeyboardFocusRouting`, at 125% in a 1280 × 560 window). The ring lands on the button where it was painted, also after the panel scrolls to a button below the fold, and on the unclipped Close. Nothing is drawn on screen there.
+  - The HUD draws no Slate focus rectangle (`GetFocusBrush` is null): Slate's own would frame the whole screen.
+  - A line above the feedback line says what the button does, or why it cannot be used, and which keys to press. Keyboard players never see tooltips.
+  - Navigation ends when the keyboard goes elsewhere (a click in the scene focuses the viewport: `OnFocusLost`), when the UI is hidden and before the HUD widget is removed. Enter with the UI hidden says how to show it.
+
 ### Data flow
 1. `ImportContent.py` writes the data assets and the startup map's tank setup from `Data/*.json`.
 2. `AAquariaTankActor::BeginPlay` validates the setup and acquires the tank's state from the subsystem by `TankId`. The starting state comes from `AquariaTankSetup::BuildInitialState`, with every child id derived from the `TankId`. The actor then draws the state's aquascape and starts the fish with its obstacles.
@@ -360,6 +385,7 @@ Sections 1–10 are the original proposal. This section records what exists.
 8. In construction mode, a key or a HUD button reaches the controller's construction component, which edits through the tank actor (7). The component's `OnChanged` marks the HUD out of date, and the HUD builds `FAquariaConstructionView` from the component and the tank at its next refresh.
 9. Buying an aquarium (M23): the Tanks panel's confirmed Buy reaches `AAquariaHUD::BuyTank`, which calls the room subsystem (the room above). The new tank's actor acquires its state like a placed one (2), the simulation's `OnTankChanged` and the room's `OnRoomChanged` mark the HUD out of date, and the controller turns the camera to it.
 10. A setting (M24): the Settings panel's button reaches `AAquariaHUD::ChangeSetting` or `ResetSettings`, which call the settings subsystem. It writes the file and broadcasts `OnSettingsChanged`; the HUD rebuilds with the new display and the controller applies the camera settings.
+11. Keyboard navigation (M25): with the HUD focused, Slate routes key events along the focus path, from the HUD up to the game's viewport. The HUD handles its keys; Enter on a button calls `SAquariaHud::HandleAction`, the same path as a click (5), and every other key reaches the game's bindings unchanged.
 
 ### Save and load
 - **Where.** `Saved/SaveGames/Aquaria/` (`FAquariaSaveStorage::GetDefaultDirectory`). There is one slot for now, `quick`, used by F5, F9 and the toolbar. Slot names are 1–32 letters, digits, `_` or `-`, and never a name Windows reserves for a device (CON, PRN, AUX, NUL, COM1–9, LPT1–9), so they are always safe file names. A packaged game keeps `Saved` beside the game unless it runs as installed or with `-SaveToUserDir`; packaging (Phase 6) decides which.
@@ -455,7 +481,7 @@ Sections 1–10 are the original proposal. This section records what exists.
 - The simulation subsystem, only while tanks exist.
 - Each fish school component, only while its tank runs.
 - The construction component, only while an item is in hand (it follows the cursor, and does nothing when the cursor hasn't moved).
-- The camera pawn, for smoothing.
+- The camera pawn, for smoothing and, while it runs, the drift.
 - The player controller, for the engine's input processing (also while paused).
 
 Everything else reacts to events. The HUD doesn't tick: a timer checks every 0.25 s whether an event marked it out of date, and the widget has one short active timer only while a destructive action waits for confirmation. The debug overlay is drawn by the viewport each frame from cached lines.

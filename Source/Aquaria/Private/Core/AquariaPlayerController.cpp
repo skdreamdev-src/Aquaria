@@ -55,6 +55,9 @@ void AAquariaPlayerController::SetupInputComponent()
 	Input->BindAction(InputSet.NextTank, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleNextTank);
 	Input->BindAction(InputSet.PreviousTank, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandlePreviousTank);
 	Input->BindAction(InputSet.ToggleSettings, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleToggleSettings);
+	Input->BindAction(InputSet.NextView, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleNextView);
+	Input->BindAction(InputSet.ToggleDrift, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleToggleDrift);
+	Input->BindAction(InputSet.FocusHud, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleFocusHud);
 	for (int32 Index = 0; Index < InputSet.TimeScalePresets.Num(); ++Index)
 	{
 		Input->BindAction(InputSet.TimeScalePresets[Index], ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleTimeScalePreset, Index);
@@ -116,13 +119,33 @@ void AAquariaPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	}
 	BoundSettings.Reset();
 	SettingsChangedHandle.Reset();
+	if (AAquariaCameraPawn* CameraPawn = BoundCameraPawn.Get())
+	{
+		CameraPawn->OnCameraModeChanged.Remove(CameraModeHandle);
+	}
+	BoundCameraPawn.Reset();
+	CameraModeHandle.Reset();
 	Super::EndPlay(EndPlayReason);
 }
 
 void AAquariaPlayerController::SetPawn(APawn* InPawn)
 {
 	Super::SetPawn(InPawn);
-	if (AAquariaCameraPawn* CameraPawn = GetCameraPawn())
+	AAquariaCameraPawn* CameraPawn = GetCameraPawn();
+	if (BoundCameraPawn.Get() != CameraPawn)
+	{
+		if (AAquariaCameraPawn* Previous = BoundCameraPawn.Get())
+		{
+			Previous->OnCameraModeChanged.Remove(CameraModeHandle);
+		}
+		CameraModeHandle.Reset();
+		BoundCameraPawn = CameraPawn;
+		if (CameraPawn)
+		{
+			CameraModeHandle = CameraPawn->OnCameraModeChanged.AddUObject(this, &AAquariaPlayerController::HandleCameraModeChanged);
+		}
+	}
+	if (CameraPawn)
 	{
 		CameraPawn->SetReducedMotion(bReducedMotion);
 	}
@@ -144,6 +167,50 @@ void AAquariaPlayerController::ToggleSettings()
 	if (AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD()))
 	{
 		Hud->ToggleSettingsPanel();
+	}
+}
+
+bool AAquariaPlayerController::CycleCameraView()
+{
+	AAquariaCameraPawn* CameraPawn = GetCameraPawn();
+	if (!CameraPawn)
+	{
+		return false;
+	}
+	const EAquariaCameraView View = CameraPawn->CycleView();
+	if (AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD()))
+	{
+		Hud->ShowCameraView(View);
+	}
+	return true;
+}
+
+bool AAquariaPlayerController::ToggleCameraDrift()
+{
+	AAquariaCameraPawn* CameraPawn = GetCameraPawn();
+	if (!CameraPawn)
+	{
+		return false;
+	}
+	CameraPawn->SetDrifting(!CameraPawn->IsDrifting());
+	if (AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD()))
+	{
+		Hud->ShowCameraDrift(CameraPawn->IsDrifting());
+	}
+	return true;
+}
+
+bool AAquariaPlayerController::FocusHudButtons()
+{
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD());
+	return Hud && Hud->BeginKeyboardNavigation();
+}
+
+void AAquariaPlayerController::HandleCameraModeChanged()
+{
+	if (AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD()))
+	{
+		Hud->NotifyCameraChanged();
 	}
 }
 
@@ -463,6 +530,21 @@ void AAquariaPlayerController::HandleToggleBuild()
 void AAquariaPlayerController::HandleToggleSettings()
 {
 	ToggleSettings();
+}
+
+void AAquariaPlayerController::HandleNextView()
+{
+	CycleCameraView();
+}
+
+void AAquariaPlayerController::HandleToggleDrift()
+{
+	ToggleCameraDrift();
+}
+
+void AAquariaPlayerController::HandleFocusHud()
+{
+	FocusHudButtons();
 }
 
 void AAquariaPlayerController::HandleBuildCommand(int32 Index)

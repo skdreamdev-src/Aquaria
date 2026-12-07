@@ -56,10 +56,9 @@ public:
 	 * For an ordinary mouse in a local session the units are then raw mouse counts, which match
 	 * the cursor's pixels only without pointer acceleration (Windows' "Enhance pointer precision"
 	 * is on by default). With absolute input (Remote Desktop, pen tablets) Unreal derives them
-	 * from the cursor position, so there they are cursor pixels. A vertical drag moves
-	 * the focus along world Z by the same share of the visible width, so on screen the scene moves
-	 * cos(pitch) of the drag: about 1% less at the default -8 degrees, about a third of it at the
-	 * -70 degree limit.
+	 * from the cursor position, so there they are cursor pixels. A vertical drag moves the focus
+	 * along the camera's up by the same share of the visible width (M25), so the scene moves on
+	 * screen with the drag at any pitch, the top view's included; the focus stays in the water.
 	 */
 	void PanByPixels(const FVector2D& DeltaPixels, double ViewportWidthPixels);
 
@@ -69,8 +68,24 @@ public:
 	/** Positive steps move closer. */
 	void Zoom(double Steps);
 
-	/** Back to the default framing of the focused tank. */
+	/** Back to the default framing of the focused tank. Stops a drift. */
 	void ResetView();
+
+	/** Glides to a preset view of the focused tank (M25); stops a drift. */
+	void SetView(EAquariaCameraView View);
+
+	/** Sets the view after the last one set (front, top, left, right, then front again) and returns it. */
+	EAquariaCameraView CycleView();
+
+	/** The view last set, even if the player has moved the camera since. */
+	EAquariaCameraView GetView() const { return OrbitCamera.GetView(); }
+
+	/** Drift (M25): the camera sways slowly about the front until any camera command. Kept when the view moves to another tank. */
+	void SetDrifting(bool bInDrifting);
+	bool IsDrifting() const { return OrbitCamera.IsDrifting(); }
+
+	/** Broadcast when a view is set or a drift starts or stops (the HUD shows both). */
+	FSimpleMulticastDelegate OnCameraModeChanged;
 
 	const FAquariaOrbitCamera& GetOrbitCamera() const { return OrbitCamera; }
 	UCameraComponent* GetCamera() const { return Camera; }
@@ -78,8 +93,11 @@ public:
 	/** Orbit settings built from this pawn's properties. */
 	FAquariaOrbitCameraSettings MakeOrbitSettings() const;
 
-	/** How the camera sees a tank: focus box, keep-out box (glass and stand), floor, front. */
+	/** How the camera sees a tank: focus box, keep-out box (glass and stand), floor, front, and the other tanks of its world as obstacles. */
 	static FAquariaOrbitCameraScene MakeScene(const AAquariaTankActor& Tank);
+
+	/** The other tanks of Tank's world, as boxes in Tank's frame (their glass and stand). */
+	static TArray<FBox> MakeObstacles(const AAquariaTankActor& Tank);
 
 	/** Width / height of the game viewport, or 16:9 when there is none (headless). */
 	double GetViewportAspectRatio() const;
@@ -101,6 +119,10 @@ private:
 	AAquariaTankActor* FindNearestTank() const;
 	void ApplyCurrentState();
 	void HandleViewportResized(FViewport* Viewport, uint32 Unused);
+	/** A tank was bought or taken away: the camera keeps clear of the room's tanks as they now stand. */
+	void HandleRoomChanged();
+	/** Broadcasts OnCameraModeChanged if a camera command stopped the drift. */
+	void NoteDriftStopped(bool bWasDrifting);
 
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<USceneComponent> PivotRoot;
@@ -112,4 +134,5 @@ private:
 	FAquariaOrbitCamera OrbitCamera;
 	bool bReducedMotion = false;
 	FDelegateHandle ViewportResizedHandle;
+	FDelegateHandle RoomChangedHandle;
 };

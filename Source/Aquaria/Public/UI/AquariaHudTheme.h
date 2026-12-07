@@ -33,6 +33,12 @@ struct AQUARIA_API FAquariaHudPalette
 	/** Outlines of cards and buttons; none when its alpha is 0. */
 	FLinearColor Outline;
 	/**
+	 * The ring round the button the keyboard is on (M25), and its width. At least 3:1 against the
+	 * panels, cards and buttons it is drawn over (WCAG non-text contrast).
+	 */
+	FLinearColor FocusRing;
+	float FocusRingWidth = 2.0f;
+	/**
 	 * A band badge: the standard palette tints its background with the band's colour (at
 	 * BadgeAlpha) and writes in the band's colour; the high-contrast one fills it with the band's
 	 * colour and writes in BadgeText.
