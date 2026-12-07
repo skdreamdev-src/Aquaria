@@ -1,16 +1,38 @@
 #include "Settings/AquariaSettingsSubsystem.h"
 
 #include "Aquaria.h"
+#include "Diagnostics/AquariaCaptureSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Settings/AquariaGraphics.h"
 
 void UAquariaSettingsSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 	Load();
+	ApplyGraphics();
+}
+
+bool UAquariaSettingsSubsystem::AppliesGraphics()
+{
+	return !GIsEditor && !IsRunningCommandlet() && !GIsAutomationTesting && !UAquariaCaptureSubsystem::IsRequested();
+}
+
+void UAquariaSettingsSubsystem::ApplyGraphics()
+{
+	if (!AppliesGraphics())
+	{
+		return;
+	}
+	const FAquariaGraphicsPlan Plan = AquariaGraphics::Resolve(Settings, AquariaGraphics::IsIntegratedGpu());
+	if (!AppliedGraphics.IsSet() || AppliedGraphics.GetValue() != Plan)
+	{
+		AquariaGraphics::Apply(Plan);
+		AppliedGraphics = Plan;
+	}
 }
 
 UAquariaSettingsSubsystem* UAquariaSettingsSubsystem::Find(const UObject* WorldContext)
@@ -121,6 +143,7 @@ bool UAquariaSettingsSubsystem::SetSettings(const FAquariaSettings& New)
 	}
 	Settings = Sanitized;
 	Write();
+	ApplyGraphics();
 	OnSettingsChanged.Broadcast(Settings);
 	return true;
 }
@@ -144,6 +167,7 @@ void UAquariaSettingsSubsystem::SetDirectoryOverride(const FString& Directory)
 	Load();
 	if (Settings != Before)
 	{
+		ApplyGraphics();
 		OnSettingsChanged.Broadcast(Settings);
 	}
 }

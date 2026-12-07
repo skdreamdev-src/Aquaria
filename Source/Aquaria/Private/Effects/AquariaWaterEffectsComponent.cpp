@@ -33,6 +33,7 @@ namespace AquariaWaterEffectsComponentImpl
 	const TCHAR* const SpeedParameter = TEXT("Speed");
 	const TCHAR* const TilesParameter = TEXT("Tiles");
 	const TCHAR* const TintParameter = TEXT("Tint");
+	const TCHAR* const BrightnessParameter = TEXT("Brightness");
 	const TCHAR* const OffsetParameter = TEXT("Offset");
 	const TCHAR* const WaysParameter = TEXT("Ways");
 
@@ -162,6 +163,7 @@ void UAquariaWaterEffectsComponent::StartEffects(uint32 InSeed, const FAquariaWa
 			{
 				CausticsInstance->SetTextureParameterValue(PatternParameter, CausticsPattern);
 				CausticsInstance->SetVectorParameterValue(TintParameter, CausticsTint);
+				CausticsInstance->SetScalarParameterValue(BrightnessParameter, CausticsBrightness);
 				CausticsInstance->SetVectorParameterValue(WaysParameter, FLinearColor(static_cast<float>(CausticsFirstWay.X), static_cast<float>(CausticsFirstWay.Y),
 					static_cast<float>(CausticsSecondWay.X), static_cast<float>(CausticsSecondWay.Y)));
 			}

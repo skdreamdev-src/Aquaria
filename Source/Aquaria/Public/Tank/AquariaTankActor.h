@@ -727,8 +727,14 @@ private:
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> ShapeMaterial;
 
+	/** The construction markers' see-through material (an engine debug material). */
 	UPROPERTY()
-	TObjectPtr<UMaterialInterface> GlassMaterial;
+	TObjectPtr<UMaterialInterface> MarkerMaterial;
+
+	/** The side glass's and the water surface's material (M28), built by Scripts/Editor/BuildEffects.py. */
+	UPROPERTY()
+	TSoftObjectPtr<UMaterialInterface> GlassMaterial;
+	bool bWarnedNoGlassMaterial = false;
 
 	FGuid ActiveTankId;
 	bool bUsingSessionId = false;

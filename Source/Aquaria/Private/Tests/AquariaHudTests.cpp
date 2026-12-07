@@ -1706,18 +1706,22 @@ bool FAquariaHudSettingsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The Settings button closes it again"), Click(TEXT("Settings")), FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::None)));
 
 	// Values have - and + in the panel's order: interface size, text size, camera speed, message time,
-	// then the four volumes (M26).
-	TestEqual(TEXT("Eight values have a + button"), Count(TEXT("+")), 8);
-	TestEqual(TEXT("...and a - button"), Count(TEXT("-")), 8);
+	// then the four volumes (M26), then quality, smoothing, resolution scale and frame limit (M28).
+	TestEqual(TEXT("Twelve values have a + button"), Count(TEXT("+")), 12);
+	TestEqual(TEXT("...and a - button"), Count(TEXT("-")), 12);
+	TestEqual(TEXT("+ raises the graphics quality"), ClickButton(Nth(TEXT("+"), 8), TEXT("+")), Setting(EAquariaSetting::GraphicsQuality, 1));
+	TestEqual(TEXT("- lowers the frame rate limit"), ClickButton(Nth(TEXT("-"), 11), TEXT("-")), Setting(EAquariaSetting::FrameRateLimit, -1));
 	TestEqual(TEXT("+ grows the interface"), ClickButton(Nth(TEXT("+"), 0), TEXT("+")), Setting(EAquariaSetting::UiScale, 1));
 	TestEqual(TEXT("- shrinks the text"), ClickButton(Nth(TEXT("-"), 1), TEXT("-")), Setting(EAquariaSetting::TextSize, -1));
 	TestEqual(TEXT("+ speeds up the camera"), ClickButton(Nth(TEXT("+"), 2), TEXT("+")), Setting(EAquariaSetting::CameraSpeed, 1));
 	TestEqual(TEXT("- shortens the messages"), ClickButton(Nth(TEXT("-"), 3), TEXT("-")), Setting(EAquariaSetting::MessageSeconds, -1));
 	TestEqual(TEXT("- lowers the volume"), ClickButton(Nth(TEXT("-"), 4), TEXT("-")), Setting(EAquariaSetting::MasterVolume, -1));
 	TestEqual(TEXT("+ raises the interface's"), ClickButton(Nth(TEXT("+"), 7), TEXT("+")), Setting(EAquariaSetting::InterfaceVolume, 1));
-	// Switches show their state: high contrast, invert, reduced motion and mute off; the four messages on.
+	// Switches show their state: high contrast, invert, reduced motion and mute off; the four messages
+	// and vertical sync on.
 	TestEqual(TEXT("Four switches are off"), Count(TEXT("Off")), 4);
-	TestEqual(TEXT("...four on"), Count(TEXT("On")), 4);
+	TestEqual(TEXT("...five on"), Count(TEXT("On")), 5);
+	TestEqual(TEXT("On turns vertical sync off"), ClickButton(Nth(TEXT("On"), 4), TEXT("On")), Setting(EAquariaSetting::VSync, 1));
 	TestEqual(TEXT("Off turns high contrast on"), ClickButton(Nth(TEXT("Off"), 0), TEXT("Off")), Setting(EAquariaSetting::HighContrast, 1));
 	TestEqual(TEXT("Off turns reduced motion on"), ClickButton(Nth(TEXT("Off"), 2), TEXT("Off")), Setting(EAquariaSetting::ReducedMotion, 1));
 	TestEqual(TEXT("On turns the wear warnings off"), ClickButton(Nth(TEXT("On"), 3), TEXT("On")), Setting(EAquariaSetting::WearWarnings, 1));
@@ -1733,7 +1737,7 @@ bool FAquariaHudSettingsTest::RunTest(const FString& Parameters)
 	Hud->SetState(State);
 	TestTrue(TEXT("At 150% the interface cannot grow"), AnyContains(Hud->CollectTexts(), TEXT("150%")) && Nth(TEXT("+"), 0).IsValid() && !Nth(TEXT("+"), 0)->IsEnabled()
 		&& Nth(TEXT("-"), 0)->IsEnabled());
-	TestEqual(TEXT("Reduced motion shows On"), Count(TEXT("On")), 5);
+	TestEqual(TEXT("Reduced motion shows On"), Count(TEXT("On")), 6);
 	TestTrue(TEXT("Reset can be clicked"), FindButton(Hud, TEXT("Reset to defaults")).IsValid() && FindButton(Hud, TEXT("Reset to defaults"))->IsEnabled());
 	TestEqual(TEXT("Reset asks first: the first click only arms it"), Click(TEXT("Reset to defaults")), FString());
 	TestTrue(TEXT("...its button asking for confirmation"), Hud->IsArmed(FAquariaHudAction::MakeResetSettings()));

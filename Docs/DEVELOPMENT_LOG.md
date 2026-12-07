@@ -4,6 +4,186 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M28: Profiling and graphics settings (Phase 6)
+
+### Decisions
+- **Measure first, by a repeatable run, and change only what the numbers show.** `Scripts/Capture.ps1` runs the game rendering offscreen at 1920 × 1080 (the editor binary with `-game`, on uncooked content). For each quality level, it waits until no shader compiles and nothing streams, measures for 10 s, takes a screenshot and logs the GPU's passes (ProfileGPU). It then writes `report.json`. Every figure here was measured on this machine: an i7-8700 (6 cores, 12 threads) with 64 GB, an Intel UHD Graphics 630 (driver 26.20.100.7642) on D3D11 SM5, Windows 11, in a remote desktop session. No machine with a graphics card was available, so the 60 FPS target on one is still unmeasured.
+- **The GPU limits every frame, at every level and with every method.** The game thread took 1.8–5.3 ms and the render thread's critical path 10–21 ms. Nothing in the simulation, the fish or the game thread needs optimizing for this chip. The CPU figures include the editor binary's overhead, so a packaged game's will be lower (Phase 7).
+- **TSR is out of reach on an integrated chip.** Its RejectShading pass alone took 44 ms at Low (960 × 540 upscaled to 1080p) and 224 ms at High, several times the rest of the frame.
+- **Auto chooses by the graphics chip.** On an integrated chip it picks Low and FXAA, the only combination that held 60 FPS here: 87 FPS with a 95th percentile of 17.7 ms. TAA at Low gave 54 FPS (p95 28.7 ms), under the 60 FPS default limit, so it would stutter with vertical sync on. Low has no ambient occlusion, screen-space reflections or dynamic shadows, the effects that rely on TAA to settle. FXAA's edges are a little softer, judged from the two screenshots side by side. On any other chip, Auto picks High and TSR, the engine's default; this is not measured.
+- **More aquariums cost little while out of view.** With four aquariums (three bought, all out of view; the camera shows one at a time), the GPU time was within 1% of one aquarium's and the game thread took 0.1–0.3 ms more.
+- **Graphics settings (settings file version 3):**
+  - Quality: Auto, Low, Medium, High or Epic.
+  - Edge smoothing: Auto, TSR, TAA, FXAA or Off.
+  - Resolution scale: Auto, or 50–100%.
+  - Frame rate limit: 60 by default.
+  - Vertical sync: on by default.
+  - The engine's own user settings take them too, so its re-apply when the window changes (Alt+Enter, F11) agrees. Each console variable's priority is in `TECHNICAL_ARCHITECTURE.md` §11.
+  - They apply only in a game, never in the editor, the tests or a capture run, and only when the resulting settings change.
+  - Display mode and resolution are left to Phase 7.
+- **The look was set by eye on screen.** This was the first look at M27's effects.
+  - M27's caustics decal blended toward a pale tint and showed nothing on the lit sand. It now adds light (emissive) and fades on steep faces.
+  - The exposure is held to EV100 5–8, on the extended luminance range.
+  - The tank's light is 30 cd per level, so the lit aquarium stands out of the dim room without washing out.
+  - Motion blur is off by default.
+  - The side glass and the water's surface use a lit material with Fresnel opacity: clear straight on, catching the light at the edges.
+- **The measurement was fixed twice before it could be trusted.**
+  - The window first rendered at 888 × 500, because the engine shrinks a window that does not fit the desktop. `-ForceRes` fixed this.
+  - ProfileGPU's viewer window, opened by the first request, was drawn on every later frame and made the render thread's timer read 0. The viewer is now turned off. The render thread's figure is now its critical path (`GRenderThreadTimeCriticalPath`), because `GRenderThreadTime` excludes every wait.
+- **Not in M28:**
+  - Cutting the cost of High and Epic on this chip. At Epic: SSAO 13 ms, the two shadowed lights 16.6 ms, the translucency lighting volume 7 ms.
+  - Measuring a packaged build.
+  - Measuring on a graphics card.
+
+### Completed
+- **`Aquaria`:**
+  - `AquariaFrameStats` (`Diagnostics/AquariaFrameStats.h`): mean, median, 95th and 99th percentiles (nearest rank), max, and `LimitName`.
+  - `UAquariaCaptureSubsystem` and `FAquariaCaptureOptions` (`Diagnostics/AquariaCaptureSubsystem.h`). The capture runs only when the game starts with `-AquariaCapture`, and never in a shipping build.
+  - Settings version 3: `EAquariaGraphicsQuality`, `EAquariaAntiAliasing`, the resolution scale, the frame rate limit and vertical sync, with their steps, sanitizing and JSON.
+  - `AquariaGraphics` (`Settings/AquariaGraphics.h`): `Resolve`, `Apply`, `IsIntegratedGpu`. `UAquariaSettingsSubsystem::ApplyGraphics` and `AppliesGraphics`.
+  - The Settings panel's Graphics section (Auto shows what it chose, and the editor note).
+  - `AAquariaCameraPawn`: exposure range (`ExposureMinEV100`, `ExposureMaxEV100`).
+  - `AAquariaTankActor`: the glass material, with a fallback; the tank light at 30 cd per level.
+  - `UAquariaWaterEffectsComponent`: the caustics' `Brightness`.
+- **Content, config and scripts:**
+  - `Scripts/Editor/BuildEffects.py` builds `M_AquariaGlass` (new) and the emissive, slope-faded `M_AquariaCaustics`.
+  - `Scripts/Capture.ps1` (new).
+  - `Config/DefaultEngine.ini`: the extended luminance range; motion blur off.
+- **Tests:**
+
+  | What | Tests |
+  |---|---|
+  | Frame statistics: mean, median, percentiles by nearest rank, a hitch, samples left out, which part limited the frame (`Aquaria.Diagnostics.FrameStats`) | 1 |
+  | A capture run's options: defaults, a quoted folder with spaces, an unquoted folder with `,` and `)`, clamping, bad quality lists, the anti-aliasing method (`Aquaria.Diagnostics.CaptureOptions`) | 1 |
+  | No capture runs unless asked for (`Aquaria.Diagnostics.NoCaptureUnlessAsked`) | 1 |
+  | The graphics plan: Auto by chip, the method numbers, unsanitized values kept in range, same settings give the same plan, nothing applied during tests (`Aquaria.Settings.Graphics`) | 1 |
+  | Applying a plan as the player's settings; the engine applying its user settings again (as Alt+Enter and F11 do) keeps it; a capture's override leaves the engine's user settings alone (`Aquaria.Settings.GraphicsApply`) | 1 |
+
+  Also changed:
+  - `Aquaria.Settings.Model`: the graphics settings, their steps and sanitizing, version 3 JSON, older and later versions.
+  - `Aquaria.UI.SettingsView`: the Graphics section, Auto's choice, the editor note.
+  - `Aquaria.UI.Hud.SettingsPanel`: 12 +/- buttons, the vertical sync switch.
+  - `Aquaria.World.Settings`: five sections and the editor note.
+  - `Aquaria.World.LightAndAir`: the light at 30 cd.
+- **Docs:** `TECHNICAL_ARCHITECTURE.md` §11 *Graphics settings and profiling* (new), the settings file version, the water effects (emissive caustics, slope fade, glass), data flow (14) and what ticks. `CLAUDE.md`: `Capture.ps1`. `RISK_REGISTER.md`: the integrated graphics risk. Status notes in `ART_AND_ASSET_PIPELINE.md` §3, `UI_UX_SPECIFICATION.md` §9 and `SIMULATION_MODEL.md` §9.
+
+### Measured (this machine, 1920 × 1080, one aquarium unless stated)
+All runs used the editor binary with `-game`, rendering offscreen. The camera framed the starting aquarium, the simulation was paused and the fish swam. Each level was measured for 10 s after settling (3.0–3.2 s each). The game thread includes editor code. "Render" is the render thread's critical path.
+
+**FXAA (Auto's choice on this chip since M28; the Auto run at Low alone gave 85.1 FPS, p95 18.4 ms)**
+
+| Level (scale) | FPS | Frame ms: mean, median, p95 | Game ms | Render ms | GPU ms |
+|---|---|---|---|---|---|
+| Low (50%) | 87.4 | 11.4, 10.5, 17.7 | 1.9 | 10.2 | 11.4 |
+| Medium (71%) | 30.6 | 32.7, 42.6, 47.1 | 2.3 | 13.7 | 32.6 |
+| High (87%) | 19.1 | 52.3, 65.9, 82.6 | 2.5 | 18.6 | 52.4 |
+| Epic (100%) | 14.7 | 68.0, 85.8, 123.0 | 2.6 | 18.2 | 67.5 |
+
+**TAA (Auto before M28's change)**
+
+| Level (scale) | FPS | Frame ms: mean, median, p95 | Game ms | Render ms | GPU ms |
+|---|---|---|---|---|---|
+| Low (50%) | 54.2 | 18.4, 15.5, 28.7 | 1.8 | 9.9 | 17.9 |
+| Medium (71%) | 27.3 | 36.7, 46.0, 61.4 | 2.3 | 13.3 | 36.6 |
+| High (87%) | 19.0 | 52.5, 66.3, 82.6 | 2.4 | 18.0 | 52.6 |
+| Epic (100%) | 14.0 | 71.3, 88.1, 129.6 | 2.6 | 18.8 | 70.4 |
+
+**TAA, four aquariums (three out of view)**
+
+| Level (scale) | FPS | Frame ms: mean, median, p95 | Game ms | Render ms | GPU ms |
+|---|---|---|---|---|---|
+| Low (50%) | 53.8 | 18.6, 15.5, 29.1 | 2.0 | 9.9 | 18.0 |
+| Medium (71%) | 27.2 | 36.7, 46.5, 54.6 | 2.3 | 13.2 | 36.7 |
+| High (87%) | 18.9 | 52.8, 64.2, 84.2 | 2.6 | 18.4 | 52.8 |
+| Epic (100%) | 14.0 | 71.6, 89.4, 128.7 | 2.9 | 19.1 | 71.2 |
+
+**TSR**
+
+| Level (scale) | FPS | Frame ms: mean, median, p95 | Game ms | Render ms | GPU ms |
+|---|---|---|---|---|---|
+| Low (50%) | 14.8 | 67.5, 66.0, 128.9 | 2.4 | 10.1 | 66.9 |
+| Medium (71%) | 5.5 | 181.0, 185.4, 366.3 | 3.8 | 14.2 | 181.2 |
+| High (87%) | 3.5 | 282.4, 282.8, 290.3 | 4.7 | 19.0 | 282.3 |
+| Epic (100%) | 2.5 | 395.5, 399.9, 787.7 | 5.3 | 20.7 | 394.6 |
+
+- **Where the GPU's time goes** (ProfileGPU, TAA):
+  - Low, 18.2 ms: TAA upsampling 5.0, buffer uploads 2.8, the tank's light 2.2, bloom 1.9, reflections 1.1, tone mapping 1.1.
+  - Epic, 71.5 ms:
+    - Direct lighting 16.6. The room's sun is 6.4 of it, with 3.3 for its shadow; the tank's light is 10.2, with 5.5 for its shadow.
+    - Screen-space ambient occlusion 13.1.
+    - TAA 8.4.
+    - The translucency lighting volume 7.3.
+    - Reflections 5.0.
+    - Buffer uploads 3.6.
+    - Shadow depths 3.3.
+    - The base pass 2.4.
+  - TSR's RejectShading pass alone: 44 ms at Low, 146 at Medium, 224 at High.
+- **Frame pacing:** from Medium up, the median frame is longer than the mean (TAA Medium: 46 ms against 36.7), so long frames alternate with shorter ones. Not looked into; the mean gives the frame rate.
+
+### Review
+An independent review read the M28 changes and the engine's user settings, scalability, console variable, timing and capture sources. It did not build or run anything. It found these sound:
+- the version 3 settings file: reading, sanitizing, stepping and migration;
+- `Resolve` and the scalability API;
+- the console variable priorities and the start-up order;
+- the capture's shipping guard and state machine;
+- the timing globals and the statistics' maths;
+- the look changes (cooking, the fallback, the exposure depending on the luminance range, the slope fade's angles matching the docs);
+- `BuildEffects.py`'s unchanged path.
+
+Its findings:
+- **High, confirmed in the engine's code and fixed: Alt+Enter or F11 undid the player's quality and frame rate limit.**
+  - The engine's fullscreen toggle calls `UGameUserSettings::ApplySettings`. That re-applied its own copy of the scalability levels, taken at start, and a frame rate limit of none.
+  - Our scalability levels sat at the scalability priority, and `t.MaxFPS` takes the last priority it was set at, so both writes went through. Only the anti-aliasing method and vertical sync held.
+  - The panel still showed the plan, and choosing it again changed nothing.
+  - Fix: `Apply` now gives the engine's user settings the plan as well (levels, resolution scale, frame rate limit, vertical sync), so the engine applies the same thing again. Vertical sync is set at the engine's own game-setting priority, so its re-apply agrees without a warning.
+  - `Aquaria.Settings.GraphicsApply` (new) applies a plan, runs the engine's re-apply (`ApplyNonResolutionSettings`) and checks the plan holds.
+  - A game run confirmed the plan and its priorities at start, with no priority warnings. The toggle itself was not driven: an offscreen game has no window to toggle.
+- **Low-medium, confirmed and fixed: the priority claim in the docs was overstated.** The scalability groups' console variables sit at the scalability priority, below the project's settings and a device profile. Nothing sets them there today. The header and `TECHNICAL_ARCHITECTURE.md` now state each priority.
+- **Low, confirmed and fixed: capture logs carried misleading lines.**
+  - The player's settings were applied in a capture too. This logged a "Graphics:" line that never took effect, plus two warnings about lower priority.
+  - Now `AppliesGraphics` is false in a capture run (`UAquariaCaptureSubsystem::IsRequested`), and the capture applies its own plan over everything (`EAquariaGraphicsApply::Override`).
+  - A capture log now has one start line, one "Graphics:" line per level and no priority warnings.
+- **Low, confirmed and fixed: an unquoted capture folder was cut at `,` or `)`.** `FParse::Value` stops at those unless told not to. A test covers it.
+- **Low, confirmed in the engine header and fixed: the glass's lighting was described wrongly.** Surface TranslucencyVolume lighting is diffuse only, plus the scene's reflections. It takes no highlights from the lights. The docs now say so; the material is unchanged.
+- **Low, fixed: misleading player-facing wording.** The resolution scale is a share of the width and height, so 50% draws a quarter of the pixels. TAA is no longer called "cheap".
+- **Low, fixed: the docs pointed at a measurements section and a log entry that did not exist yet.** Both now exist.
+- **Low, fixed in part: a capture that never settles waits for the whole timeout.** The failure now names the stage, the level, and the shader jobs and streaming requests still pending. `Capture.ps1` still has no timeout of its own if the game hangs (known issue).
+- **Minor, fixed: `rhi_thread_ms` read 0 when the RHI runs on the render thread.** It is now null in that case.
+
+Earlier in M28, before the review, the capture double-logged its start (the engine's first, empty world also created the subsystem). The start is now logged when the map's world begins play.
+
+### Verification
+- **Builds:** the editor target and the standalone game target both build with no warnings, after the review's fixes.
+- **Tests:** the full suite passed, 294 of 294 (293 before the review added `Aquaria.Settings.GraphicsApply`). The settings, diagnostics and HUD settings tests passed 9 of 9 after each fix. The test log has no warnings about lower priority.
+- **Captures** (`Scripts/Capture.ps1`): each printed "Capture OK", its report said it succeeded, and it exited 0. They covered:
+  - one aquarium with TAA (then Auto's choice) and the four views;
+  - four aquariums with TAA;
+  - TSR and FXAA;
+  - Auto at Low after the switch to FXAA (FXAA, 85.1 FPS);
+  - a check after the review's fixes: one start line, only the capture's own "Graphics:" line, no priority warnings, `rhi_thread_ms` written.
+- **Screenshots looked at:**
+  - Low and Epic from the front: the ripples show on the sand and stones, and the glass edges catch the light at Epic.
+  - FXAA against TAA at Low.
+  - The four-aquarium room ("1 of 4", the others out of view).
+- **A game run, not a capture:** at start the log shows "Graphics: quality 0, anti-aliasing 1, resolution scale 50%, frame limit 60, vsync on". `t.MaxFPS` and `r.AntiAliasingMethod` sit at the game-override priority, `r.VSync` at game-setting and the scalability groups at scalability. There were no priority warnings.
+- **Content:**
+  - `ImportContent.py` ran twice with no file changed (56 assets, the new `M_AquariaGlass` included).
+  - `BuildEffects.py -Render` ran twice. Both materials were left unchanged and compile: the caustics at 305 pixel shader instructions and 2 samplers, the glass at 1258 and 5. No file changed.
+  - The first `-Render` run crashed in the driver's teardown after its log closed (0xC0000005). The runner reported it and did not count it, as designed; this was the first time that path ran.
+  - These content runs came before the review's fixes, which changed no content and only a docstring in `BuildEffects.py`.
+
+### Known issues
+- **The 60 FPS target is unmeasured on a graphics card.** This machine has only an integrated chip, on which only Low reaches 60 FPS (Medium 31, Epic 15). Auto's High and TSR on a graphics card is the engine's default and is not measured here.
+- **The chip's driver is out of date.** It is 26.20.100.7642; the engine suggests 32.0.101.8509. TSR's cost, especially, may differ on a newer driver.
+- **The CPU figures are inflated.** They come from the editor binary in a remote desktop session; a packaged build is measured in Phase 7.
+- **Not looked into:** buffer uploads (`FRDGBuilder::SubmitBufferUploads`, 2.6–5.2 ms a frame), and the uneven frame pacing above Low.
+- **Bubbles show as small dark dots** rather than bright ones (not looked into).
+- **The fullscreen toggle itself was not driven in a game.** The engine's re-apply that it calls is tested.
+- **`Capture.ps1` has no timeout of its own.** A game that hangs without ticking is not stopped; the game's own timeout covers a run that ticks.
+- **Display mode and resolution settings** are left to Phase 7.
+
+---
+
 ## 2026-12-06 — M27: Water effects (Phase 6)
 
 ### Decisions

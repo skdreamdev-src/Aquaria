@@ -13,7 +13,8 @@ public class Aquaria : ModuleRules
 
 		// Json: save files (Save/AquariaSaveCodec), and the content tests compare the imported assets with Data/*.json.
 		// Slate, SlateCore: the game UI (SAquariaHud) is built in Slate, so it needs no assets.
-		PrivateDependencyModuleNames.AddRange(new string[] { "EngineSettings", "Json", "Slate", "SlateCore" });
+		// RHI, RenderCore: the capture run's frame and GPU times and the adapter's name (Diagnostics, M28).
+		PrivateDependencyModuleNames.AddRange(new string[] { "EngineSettings", "Json", "Slate", "SlateCore", "RHI", "RenderCore" });
 
 		if (Target.bBuildEditor)
 		{

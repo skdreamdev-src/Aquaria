@@ -1,5 +1,5 @@
 // M24 tests: the player's settings (their model, file and subsystem), the HUD's palettes and the
-// Settings panel's view. The panel widget is tested in AquariaHudTests
+// Settings panel's view; the graphics settings and what they come to (M28, Aquaria.Settings.Graphics). The panel widget is tested in AquariaHudTests
 // (Aquaria.UI.Hud.SettingsPanel), the settings in a running game in AquariaWorldTests
 // (Aquaria.World.Settings).
 
@@ -7,12 +7,17 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GameFramework/GameUserSettings.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "Scalability.h"
+#include "Settings/AquariaGraphics.h"
 #include "Settings/AquariaSettings.h"
 #include "Settings/AquariaSettingsSubsystem.h"
 #include "UI/AquariaHudTheme.h"
@@ -51,6 +56,11 @@ namespace AquariaSettingsTests
 		Settings.EquipmentVolume = 0.0;
 		Settings.InterfaceVolume = 0.7;
 		Settings.bMuted = true;
+		Settings.GraphicsQuality = EAquariaGraphicsQuality::Medium;
+		Settings.AntiAliasing = EAquariaAntiAliasing::Fxaa;
+		Settings.ResolutionScale = 80;
+		Settings.FrameRateLimit = 144;
+		Settings.bVSync = false;
 		return Settings;
 	}
 }
@@ -68,6 +78,8 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 		&& Defaults.bFeedingReports && Defaults.bWearWarnings);
 	TestTrue(TEXT("...with the sound on, at 80% and every kind at its full share (M26)"), !Defaults.bMuted && Defaults.MasterVolume == 0.8 && Defaults.AmbienceVolume == 1.0
 		&& Defaults.EquipmentVolume == 1.0 && Defaults.InterfaceVolume == 1.0);
+	TestTrue(TEXT("...and the graphics chosen for the computer, at most 60 frames a second, in step with the screen (M28)"), Defaults.GraphicsQuality == EAquariaGraphicsQuality::Auto
+		&& Defaults.AntiAliasing == EAquariaAntiAliasing::Auto && Defaults.ResolutionScale == 0 && Defaults.FrameRateLimit == 60 && Defaults.bVSync);
 
 	// Switches flip; values step on their grid and stop at their ends.
 	int32 Switches = 0;
@@ -84,20 +96,24 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 		TestTrue(FString::Printf(TEXT("Switch %d flips either way"), Index), AquariaSettings::Step(Flipped, Setting, -1) && AquariaSettings::IsOn(Flipped, Setting) != bWas
 			&& AquariaSettings::Step(Flipped, Setting, 1) && AquariaSettings::IsOn(Flipped, Setting) == bWas);
 	}
-	TestEqual(TEXT("Eight settings are switches"), Switches, 8);
+	TestEqual(TEXT("Nine settings are switches"), Switches, 9);
 	TestFalse(TEXT("A value is not a switch"), AquariaSettings::IsSwitch(EAquariaSetting::UiScale) || AquariaSettings::IsSwitch(EAquariaSetting::MessageSeconds));
 	FAquariaSettings Settings;
 	TestFalse(TEXT("A step of 0 changes nothing"), AquariaSettings::Step(Settings, EAquariaSetting::HighContrast, 0) || AquariaSettings::Step(Settings, EAquariaSetting::UiScale, 0));
 	TestFalse(TEXT("Count is not a setting"), AquariaSettings::Step(Settings, EAquariaSetting::Count, 1));
 
-	auto WalkTo = [&Settings](EAquariaSetting Setting, int32 Direction)
+	auto WalkToIn = [](FAquariaSettings& In, EAquariaSetting Setting, int32 Direction)
 	{
 		int32 Steps = 0;
-		while (AquariaSettings::Step(Settings, Setting, Direction) && Steps < 100)
+		while (AquariaSettings::Step(In, Setting, Direction) && Steps < 100)
 		{
 			++Steps;
 		}
 		return Steps;
+	};
+	auto WalkTo = [&Settings, &WalkToIn](EAquariaSetting Setting, int32 Direction)
+	{
+		return WalkToIn(Settings, Setting, Direction);
 	};
 	TestTrue(TEXT("The interface grows by 10%"), AquariaSettings::Step(Settings, EAquariaSetting::UiScale, 1) && FMath::IsNearlyEqual(Settings.UiScale, 1.1, 1e-9));
 	TestEqual(TEXT("...to 150% in four more steps"), WalkTo(EAquariaSetting::UiScale, 1), 4);
@@ -166,6 +182,50 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("...one above 1 is 1"), AquariaSettings::GetSoundVolume(Sound, EAquariaSoundCategory::Equipment) == 1.0);
 	}
 
+	// The graphics (M28): quality and anti-aliasing step through their names, the resolution scale
+	// and the frame rate limit through their lists.
+	{
+		FAquariaSettings Graphics;
+		TestTrue(TEXT("Quality steps from Auto to Low"), AquariaSettings::Step(Graphics, EAquariaSetting::GraphicsQuality, 1) && Graphics.GraphicsQuality == EAquariaGraphicsQuality::Low);
+		TestEqual(TEXT("...to Epic in three more"), WalkToIn(Graphics, EAquariaSetting::GraphicsQuality, 1), 3);
+		TestTrue(TEXT("...its end"), Graphics.GraphicsQuality == EAquariaGraphicsQuality::Epic && !AquariaSettings::CanStep(Graphics, EAquariaSetting::GraphicsQuality, 1));
+		TestEqual(TEXT("...and back to Auto in four"), WalkToIn(Graphics, EAquariaSetting::GraphicsQuality, -1), 4);
+		TestTrue(TEXT("Anti-aliasing steps Auto, TSR, TAA, FXAA, Off"), AquariaSettings::Step(Graphics, EAquariaSetting::AntiAliasing, 1) && Graphics.AntiAliasing == EAquariaAntiAliasing::Tsr
+			&& WalkToIn(Graphics, EAquariaSetting::AntiAliasing, 1) == 3 && Graphics.AntiAliasing == EAquariaAntiAliasing::Off);
+		TestTrue(TEXT("The resolution scale steps from Auto to 50%"), AquariaSettings::Step(Graphics, EAquariaSetting::ResolutionScale, 1) && Graphics.ResolutionScale == 50);
+		TestEqual(TEXT("...to 100% in tenths"), WalkToIn(Graphics, EAquariaSetting::ResolutionScale, 1), 5);
+		TestTrue(TEXT("...its end"), Graphics.ResolutionScale == 100 && !AquariaSettings::CanStep(Graphics, EAquariaSetting::ResolutionScale, 1));
+		Graphics.ResolutionScale = 75;
+		FAquariaSettings Off = Graphics;
+		TestTrue(TEXT("A scale off the list goes up to the next one"), AquariaSettings::Step(Off, EAquariaSetting::ResolutionScale, 1) && Off.ResolutionScale == 80);
+		Off = Graphics;
+		TestTrue(TEXT("...and down to the one before"), AquariaSettings::Step(Off, EAquariaSetting::ResolutionScale, -1) && Off.ResolutionScale == 70);
+		TestTrue(TEXT("The frame rate limit steps from 60 to 90"), AquariaSettings::Step(Graphics, EAquariaSetting::FrameRateLimit, 1) && Graphics.FrameRateLimit == 90);
+		TestEqual(TEXT("...through 120 and 144 to none"), WalkToIn(Graphics, EAquariaSetting::FrameRateLimit, 1), 3);
+		TestTrue(TEXT("...its end (none is above every limit)"), Graphics.FrameRateLimit == 0 && !AquariaSettings::CanStep(Graphics, EAquariaSetting::FrameRateLimit, 1));
+		TestTrue(TEXT("...and down from none to 144"), AquariaSettings::Step(Graphics, EAquariaSetting::FrameRateLimit, -1) && Graphics.FrameRateLimit == 144);
+		TestEqual(TEXT("...to 30, the lowest"), WalkToIn(Graphics, EAquariaSetting::FrameRateLimit, -1), 4);
+		TestTrue(TEXT("Vertical sync is a switch"), AquariaSettings::IsSwitch(EAquariaSetting::VSync) && AquariaSettings::IsOn(FAquariaSettings(), EAquariaSetting::VSync));
+
+		FAquariaSettings WildGraphics;
+		WildGraphics.GraphicsQuality = static_cast<EAquariaGraphicsQuality>(9);
+		WildGraphics.AntiAliasing = static_cast<EAquariaAntiAliasing>(7);
+		WildGraphics.ResolutionScale = 20;
+		WildGraphics.FrameRateLimit = -5;
+		TArray<FString> GraphicsNotes;
+		AquariaSettings::Sanitize(WildGraphics, &GraphicsNotes);
+		TestTrue(TEXT("An unknown quality and method become Auto"), WildGraphics.GraphicsQuality == EAquariaGraphicsQuality::Auto && WildGraphics.AntiAliasing == EAquariaAntiAliasing::Auto
+			&& AnyContains(GraphicsNotes, TEXT("graphics_quality is not a quality")) && AnyContains(GraphicsNotes, TEXT("anti_aliasing is not a method")));
+		TestTrue(TEXT("A scale too small becomes 50%, a limit below 0 the default"), WildGraphics.ResolutionScale == 50 && WildGraphics.FrameRateLimit == 60
+			&& AnyContains(GraphicsNotes, TEXT("resolution_scale 20 is outside")) && AnyContains(GraphicsNotes, TEXT("frame_rate_limit -5 is outside")));
+		TestEqual(TEXT("...one note each"), GraphicsNotes.Num(), 4);
+		WildGraphics.ResolutionScale = 0;
+		WildGraphics.FrameRateLimit = 0;
+		GraphicsNotes.Reset();
+		AquariaSettings::Sanitize(WildGraphics, &GraphicsNotes);
+		TestTrue(TEXT("Auto scale and no limit are kept"), WildGraphics.ResolutionScale == 0 && WildGraphics.FrameRateLimit == 0 && GraphicsNotes.IsEmpty());
+	}
+
 	// Out-of-range values are brought back, and say so.
 	FAquariaSettings Wild;
 	Wild.UiScale = 9.0;
@@ -191,8 +251,9 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	// The file: every value comes back.
 	const FAquariaSettings Changed = MakeChanged();
 	const FString Json = AquariaSettings::ToJson(Changed);
-	TestTrue(TEXT("The file names its version and its values"), Json.Contains(TEXT("\"version\": 2")) && Json.Contains(TEXT("\"text_size\": \"larger\"")) && Json.Contains(TEXT("\"ui_scale\""))
-		&& Json.Contains(TEXT("\"master_volume\"")) && Json.Contains(TEXT("\"muted\": true")));
+	TestTrue(TEXT("The file names its version and its values"), Json.Contains(TEXT("\"version\": 3")) && Json.Contains(TEXT("\"text_size\": \"larger\"")) && Json.Contains(TEXT("\"ui_scale\""))
+		&& Json.Contains(TEXT("\"master_volume\"")) && Json.Contains(TEXT("\"muted\": true")) && Json.Contains(TEXT("\"graphics_quality\": \"medium\""))
+		&& Json.Contains(TEXT("\"anti_aliasing\": \"fxaa\"")) && Json.Contains(TEXT("\"resolution_scale\": 80")) && Json.Contains(TEXT("\"frame_rate_limit\": 144")) && Json.Contains(TEXT("\"vsync\": false")));
 	FAquariaSettings Read;
 	Notes.Reset();
 	TestTrue(TEXT("It reads back"), AquariaSettings::FromJson(Json, Read, Notes));
@@ -213,8 +274,8 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...which says so"), Read == Defaults && AnyContains(Notes, TEXT("has no version")));
 	TestFalse(TEXT("Nor one with a broken version"), ReadOnly(TEXT("{ \"version\": 1.5 }"), Read, Notes) || ReadOnly(TEXT("{ \"version\": \"1\" }"), Read, Notes)
 		|| ReadOnly(TEXT("{ \"version\": 0 }"), Read, Notes));
-	TestFalse(TEXT("Nor one from a later game"), ReadOnly(TEXT("{ \"version\": 3, \"ui_scale\": 1.2 }"), Read, Notes));
-	TestTrue(TEXT("...which says so"), Read == Defaults && AnyContains(Notes, TEXT("is of version 3, from a later version")));
+	TestFalse(TEXT("Nor one from a later game"), ReadOnly(TEXT("{ \"version\": 4, \"ui_scale\": 1.2 }"), Read, Notes));
+	TestTrue(TEXT("...which says so"), Read == Defaults && AnyContains(Notes, TEXT("is of version 4, from a later version")));
 
 	TestTrue(TEXT("A file of this version missing values is used"), ReadOnly(TEXT("{ \"version\": 1, \"ui_scale\": 1.3, \"day_reports\": false }"), Read, Notes));
 	TestTrue(TEXT("...with what it has"), FMath::IsNearlyEqual(Read.UiScale, 1.3, 1e-9) && !Read.bDayReports);
@@ -230,13 +291,25 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...without a note"), Notes.IsEmpty());
 	TestTrue(TEXT("...its settings kept"), FMath::IsNearlyEqual(Read.UiScale, 1.2, 1e-9) && Read.TextSize == EAquariaTextSize::Large && Read.bHighContrast && !Read.bGoalMessages);
 	TestTrue(TEXT("...and the sound at its defaults"), Read.MasterVolume == 0.8 && Read.AmbienceVolume == 1.0 && Read.EquipmentVolume == 1.0 && !Read.bMuted);
-	TestTrue(TEXT("Written again, it is version 2 with the sound"), AquariaSettings::ToJson(Read).Contains(TEXT("\"version\": 2")) && AquariaSettings::ToJson(Read).Contains(TEXT("\"interface_volume\"")));
+	TestTrue(TEXT("...and the graphics at theirs"), Read.GraphicsQuality == EAquariaGraphicsQuality::Auto && Read.FrameRateLimit == 60 && Read.bVSync);
+	TestTrue(TEXT("Written again, it is version 3 with the sound and the graphics"), AquariaSettings::ToJson(Read).Contains(TEXT("\"version\": 3")) && AquariaSettings::ToJson(Read).Contains(TEXT("\"interface_volume\""))
+		&& AquariaSettings::ToJson(Read).Contains(TEXT("\"graphics_quality\": \"auto\"")));
 
 	TestTrue(TEXT("A version 2 file missing the sound is used"), ReadOnly(TEXT("{ \"version\": 2, \"master_volume\": 0.3 }"), Read, Notes));
 	TestTrue(TEXT("...with what it has"), FMath::IsNearlyEqual(Read.MasterVolume, 0.3, 1e-9) && Read.AmbienceVolume == 1.0);
 	TestTrue(TEXT("...noting the sound missing too"), Notes.Num() == 15 && AnyContains(Notes, TEXT("ambience_volume is missing")) && AnyContains(Notes, TEXT("muted is missing")));
 	TestTrue(TEXT("A volume out of range is brought within it"), ReadOnly(TEXT("{ \"version\": 2, \"equipment_volume\": 4, \"muted\": \"yes\" }"), Read, Notes)
 		&& Read.EquipmentVolume == 1.0 && !Read.bMuted && AnyContains(Notes, TEXT("equipment_volume 4 is outside")) && AnyContains(Notes, TEXT("muted is not true or false")));
+	TestFalse(TEXT("...and a version 2 file, from before the graphics settings, notes nothing about them"), AnyContains(Notes, TEXT("graphics")) || AnyContains(Notes, TEXT("vsync")));
+
+	// Version 3 (M28): the graphics, read and checked.
+	TestTrue(TEXT("A version 3 file with wrong graphics values is used"), ReadOnly(TEXT("{ \"version\": 3, \"graphics_quality\": \"ultra\", \"anti_aliasing\": 2, \"resolution_scale\": 72.6,"
+		" \"frame_rate_limit\": 1000, \"vsync\": false }"), Read, Notes));
+	TestTrue(TEXT("...an unknown quality and a method that is not a name become Auto"), Read.GraphicsQuality == EAquariaGraphicsQuality::Auto && Read.AntiAliasing == EAquariaAntiAliasing::Auto
+		&& AnyContains(Notes, TEXT("graphics_quality is not one of auto, low, medium, high, epic")) && AnyContains(Notes, TEXT("anti_aliasing is not one of auto, tsr, taa, fxaa, off")));
+	TestTrue(TEXT("...a scale is rounded to a whole percent, a limit too high brought down"), Read.ResolutionScale == 73 && Read.FrameRateLimit == AquariaSettings::MaxFrameRateLimit
+		&& AnyContains(Notes, TEXT("resolution_scale 72.6 is not a whole number")) && AnyContains(Notes, TEXT("frame_rate_limit 1000 is outside")));
+	TestTrue(TEXT("...and the switch kept"), !Read.bVSync);
 
 	TestTrue(TEXT("A file with wrong values is used"), ReadOnly(TEXT("{ \"version\": 1, \"ui_scale\": \"big\", \"text_size\": \"huge\", \"high_contrast\": 1, \"camera_speed\": 7,"
 		" \"invert_camera_y\": true, \"reduced_motion\": false, \"message_seconds\": 12, \"day_reports\": true, \"goal_messages\": true, \"feeding_reports\": \"no\", \"wear_warnings\": true }"), Read, Notes));
@@ -245,6 +318,144 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...and the largest speed for one too fast"), Read.CameraSpeed == AquariaSettings::MaxCameraSpeed);
 	TestTrue(TEXT("...each noted"), Notes.Num() == 5 && AnyContains(Notes, TEXT("ui_scale is not a number")) && AnyContains(Notes, TEXT("text_size is not small, normal, large or larger"))
 		&& AnyContains(Notes, TEXT("high_contrast is not true or false")) && AnyContains(Notes, TEXT("camera_speed 7 is outside")) && AnyContains(Notes, TEXT("feeding_reports is not true or false")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSettingsGraphicsTest, "Aquaria.Settings.Graphics", AquariaTest::Flags)
+
+bool FAquariaSettingsGraphicsTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSettingsTests;
+	const FAquariaSettings Defaults;
+	// Auto, by the graphics card (measured on an integrated one: only FXAA held 60 FPS; TSR cost several times the rest).
+	const FAquariaGraphicsPlan Integrated = AquariaGraphics::Resolve(Defaults, /*bIntegratedGpu*/ true);
+	TestTrue(TEXT("On a built-in chip Auto is Low (level 0) with FXAA (method 1)"), Integrated.QualityLevel == 0 && Integrated.ChosenQuality == EAquariaGraphicsQuality::Low
+		&& Integrated.AntiAliasingMethod == 1 && Integrated.ChosenAntiAliasing == EAquariaAntiAliasing::Fxaa);
+	const FAquariaGraphicsPlan Card = AquariaGraphics::Resolve(Defaults, false);
+	TestTrue(TEXT("...on a graphics card High (level 2) with TSR (method 4)"), Card.QualityLevel == 2 && Card.ChosenQuality == EAquariaGraphicsQuality::High
+		&& Card.AntiAliasingMethod == 4 && Card.ChosenAntiAliasing == EAquariaAntiAliasing::Tsr);
+	TestTrue(TEXT("...either way the quality's own resolution, 60 frames a second, vertical sync"), Card.ResolutionScale == 0 && Card.MaxFps == 60 && Card.bVSync
+		&& Integrated.ResolutionScale == 0 && Integrated.MaxFps == 60);
+
+	const FAquariaGraphicsPlan Chosen = AquariaGraphics::Resolve(MakeChanged(), true);
+	TestTrue(TEXT("A chosen quality and method are used whatever the card"), Chosen.QualityLevel == 1 && Chosen.ChosenQuality == EAquariaGraphicsQuality::Medium
+		&& Chosen.AntiAliasingMethod == 1 && Chosen.ChosenAntiAliasing == EAquariaAntiAliasing::Fxaa);
+	TestTrue(TEXT("...with its scale, limit and switch"), Chosen.ResolutionScale == 80 && Chosen.MaxFps == 144 && !Chosen.bVSync);
+	TestTrue(TEXT("Each level maps to the engine's: Low 0 .. Epic 3"), [&]()
+	{
+		for (int32 Level = 0; Level < 4; ++Level)
+		{
+			FAquariaSettings At;
+			At.GraphicsQuality = static_cast<EAquariaGraphicsQuality>(Level + 1);
+			if (AquariaGraphics::Resolve(At, Level % 2 == 0).QualityLevel != Level)
+			{
+				return false;
+			}
+		}
+		return true;
+	}());
+	TestTrue(TEXT("Methods map to r.AntiAliasingMethod: off 0, FXAA 1, TAA 2, TSR 4"), AquariaGraphics::GetAntiAliasingMethod(EAquariaAntiAliasing::Off) == 0
+		&& AquariaGraphics::GetAntiAliasingMethod(EAquariaAntiAliasing::Fxaa) == 1 && AquariaGraphics::GetAntiAliasingMethod(EAquariaAntiAliasing::Taa) == 2
+		&& AquariaGraphics::GetAntiAliasingMethod(EAquariaAntiAliasing::Tsr) == 4);
+	FAquariaSettings Unsanitized;
+	Unsanitized.ResolutionScale = 500;
+	Unsanitized.FrameRateLimit = -3;
+	const FAquariaGraphicsPlan Kept = AquariaGraphics::Resolve(Unsanitized, false);
+	TestTrue(TEXT("Values not sanitized are kept within range: 100%, no limit below 0"), Kept.ResolutionScale == 100 && Kept.MaxFps == 0);
+	TestTrue(TEXT("The same settings give the same plan; another, another"), AquariaGraphics::Resolve(Defaults, true) == Integrated && !(Integrated == Card));
+	TestFalse(TEXT("Graphics are not applied while tests run (nor in the editor)"), UAquariaSettingsSubsystem::AppliesGraphics());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSettingsGraphicsApplyTest, "Aquaria.Settings.GraphicsApply", AquariaTest::Flags)
+
+bool FAquariaSettingsGraphicsApplyTest::RunTest(const FString& Parameters)
+{
+	// Applies a plan to this (test) editor's renderer, as the game applies the player's, and puts
+	// back what was there after. The settings subsystem never applies one while tests run.
+	IConsoleManager& Console = IConsoleManager::Get();
+	IConsoleVariable* Method = Console.FindConsoleVariable(TEXT("r.AntiAliasingMethod"));
+	IConsoleVariable* VSync = Console.FindConsoleVariable(TEXT("r.VSync"));
+	IConsoleVariable* MaxFps = Console.FindConsoleVariable(TEXT("t.MaxFPS"));
+	UGameUserSettings* User = GEngine ? GEngine->GetGameUserSettings() : nullptr;
+	if (!TestTrue(TEXT("The renderer's settings and the engine's user settings exist"), Method && VSync && MaxFps && User))
+	{
+		return false;
+	}
+	// The game's engine validated its user settings at start (applying them); so do they here, or
+	// applying them again below would first reset them to their defaults.
+	User->ValidateSettings();
+	const Scalability::FQualityLevels SavedLevels = Scalability::GetQualityLevels();
+	const int32 SavedMethod = Method->GetInt();
+	const int32 SavedVSync = VSync->GetInt();
+	const float SavedMaxFps = MaxFps->GetFloat();
+	const float SavedUserLimit = User->GetFrameRateLimit();
+	const bool bSavedUserVSync = User->IsVSyncEnabled();
+	const TArray<int32> SavedUserGroups = { User->GetViewDistanceQuality(), User->GetShadowQuality(), User->GetGlobalIlluminationQuality(), User->GetReflectionQuality(),
+		User->GetAntiAliasingQuality(), User->GetTextureQuality(), User->GetVisualEffectQuality(), User->GetPostProcessingQuality(), User->GetFoliageQuality(),
+		User->GetShadingQuality(), User->GetLandscapeQuality() };
+	ON_SCOPE_EXIT
+	{
+		Scalability::SetQualityLevels(SavedLevels, /*bForce*/ true);
+		Method->Set(SavedMethod, ECVF_SetByCode);
+		VSync->Set(SavedVSync, ECVF_SetByCode);
+		MaxFps->Set(SavedMaxFps, ECVF_SetByCode);
+		User->SetFrameRateLimit(SavedUserLimit);
+		User->SetVSyncEnabled(bSavedUserVSync);
+		User->SetViewDistanceQuality(SavedUserGroups[0]);
+		User->SetShadowQuality(SavedUserGroups[1]);
+		User->SetGlobalIlluminationQuality(SavedUserGroups[2]);
+		User->SetReflectionQuality(SavedUserGroups[3]);
+		User->SetAntiAliasingQuality(SavedUserGroups[4]);
+		User->SetTextureQuality(SavedUserGroups[5]);
+		User->SetVisualEffectQuality(SavedUserGroups[6]);
+		User->SetPostProcessingQuality(SavedUserGroups[7]);
+		User->SetFoliageQuality(SavedUserGroups[8]);
+		User->SetShadingQuality(SavedUserGroups[9]);
+		User->SetLandscapeQuality(SavedUserGroups[10]);
+		if (SavedLevels.ResolutionQuality > 0.0f)
+		{
+			User->SetResolutionScaleValueEx(SavedLevels.ResolutionQuality);
+		}
+	};
+
+	FAquariaGraphicsPlan Plan;
+	Plan.QualityLevel = 0;
+	Plan.AntiAliasingMethod = 1;
+	Plan.ResolutionScale = 60;
+	Plan.MaxFps = 30;
+	Plan.bVSync = false;
+	auto RendererHasPlan = [&]()
+	{
+		const Scalability::FQualityLevels Levels = Scalability::GetQualityLevels();
+		return Levels.ShadowQuality == 0 && Levels.PostProcessQuality == 0 && FMath::IsNearlyEqual(Levels.ResolutionQuality, 60.0f)
+			&& Method->GetInt() == 1 && VSync->GetInt() == 0 && FMath::IsNearlyEqual(MaxFps->GetFloat(), 30.0f);
+	};
+	AquariaGraphics::Apply(Plan);
+	TestTrue(TEXT("Applied: Low, 60% resolution, FXAA, 30 FPS, no vertical sync"), RendererHasPlan());
+	// (Its overall level reads -1 with a resolution scale other than the level's own: the groups are compared one by one.)
+	auto UserHasPlan = [User]()
+	{
+		float Normalized = 0.0f, Scale = 0.0f, MinScale = 0.0f, MaxScale = 0.0f;
+		User->GetResolutionScaleInformationEx(Normalized, Scale, MinScale, MaxScale);
+		return User->GetShadowQuality() == 0 && User->GetPostProcessingQuality() == 0 && User->GetViewDistanceQuality() == 0 && FMath::IsNearlyEqual(Scale, 60.0f)
+			&& FMath::IsNearlyEqual(User->GetFrameRateLimit(), 30.0f) && !User->IsVSyncEnabled();
+	};
+	TestTrue(TEXT("...and the engine's user settings hold the same"), UserHasPlan());
+
+	// What Alt+Enter and F11 do after changing the window: the engine applies its user settings again.
+	User->ApplyNonResolutionSettings();
+	TestTrue(TEXT("The engine applying its user settings again (Alt+Enter, F11) keeps the plan"), RendererHasPlan());
+
+	// A capture run's plan goes over the player's, and leaves the engine's user settings alone.
+	FAquariaGraphicsPlan Capture = Plan;
+	Capture.QualityLevel = 3;
+	Capture.ResolutionScale = 0;
+	Capture.MaxFps = 0;
+	AquariaGraphics::Apply(Capture, EAquariaGraphicsApply::Override);
+	TestTrue(TEXT("An override sets the renderer (Epic, its own 100%, no limit)"), Scalability::GetQualityLevels().ShadowQuality == 3
+		&& FMath::IsNearlyEqual(Scalability::GetQualityLevels().ResolutionQuality, 100.0f) && FMath::IsNearlyEqual(MaxFps->GetFloat(), 0.0f));
+	TestTrue(TEXT("...and leaves the engine's user settings as they were"), UserHasPlan());
 	return true;
 }
 
@@ -453,14 +664,14 @@ bool FAquariaSettingsViewTest::RunTest(const FString& Parameters)
 {
 	using namespace AquariaSettingsTests;
 	const FAquariaSettingsView View = AquariaSettingsView::Build(FAquariaSettings(), {});
-	if (!TestEqual(TEXT("Four sections"), View.Sections.Num(), 4))
+	if (!TestEqual(TEXT("Five sections"), View.Sections.Num(), 5))
 	{
 		return false;
 	}
-	TestTrue(TEXT("...display, camera, messages and sound"), View.Sections[0].Title.ToString() == TEXT("Display") && View.Sections[1].Title.ToString() == TEXT("Camera")
-		&& View.Sections[2].Title.ToString() == TEXT("Messages") && View.Sections[3].Title.ToString() == TEXT("Sound"));
-	TestTrue(TEXT("...of 3, 3, 5 and 5 settings"), View.Sections[0].Rows.Num() == 3 && View.Sections[1].Rows.Num() == 3 && View.Sections[2].Rows.Num() == 5
-		&& View.Sections[3].Rows.Num() == 5);
+	TestTrue(TEXT("...display, camera, messages, sound and graphics"), View.Sections[0].Title.ToString() == TEXT("Display") && View.Sections[1].Title.ToString() == TEXT("Camera")
+		&& View.Sections[2].Title.ToString() == TEXT("Messages") && View.Sections[3].Title.ToString() == TEXT("Sound") && View.Sections[4].Title.ToString() == TEXT("Graphics"));
+	TestTrue(TEXT("...of 3, 3, 5, 5 and 5 settings"), View.Sections[0].Rows.Num() == 3 && View.Sections[1].Rows.Num() == 3 && View.Sections[2].Rows.Num() == 5
+		&& View.Sections[3].Rows.Num() == 5 && View.Sections[4].Rows.Num() == 5);
 	TSet<EAquariaSetting> Shown;
 	for (const FAquariaSettingsSectionView& Section : View.Sections)
 	{
@@ -530,6 +741,30 @@ bool FAquariaSettingsViewTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("...and says the volumes are kept"), RowOf(Sound, EAquariaSetting::Mute)->Tooltip.ToString().Contains(TEXT("volumes are kept")));
 	}
 	TestTrue(TEXT("Changed settings can be reset"), Changed.bCanReset && Changed.ResetTooltip.ToString().Contains(TEXT("back to its default")));
+
+	// The graphics (M28): Auto says what it chose for this computer's graphics card.
+	TestTrue(TEXT("On a graphics card, Auto quality is High and Auto smoothing TSR"), RowOf(View, EAquariaSetting::GraphicsQuality)->Value.ToString() == TEXT("Auto (High)")
+		&& RowOf(View, EAquariaSetting::AntiAliasing)->Value.ToString() == TEXT("Auto (TSR)"));
+	{
+		const FAquariaSettingsView Integrated = AquariaSettingsView::Build(FAquariaSettings(), {}, true, false, /*bIntegratedGpu*/ true);
+		TestTrue(TEXT("...on a built-in chip, Low and FXAA"), RowOf(Integrated, EAquariaSetting::GraphicsQuality)->Value.ToString() == TEXT("Auto (Low)")
+			&& RowOf(Integrated, EAquariaSetting::AntiAliasing)->Value.ToString() == TEXT("Auto (FXAA)"));
+		TestTrue(TEXT("Auto is the first quality: it can only go up"), !RowOf(Integrated, EAquariaSetting::GraphicsQuality)->bCanDecrease && RowOf(Integrated, EAquariaSetting::GraphicsQuality)->bCanIncrease);
+	}
+	TestTrue(TEXT("The scale is Auto, the limit 60 FPS and vertical sync an On switch"), RowOf(View, EAquariaSetting::ResolutionScale)->Value.ToString() == TEXT("Auto")
+		&& RowOf(View, EAquariaSetting::FrameRateLimit)->Value.ToString() == TEXT("60 FPS") && RowOf(View, EAquariaSetting::VSync)->bSwitch && RowOf(View, EAquariaSetting::VSync)->bOn);
+	{
+		const FAquariaSettingsView Chosen = AquariaSettingsView::Build(MakeChanged(), {});
+		TestTrue(TEXT("Chosen values show as they are"), RowOf(Chosen, EAquariaSetting::GraphicsQuality)->Value.ToString() == TEXT("Medium")
+			&& RowOf(Chosen, EAquariaSetting::AntiAliasing)->Value.ToString() == TEXT("FXAA") && RowOf(Chosen, EAquariaSetting::ResolutionScale)->Value.ToString() == TEXT("80%")
+			&& RowOf(Chosen, EAquariaSetting::FrameRateLimit)->Value.ToString() == TEXT("144 FPS"));
+		FAquariaSettings Unlimited;
+		Unlimited.FrameRateLimit = 0;
+		TestEqual(TEXT("No limit shows as None"), RowOf(AquariaSettingsView::Build(Unlimited, {}), EAquariaSetting::FrameRateLimit)->Value.ToString(), FString(TEXT("None")));
+	}
+	TestFalse(TEXT("Where the graphics settings apply, nothing is said about the editor"), AnyContains(View.Notes, TEXT("in the editor")));
+	TestTrue(TEXT("...where they do not (the editor), the panel says so"), AnyContains(AquariaSettingsView::Build(FAquariaSettings(), {}, true, false, false, /*bGraphicsApplied*/ false).Notes,
+		TEXT("in the editor")));
 
 	const FAquariaSettingsView Noted = AquariaSettingsView::Build(Large, { TEXT("ui_scale 7 is outside 0.8..1.5: 1.5 is used.") });
 	TestTrue(TEXT("What the file had wrong is shown"), Noted.Problems.Num() == 1 && Noted.Problems[0].ToString() == TEXT("The settings file: ui_scale 7 is outside 0.8..1.5: 1.5 is used."));

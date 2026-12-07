@@ -9,6 +9,7 @@
 | Filtration is only cosmetic | High | Implement separate mechanical, biological, and chemical behavior with tests |
 | Water chemistry becomes opaque | Medium | Use clear cause-and-effect UI and documented simplified models |
 | Too many actors/ticks hurt performance | High | Profile, batch simulation, use instancing and LODs |
+| The renderer is too heavy for integrated graphics (measured in M28: on an Intel UHD 630 at 1080p only Low reaches 60 FPS; TSR runs at 2.5–15 FPS) | High | Auto picks Low and FXAA on an integrated chip; `Scripts/Capture.ps1` measures any machine; measure on a graphics card before promising 60 FPS at High |
 | Save data breaks after schema changes | High | Version save format and add migrations |
 | Blender exports are inconsistent | Medium | Verify one test asset and document pipeline before batch export |
 | Overly realistic simulation becomes tedious | Medium | Tune for readability and player agency; make assumptions explicit |

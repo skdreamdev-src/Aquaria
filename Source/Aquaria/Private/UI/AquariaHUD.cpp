@@ -2564,7 +2564,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	const FAquariaSettings Settings = GetSettings();
 	State.Display = AquariaHudTheme::MakeDisplay(Settings);
 	State.Settings = AquariaSettingsView::Build(Settings, SettingsSubsystem ? SettingsSubsystem->GetLoadNotes() : TArray<FString>(),
-		SettingsSubsystem != nullptr, SettingsSubsystem && SettingsSubsystem->DidLastWriteFail());
+		SettingsSubsystem != nullptr, SettingsSubsystem && SettingsSubsystem->DidLastWriteFail(), AquariaGraphics::IsIntegratedGpu(), UAquariaSettingsSubsystem::AppliesGraphics());
 	for (const double Preset : AAquariaPlayerController::TimeScalePresets)
 	{
 		State.SpeedLabels.Add(FText::FromString(AquariaDebugText::FormatTimeScale(Preset).Replace(TEXT("game "), TEXT(""))));

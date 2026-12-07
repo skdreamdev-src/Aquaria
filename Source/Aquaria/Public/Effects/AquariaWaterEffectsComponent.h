@@ -48,8 +48,14 @@ class AQUARIA_API UAquariaWaterEffectsComponent : public UActorComponent
 public:
 	UAquariaWaterEffectsComponent();
 
-	/** The ripples' brightest: the material's opacity at Caustics 1. */
+	/** How much of CausticsBrightness the ripples show at Caustics 1: the material's Strength. */
 	static constexpr float CausticsOpacity = 0.35f;
+	/**
+	 * The light the ripples' brightest lines add at Strength 1 (M28): the material adds light rather
+	 * than tinting what it falls on. Set on screen against the sand a planted light (30 cd) lights,
+	 * so at Caustics 1 the brightest lines about double it.
+	 */
+	static constexpr float CausticsBrightness = 60.0f;
 	/** The ripples' pattern repeats every this many cm. */
 	static constexpr float CausticsTileCm = 24.0f;
 	/** How fast they drift at full surface motion, cm/s. */

@@ -25,7 +25,7 @@ struct AQUARIA_API FAquariaSettingsSectionView
 	TArray<FAquariaSettingRowView> Rows;
 };
 
-/** The Settings panel (M24): display, camera, messages and sound (M26), and how to reset them. */
+/** The Settings panel (M24): display, camera, messages, sound (M26) and graphics (M28), and how to reset them. */
 struct AQUARIA_API FAquariaSettingsView
 {
 	TArray<FAquariaSettingsSectionView> Sections;
@@ -40,9 +40,15 @@ struct AQUARIA_API FAquariaSettingsView
 
 namespace AquariaSettingsView
 {
-	/** LoadNotes: UAquariaSettingsSubsystem::GetLoadNotes; bAvailable false when there is no settings subsystem. */
-	AQUARIA_API FAquariaSettingsView Build(const FAquariaSettings& Settings, const TArray<FString>& LoadNotes, bool bAvailable = true, bool bWriteFailed = false);
+	/**
+	 * LoadNotes: UAquariaSettingsSubsystem::GetLoadNotes; bAvailable false when there is no settings
+	 * subsystem. bIntegratedGpu: what Auto graphics choose for (AquariaGraphics::IsIntegratedGpu).
+	 * bGraphicsApplied: whether the graphics settings reach the renderer here
+	 * (UAquariaSettingsSubsystem::AppliesGraphics); the panel says so when they do not.
+	 */
+	AQUARIA_API FAquariaSettingsView Build(const FAquariaSettings& Settings, const TArray<FString>& LoadNotes, bool bAvailable = true, bool bWriteFailed = false,
+		bool bIntegratedGpu = false, bool bGraphicsApplied = true);
 
-	/** A row's value: "110%", "Large", "8 s", "On", "Off". */
-	AQUARIA_API FText ValueText(const FAquariaSettings& Settings, EAquariaSetting Setting);
+	/** A row's value: "110%", "Large", "8 s", "On", "Off", "Auto (Low)", "60 FPS". */
+	AQUARIA_API FText ValueText(const FAquariaSettings& Settings, EAquariaSetting Setting, bool bIntegratedGpu = false);
 }

@@ -1,5 +1,7 @@
 #include "UI/AquariaSettingsView.h"
 
+#include "Settings/AquariaGraphics.h"
+
 #define LOCTEXT_NAMESPACE "AquariaSettingsView"
 
 namespace AquariaSettingsViewImpl
@@ -24,6 +26,11 @@ namespace AquariaSettingsViewImpl
 		case EAquariaSetting::EquipmentVolume: return LOCTEXT("EquipmentVolume", "Equipment");
 		case EAquariaSetting::InterfaceVolume: return LOCTEXT("InterfaceVolume", "Interface");
 		case EAquariaSetting::Mute:           return LOCTEXT("Mute", "Mute");
+		case EAquariaSetting::GraphicsQuality: return LOCTEXT("GraphicsQuality", "Quality");
+		case EAquariaSetting::AntiAliasing:   return LOCTEXT("AntiAliasing", "Smooth edges");
+		case EAquariaSetting::ResolutionScale: return LOCTEXT("ResolutionScale", "Resolution scale");
+		case EAquariaSetting::FrameRateLimit: return LOCTEXT("FrameRateLimit", "Frame rate limit");
+		case EAquariaSetting::VSync:          return LOCTEXT("VSync", "Vertical sync");
 		default:                              return FText::GetEmpty();
 		}
 	}
@@ -64,6 +71,16 @@ namespace AquariaSettingsViewImpl
 			return LOCTEXT("InterfaceVolumeTip", "The buttons, and the chimes for a problem or a report.");
 		case EAquariaSetting::Mute:
 			return LOCTEXT("MuteTip", "No sound at all. The volumes are kept for when the sound is back on.");
+		case EAquariaSetting::GraphicsQuality:
+			return LOCTEXT("GraphicsQualityTip", "Shadows, lighting, reflections and detail, from Low to Epic. Auto picks Low on a graphics chip built into the processor and High on a graphics card. Lower it if the view stutters.");
+		case EAquariaSetting::AntiAliasing:
+			return LOCTEXT("AntiAliasingTip", "How edges are smoothed. TSR is the sharpest but costs the most (on a built-in graphics chip, several times the rest of the picture); TAA is smooth and costs less; FXAA costs least and is softer. Auto picks FXAA on a built-in chip, to keep the view smooth, and TSR on a graphics card.");
+		case EAquariaSetting::ResolutionScale:
+			return LOCTEXT("ResolutionScaleTip", "How much of the screen's width and height is drawn before the picture is scaled up to fill it: at 50%, a quarter of the pixels. Lower is faster and softer. Auto follows the quality (50% at Low up to 100% at Epic).");
+		case EAquariaSetting::FrameRateLimit:
+			return LOCTEXT("FrameRateLimitTip", "The most pictures a second drawn. An aquarium moves gently, so 60 is plenty; a lower limit keeps a computer cooler and quieter.");
+		case EAquariaSetting::VSync:
+			return LOCTEXT("VSyncTip", "Each picture waits for the screen to refresh: no tearing, a little more delay.");
 		default:
 			return FText::GetEmpty();
 		}
@@ -75,13 +92,13 @@ namespace AquariaSettingsViewImpl
 		return FText::Format(LOCTEXT("Percent", "{0}%"), FText::AsNumber(FMath::RoundToInt32(100.0 * Value)));
 	}
 
-	FAquariaSettingRowView MakeRow(const FAquariaSettings& Settings, EAquariaSetting Setting)
+	FAquariaSettingRowView MakeRow(const FAquariaSettings& Settings, EAquariaSetting Setting, bool bIntegratedGpu)
 	{
 		FAquariaSettingRowView Row;
 		Row.Setting = Setting;
 		Row.Label = Label(Setting);
 		Row.Tooltip = Tooltip(Setting);
-		Row.Value = AquariaSettingsView::ValueText(Settings, Setting);
+		Row.Value = AquariaSettingsView::ValueText(Settings, Setting, bIntegratedGpu);
 		Row.bSwitch = AquariaSettings::IsSwitch(Setting);
 		Row.bOn = AquariaSettings::IsOn(Settings, Setting);
 		Row.bCanDecrease = !Row.bSwitch && AquariaSettings::CanStep(Settings, Setting, -1);
@@ -89,19 +106,19 @@ namespace AquariaSettingsViewImpl
 		return Row;
 	}
 
-	FAquariaSettingsSectionView MakeSection(const FAquariaSettings& Settings, const FText& Title, std::initializer_list<EAquariaSetting> Rows)
+	FAquariaSettingsSectionView MakeSection(const FAquariaSettings& Settings, const FText& Title, std::initializer_list<EAquariaSetting> Rows, bool bIntegratedGpu = false)
 	{
 		FAquariaSettingsSectionView Section;
 		Section.Title = Title;
 		for (const EAquariaSetting Setting : Rows)
 		{
-			Section.Rows.Add(MakeRow(Settings, Setting));
+			Section.Rows.Add(MakeRow(Settings, Setting, bIntegratedGpu));
 		}
 		return Section;
 	}
 }
 
-FText AquariaSettingsView::ValueText(const FAquariaSettings& Settings, EAquariaSetting Setting)
+FText AquariaSettingsView::ValueText(const FAquariaSettings& Settings, EAquariaSetting Setting, bool bIntegratedGpu)
 {
 	if (AquariaSettings::IsSwitch(Setting))
 	{
@@ -125,12 +142,27 @@ FText AquariaSettingsView::ValueText(const FAquariaSettings& Settings, EAquariaS
 		return AquariaSettingsViewImpl::Percent(Settings.EquipmentVolume);
 	case EAquariaSetting::InterfaceVolume:
 		return AquariaSettingsViewImpl::Percent(Settings.InterfaceVolume);
+	case EAquariaSetting::GraphicsQuality:
+		return Settings.GraphicsQuality == EAquariaGraphicsQuality::Auto
+			? FText::Format(LOCTEXT("AutoChose", "Auto ({0})"), AquariaSettings::GetQualityName(AquariaGraphics::Resolve(Settings, bIntegratedGpu).ChosenQuality))
+			: AquariaSettings::GetQualityName(Settings.GraphicsQuality);
+	case EAquariaSetting::AntiAliasing:
+		return Settings.AntiAliasing == EAquariaAntiAliasing::Auto
+			? FText::Format(LOCTEXT("AutoChose", "Auto ({0})"), AquariaSettings::GetAntiAliasingName(AquariaGraphics::Resolve(Settings, bIntegratedGpu).ChosenAntiAliasing))
+			: AquariaSettings::GetAntiAliasingName(Settings.AntiAliasing);
+	case EAquariaSetting::ResolutionScale:
+		return Settings.ResolutionScale == 0 ? LOCTEXT("ScaleAuto", "Auto")
+			: FText::Format(LOCTEXT("Percent", "{0}%"), FText::AsNumber(Settings.ResolutionScale));
+	case EAquariaSetting::FrameRateLimit:
+		return Settings.FrameRateLimit <= 0 ? LOCTEXT("NoLimit", "None")
+			: FText::Format(LOCTEXT("Fps", "{0} FPS"), FText::AsNumber(Settings.FrameRateLimit));
 	default:
 		return FText::GetEmpty();
 	}
 }
 
-FAquariaSettingsView AquariaSettingsView::Build(const FAquariaSettings& Settings, const TArray<FString>& LoadNotes, bool bAvailable, bool bWriteFailed)
+FAquariaSettingsView AquariaSettingsView::Build(const FAquariaSettings& Settings, const TArray<FString>& LoadNotes, bool bAvailable, bool bWriteFailed,
+	bool bIntegratedGpu, bool bGraphicsApplied)
 {
 	using namespace AquariaSettingsViewImpl;
 	FAquariaSettingsView View;
@@ -140,6 +172,9 @@ FAquariaSettingsView AquariaSettingsView::Build(const FAquariaSettings& Settings
 		{ EAquariaSetting::MessageSeconds, EAquariaSetting::DayReports, EAquariaSetting::GoalMessages, EAquariaSetting::FeedingReports, EAquariaSetting::WearWarnings }));
 	View.Sections.Add(MakeSection(Settings, LOCTEXT("Sound", "Sound"),
 		{ EAquariaSetting::MasterVolume, EAquariaSetting::AmbienceVolume, EAquariaSetting::EquipmentVolume, EAquariaSetting::InterfaceVolume, EAquariaSetting::Mute }));
+	View.Sections.Add(MakeSection(Settings, LOCTEXT("Graphics", "Graphics"),
+		{ EAquariaSetting::GraphicsQuality, EAquariaSetting::AntiAliasing, EAquariaSetting::ResolutionScale, EAquariaSetting::FrameRateLimit, EAquariaSetting::VSync },
+		bIntegratedGpu));
 	View.bCanReset = bAvailable && Settings != FAquariaSettings();
 	View.ResetTooltip = View.bCanReset
 		? LOCTEXT("ResetTip", "Put every setting back to its default.")
@@ -159,6 +194,10 @@ FAquariaSettingsView AquariaSettingsView::Build(const FAquariaSettings& Settings
 		View.Problems.Add(LOCTEXT("WriteFailed", "The settings could not be written to their file: they apply until the game closes."));
 	}
 	View.Notes.Add(LOCTEXT("NoteWhere", "Settings are kept for you on this computer, apart from saved games: loading a game does not change them."));
+	if (!bGraphicsApplied)
+	{
+		View.Notes.Add(LOCTEXT("NoteGraphicsEditor", "The graphics settings apply when the game runs on its own: here (in the editor) they are kept but the editor's own are used."));
+	}
 	View.Notes.Add(LOCTEXT("NoteAlways", "A fish dying, a part failing and a missed feeding are always said, in any aquarium of the room, whatever the message settings; a message you did not ask for waits until they have been on screen for the message time."));
 	return View;
 }

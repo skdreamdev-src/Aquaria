@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Settings/AquariaGraphics.h"
 #include "Settings/AquariaSettings.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "AquariaSettingsSubsystem.generated.h"
@@ -69,7 +70,17 @@ public:
 
 	FAquariaOnSettingsChanged OnSettingsChanged;
 
+	/**
+	 * Whether the graphics settings are applied to the renderer (M28): in a game, not in the editor
+	 * (whose viewports they would change), a commandlet, while automation tests run or in a capture
+	 * run (which sets its own, level by level).
+	 */
+	static bool AppliesGraphics();
+
 private:
+	/** Sets the renderer to the graphics settings (AquariaGraphics::Apply), when AppliesGraphics and they changed. */
+	void ApplyGraphics();
+
 	/** Reads the file into Settings (the defaults when there is none or it cannot be used). */
 	void Load();
 	bool Write();
@@ -80,4 +91,6 @@ private:
 	TArray<FString> LoadNotes;
 	FString DirectoryOverride;
 	bool bLastWriteFailed = false;
+	/** What ApplyGraphics last set, so other settings' changes leave the renderer alone. */
+	TOptional<FAquariaGraphicsPlan> AppliedGraphics;
 };

@@ -38,6 +38,75 @@ namespace AquariaSettingsImpl
 		return false;
 	}
 
+	const TCHAR* QualityKey(EAquariaGraphicsQuality Quality)
+	{
+		switch (Quality)
+		{
+		case EAquariaGraphicsQuality::Low:    return TEXT("low");
+		case EAquariaGraphicsQuality::Medium: return TEXT("medium");
+		case EAquariaGraphicsQuality::High:   return TEXT("high");
+		case EAquariaGraphicsQuality::Epic:   return TEXT("epic");
+		default:                              return TEXT("auto");
+		}
+	}
+
+	const TCHAR* AntiAliasingKey(EAquariaAntiAliasing AntiAliasing)
+	{
+		switch (AntiAliasing)
+		{
+		case EAquariaAntiAliasing::Tsr:  return TEXT("tsr");
+		case EAquariaAntiAliasing::Taa:  return TEXT("taa");
+		case EAquariaAntiAliasing::Fxaa: return TEXT("fxaa");
+		case EAquariaAntiAliasing::Off:  return TEXT("off");
+		default:                         return TEXT("auto");
+		}
+	}
+
+	/** Reads one of an enum's keys (KeyOf names each of its Count values); false for any other text. */
+	template <typename EnumType>
+	bool ParseKey(const FString& Text, int32 Count, const TCHAR* (*KeyOf)(EnumType), EnumType& Out)
+	{
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			if (Text.Equals(KeyOf(static_cast<EnumType>(Index)), ESearchCase::CaseSensitive))
+			{
+				Out = static_cast<EnumType>(Index);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	constexpr int32 QualityCount = static_cast<int32>(EAquariaGraphicsQuality::Epic) + 1;
+	constexpr int32 AntiAliasingCount = static_cast<int32>(EAquariaAntiAliasing::Off) + 1;
+
+	/** A frame rate limit's place in order: no limit (0) is above every other. */
+	int64 FrameRateOrder(int32 Limit)
+	{
+		return Limit == 0 ? MAX_int64 : Limit;
+	}
+
+	/** The next of Values (in order of Order) from Value in Direction: a value off the list moves to the next one that way; Value itself at an end. */
+	int32 StepThrough(int32 Value, TConstArrayView<int32> Values, int64 (*Order)(int32), int32 Direction)
+	{
+		const int64 Here = Order(Value);
+		int32 Best = Value;
+		for (const int32 Candidate : Values)
+		{
+			const int64 There = Order(Candidate);
+			if (Direction > 0 ? There > Here && (Best == Value || There < Order(Best)) : There < Here && (Best == Value || There > Order(Best)))
+			{
+				Best = Candidate;
+			}
+		}
+		return Best;
+	}
+
+	int64 PlainOrder(int32 Value)
+	{
+		return Value;
+	}
+
 	/** The next point of the grid Min, Min + Step, ... Max from Value in Direction (Value itself at an end). */
 	double StepOnGrid(double Value, double Min, double Max, double Step, int32 Direction)
 	{
@@ -81,6 +150,7 @@ namespace AquariaSettingsImpl
 		case EAquariaSetting::FeedingReports: return &Settings.bFeedingReports;
 		case EAquariaSetting::WearWarnings:   return &Settings.bWearWarnings;
 		case EAquariaSetting::Mute:           return &Settings.bMuted;
+		case EAquariaSetting::VSync:          return &Settings.bVSync;
 		default:                              return nullptr;
 		}
 	}
@@ -117,6 +187,12 @@ namespace AquariaSettingsImpl
 	const TCHAR* const KeyEquipmentVolume = TEXT("equipment_volume");
 	const TCHAR* const KeyInterfaceVolume = TEXT("interface_volume");
 	const TCHAR* const KeyMuted = TEXT("muted");
+	// Version 3 (M28).
+	const TCHAR* const KeyGraphicsQuality = TEXT("graphics_quality");
+	const TCHAR* const KeyAntiAliasing = TEXT("anti_aliasing");
+	const TCHAR* const KeyResolutionScale = TEXT("resolution_scale");
+	const TCHAR* const KeyFrameRateLimit = TEXT("frame_rate_limit");
+	const TCHAR* const KeyVSync = TEXT("vsync");
 
 	/** A volume setting's value, or null for another setting. */
 	double* FindVolume(FAquariaSettings& Settings, EAquariaSetting Setting)
@@ -148,6 +224,45 @@ namespace AquariaSettingsImpl
 		}
 	}
 
+	/** A whole number; a fraction is rounded, with a note. */
+	void ReadWhole(const FJsonObject& Root, const TCHAR* Key, int32& Out, TArray<FString>& OutNotes)
+	{
+		double Value = Out;
+		ReadNumber(Root, Key, Value, OutNotes);
+		if (!FMath::IsFinite(Value) || FMath::Abs(Value) > 1.0e6)
+		{
+			OutNotes.Add(FString::Printf(TEXT("%s is out of range: its default is used."), Key));
+			return;
+		}
+		const int32 Whole = FMath::RoundToInt32(Value);
+		if (Whole != Value)
+		{
+			OutNotes.Add(FString::Printf(TEXT("%s %g is not a whole number: %d is used."), Key, Value, Whole));
+		}
+		Out = Whole;
+	}
+
+	/** One of an enum's keys; anything else takes Default, with a note naming the keys. */
+	template <typename EnumType>
+	void ReadKey(const FJsonObject& Root, const TCHAR* Key, int32 Count, const TCHAR* (*KeyOf)(EnumType), EnumType Default, EnumType& Out, TArray<FString>& OutNotes)
+	{
+		FString Text;
+		if (!Root.HasField(Key))
+		{
+			OutNotes.Add(FString::Printf(TEXT("%s is missing: its default is used."), Key));
+		}
+		else if (!Root.TryGetStringField(Key, Text) || !ParseKey(Text, Count, KeyOf, Out))
+		{
+			TArray<FString> Keys;
+			for (int32 Index = 0; Index < Count; ++Index)
+			{
+				Keys.Add(KeyOf(static_cast<EnumType>(Index)));
+			}
+			OutNotes.Add(FString::Printf(TEXT("%s is not one of %s: %s is used."), Key, *FString::Join(Keys, TEXT(", ")), KeyOf(Default)));
+			Out = Default;
+		}
+	}
+
 	void ReadBool(const FJsonObject& Root, const TCHAR* Key, bool& Out, TArray<FString>& OutNotes)
 	{
 		const TSharedPtr<FJsonValue> Value = Root.TryGetField(Key);
@@ -173,7 +288,9 @@ bool FAquariaSettings::operator==(const FAquariaSettings& Other) const
 		&& MessageSeconds == Other.MessageSeconds && bDayReports == Other.bDayReports && bGoalMessages == Other.bGoalMessages
 		&& bFeedingReports == Other.bFeedingReports && bWearWarnings == Other.bWearWarnings
 		&& MasterVolume == Other.MasterVolume && AmbienceVolume == Other.AmbienceVolume && EquipmentVolume == Other.EquipmentVolume
-		&& InterfaceVolume == Other.InterfaceVolume && bMuted == Other.bMuted;
+		&& InterfaceVolume == Other.InterfaceVolume && bMuted == Other.bMuted
+		&& GraphicsQuality == Other.GraphicsQuality && AntiAliasing == Other.AntiAliasing && ResolutionScale == Other.ResolutionScale
+		&& FrameRateLimit == Other.FrameRateLimit && bVSync == Other.bVSync;
 }
 
 double AquariaSettings::GetSoundVolume(const FAquariaSettings& Settings, EAquariaSoundCategory Category)
@@ -216,6 +333,30 @@ FText AquariaSettings::GetTextSizeName(EAquariaTextSize Size)
 	}
 }
 
+FText AquariaSettings::GetQualityName(EAquariaGraphicsQuality Quality)
+{
+	switch (Quality)
+	{
+	case EAquariaGraphicsQuality::Low:    return LOCTEXT("QualityLow", "Low");
+	case EAquariaGraphicsQuality::Medium: return LOCTEXT("QualityMedium", "Medium");
+	case EAquariaGraphicsQuality::High:   return LOCTEXT("QualityHigh", "High");
+	case EAquariaGraphicsQuality::Epic:   return LOCTEXT("QualityEpic", "Epic");
+	default:                              return LOCTEXT("QualityAuto", "Auto");
+	}
+}
+
+FText AquariaSettings::GetAntiAliasingName(EAquariaAntiAliasing AntiAliasing)
+{
+	switch (AntiAliasing)
+	{
+	case EAquariaAntiAliasing::Tsr:  return LOCTEXT("AntiAliasingTsr", "TSR");
+	case EAquariaAntiAliasing::Taa:  return LOCTEXT("AntiAliasingTaa", "TAA");
+	case EAquariaAntiAliasing::Fxaa: return LOCTEXT("AntiAliasingFxaa", "FXAA");
+	case EAquariaAntiAliasing::Off:  return LOCTEXT("AntiAliasingOff", "Off");
+	default:                         return LOCTEXT("AntiAliasingAuto", "Auto");
+	}
+}
+
 bool AquariaSettings::IsSwitch(EAquariaSetting Setting)
 {
 	FAquariaSettings Probe;
@@ -246,6 +387,42 @@ void AquariaSettings::Sanitize(FAquariaSettings& Settings, TArray<FString>* OutN
 		if (OutNotes)
 		{
 			OutNotes->Add(TEXT("text_size is not a text size: normal is used."));
+		}
+	}
+	if (static_cast<int32>(Settings.GraphicsQuality) >= QualityCount)
+	{
+		Settings.GraphicsQuality = Defaults.GraphicsQuality;
+		if (OutNotes)
+		{
+			OutNotes->Add(TEXT("graphics_quality is not a quality: auto is used."));
+		}
+	}
+	if (static_cast<int32>(Settings.AntiAliasing) >= AntiAliasingCount)
+	{
+		Settings.AntiAliasing = Defaults.AntiAliasing;
+		if (OutNotes)
+		{
+			OutNotes->Add(TEXT("anti_aliasing is not a method: auto is used."));
+		}
+	}
+	// 0 is Auto; any other scale is brought within the range.
+	if (Settings.ResolutionScale != 0)
+	{
+		const int32 Was = Settings.ResolutionScale;
+		Settings.ResolutionScale = Was < 0 ? Defaults.ResolutionScale : FMath::Clamp(Was, MinResolutionScale, MaxResolutionScale);
+		if (OutNotes && Settings.ResolutionScale != Was)
+		{
+			OutNotes->Add(FString::Printf(TEXT("%s %d is outside %d..%d (or 0, auto): %d is used."), KeyResolutionScale, Was, MinResolutionScale, MaxResolutionScale, Settings.ResolutionScale));
+		}
+	}
+	// 0 is no limit.
+	if (Settings.FrameRateLimit != 0)
+	{
+		const int32 Was = Settings.FrameRateLimit;
+		Settings.FrameRateLimit = Was < 0 ? Defaults.FrameRateLimit : FMath::Clamp(Was, MinFrameRateLimit, MaxFrameRateLimit);
+		if (OutNotes && Settings.FrameRateLimit != Was)
+		{
+			OutNotes->Add(FString::Printf(TEXT("%s %d is outside %d..%d (or 0, none): %d is used."), KeyFrameRateLimit, Was, MinFrameRateLimit, MaxFrameRateLimit, Settings.FrameRateLimit));
 		}
 	}
 }
@@ -287,6 +464,18 @@ bool AquariaSettings::Step(FAquariaSettings& Settings, EAquariaSetting Setting, 
 		Settings.TextSize = static_cast<EAquariaTextSize>(Next);
 		break;
 	}
+	case EAquariaSetting::GraphicsQuality:
+		Settings.GraphicsQuality = static_cast<EAquariaGraphicsQuality>(FMath::Clamp(static_cast<int32>(Settings.GraphicsQuality) + (Direction > 0 ? 1 : -1), 0, QualityCount - 1));
+		break;
+	case EAquariaSetting::AntiAliasing:
+		Settings.AntiAliasing = static_cast<EAquariaAntiAliasing>(FMath::Clamp(static_cast<int32>(Settings.AntiAliasing) + (Direction > 0 ? 1 : -1), 0, AntiAliasingCount - 1));
+		break;
+	case EAquariaSetting::ResolutionScale:
+		Settings.ResolutionScale = StepThrough(Settings.ResolutionScale, ResolutionScales, &PlainOrder, Direction);
+		break;
+	case EAquariaSetting::FrameRateLimit:
+		Settings.FrameRateLimit = StepThrough(Settings.FrameRateLimit, FrameRateLimits, &FrameRateOrder, Direction);
+		break;
 	default:
 		if (double* Volume = FindVolume(Settings, Setting))
 		{
@@ -322,6 +511,11 @@ FString AquariaSettings::ToJson(const FAquariaSettings& Settings)
 	Root->SetNumberField(KeyEquipmentVolume, Settings.EquipmentVolume);
 	Root->SetNumberField(KeyInterfaceVolume, Settings.InterfaceVolume);
 	Root->SetBoolField(KeyMuted, Settings.bMuted);
+	Root->SetStringField(KeyGraphicsQuality, QualityKey(Settings.GraphicsQuality));
+	Root->SetStringField(KeyAntiAliasing, AntiAliasingKey(Settings.AntiAliasing));
+	Root->SetNumberField(KeyResolutionScale, Settings.ResolutionScale);
+	Root->SetNumberField(KeyFrameRateLimit, Settings.FrameRateLimit);
+	Root->SetBoolField(KeyVSync, Settings.bVSync);
 	FString Json;
 	const TSharedRef<TJsonWriter<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>::Create(&Json);
 	FJsonSerializer::Serialize(Root, Writer);
@@ -382,6 +576,16 @@ bool AquariaSettings::FromJson(const FString& Json, FAquariaSettings& Out, TArra
 		ReadNumber(*Root, KeyEquipmentVolume, Out.EquipmentVolume, OutNotes);
 		ReadNumber(*Root, KeyInterfaceVolume, Out.InterfaceVolume, OutNotes);
 		ReadBool(*Root, KeyMuted, Out.bMuted, OutNotes);
+	}
+	// A version 1 or 2 file is from before the graphics settings (M28): they take their defaults.
+	if (Version >= 3.0)
+	{
+		const FAquariaSettings Defaults;
+		ReadKey(*Root, KeyGraphicsQuality, QualityCount, &QualityKey, Defaults.GraphicsQuality, Out.GraphicsQuality, OutNotes);
+		ReadKey(*Root, KeyAntiAliasing, AntiAliasingCount, &AntiAliasingKey, Defaults.AntiAliasing, Out.AntiAliasing, OutNotes);
+		ReadWhole(*Root, KeyResolutionScale, Out.ResolutionScale, OutNotes);
+		ReadWhole(*Root, KeyFrameRateLimit, Out.FrameRateLimit, OutNotes);
+		ReadBool(*Root, KeyVSync, Out.bVSync, OutNotes);
 	}
 	Sanitize(Out, &OutNotes);
 	return true;

@@ -4146,7 +4146,7 @@ bool FAquariaLightAndAirWorldTest::RunTest(const FString& Parameters)
 	Simulation->RunSteps(70); // 09:00 -> 10:10
 	AdvanceEffects(Tank, 3.0);
 	TestTrue(FString::Printf(TEXT("Once the light is on the tank is lit (level %.2f) and the bubbles stop (those rising reach the surface)"), Tank->GetDrawnLightLevel()),
-		Tank->GetDrawnLightLevel() == 1.0 && Tank->GetTankLight()->IsVisible() && FMath::IsNearlyEqual(Tank->GetTankLight()->Intensity, 300.0f)
+		Tank->GetDrawnLightLevel() == 1.0 && Tank->GetTankLight()->IsVisible() && FMath::IsNearlyEqual(Tank->GetTankLight()->Intensity, 30.0f)
 		&& Tank->GetBubblesMesh()->GetInstanceCount() == 0);
 	TestTrue(TEXT("...and the light uses energy"), LightOf().EnergyUsedWh > 0.0 && PumpOf().EnergyUsedWh > 0.0);
 
@@ -6043,7 +6043,9 @@ bool FAquariaSettingsWorldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Messages stay the default 8 s"), Hud->FeedbackSeconds, 8.0f);
 	TestTrue(TEXT("The camera runs at its normal speed, gliding"), Controller->GetCameraSpeedScale() == 1.0 && !Pawn->IsReducedMotion() && !Controller->bInvertOrbitPitch);
 	Hud->RefreshNow();
-	TestTrue(TEXT("The HUD shows the settings"), Hud->GetHudState().Settings.Sections.Num() == 4 && !Hud->GetHudState().Settings.bCanReset);
+	TestTrue(TEXT("The HUD shows the settings"), Hud->GetHudState().Settings.Sections.Num() == 5 && !Hud->GetHudState().Settings.bCanReset);
+	TestTrue(TEXT("...and, the graphics not being applied here (tests, the editor), says so (M28)"), Hud->GetHudState().Settings.Notes.ContainsByPredicate(
+		[](const FText& Note) { return Note.ToString().Contains(TEXT("in the editor")); }));
 
 	// The settings key.
 	Controller->InitInputSystem();

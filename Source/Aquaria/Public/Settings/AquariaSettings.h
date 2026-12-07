@@ -11,6 +11,29 @@ enum class EAquariaTextSize : uint8
 	Larger
 };
 
+/** The graphics' quality (M28): Auto picks one for this computer's graphics card (AquariaGraphics::Resolve). */
+enum class EAquariaGraphicsQuality : uint8
+{
+	Auto,
+	Low,
+	Medium,
+	High,
+	Epic
+};
+
+/** How edges are smoothed (M28): Auto picks one for this computer's graphics card. */
+enum class EAquariaAntiAliasing : uint8
+{
+	Auto,
+	/** Temporal Super Resolution: the sharpest, and the costliest (on the measured integrated GPU, by far). */
+	Tsr,
+	/** Temporal anti-aliasing: smooth and cheap. */
+	Taa,
+	/** Fast approximate anti-aliasing: the cheapest, softer, with no history. */
+	Fxaa,
+	Off
+};
+
 /** One of the player's settings, as the Settings panel's buttons name it. */
 enum class EAquariaSetting : uint8
 {
@@ -31,6 +54,12 @@ enum class EAquariaSetting : uint8
 	EquipmentVolume,
 	InterfaceVolume,
 	Mute,
+	/** The graphics settings (M28). */
+	GraphicsQuality,
+	AntiAliasing,
+	ResolutionScale,
+	FrameRateLimit,
+	VSync,
 	Count
 };
 
@@ -90,6 +119,17 @@ struct AQUARIA_API FAquariaSettings
 	/** No sound at all; the volumes are kept for when it is back. */
 	bool bMuted = false;
 
+	// The graphics (M28), applied in a game (not in the editor) by UAquariaSettingsSubsystem.
+
+	EAquariaGraphicsQuality GraphicsQuality = EAquariaGraphicsQuality::Auto;
+	EAquariaAntiAliasing AntiAliasing = EAquariaAntiAliasing::Auto;
+	/** How much of the screen's width and height is drawn, then scaled up, percent (50 draws a quarter of the pixels): 0 for the quality's own (Auto), else AquariaSettings::ResolutionScales. */
+	int32 ResolutionScale = 0;
+	/** The most frames a second drawn: one of AquariaSettings::FrameRateLimits, 0 for no limit. */
+	int32 FrameRateLimit = 60;
+	/** Frames wait for the screen's refresh: no tearing, at the cost of a frame's delay. */
+	bool bVSync = true;
+
 	bool operator==(const FAquariaSettings& Other) const;
 	bool operator!=(const FAquariaSettings& Other) const { return !(*this == Other); }
 };
@@ -99,9 +139,10 @@ namespace AquariaSettings
 {
 	/**
 	 * The settings file's layout; a file of a later version is not read. Version 2 (M26) added the
-	 * sound: a version 1 file is read with the sound at its defaults, without a note.
+	 * sound, version 3 (M28) the graphics: an earlier file is read with what it lacks at its
+	 * defaults, without a note.
 	 */
-	inline constexpr int32 SchemaVersion = 2;
+	inline constexpr int32 SchemaVersion = 3;
 
 	inline constexpr double MinUiScale = 0.8;
 	inline constexpr double MaxUiScale = 1.5;
@@ -112,6 +153,14 @@ namespace AquariaSettings
 	inline constexpr double MinMessageSeconds = 4.0;
 	inline constexpr double MaxMessageSeconds = 30.0;
 	inline constexpr double VolumeStep = 0.1;
+	/** The resolution scales offered, percent, in order: 0 is Auto (the quality's own). */
+	inline constexpr int32 ResolutionScales[] = { 0, 50, 60, 70, 80, 90, 100 };
+	inline constexpr int32 MinResolutionScale = 50;
+	inline constexpr int32 MaxResolutionScale = 100;
+	/** The frame rate limits offered, frames a second, in order: 0 is none. */
+	inline constexpr int32 FrameRateLimits[] = { 30, 60, 90, 120, 144, 0 };
+	inline constexpr int32 MinFrameRateLimit = 20;
+	inline constexpr int32 MaxFrameRateLimit = 360;
 
 	/** The gain a sound of Category plays at: 0 when muted, else the master volume times the category's. */
 	AQUARIA_API double GetSoundVolume(const FAquariaSettings& Settings, EAquariaSoundCategory Category);
@@ -121,6 +170,12 @@ namespace AquariaSettings
 
 	/** "Small", "Normal", "Large", "Larger". */
 	AQUARIA_API FText GetTextSizeName(EAquariaTextSize Size);
+
+	/** "Auto", "Low", "Medium", "High", "Epic". */
+	AQUARIA_API FText GetQualityName(EAquariaGraphicsQuality Quality);
+
+	/** "Auto", "TSR", "TAA", "FXAA", "Off". */
+	AQUARIA_API FText GetAntiAliasingName(EAquariaAntiAliasing AntiAliasing);
 
 	/** Whether a setting is a switch (on or off) rather than a value stepped up and down. */
 	AQUARIA_API bool IsSwitch(EAquariaSetting Setting);

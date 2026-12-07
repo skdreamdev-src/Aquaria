@@ -38,6 +38,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "1", ClampMax = "60"))
 	double SmoothingPerSec = 12.0;
 
+	/**
+	 * The exposure's range (M28), EV100: the view adapts to what it shows within it. The top suits an
+	 * aquarium lit by its light (a planted light gives its sand about 150 lux); the bottom stops a
+	 * tank whose light is off at night being brightened back to day.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera|Exposure", meta = (ClampMin = "-10", ClampMax = "20"))
+	float ExposureMinEV100 = 5.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera|Exposure", meta = (ClampMin = "-10", ClampMax = "20"))
+	float ExposureMaxEV100 = 8.0f;
+
 	/** Reduced motion (M24): the view jumps to where it is sent instead of gliding there. */
 	void SetReducedMotion(bool bInReducedMotion);
 	bool IsReducedMotion() const { return bReducedMotion; }
@@ -116,6 +127,9 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+	/** Sets the camera's exposure range from ExposureMinEV100..ExposureMaxEV100 (in EV100: Config/DefaultEngine.ini extends the luminance range). */
+	void ApplyExposure();
+
 	AAquariaTankActor* FindNearestTank() const;
 	void ApplyCurrentState();
 	void HandleViewportResized(FViewport* Viewport, uint32 Unused);

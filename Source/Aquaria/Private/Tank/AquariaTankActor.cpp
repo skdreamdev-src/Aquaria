@@ -59,8 +59,12 @@ namespace AquariaTankActorImpl
 	constexpr double RimHeightCm = 2.0;
 	constexpr double RimOverhangCm = 0.3;
 	constexpr double WaterSurfaceThicknessCm = 0.3;
-	/** The tank light's brightness per unit of light level, cd (placeholder; unverified on this machine's GPU). */
-	constexpr float TankLightCandelasPerLevel = 300.0f;
+	/**
+	 * The tank light's brightness per unit of light level, cd. Set on screen (M28): a planted light
+	 * (level 1) gives the sand about 150 lux, some ten times the room's light (its sun is 10 lux), so
+	 * a lit aquarium stands out of a dim room; the camera's exposure range suits it.
+	 */
+	constexpr float TankLightCandelasPerLevel = 30.0f;
 	/** The tank light's emitting depth (across the bar), cm. */
 	constexpr float TankLightSourceDepthCm = 8.0f;
 	/** The bubbles' colour (the water effects draw them, M27). */
@@ -73,6 +77,12 @@ namespace AquariaTankActorImpl
 	const FLinearColor StandColor(0.09f, 0.055f, 0.03f);
 	const FLinearColor GlassColor(0.80f, 0.95f, 1.0f);
 	const FLinearColor WaterSurfaceColor(0.45f, 0.75f, 0.85f);
+	// How see-through the glass and the water's surface are (M28, M_AquariaGlass): straight on, and
+	// at a grazing angle, where glass shows as glass and the surface as a sheen.
+	constexpr float GlassOpacity = 0.05f;
+	constexpr float GlassEdgeOpacity = 0.4f;
+	constexpr float WaterSurfaceOpacity = 0.1f;
+	constexpr float WaterSurfaceEdgeOpacity = 0.6f;
 	// Algae (placeholder look until material work): a film tints the glass and back panel, green water the surface.
 	const FLinearColor AlgaeGlassColor(0.36f, 0.55f, 0.22f);
 	const FLinearColor AlgaeBackPanelColor(0.02f, 0.07f, 0.015f);
@@ -139,6 +149,16 @@ namespace AquariaTankActorImpl
 			{
 				Instance->SetVectorParameterValue(TEXT("Color"), Color);
 			}
+		}
+	}
+
+	/** Sets how see-through a material instance SetColor made with the glass material is (M28): straight on and at a grazing angle. */
+	void SetOpacity(UPrimitiveComponent* Component, float Opacity, float EdgeOpacity)
+	{
+		if (UMaterialInstanceDynamic* Instance = Component ? Cast<UMaterialInstanceDynamic>(Component->GetMaterial(0)) : nullptr)
+		{
+			Instance->SetScalarParameterValue(TEXT("Opacity"), Opacity);
+			Instance->SetScalarParameterValue(TEXT("EdgeOpacity"), EdgeOpacity);
 		}
 	}
 
@@ -494,13 +514,14 @@ AAquariaTankActor::AAquariaTankActor()
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> ConeFinder(TEXT("/Engine/BasicShapes/Cone.Cone"));
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> ShapeMaterialFinder(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
-	static ConstructorHelpers::FObjectFinder<UMaterialInterface> GlassMaterialFinder(TEXT("/Engine/EngineDebugMaterials/M_SimpleTranslucent.M_SimpleTranslucent"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> MarkerMaterialFinder(TEXT("/Engine/EngineDebugMaterials/M_SimpleTranslucent.M_SimpleTranslucent"));
 	CubeMesh = CubeFinder.Object;
 	SphereMesh = SphereFinder.Object;
 	CylinderMesh = CylinderFinder.Object;
 	ConeMesh = ConeFinder.Object;
 	ShapeMaterial = ShapeMaterialFinder.Object;
-	GlassMaterial = GlassMaterialFinder.Object;
+	MarkerMaterial = MarkerMaterialFinder.Object;
+	GlassMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Aquaria/Effects/M_AquariaGlass.M_AquariaGlass")));
 
 	TankRoot = CreateDefaultSubobject<USceneComponent>(TEXT("TankRoot"));
 	TankRoot->SetMobility(EComponentMobility::Movable);
@@ -517,9 +538,10 @@ AAquariaTankActor::AAquariaTankActor()
 
 	// Translucent material is not used with instanced meshes, so glass parts are single meshes.
 	// The front glass is left out of the placeholder so it cannot haze the main view.
-	LeftGlassMesh = CreateMesh(this, TankRoot, TEXT("LeftGlass"), CubeMesh, GlassMaterial);
-	RightGlassMesh = CreateMesh(this, TankRoot, TEXT("RightGlass"), CubeMesh, GlassMaterial);
-	WaterSurfaceMesh = CreateMesh(this, TankRoot, TEXT("WaterSurface"), CubeMesh, GlassMaterial);
+	// They take the glass material at run time (ApplyRuntimeMaterials).
+	LeftGlassMesh = CreateMesh(this, TankRoot, TEXT("LeftGlass"), CubeMesh, MarkerMaterial);
+	RightGlassMesh = CreateMesh(this, TankRoot, TEXT("RightGlass"), CubeMesh, MarkerMaterial);
+	WaterSurfaceMesh = CreateMesh(this, TankRoot, TEXT("WaterSurface"), CubeMesh, MarkerMaterial);
 	for (UStaticMeshComponent* Translucent : { LeftGlassMesh.Get(), RightGlassMesh.Get(), WaterSurfaceMesh.Get() })
 	{
 		Translucent->SetCastShadow(false);
@@ -2945,7 +2967,7 @@ UStaticMeshComponent* AAquariaTankActor::FindOrAddScapeMarker(TObjectPtr<UStatic
 	}
 	Marker = NewObject<UStaticMeshComponent>(this, MakeUniqueObjectName(this, UStaticMeshComponent::StaticClass(), FName(Name)), RF_Transient);
 	Marker->SetupAttachment(TankRoot);
-	Marker->SetMaterial(0, GlassMaterial);
+	Marker->SetMaterial(0, MarkerMaterial);
 	ConfigurePrimitive(Marker);
 	Marker->SetCastShadow(false);
 	Marker->SetVisibility(false);
@@ -2988,7 +3010,7 @@ void AAquariaTankActor::ShowScapeGhost(const FAquariaScapeItemState& Ghost, bool
 	const uint8 Look = bValid ? 1 : 2;
 	if (GhostLook != Look)
 	{
-		SetColor(Marker, GlassMaterial, bValid ? GhostValidColor : GhostInvalidColor);
+		SetColor(Marker, MarkerMaterial, bValid ? GhostValidColor : GhostInvalidColor);
 		GhostLook = Look;
 	}
 	Marker->SetVisibility(true);
@@ -3041,7 +3063,7 @@ void AAquariaTankActor::UpdateSelectionMarker()
 	// Coloured once: a new material instance on every selection would only make garbage.
 	if (!Cast<UMaterialInstanceDynamic>(Marker->GetMaterial(0)))
 	{
-		SetColor(Marker, GlassMaterial, SelectionColor);
+		SetColor(Marker, MarkerMaterial, SelectionColor);
 	}
 	Marker->SetVisibility(true);
 }
@@ -3280,9 +3302,23 @@ void AAquariaTankActor::ApplyRuntimeMaterials()
 	SetColor(StandMesh, ShapeMaterial, StandColor);
 	const UAquariaFilterModelDefinition* InstalledFilter = GetInstalledFilterModel();
 	SetColor(FilterPartsMesh, ShapeMaterial, InstalledFilter ? InstalledFilter->BodyColor : FrameColor);
-	SetColor(LeftGlassMesh, GlassMaterial, GlassColor);
-	SetColor(RightGlassMesh, GlassMaterial, GlassColor);
-	SetColor(WaterSurfaceMesh, GlassMaterial, WaterSurfaceColor);
+	UMaterialInterface* Glass = GlassMaterial.LoadSynchronous();
+	if (!Glass)
+	{
+		if (!bWarnedNoGlassMaterial)
+		{
+			bWarnedNoGlassMaterial = true;
+			UE_LOG(LogAquaria, Warning, TEXT("%s: no glass material at %s (Scripts/Editor/BuildEffects.py builds it); the glass and the water's surface use a plain see-through one."),
+				*GetPathName(), *GlassMaterial.ToString());
+		}
+		Glass = MarkerMaterial;
+	}
+	SetColor(LeftGlassMesh, Glass, GlassColor);
+	SetColor(RightGlassMesh, Glass, GlassColor);
+	SetColor(WaterSurfaceMesh, Glass, WaterSurfaceColor);
+	SetOpacity(LeftGlassMesh, GlassOpacity, GlassEdgeOpacity);
+	SetOpacity(RightGlassMesh, GlassOpacity, GlassEdgeOpacity);
+	SetOpacity(WaterSurfaceMesh, WaterSurfaceOpacity, WaterSurfaceEdgeOpacity);
 }
 
 #undef LOCTEXT_NAMESPACE

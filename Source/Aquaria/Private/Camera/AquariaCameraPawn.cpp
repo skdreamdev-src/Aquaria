@@ -42,6 +42,19 @@ AAquariaCameraPawn::AAquariaCameraPawn()
 	Camera->bOverrideAspectRatioAxisConstraint = true;
 	Camera->SetAspectRatioAxisConstraint(EAspectRatioAxisConstraint::AspectRatio_MaintainXFOV);
 	Camera->SetFieldOfView(static_cast<float>(HorizontalFovDeg));
+	ApplyExposure();
+}
+
+void AAquariaCameraPawn::ApplyExposure()
+{
+	FPostProcessSettings& Post = Camera->PostProcessSettings;
+	Post.bOverride_AutoExposureMethod = true;
+	Post.AutoExposureMethod = EAutoExposureMethod::AEM_Histogram;
+	Post.bOverride_AutoExposureMinBrightness = true;
+	Post.AutoExposureMinBrightness = FMath::Min(ExposureMinEV100, ExposureMaxEV100);
+	Post.bOverride_AutoExposureMaxBrightness = true;
+	Post.AutoExposureMaxBrightness = FMath::Max(ExposureMinEV100, ExposureMaxEV100);
+	Camera->PostProcessBlendWeight = 1.0f;
 }
 
 FAquariaOrbitCameraSettings AAquariaCameraPawn::MakeOrbitSettings() const
@@ -110,6 +123,8 @@ TArray<FBox> AAquariaCameraPawn::MakeObstacles(const AAquariaTankActor& Tank)
 void AAquariaCameraPawn::BeginPlay()
 {
 	Super::BeginPlay();
+	// A Blueprint or a placed pawn may have changed the range since the constructor.
+	ApplyExposure();
 
 	Camera->SetFieldOfView(static_cast<float>(HorizontalFovDeg));
 	ViewportResizedHandle = FViewport::ViewportResizedEvent.AddUObject(this, &AAquariaCameraPawn::HandleViewportResized);
