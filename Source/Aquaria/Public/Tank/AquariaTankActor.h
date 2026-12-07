@@ -27,6 +27,7 @@ class UStaticMeshComponent;
 struct FAquariaFeedResult;
 struct FAquariaStepReport;
 struct FAquariaTankState;
+enum class EAquariaEquipmentKind : uint8;
 
 /**
  * One aquarium in the world, as seen by the player: placeholder glass, substrate, aquascape,
@@ -295,6 +296,24 @@ public:
 	 * (OutReason says why).
 	 */
 	bool ReplaceFilter(FName ModelId, FText& OutReason);
+
+	/**
+	 * Buys and installs a new part (M22): a heater, light, air pump or feeder of a model the
+	 * equipment catalog offers, in a tank with none of its kind (the layouts draw one of each), that
+	 * fits beside the rest (CanFitHeater and the like), unlocked and paid for in full (a Purchase).
+	 * It comes as its definition sets it: a heater at DefaultSetpointC, a light on its default
+	 * timer, an air pump in AquariaEquipmentView::GetNewAirPumpMode, a feeder full and switched off
+	 * at its default times and portion. A filter is never installed: every tank keeps its one, swapped
+	 * with ReplaceFilter. Returns false, changing nothing, with the reason in OutReason, if refused.
+	 */
+	bool InstallEquipment(EAquariaEquipmentKind Kind, FName ModelId, FText& OutReason);
+
+	/**
+	 * Takes a heater, light, air pump or feeder out of the tank (M22), with no refund. Returns false,
+	 * changing nothing, with the reason, for a filter (swapped, never removed), a part the running
+	 * tank does not have, or a tank that is not running.
+	 */
+	bool RemoveEquipment(const FGuid& EquipmentId, FText& OutReason);
 
 	/**
 	 * The algae the tank is drawn with (placeholder look): how coated the glass and back panel are

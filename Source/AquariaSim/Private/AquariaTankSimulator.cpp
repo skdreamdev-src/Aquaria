@@ -1738,6 +1738,40 @@ bool FAquariaTankSimulator::ServiceEquipment(FAquariaTankState& Tank, const FAqu
 	}
 }
 
+bool FAquariaTankSimulator::RemoveEquipment(FAquariaTankState& Tank, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind)
+{
+	EAquariaEquipmentKind Kind = EAquariaEquipmentKind::Filter;
+	if (!FindEquipmentKind(Tank, EquipmentId, Kind))
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("RemoveEquipment: tank %s has no equipment %s."), *Tank.TankId.ToString(), *EquipmentId.ToString());
+		return false;
+	}
+	if (OutKind)
+	{
+		*OutKind = Kind;
+	}
+	switch (Kind)
+	{
+	case EAquariaEquipmentKind::Heater:
+		Tank.Heaters.RemoveAll([&EquipmentId](const FAquariaHeaterState& Each) { return Each.HeaterId == EquipmentId; });
+		return true;
+	case EAquariaEquipmentKind::Light:
+		Tank.Lights.RemoveAll([&EquipmentId](const FAquariaLightState& Each) { return Each.LightId == EquipmentId; });
+		AquariaTankSimulatorImpl::RefreshAirDriven(Tank); // a pump on the lights' timer may stop
+		return true;
+	case EAquariaEquipmentKind::AirPump:
+		Tank.AirPumps.RemoveAll([&EquipmentId](const FAquariaAirPumpState& Each) { return Each.AirPumpId == EquipmentId; });
+		AquariaTankSimulatorImpl::RefreshAirDriven(Tank);
+		return true;
+	case EAquariaEquipmentKind::Feeder:
+		Tank.Feeders.RemoveAll([&EquipmentId](const FAquariaFeederState& Each) { return Each.FeederId == EquipmentId; });
+		return true;
+	default:
+		UE_LOG(LogAquariaSim, Warning, TEXT("RemoveEquipment: %s is tank %s's filter; a filter is swapped, not removed."), *EquipmentId.ToString(), *Tank.TankId.ToString());
+		return false;
+	}
+}
+
 bool FAquariaTankSimulator::ReplaceHeater(FAquariaTankState& Tank, const FGuid& HeaterId, const FAquariaHeaterSpec& Model)
 {
 	FAquariaHeaterState* Heater = Tank.FindHeater(HeaterId);

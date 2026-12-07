@@ -397,7 +397,7 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 			{
 				P.Action = bHasAirPump
 					? LOCTEXT("PhLowNoAir", "Set the air pump to run all the time (Equipment panel): it drives the sponge filter, and without surface movement CO2 builds up and the water turns acid.")
-					: LOCTEXT("PhLowNoAirPump", "Swap the sponge filter for a filter with its own pump (Filtration panel): with no air pump it does not flow, and without surface movement CO2 builds up and the water turns acid.");
+					: LOCTEXT("PhLowNoAirPump", "Install an air pump (Equipment panel), or swap the sponge filter for a filter with its own pump: with no air pump it does not flow, and without surface movement CO2 builds up and the water turns acid.");
 			}
 			else if (!Filter.bRunning)
 			{
@@ -612,8 +612,8 @@ FAquariaWaterView AquariaWaterView::Build(const FAquariaWaterViewInput& Input)
 				LOCTEXT("OxygenDangerPumpBroken", "Change some water now (fresh water carries oxygen) and service the filter's pump (Filtration panel)."))
 			: bSpongeNeedsAir && !bHasAirPump
 			? LowerAction(P.Band,
-				WithFeeder(LOCTEXT("OxygenCautionNoAirPump", "Swap the sponge filter for a filter with its own pump (Filtration panel): without an air pump it does not flow or stir the surface. Feed less."), false),
-				LOCTEXT("OxygenDangerNoAirPump", "Change some water now (fresh water carries oxygen) and swap the sponge filter for a filter with its own pump (Filtration panel)."))
+				WithFeeder(LOCTEXT("OxygenCautionNoAirPump", "Install an air pump (Equipment panel), or swap the sponge filter for a filter with its own pump: without an air pump it does not flow or stir the surface. Feed less."), false),
+				LOCTEXT("OxygenDangerNoAirPump", "Change some water now (fresh water carries oxygen), and install an air pump (Equipment panel) or swap the sponge filter for a filter with its own pump."))
 			: bSpongeNeedsAir
 			? LowerAction(P.Band,
 				WithFeeder(LOCTEXT("OxygenCautionAirFilter", "Set the air pump to run all the time (Equipment panel): it drives the sponge filter, whose flow stirs the surface. Feed less."), false),

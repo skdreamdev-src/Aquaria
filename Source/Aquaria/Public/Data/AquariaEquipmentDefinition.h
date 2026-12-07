@@ -93,7 +93,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation")
 	FAquariaHeaterSpec Spec;
 
-	/** The setpoint it comes set to, degC (on its dial). */
+	/** The setpoint it comes set to, degC (on its dial): when the player installs one new (M22). A swap keeps the setpoint it replaces. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation")
 	double DefaultSetpointC = 25.0;
 
@@ -131,8 +131,8 @@ public:
 
 	/**
 	 * The hours of the day its timer comes set to switch it on and off, 0..24 (over midnight when off
-	 * is earlier), for when the player installs one new (Phase 5, with purchasing). Not used yet: a
-	 * tank's starting light takes its setup's timer, and a swap keeps the timer it replaces.
+	 * is earlier), for when the player installs one new (M22). A tank's starting light takes its
+	 * setup's timer, and a swap keeps the timer it replaces.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation", meta = (ClampMin = "0", ClampMax = "24"))
 	double DefaultOnHour = 10.0;
@@ -173,8 +173,9 @@ public:
 	FAquariaAirPumpSpec Spec;
 
 	/**
-	 * When it comes set to run, for when the player installs one new (Phase 5, with purchasing).
-	 * Not used yet: a tank's starting air pump takes its setup's mode, and a swap keeps the mode.
+	 * When it comes set to run, for when the player installs one new (M22), except in a tank with an
+	 * air-driven filter, where it runs all the time (AquariaEquipmentView::GetNewAirPumpMode). A
+	 * tank's starting air pump takes its setup's mode, and a swap keeps the mode.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Simulation")
 	EAquariaAirPumpMode DefaultMode = EAquariaAirPumpMode::Off;

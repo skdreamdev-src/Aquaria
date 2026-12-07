@@ -1327,6 +1327,7 @@ bool FAquariaFilterTypeViewTest::RunTest(const FString& Parameters)
 	TestTrue(FString::Printf(TEXT("Without air, no water rises (%s)"), *Card->Drive.ToString()), Contains(Card->Drive, TEXT("no air from the air pump now, so no water rises (it lifts 1.5 L of water per litre of air, up to 300 L/h)")));
 	TestTrue(TEXT("No air pump: danger, no flow"), Card->Band == EAquariaWaterBand::Danger && Contains(Card->Status, TEXT("No flow: it is driven by an air pump, and the tank has none.")));
 	TestTrue(TEXT("...and the fix is another filter"), Contains(Card->Maintenance, TEXT("swap it for a filter with its own pump")));
+	TestTrue(TEXT("...or an air pump"), Contains(Card->Maintenance, TEXT("install an air pump (Equipment panel)")));
 	TestTrue(TEXT("It offers the three others"), Card->Swaps.Num() == 3 && Card->Swaps[0].ModelId == Canister->GetModelId());
 
 	FAquariaTankSimulator::InstallAirPump(SpongeTank, Pump, PumpId, EAquariaAirPumpMode::Off);

@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
 #include "AquariaEquipmentState.h"
+#include "AquariaTankState.h"
 #include "UI/AquariaAlgaeView.h"
 #include "UI/AquariaConfirmGate.h"
 #include "UI/AquariaConstructionView.h"
@@ -161,7 +162,11 @@ struct AQUARIA_API FAquariaHudAction
 		/** Buy Count fish of species DefinitionId for the aquarium in view (M21). */
 		BuyFish,
 		/** Rehome living fish FishId: it leaves the aquarium for good (M21). */
-		RehomeFish
+		RehomeFish,
+		/** Buy and install a part of model DefinitionId, of kind EquipmentKind, in the aquarium in view, which has none of that kind (M22). */
+		InstallEquipment,
+		/** Take part EquipmentId (a heater, light, air pump or feeder) out of the aquarium in view (M22). */
+		RemoveEquipment
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -196,6 +201,8 @@ struct AQUARIA_API FAquariaHudAction
 	FAquariaEncyclopediaFilter SpeciesFilter;
 	/** How many fish to buy (BuyFish). */
 	int32 Count = 0;
+	/** The kind of part to install (InstallEquipment). */
+	EAquariaEquipmentKind EquipmentKind = EAquariaEquipmentKind::Filter;
 	/** Destructive: the first request only asks for confirmation. */
 	bool bNeedsConfirmation = false;
 
@@ -240,6 +247,10 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeBuyFish(FName SpeciesId, int32 Count, bool bNeedsConfirmation);
 	/** Rehoming cannot be undone, so it asks for confirmation. */
 	static FAquariaHudAction MakeRehomeFish(const FGuid& FishId);
+	/** Installing a part is a purchase, like a swap: no confirmation. */
+	static FAquariaHudAction MakeInstallEquipment(EAquariaEquipmentKind Kind, FName ModelId);
+	/** Taking a part out cannot be undone and refunds nothing, so it asks for confirmation. */
+	static FAquariaHudAction MakeRemoveEquipment(const FGuid& EquipmentId);
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -285,6 +296,8 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(const FAquariaEncyclopediaFilter&)> SetSpeciesFilter;
 	TFunction<void(FName /*SpeciesId*/, int32 /*Count*/)> BuyFish;
 	TFunction<void(const FGuid& /*FishId*/)> RehomeFish;
+	TFunction<void(EAquariaEquipmentKind, FName /*ModelId*/)> InstallEquipment;
+	TFunction<void(const FGuid& /*EquipmentId*/)> RemoveEquipment;
 };
 
 /**

@@ -194,6 +194,66 @@ namespace AquariaEquipmentViewImpl
 			OutMax = FMath::Min(OutMax, Definition->Sim.TemperatureC.Max);
 		}
 	}
+
+	/**
+	 * What a heater of Model would do in this tank and room held at SetpointC: enough when the room
+	 * is coldest, too weak then, or too weak at all; and the tank volumes it suits.
+	 */
+	FText HeaterStrength(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const UAquariaHeaterDefinition& Model, double SetpointC)
+	{
+		const double PowerW = FMath::Max(Model.Spec.PowerW, 0.0);
+		const FAquariaHeatNeed Need = AquariaEquipmentView::GetHeatNeed(Tank, Tuning, SetpointC, PowerW);
+		const FText Watts = Number(PowerW, 0);
+		FText Strength;
+		if (!(Tank.HeatLossWPerK > 0.0))
+		{
+			Strength = FText::Format(LOCTEXT("SwapStrengthFixed", "{0} W."), Watts);
+		}
+		else if (PowerW >= Need.ColdestW)
+		{
+			Strength = FText::Format(LOCTEXT("SwapStrengthEnough", "{0} W: enough here, even when the room is coldest (holding {1} then takes about {2} W). It would heat about {3} of the time."),
+				Watts, Degrees(SetpointC), Number(Need.ColdestW, 0), Percent(Need.Duty));
+		}
+		else if (!Need.bTooWeak)
+		{
+			Strength = FText::Format(LOCTEXT("SwapStrengthNight", "{0} W: too weak when the room is coldest (holding {1} then takes about {2} W), so the water would cool below the setpoint at night."),
+				Watts, Degrees(SetpointC), Number(Need.ColdestW, 0));
+		}
+		else
+		{
+			const double SettlesC = FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Tank.Room.MeanTemperatureC, PowerW);
+			Strength = FText::Format(LOCTEXT("SwapStrengthWeak", "{0} W: too weak for this tank in this room (holding {1} takes about {2} W on average), so the water would settle near {3}."),
+				Watts, Degrees(SetpointC), Number(Need.AverageW, 0), Degrees(SettlesC));
+		}
+		if (!Model.SuitsTankVolume(Tank.Water.VolumeL))
+		{
+			Strength = FText::Format(LOCTEXT("SwapVolume", "{0} It is made for tanks of {1} to {2} L; this one holds {3} L."),
+				Strength, Compact(Model.MinTankVolumeL, 0), Compact(Model.MaxTankVolumeL, 0), Number(Tank.Water.VolumeL, 0));
+		}
+		return Strength;
+	}
+
+	/** Text with the tank volumes Model suits added when this tank's is not among them (M22's install offers). */
+	FText WithVolumeNote(const FText& Text, const UAquariaEquipmentDefinition& Model, const FAquariaTankState& Tank)
+	{
+		return Model.SuitsTankVolume(Tank.Water.VolumeL) ? Text
+			: FText::Format(LOCTEXT("InstallVolume", "{0} It is made for tanks of {1} to {2} L; this one holds {3} L."),
+				Text, Compact(Model.MinTankVolumeL, 0), Compact(Model.MaxTankVolumeL, 0), Number(Tank.Water.VolumeL, 0));
+	}
+
+	/** A catalog model offered to install (M22): "Install: X", or why it does not fit (FitProblems). False when it does not fit. */
+	bool StartInstall(FAquariaEquipmentSwapView& Install, const UAquariaEquipmentDefinition& Model, const TMap<FName, FText>& FitProblems)
+	{
+		Install.ModelId = Model.GetEquipmentId();
+		Install.Label = FText::Format(LOCTEXT("Install", "Install: {0}"), EquipmentName(&Model, Install.ModelId));
+		if (const FText* Problem = FitProblems.Find(Install.ModelId))
+		{
+			Install.bFits = false;
+			Install.Consequence = *Problem;
+			return false;
+		}
+		return true;
+	}
 }
 
 const FAquariaHeaterView* FAquariaEquipmentView::FindHeater(const FGuid& HeaterId) const
@@ -399,6 +459,129 @@ FText AquariaEquipmentView::AirPumpModeLabel(EAquariaAirPumpMode Mode)
 	}
 }
 
+EAquariaAirPumpMode AquariaEquipmentView::GetNewAirPumpMode(const UAquariaAirPumpDefinition& Model, const FAquariaTankState& Tank)
+{
+	return Tank.Filters.ContainsByPredicate([](const FAquariaFilterState& Filter) { return Filter.IsAirDriven(); }) ? EAquariaAirPumpMode::Always : Model.DefaultMode;
+}
+
+TArray<FAquariaEquipmentSwapView> AquariaEquipmentView::GetHeaterInstalls(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning,
+	const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems)
+{
+	using namespace AquariaEquipmentViewImpl;
+
+	TArray<FAquariaEquipmentSwapView> Installs;
+	if (!Catalog || !Tank.Heaters.IsEmpty())
+	{
+		return Installs;
+	}
+	for (const UAquariaHeaterDefinition* Model : Catalog->GetHeaters())
+	{
+		FAquariaEquipmentSwapView& Install = Installs.AddDefaulted_GetRef();
+		if (StartInstall(Install, *Model, FitProblems))
+		{
+			// It comes set to its default setpoint, within its dial, and switched on (FAquariaTankSimulator::InstallHeater).
+			const double SetpointC = FMath::Clamp(Model->DefaultSetpointC, Model->Spec.MinSetpointC, Model->Spec.MaxSetpointC);
+			Install.Consequence = FText::Format(LOCTEXT("InstallHeaterSet", "{0} It comes set to {1}, switched on."), HeaterStrength(Tank, Tuning, *Model, SetpointC), Degrees(SetpointC));
+		}
+	}
+	return Installs;
+}
+
+TArray<FAquariaEquipmentSwapView> AquariaEquipmentView::GetLightInstalls(const FAquariaTankState& Tank, const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems)
+{
+	using namespace AquariaEquipmentViewImpl;
+
+	TArray<FAquariaEquipmentSwapView> Installs;
+	if (!Catalog || !Tank.Lights.IsEmpty())
+	{
+		return Installs;
+	}
+	for (const UAquariaLightDefinition* Model : Catalog->GetLights())
+	{
+		FAquariaEquipmentSwapView& Install = Installs.AddDefaulted_GetRef();
+		if (StartInstall(Install, *Model, FitProblems))
+		{
+			const double Hours = GetTimerHours(Model->DefaultOnHour, Model->DefaultOffHour);
+			const FText Timer = Hours >= 24.0 ? LOCTEXT("InstallLightAllDay", "Its timer comes set to light the tank all day.")
+				: FText::Format(LOCTEXT("InstallLightTimer", "Its timer comes set to light the tank from {0} to {1} ({2})."),
+					ClockTime(Model->DefaultOnHour), ClockTime(Model->DefaultOffHour), HoursText(Hours));
+			Install.Consequence = WithVolumeNote(FText::Format(LOCTEXT("InstallLightEffect", "{0} {1} W. {2}"), BrightnessText(Model->Spec.Intensity),
+				Number(Model->Spec.PowerW, 0), Timer), *Model, Tank);
+		}
+	}
+	return Installs;
+}
+
+TArray<FAquariaEquipmentSwapView> AquariaEquipmentView::GetAirPumpInstalls(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning,
+	const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems)
+{
+	using namespace AquariaEquipmentViewImpl;
+
+	TArray<FAquariaEquipmentSwapView> Installs;
+	if (!Catalog || !Tank.AirPumps.IsEmpty())
+	{
+		return Installs;
+	}
+	const bool bDrivesFilter = Tank.Filters.ContainsByPredicate([](const FAquariaFilterState& Filter) { return Filter.IsAirDriven(); });
+	// With no light switched on the lights are always off, so a pump set for the night runs all day too.
+	const bool bDark = !Tank.Lights.ContainsByPredicate([](const FAquariaLightState& Light) { return Light.bPowered; });
+	for (const UAquariaAirPumpDefinition* Model : Catalog->GetAirPumps())
+	{
+		FAquariaEquipmentSwapView& Install = Installs.AddDefaulted_GetRef();
+		if (!StartInstall(Install, *Model, FitProblems))
+		{
+			continue;
+		}
+		const double AirLph = Model->Spec.AirflowLph;
+		const FText Effect = bDrivesFilter
+			? FText::Format(LOCTEXT("InstallAirFilter", "{0} L/h, {1} W: while it runs it would lift about {2} L/h through the sponge filter, which does not flow without it, and the surface would trade gas about {3} faster."),
+				Number(AirLph, 0), Number(Model->Spec.PowerW, 0), Number(GetAirDrivenFlowLph(Tank, Tuning, AirLph), 0), Percent(GetAirExchangeGain(Tank, Tuning, AirLph)))
+			: FText::Format(LOCTEXT("InstallAirEffect", "{0} L/h, {1} W: while it runs the surface would trade gas about {2} faster: more oxygen, less CO2."),
+				Number(AirLph, 0), Number(Model->Spec.PowerW, 0), Percent(GetAirExchangeGain(Tank, Tuning, AirLph)));
+		const EAquariaAirPumpMode Mode = GetNewAirPumpMode(*Model, Tank);
+		const FText ModeText = Mode == EAquariaAirPumpMode::Always
+			? (bDrivesFilter ? LOCTEXT("InstallAirAlwaysFilter", "It comes set to run all the time, so the sponge filter flows day and night.")
+				: LOCTEXT("InstallAirAlways", "It comes set to run all the time."))
+			: Mode == EAquariaAirPumpMode::LightsOff
+			? (bDark ? LOCTEXT("InstallAirNightDark", "It comes set to run while the lights are off, which in this tank, with no light on, is all the time.")
+				: LOCTEXT("InstallAirNight", "It comes set to run while the lights are off: oxygen at night, and the CO2 left for the plants by day."))
+			: LOCTEXT("InstallAirOff", "It comes switched off: choose when it runs on its card.");
+		Install.Consequence = WithVolumeNote(FText::Format(LOCTEXT("InstallAirModeJoin", "{0} {1}"), Effect, ModeText), *Model, Tank);
+	}
+	return Installs;
+}
+
+TArray<FAquariaEquipmentSwapView> AquariaEquipmentView::GetFeederInstalls(const FAquariaTankState& Tank, const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems)
+{
+	using namespace AquariaEquipmentViewImpl;
+
+	TArray<FAquariaEquipmentSwapView> Installs;
+	if (!Catalog || !Tank.Feeders.IsEmpty())
+	{
+		return Installs;
+	}
+	for (const UAquariaFeederDefinition* Model : Catalog->GetFeeders())
+	{
+		FAquariaEquipmentSwapView& Install = Installs.AddDefaulted_GetRef();
+		if (!StartInstall(Install, *Model, FitProblems))
+		{
+			continue;
+		}
+		// How it comes (FAquariaTankSimulator::InstallFeeder): full, switched off, its default times
+		// (as many as it gives) and portion (within its range).
+		const FAquariaFeederSpec& Spec = Model->Spec;
+		const TArray<double> Hours = FAquariaTankSimulator::MakeFeedingSchedule(Model->DefaultFeedingHours, Spec.MaxFeedingsPerDay);
+		const double PortionMg = FMath::Clamp(Model->DefaultPortionMg, Spec.MinPortionMg, Spec.MaxPortionMg);
+		const FText Holds = FText::Format(LOCTEXT("InstallFeederHolds", "Holds {0}; {1} to {2} a feeding, up to {3} feedings a day."),
+			FoodText(Spec.HopperCapacityMg), FoodText(Spec.MinPortionMg), FoodText(Spec.MaxPortionMg), Spec.MaxFeedingsPerDay);
+		const FText Comes = Hours.IsEmpty()
+			? LOCTEXT("InstallFeederNoTimes", "It comes full and switched off, with no feeding times set.")
+			: FText::Format(LOCTEXT("InstallFeederComes", "It comes full and switched off, set to drop {0} at {1}: switch it on when you are ready."), FoodText(PortionMg), TimesText(Hours));
+		Install.Consequence = WithVolumeNote(FText::Format(LOCTEXT("InstallFeederJoin", "{0} {1}"), Holds, Comes), *Model, Tank);
+	}
+	return Installs;
+}
+
 TArray<FAquariaEquipmentSwapView> AquariaEquipmentView::GetLightSwaps(const FAquariaLightState& Light, const FAquariaTankState& Tank,
 	const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems)
 {
@@ -553,35 +736,7 @@ TArray<FAquariaHeaterSwapView> AquariaEquipmentView::GetHeaterSwaps(const FAquar
 		}
 		// The new heater keeps the setpoint, within its own dial (FAquariaTankSimulator::ReplaceHeater).
 		const double SetpointC = FMath::Clamp(Heater.SetpointC, Model->Spec.MinSetpointC, Model->Spec.MaxSetpointC);
-		const double PowerW = FMath::Max(Model->Spec.PowerW, 0.0);
-		const FAquariaHeatNeed Need = GetHeatNeed(Tank, Tuning, SetpointC, PowerW);
-		const FText Watts = Number(PowerW, 0);
-		FText Strength;
-		if (!(Tank.HeatLossWPerK > 0.0))
-		{
-			Strength = FText::Format(LOCTEXT("SwapStrengthFixed", "{0} W."), Watts);
-		}
-		else if (PowerW >= Need.ColdestW)
-		{
-			Strength = FText::Format(LOCTEXT("SwapStrengthEnough", "{0} W: enough here, even when the room is coldest (holding {1} then takes about {2} W). It would heat about {3} of the time."),
-				Watts, Degrees(SetpointC), Number(Need.ColdestW, 0), Percent(Need.Duty));
-		}
-		else if (!Need.bTooWeak)
-		{
-			Strength = FText::Format(LOCTEXT("SwapStrengthNight", "{0} W: too weak when the room is coldest (holding {1} then takes about {2} W), so the water would cool below the setpoint at night."),
-				Watts, Degrees(SetpointC), Number(Need.ColdestW, 0));
-		}
-		else
-		{
-			const double SettlesC = FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Tank.Room.MeanTemperatureC, PowerW);
-			Strength = FText::Format(LOCTEXT("SwapStrengthWeak", "{0} W: too weak for this tank in this room (holding {1} takes about {2} W on average), so the water would settle near {3}."),
-				Watts, Degrees(SetpointC), Number(Need.AverageW, 0), Degrees(SettlesC));
-		}
-		if (!Model->SuitsTankVolume(Tank.Water.VolumeL))
-		{
-			Strength = FText::Format(LOCTEXT("SwapVolume", "{0} It is made for tanks of {1} to {2} L; this one holds {3} L."),
-				Strength, Compact(Model->MinTankVolumeL, 0), Compact(Model->MaxTankVolumeL, 0), Number(Tank.Water.VolumeL, 0));
-		}
+		const FText Strength = HeaterStrength(Tank, Tuning, *Model, SetpointC);
 		// The swap keeps the switch (FAquariaTankSimulator::ReplaceHeater).
 		Swap.Consequence = Heater.bPowered
 			? Strength
@@ -804,6 +959,28 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		{
 			Card.Swaps = GetHeaterSwaps(Heater, Tank, Tuning, Input.Catalog, Input.HeaterFitProblems);
 		}
+		// Taking it out (M22): with no heater left the water follows the room.
+		if (Tank.Heaters.Num() > 1)
+		{
+			Card.RemoveTip = LOCTEXT("RemoveHeaterOne", "Take this heater out, with no refund: the others keep heating.");
+		}
+		else if (bFixed)
+		{
+			Card.RemoveTip = LOCTEXT("RemoveHeaterFixed", "Take the heater out, with no refund. This tank's temperature is held fixed.");
+		}
+		else
+		{
+			const double BareLowC = FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Room.GetColdestC(), 0.0);
+			const double BareHighC = FAquariaTankSimulator::GetSettlingTemperatureC(Tank, Tuning, Room.GetWarmestC(), 0.0);
+			Card.RemoveTip = FText::Format(LOCTEXT("RemoveHeater", "Take the heater out, with no refund: the water then follows the room, between about {0} and {1}."),
+				Degrees(BareLowC), Degrees(BareHighC));
+			const UAquariaSpeciesDefinition* const* TooCold = Species.FindByPredicate([BareLowC](const UAquariaSpeciesDefinition* Definition) { return BareLowC < Definition->Sim.TemperatureC.Min; });
+			if (TooCold)
+			{
+				Card.RemoveTip = FText::Format(LOCTEXT("RemoveHeaterCold", "{0} That is colder than {1} tolerates ({2} to {3})."), Card.RemoveTip, SpeciesName(**TooCold),
+					Compact((*TooCold)->Sim.TemperatureC.Min, 1), Degrees((*TooCold)->Sim.TemperatureC.Max));
+			}
+		}
 		View.Heaters.Add(MoveTemp(Card));
 	}
 
@@ -870,6 +1047,11 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		{
 			Card.Swaps = GetLightSwaps(Light, Tank, Input.Catalog, Input.LightFitProblems);
 		}
+		// Taking it out (M22): with no light left a pump set to run in the dark runs all the time.
+		const bool bNightPump = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode == EAquariaAirPumpMode::LightsOff; });
+		Card.RemoveTip = Tank.Lights.Num() > 1 ? LOCTEXT("RemoveLightOne", "Take this light out, with no refund: the other lights stay.")
+			: bNightPump ? LOCTEXT("RemoveLightNightPump", "Take the light out, with no refund: the tank goes dark, so algae stop growing and plants slowly shrink, shedding leaves that rot into ammonia. The air pump set to run while the lights are off then runs all the time.")
+			: LOCTEXT("RemoveLight", "Take the light out, with no refund: the tank goes dark, so algae stop growing and plants slowly shrink, shedding leaves that rot into ammonia.");
 		View.Lights.Add(MoveTemp(Card));
 	}
 	if (LitHours > LongPhotoperiodHours)
@@ -947,7 +1129,16 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		{
 			Card.Swaps = GetAirPumpSwaps(Pump, Tank, Tuning, Input.Catalog, Input.AirPumpFitProblems);
 		}
+		// Taking it out (M22).
+		Card.RemoveTip = Tank.AirPumps.Num() > 1 ? LOCTEXT("RemoveAirPumpOne", "Take this air pump out, with no refund: the others keep running.")
+			: bDrivesFilter ? LOCTEXT("RemoveAirPumpFilter", "Take the air pump out, with no refund: the sponge filter it drives stops, so nothing is filtered until you install another air pump or swap the filter.")
+			: LOCTEXT("RemoveAirPump", "Take the air pump out, with no refund: the surface then trades gas only as the filter stirs it.");
 		View.AirPumps.Add(MoveTemp(Card));
+	}
+	if (Tank.AirPumps.IsEmpty())
+	{
+		View.NoAirPumps = bDrivesFilter ? LOCTEXT("NoAirPumpsFilter", "No air pump: the sponge filter, which runs on one's air, does not flow.")
+			: LOCTEXT("NoAirPumps", "No air pump: the surface trades gas only as the filter stirs it.");
 	}
 	if (bDrivesFilter)
 	{
@@ -956,7 +1147,7 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		const bool bAnyFailedOn = Tank.AirPumps.ContainsByPredicate([](const FAquariaAirPumpState& Pump) { return Pump.Mode != EAquariaAirPumpMode::Off && Pump.HasFailed(); });
 		if (Tank.AirPumps.IsEmpty())
 		{
-			Warnings.Add(LOCTEXT("WarnSpongeNoPump", "The sponge filter is driven by an air pump, and the tank has none: nothing is filtered."));
+			Warnings.Add(LOCTEXT("WarnSpongeNoPump", "The sponge filter is driven by an air pump, and the tank has none: nothing is filtered. Install one below."));
 		}
 		else if (!bAnyAlways && !bAnyNight && bAnyFailedOn)
 		{
@@ -1072,6 +1263,10 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		{
 			Card.Swaps = GetFeederSwaps(Feeder, Tank, Input.Catalog, Input.FeederFitProblems);
 		}
+		// Taking it out (M22): the food in its hopper goes with it.
+		Card.RemoveTip = FoodMg > 0.0
+			? FText::Format(LOCTEXT("RemoveFeeder", "Take the feeder out, with no refund: the {0} of food in its hopper goes with it. Feed the fish by hand."), FoodText(FoodMg))
+			: LOCTEXT("RemoveFeederEmpty", "Take the feeder out, with no refund. Feed the fish by hand.");
 		View.Feeders.Add(MoveTemp(Card));
 		if (bJammed)
 		{
@@ -1099,8 +1294,23 @@ FAquariaEquipmentView AquariaEquipmentView::Build(const FAquariaEquipmentViewInp
 		}
 	}
 
-	// What each swap costs (M18).
+	if (Tank.Feeders.IsEmpty())
+	{
+		View.NoFeeders = LOCTEXT("NoFeeders", "No automatic feeder: you feed the fish by hand.");
+	}
+
+	// What can be installed for a kind the tank has none of (M22).
+	View.HeaterInstalls = GetHeaterInstalls(Tank, Tuning, Input.Catalog, Input.HeaterFitProblems);
+	View.LightInstalls = GetLightInstalls(Tank, Input.Catalog, Input.LightFitProblems);
+	View.AirPumpInstalls = GetAirPumpInstalls(Tank, Tuning, Input.Catalog, Input.AirPumpFitProblems);
+	View.FeederInstalls = GetFeederInstalls(Tank, Input.Catalog, Input.FeederFitProblems);
+
+	// What each swap and install costs (M18, M22).
 	const UAquariaEquipmentCatalog* Catalog = Input.Catalog;
+	PriceSwaps(View.HeaterInstalls, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindHeater(Id) : nullptr; }, Input);
+	PriceSwaps(View.LightInstalls, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindLight(Id) : nullptr; }, Input);
+	PriceSwaps(View.AirPumpInstalls, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindAirPump(Id) : nullptr; }, Input);
+	PriceSwaps(View.FeederInstalls, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindFeeder(Id) : nullptr; }, Input);
 	for (FAquariaHeaterView& Card : View.Heaters)
 	{
 		PriceSwaps(Card.Swaps, [Catalog](FName Id) -> const UAquariaEquipmentDefinition* { return Catalog ? Catalog->FindHeater(Id) : nullptr; }, Input);

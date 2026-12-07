@@ -296,6 +296,32 @@ struct AQUARIASIM_API FAquariaSimulation
 	bool ReplaceTankFeeder(const FGuid& TankId, const FGuid& FeederId, const FAquariaFeederSpec& Model);
 
 	/**
+	 * Installs a new heater in a tank (M22: bought; FAquariaTankSimulator::InstallHeater), its
+	 * setpoint clamped to its dial. Refused, changing nothing, with a warning, for an unknown tank,
+	 * an unusable model (FAquariaTankSimulator::IsUsableHeater, as a swap checks it: never clamped
+	 * into use), an id that is not valid or is already used in this simulation, and a tank that
+	 * would then fail validation. The player's part replaces any the tank was still to take from
+	 * its setup, so it clears bHeatersFromSetup.
+	 */
+	bool InstallTankHeater(const FGuid& TankId, const FAquariaHeaterSpec& Model, const FGuid& HeaterId, double SetpointC);
+
+	/** As InstallTankHeater, for a light on a timer (FAquariaTankSimulator::InstallLight; IsUsableLight; bLightsFromSetup). */
+	bool InstallTankLight(const FGuid& TankId, const FAquariaLightSpec& Model, const FGuid& LightId, double OnHour, double OffHour);
+
+	/** As InstallTankHeater, for an air pump in a mode (FAquariaTankSimulator::InstallAirPump; IsUsableAirPump; bAirPumpsFromSetup): the air-driven filters take its air at once. */
+	bool InstallTankAirPump(const FGuid& TankId, const FAquariaAirPumpSpec& Model, const FGuid& AirPumpId, EAquariaAirPumpMode Mode);
+
+	/** As InstallTankHeater, for an automatic feeder with a full hopper (FAquariaTankSimulator::InstallFeeder; IsUsableFeeder; bFeedersFromSetup). */
+	bool InstallTankFeeder(const FGuid& TankId, const FAquariaFeederSpec& Model, const FGuid& FeederId, const TArray<double>& Hours, double PortionMg, bool bPowered);
+
+	/**
+	 * Takes a heater, light, air pump or feeder out of a tank (M22; FAquariaTankSimulator::RemoveEquipment),
+	 * the air-driven filters' flow redone with the host's tuning. False, changing nothing, with a
+	 * warning, for an unknown tank or id and for a filter. OutKind as ServiceTankEquipment's.
+	 */
+	bool RemoveTankEquipment(const FGuid& TankId, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind = nullptr);
+
+	/**
 	 * Services one piece of a tank's equipment with the host's tuning (FAquariaTankSimulator::ServiceEquipment,
 	 * M16). False, changing nothing, for an unknown tank or id, or equipment that does not wear.
 	 */
@@ -319,6 +345,14 @@ private:
 	 * light, air pump, feeder or aquascape item id. The aquascape items of IgnoreScapeOfTank are not counted.
 	 */
 	bool IsIdInUse(const FGuid& Id, const FGuid& IgnoreScapeOfTank = FGuid()) const;
+
+	/**
+	 * The InstallTank* calls' common part: Install adds the new part to a copy of the tank, which
+	 * is kept only if ModelErrors (the model's own problems) is empty, PartId is valid and new to
+	 * the whole simulation and the copy passes validation as a whole; then the air-driven filters'
+	 * flow is redone with the host's tuning. Logs each refusal under Caller.
+	 */
+	bool InstallTankPart(const FGuid& TankId, const FGuid& PartId, TArray<FString> ModelErrors, TFunctionRef<void(FAquariaTankState&)> Install, const TCHAR* Caller);
 
 	/** Every spec PlantSpecs gives an item of Items is usable, and NewPlantFullness is positive. Logs the problems under Caller. */
 	static bool CheckPlantSpecs(const TArray<FAquariaScapeItemState>& Items, const TMap<FName, FAquariaPlantSpec>& PlantSpecs, double NewPlantFullness, const TCHAR* Caller);

@@ -264,6 +264,24 @@ public:
 	/** Puts a feeder of another model in one feeder's place (FAquariaTankSimulator::ReplaceFeeder) and broadcasts OnTankChanged. False, changing nothing, if refused. */
 	bool ReplaceFeeder(const FGuid& TankId, const FGuid& FeederId, const FAquariaFeederSpec& Model);
 
+	/** Installs a new heater in a tank (FAquariaSimulation::InstallTankHeater, M22) and broadcasts OnTankChanged. False, changing nothing, if refused. */
+	bool InstallHeater(const FGuid& TankId, const FAquariaHeaterSpec& Model, const FGuid& HeaterId, double SetpointC);
+
+	/** Installs a new light (FAquariaSimulation::InstallTankLight, M22) and broadcasts OnTankChanged. False, changing nothing, if refused. */
+	bool InstallLight(const FGuid& TankId, const FAquariaLightSpec& Model, const FGuid& LightId, double OnHour, double OffHour);
+
+	/** Installs a new air pump (FAquariaSimulation::InstallTankAirPump, M22) and broadcasts OnTankChanged. False, changing nothing, if refused. */
+	bool InstallAirPump(const FGuid& TankId, const FAquariaAirPumpSpec& Model, const FGuid& AirPumpId, EAquariaAirPumpMode Mode);
+
+	/** Installs a new automatic feeder (FAquariaSimulation::InstallTankFeeder, M22) and broadcasts OnTankChanged. False, changing nothing, if refused. */
+	bool InstallFeeder(const FGuid& TankId, const FAquariaFeederSpec& Model, const FGuid& FeederId, const TArray<double>& Hours, double PortionMg, bool bPowered);
+
+	/**
+	 * Takes a heater, light, air pump or feeder out of a tank (FAquariaSimulation::RemoveTankEquipment, M22)
+	 * and broadcasts OnTankChanged. False, changing nothing, for an unknown tank or id or a filter.
+	 */
+	bool RemoveEquipment(const FGuid& TankId, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind = nullptr);
+
 	/**
 	 * Services one piece of a tank's equipment (FAquariaTankSimulator::ServiceEquipment, M16: its
 	 * condition back to new) and broadcasts OnTankChanged. False, changing nothing, for an unknown

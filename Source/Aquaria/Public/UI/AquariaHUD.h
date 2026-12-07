@@ -83,6 +83,19 @@ public:
 	/** Rehomes living fish FishId of the viewed tank (M21): it leaves for good, with no refund. Returns false, saying why, if not. */
 	bool RehomeFish(const FGuid& FishId);
 
+	/**
+	 * Buys and installs a part of model ModelId from the viewed tank's equipment catalog, in a tank
+	 * with none of its kind (M22; AAquariaTankActor::InstallEquipment), paying its price, and says how
+	 * it came set. Returns false, saying why, if nothing was installed.
+	 */
+	bool InstallEquipment(EAquariaEquipmentKind Kind, FName ModelId);
+
+	/**
+	 * Takes a heater, light, air pump or feeder out of the viewed tank (M22; AAquariaTankActor::RemoveEquipment),
+	 * with no refund, and says what follows. Returns false, saying why, if nothing was taken out.
+	 */
+	bool RemoveEquipment(const FGuid& EquipmentId);
+
 	/** Cleans or replaces a medium of the viewed tank's filter (a fresh one is paid for, M18). Returns false if nothing was done. */
 	bool CleanMedia(const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
 

@@ -334,10 +334,10 @@ namespace AquariaHudImpl
 
 FString FAquariaHudAction::GetKey() const
 {
-	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f|%s|%.6f|%.6f|%d|%d|%.6f|%.6f|%s|%d"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
+	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f|%s|%.6f|%.6f|%d|%d|%.6f|%.6f|%s|%d|%d"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
 		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction, *DefinitionId.ToString(), static_cast<int32>(Command),
 		*ItemId.ToString(), *HeaterId.ToString(), SetpointC, *EquipmentId.ToString(), OnHour, OffHour, static_cast<int32>(AirMode), FeedingIndex, DeltaHours, PortionMg,
-		*SpeciesFilter.GetKey(), Count);
+		*SpeciesFilter.GetKey(), Count, static_cast<int32>(EquipmentKind));
 }
 
 FAquariaHudAction FAquariaHudAction::MakeSetLightTimer(const FGuid& InLightId, double InOnHour, double InOffHour)
@@ -477,6 +477,24 @@ FAquariaHudAction FAquariaHudAction::MakeRehomeFish(const FGuid& InFishId)
 	FAquariaHudAction Action;
 	Action.Kind = EKind::RehomeFish;
 	Action.FishId = InFishId;
+	Action.bNeedsConfirmation = true;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeInstallEquipment(EAquariaEquipmentKind InKind, FName InModelId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::InstallEquipment;
+	Action.EquipmentKind = InKind;
+	Action.DefinitionId = InModelId;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeRemoveEquipment(const FGuid& InEquipmentId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::RemoveEquipment;
+	Action.EquipmentId = InEquipmentId;
 	Action.bNeedsConfirmation = true;
 	return Action;
 }
@@ -1023,6 +1041,12 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 	case EKind::RehomeFish:
 		if (Callbacks.RehomeFish) { Callbacks.RehomeFish(Action.FishId); }
 		break;
+	case EKind::InstallEquipment:
+		if (Callbacks.InstallEquipment) { Callbacks.InstallEquipment(Action.EquipmentKind, Action.DefinitionId); }
+		break;
+	case EKind::RemoveEquipment:
+		if (Callbacks.RemoveEquipment) { Callbacks.RemoveEquipment(Action.EquipmentId); }
+		break;
 	}
 	if (Action.bNeedsConfirmation)
 	{
@@ -1555,6 +1579,29 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 		Add(MakeText(View.Empty, 10, DimText), 0.0f);
 		return Box;
 	}
+	// Buying a part for a kind the tank has none of (M22), and taking one out.
+	auto AddInstalls = [this, &Add](const TArray<FAquariaEquipmentSwapView>& Installs, EAquariaEquipmentKind Kind)
+	{
+		if (Installs.IsEmpty())
+		{
+			return;
+		}
+		TSharedRef<SWrapBox> Buttons = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0f, 4.0f));
+		for (const FAquariaEquipmentSwapView& Install : Installs)
+		{
+			Buttons->AddSlot()
+			[
+				BuildActionButton(Install.Label, Install.Consequence, FAquariaHudAction::MakeInstallEquipment(Kind, Install.ModelId), false, Install.bFits && Install.Price.bAffordable && !Install.bLocked)
+			];
+		}
+		Add(Buttons, 4.0f);
+	};
+	auto MakeRemoveRow = [this](const FText& Label, const FText& Tip, const FGuid& EquipmentId) -> TSharedRef<SWidget>
+	{
+		TSharedRef<SWrapBox> Row = SNew(SWrapBox).UseAllottedSize(true);
+		Row->AddSlot()[BuildActionButton(Label, Tip, FAquariaHudAction::MakeRemoveEquipment(EquipmentId))];
+		return Row;
+	};
 	Add(MakeText(View.Room, 10), 0.0f);
 	Add(MakeText(View.Water, 10), 3.0f);
 	for (const FText& Warning : View.Warnings)
@@ -1566,6 +1613,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 	if (View.Heaters.IsEmpty())
 	{
 		Add(MakeText(View.Empty, 10, DimText), 6.0f);
+		AddInstalls(View.HeaterInstalls, EAquariaEquipmentKind::Heater);
 	}
 
 	for (const FAquariaHeaterView& Heater : View.Heaters)
@@ -1624,6 +1672,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			}
 			AddToCard(Swaps, 4.0f);
 		}
+		AddToCard(MakeRemoveRow(LOCTEXT("RemoveHeater", "Remove the heater"), Heater.RemoveTip, Heater.HeaterId), 6.0f);
 		if (!Heater.Notes.IsEmpty())
 		{
 			AddToCard(MakeText(Heater.Notes, 9, DimText), 6.0f);
@@ -1642,6 +1691,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 	if (View.Lights.IsEmpty())
 	{
 		Add(MakeText(View.NoLights, 10, DimText), 3.0f);
+		AddInstalls(View.LightInstalls, EAquariaEquipmentKind::Light);
 	}
 	else
 	{
@@ -1712,6 +1762,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			}
 			AddToCard(Swaps, 4.0f);
 		}
+		AddToCard(MakeRemoveRow(LOCTEXT("RemoveLight", "Remove the light"), Light.RemoveTip, Light.LightId), 6.0f);
 		if (!Light.Notes.IsEmpty())
 		{
 			AddToCard(MakeText(Light.Notes, 9, DimText), 6.0f);
@@ -1719,10 +1770,12 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CardBox], 6.0f);
 	}
 
-	// Air pumps (M13): when they run, what they do, and swaps.
-	if (!View.AirPumps.IsEmpty())
+	// Air pumps (M13): when they run, what they do, and swaps; or what to install (M22).
+	Add(MakeSectionTitle(LOCTEXT("AirTitle", "Air")), 8.0f);
+	if (View.AirPumps.IsEmpty())
 	{
-		Add(MakeSectionTitle(LOCTEXT("AirTitle", "Air")), 8.0f);
+		Add(MakeText(View.NoAirPumps, 10, DimText), 3.0f);
+		AddInstalls(View.AirPumpInstalls, EAquariaEquipmentKind::AirPump);
 	}
 	for (const FAquariaAirPumpView& Pump : View.AirPumps)
 	{
@@ -1780,6 +1833,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			}
 			AddToCard(Swaps, 4.0f);
 		}
+		AddToCard(MakeRemoveRow(LOCTEXT("RemoveAirPump", "Remove the air pump"), Pump.RemoveTip, Pump.AirPumpId), 6.0f);
 		if (!Pump.Notes.IsEmpty())
 		{
 			AddToCard(MakeText(Pump.Notes, 9, DimText), 6.0f);
@@ -1787,10 +1841,12 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f))[CardBox], 6.0f);
 	}
 
-	// Automatic feeders (M15): when they feed, how much, the hopper, and swaps.
-	if (!View.Feeders.IsEmpty())
+	// Automatic feeders (M15): when they feed, how much, the hopper, and swaps; or what to install (M22).
+	Add(MakeSectionTitle(LOCTEXT("FeedersTitle", "Feeding")), 8.0f);
+	if (View.Feeders.IsEmpty())
 	{
-		Add(MakeSectionTitle(LOCTEXT("FeedersTitle", "Feeding")), 8.0f);
+		Add(MakeText(View.NoFeeders, 10, DimText), 3.0f);
+		AddInstalls(View.FeederInstalls, EAquariaEquipmentKind::Feeder);
 	}
 	for (const FAquariaFeederView& Feeder : View.Feeders)
 	{
@@ -1885,6 +1941,7 @@ TSharedRef<SWidget> SAquariaHud::BuildEquipmentPanel()
 			}
 			AddToCard(Swaps, 4.0f);
 		}
+		AddToCard(MakeRemoveRow(LOCTEXT("RemoveFeeder", "Remove the feeder"), Feeder.RemoveTip, Feeder.FeederId), 6.0f);
 		if (!Feeder.Notes.IsEmpty())
 		{
 			AddToCard(MakeText(Feeder.Notes, 9, DimText), 6.0f);

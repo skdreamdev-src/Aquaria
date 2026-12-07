@@ -16,6 +16,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Scape/AquariaScapePlacement.h"
 #include "UI/AquariaEncyclopediaView.h"
+#include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFinanceView.h"
 #include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaWearView.h"
@@ -123,6 +124,8 @@ namespace AquariaHudTests
 			Callbacks.SetSpeciesFilter = [this](const FAquariaEncyclopediaFilter& Filter) { Calls.Add(TEXT("filter ") + Filter.GetKey()); };
 			Callbacks.BuyFish = [this](FName SpeciesId, int32 Count) { Calls.Add(FString::Printf(TEXT("buy %s %d"), *SpeciesId.ToString(), Count)); };
 			Callbacks.RehomeFish = [this](const FGuid& FishId) { Calls.Add(TEXT("rehome ") + FishId.ToString()); };
+			Callbacks.InstallEquipment = [this](EAquariaEquipmentKind Kind, FName ModelId) { Calls.Add(FString::Printf(TEXT("install %d %s"), static_cast<int32>(Kind), *ModelId.ToString())); };
+			Callbacks.RemoveEquipment = [this](const FGuid& EquipmentId) { Calls.Add(TEXT("remove part ") + EquipmentId.ToString()); };
 			return Callbacks;
 		}
 
@@ -1353,6 +1356,94 @@ bool FAquariaHudSpeciesTest::RunTest(const FString& Parameters)
 	Hud->SetState(State);
 	Texts = Hud->CollectTexts();
 	TestTrue(TEXT("Nothing to list: said, with no filters"), AnyContains(Texts, TEXT("No species to show.")) && !AnyContains(Texts, TEXT("Care: any")));
+	return true;
+}
+
+// M22: the equipment panel offers to install a part of each kind the tank has none of, and each
+// card a Remove button that asks for a second click.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHudEquipmentInstallTest, "Aquaria.UI.Hud.EquipmentInstallAndRemove", AquariaTest::Flags)
+
+bool FAquariaHudEquipmentInstallTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaHudTests;
+	if (!TestTrue(TEXT("Slate is running (the editor runs it even without a display)"), FSlateApplication::IsInitialized()))
+	{
+		return false;
+	}
+
+	// A 200 L tank with a filter and a light only; the player has 50 coins.
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> Canister = AquariaTest::MakeFilterModel();
+	const AquariaTest::FTestEquipment Equipment;
+	Equipment.Large->PriceCoins = 80;
+	Equipment.Medium->PriceCoins = 40;
+	const FAquariaSimTuning Tuning;
+	FAquariaTankState Tank = FAquariaTankSimulator::MakeTank(FGuid(1, 2, 3, 4), 200.0, 25.0, 7.0, 2.0);
+	FAquariaTankSimulator::InstallFilter(Tank, Canister->Spec, FGuid(5, 6, 7, 8));
+	const FGuid LightId(9, 0, 0, 2);
+	FAquariaTankSimulator::InstallLight(Tank, Equipment.PlantedLight->Spec, LightId, 10.0, 20.0);
+	FAquariaEconomyState Economy;
+	Economy.Funds = 50.0;
+	FAquariaEquipmentViewInput Input;
+	Input.Tank = &Tank;
+	Input.Tuning = &Tuning;
+	Input.Catalog = Equipment.Catalog.Get();
+	Input.Economy = &Economy;
+
+	FRecorder Recorder;
+	const TSharedRef<SAquariaHud> Hud = SNew(SAquariaHud, Recorder.MakeCallbacks()).ConfirmDelaySeconds(0.0);
+	FAquariaHudState State;
+	State.bHasTank = true;
+	State.ControlsHint = FText::FromString(TEXT("Keys help"));
+	State.Equipment = AquariaEquipmentView::Build(Input);
+	State.Panel = EAquariaHudPanel::Equipment;
+	Hud->SetState(State);
+	auto Click = [&](const FString& Label)
+	{
+		const TSharedPtr<SButton> Button = FindButton(Hud, Label);
+		if (!Button.IsValid())
+		{
+			AddError(FString::Printf(TEXT("No button \"%s\" is shown."), *Label));
+			return FString();
+		}
+		Recorder.Calls.Reset();
+		Button->SimulateClick();
+		return Recorder.Calls.IsEmpty() ? FString() : Recorder.Calls.Last();
+	};
+	const TArray<FString> Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The panel says what the tank lacks"), AnyContains(Texts, TEXT("No heater installed")) && AnyContains(Texts, TEXT("No air pump"))
+		&& AnyContains(Texts, TEXT("No automatic feeder")));
+
+	// Each kind it lacks offers the catalog's models; one the player can pay for installs at a click.
+	TestEqual(TEXT("A heater the player can pay for is installed at one click"), Click(TEXT("Install: Test heater 100 W (40 coins)")),
+		FString::Printf(TEXT("install %d heater.test_100w"), static_cast<int32>(EAquariaEquipmentKind::Heater)));
+	const TSharedPtr<SButton> TooDear = FindButton(Hud, TEXT("Install: Test heater 200 W (80 coins)"));
+	TestTrue(TEXT("...one that costs more than the player has is shown disabled"), TooDear.IsValid() && !TooDear->IsEnabled());
+	TestEqual(TEXT("An air pump"), Click(TEXT("Install: Test air pump 60 L/h")), FString::Printf(TEXT("install %d air_pump.test_small"), static_cast<int32>(EAquariaEquipmentKind::AirPump)));
+	TestEqual(TEXT("A feeder"), Click(TEXT("Install: Test feeder 30 g")), FString::Printf(TEXT("install %d feeder.test_large"), static_cast<int32>(EAquariaEquipmentKind::Feeder)));
+	TestFalse(TEXT("A light is not offered: the tank has one"), FindButton(Hud, TEXT("Install: Test light 1")).IsValid());
+
+	// The light's card: Remove asks first, then takes it out.
+	const FAquariaHudAction Remove = FAquariaHudAction::MakeRemoveEquipment(LightId);
+	TestTrue(TEXT("Removing asks for confirmation"), Remove.bNeedsConfirmation);
+	TestEqual(TEXT("The first click on Remove only asks"), Click(TEXT("Remove the light")), FString());
+	TestTrue(TEXT("...the button now armed"), Hud->IsArmed(Remove) && FindButton(Hud, TEXT("Confirm: Remove the light?")).IsValid());
+	TestEqual(TEXT("The second click takes it out"), Click(TEXT("Confirm: Remove the light?")), TEXT("remove part ") + LightId.ToString());
+	TestNotEqual(TEXT("Installs of two kinds are told apart"), FAquariaHudAction::MakeInstallEquipment(EAquariaEquipmentKind::Heater, TEXT("heater.test_100w")).GetKey(),
+		FAquariaHudAction::MakeInstallEquipment(EAquariaEquipmentKind::Light, TEXT("heater.test_100w")).GetKey());
+	TestNotEqual(TEXT("...as are an install and a removal"), FAquariaHudAction::MakeInstallEquipment(EAquariaEquipmentKind::Light, TEXT("light.test")).GetKey(),
+		Remove.GetKey());
+
+	// Two parts: arming one part's Remove and then clicking another's arms the other instead of removing either.
+	const FGuid HeaterId(9, 0, 0, 1);
+	FAquariaTankSimulator::InstallHeater(Tank, Equipment.Medium->Spec, HeaterId, 25.0);
+	State.Equipment = AquariaEquipmentView::Build(Input);
+	Hud->SetState(State);
+	const FAquariaHudAction RemoveHeater = FAquariaHudAction::MakeRemoveEquipment(HeaterId);
+	TestEqual(TEXT("Arming the light's Remove calls nothing"), Click(TEXT("Remove the light")), FString());
+	TestEqual(TEXT("...nor does the heater's Remove clicked next"), Click(TEXT("Remove the heater")), FString());
+	TestTrue(TEXT("...which arms the heater's instead of the light's"), Hud->IsArmed(RemoveHeater) && !Hud->IsArmed(Remove)
+		&& FindButton(Hud, TEXT("Remove the light")).IsValid() && FindButton(Hud, TEXT("Confirm: Remove the heater?")).IsValid());
+	TestEqual(TEXT("...so its confirmation takes out the heater"), Click(TEXT("Confirm: Remove the heater?")), TEXT("remove part ") + HeaterId.ToString());
 	return true;
 }
 

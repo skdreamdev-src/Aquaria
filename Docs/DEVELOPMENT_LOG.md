@@ -4,6 +4,99 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M22: Installing and removing equipment (Phase 5)
+
+### Decisions
+- **One part of each kind, and always one filter.** The game installs a heater, light, air pump or feeder only into a tank that has none of that kind. The tank's layouts draw only the first part of a kind (the panels would list a card for each). A tank that has one swaps it instead, as before. The simulation itself does not limit the count, so several heaters remain possible later.
+- **A filter is never installed or removed.** Every tank keeps its one filter, which carries the bacteria, and swaps it for another model (M14). The core refuses to remove a filter, and the tank actor refuses to add one.
+- **Installs reuse the swap's purchase.** An install goes through `BuySwap`, like a swap: the lock is checked first, then the model's `price_coins`, charged as one purchase named after the model. It also passes the same fit checks.
+- **A new part comes set to its model's content defaults.** These are the heater's setpoint, the light's timer, the feeder's times and portion, and the air pump's mode. They existed in the content since M12–M15; installs are their first use.
+  - **A new air pump runs while the lights are off.** This is its content default, giving oxygen at night and leaving the CO2 for the plants by day. Both catalog pumps changed from `off` to `lights_off`, which changes no starting tank: the slice's pump is set by its setup.
+  - **Beside an air-driven filter, a new pump runs all the time.** Without it the sponge filter would stop by day.
+- **A new feeder comes full and switched off.** The player checks its times and switches it on, so an unwanted feeding never surprises them.
+- **Removing is confirmed, final and refunds nothing.** The remove button asks for a confirmation, and its tooltip says what the tank loses: the heat, the light, the air or the feeder (with its hopper food). There is no inventory to keep a part in, and no sale.
+- **Removing the only air pump beside a sponge filter is allowed.** The filter stops. The tooltip warns of this first, and the existing sponge-filter warning follows.
+- **No save change (version 15).** A tank saves the parts it has, so a removed part stays removed after a load. An old save's "take the setup's part" flags apply only to saves from before each kind existed.
+- **Simplifications** (labelled in `SIMULATION_MODEL.md` §7.15 and §8): parts go in at once with no placing or wiring, a removed part is gone, and a tank holds one of each kind.
+
+### Completed
+- **`AquariaSim`:**
+  - `FAquariaTankSimulator::RemoveEquipment`, which refuses a filter.
+  - `FAquariaSimulation::InstallTankHeater`, `InstallTankLight`, `InstallTankAirPump`, `InstallTankFeeder` (through `InstallTankPart`, which tries the install on a copy and validates it) and `RemoveTankEquipment`. The air-driven filters' air is worked out again after each.
+- **`Aquaria`:**
+  - The subsystem's `InstallHeater`, `InstallLight`, `InstallAirPump`, `InstallFeeder` and `RemoveEquipment`, each telling the tank's listeners.
+  - The tank actor's `InstallEquipment` and `RemoveEquipment`, with their refusals.
+  - The equipment panel's view: install offers for each kind the tank lacks (`GetHeaterInstalls`, `GetLightInstalls`, `GetAirPumpInstalls`, `GetFeederInstalls`), a new pump's mode (`GetNewAirPumpMode`), each card's `RemoveTip`, and texts for no air pump and no feeder.
+  - The HUD widget's `InstallEquipment` and `RemoveEquipment` actions (the kind in the action key), the install buttons under each kind's title, and a confirmed remove button on each card. The Air and Feeding titles are always shown now.
+  - `AAquariaHUD::InstallEquipment` and `RemoveEquipment`, with feedback saying how the part was set or what follows its removal.
+- **Content:** both air pumps' `default_mode` is now `lights_off`; the JSON's notes describe installs. The import changes the two air pump assets and nothing else.
+- **5 new automation tests:**
+
+  | Area | New tests |
+  |---|---|
+  | Installing and removing in the simulation; the air-driven filter following its pump and the light (`Aquaria.Sim.Equipment.InstallAndRemove`, `.AirFollows`) | 2 |
+  | The panel's install offers and remove tips (`Aquaria.UI.Panels.EquipmentInstall`) | 1 |
+  | The widget's install and remove buttons (`Aquaria.UI.Hud.EquipmentInstallAndRemove`) | 1 |
+  | Installing and removing in the game: charges, refusals, a locked model, the drawn parts, save and load (`Aquaria.World.InstallingEquipment`) | 1 |
+
+  `Aquaria.Content.ImportedEquipmentMatchesJson` already checks the air pumps' default mode against the JSON.
+- **Docs:**
+  - `SIMULATION_MODEL.md`: the install and remove actions in §6, a new §7.15 with the prices, the simplifications, the plan (M22 done, M23 next) and the tests.
+  - `TECHNICAL_ARCHITECTURE.md`: the core's installs, the subsystem's, the tank actor's and the panels'.
+
+### Review
+An independent review read the M22 changes; it did not build or run anything. It found these sound:
+- **Charges.** A purchase spends only after its action succeeds, so nothing is charged twice. Every refusal (a kind the tank has, a model not offered, the fit, the lock, the funds) comes before or inside `BuySwap` and takes nothing.
+- **Empty kinds.** Every use of a tank's first heater, light, air pump or feeder is guarded, in a loop or reached after the part was found. The layouts, fit checks, views and debug text handle a tank with none.
+- **Drawing.** The tank redraws or clears a part when its model id changes to or from none, and resets the fish's obstacles. A removed light's lamp goes out and a removed pump's bubbles stop.
+- **Saves.** The "take the setup's part" marks are set only by version-gated migrations, so a removed part stays removed.
+- **The rest of the state.** Wear and feeder reports naming a removed part are tolerated. Hopper food is outside the nitrogen, energy is metered per step, and objectives key only on filters.
+- **The air.** The air-driven filters' flow is redone with the host's tuning after both an install and a removal.
+- **The widget.** The remove action's key holds the part's id, and the install buttons' enabled state matches the tank's own refusals.
+
+Its findings:
+- **Low to medium, confirmed and fixed: the advice for a sponge filter with no air pump said only to swap the filter.** Before M22 only a setup could make this state; now one removal does. The water panel (oxygen and pH) and the filter card now offer installing an air pump first, and the equipment panel's warning says to install one (`Aquaria.UI.Panels.*`, `Aquaria.World.InstallingEquipment`).
+- **Low, confirmed and fixed: an install clamped an out-of-range model into use where a swap refuses it.** Each install now checks its model with the swap's check first (`Aquaria.Sim.Equipment.InstallAndRemove`: a light too bright, a pump with negative power, a feeder with no hopper).
+- **Low, plausible, fixed: a tank still marked to take a kind from its setup offered installs that would always be refused.** Only an older save whose setup part failed to load leaves the mark. An install now clears it: the player's part replaces the setup's (`Aquaria.Sim.Equipment.InstallAndRemove`).
+- **Low, confirmed and fixed: in a tank with no light on, a new night-set pump's text promised oxygen at night and CO2 for the plants by day.** Such a pump runs all the time, and its tooltip and the HUD now say so (`Aquaria.UI.Panels.EquipmentInstall`, dark and lit).
+- **Nit, confirmed and fixed: removing the heater of a tank whose temperature is held fixed said the water would drift toward the room.** It now says the temperature is held. No automated test covers it: no test tank in a world holds its temperature fixed.
+- **Nit, confirmed and fixed: removing the light said plants stop growing.** They also shrink, shedding leaves that rot into ammonia. The tip and the feedback now say so.
+- **Low, plausible, not changed: an install validates the whole tank, so any unrelated invalid value would block every install,** with the reason only in the log. In the game a tank's state comes from a validated setup or a validated save, and each step corrects values gone negative or not a number. No case in play is known to reach it.
+- **Docs, fixed:**
+  - the pumps' old mode (`off`, not `always`);
+  - the panels list a card per part (only the layouts draw one);
+  - `MakeRemoveEquipment` carries the part's id, not the kind;
+  - only a heater or an air stone is in the fish's way;
+  - an unusable model is now refused, as the docs said.
+- **Tests, partly addressed.** Added:
+  - the sponge filter through the HUD: the pump's removal stopping it, the filter card's advice, an install offer that fits, and a new pump set to run all the time that starts it again;
+  - an unaffordable install, in the panel and refused;
+  - the widget test's comparison of an install with a removal (it compared two installs), and Remove armed again for another part.
+
+  Not added:
+  - a check that the air is redone with a host's own tuning: it matters only with clogged media, and the review traced the call;
+  - an aquascape item blocking an install after a removal: the fit checks are the swaps', tested since M12–M15.
+
+### Verification (executed on this machine)
+- **Builds:** the editor target built with no warnings or errors before and after the review fixes; the game target built with none after them.
+- **Full automation suite:**
+  - **Before the review fixes:** 255 of 255 passed, with no declared test missing and no warnings logged.
+  - **After the review fixes:** **255 of 255 passed**, again with nothing missing and no warnings.
+  - The fixes' tests were not re-run with the fixes undone.
+- **Import:** `ImportContent.py` ran twice after the JSON was final.
+  - The first run changed the two air pump assets (their default mode) and nothing else; the other 47 of the 49 `.uasset` and `.umap` files hashed as at M21.
+  - The second run changed nothing.
+  - The files were unchanged again after the final suite run.
+- **Not verified:** anything on screen (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified.** This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver. The install and remove buttons are tested through their widgets' texts and enabled states, and the parts through the tank's mesh components, not on screen.
+- **The store is minimal.** It sells one part of a kind for the tank in view, with no inventory, resale or moving a part between tanks.
+- **The prices are unbalanced placeholders,** shared with swaps.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+
+---
+
 ## 2026-12-06 — M21: Buying and rehoming fish (Phase 5)
 
 ### Decisions

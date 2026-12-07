@@ -21,6 +21,7 @@
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankIdentity.h"
 #include "UI/AquariaEncyclopediaView.h"
+#include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFishView.h"
 #include "UI/AquariaPriceView.h"
 #include "UI/AquariaUnlockView.h"
@@ -1801,6 +1802,150 @@ bool AAquariaTankActor::ReplaceFeeder(FName ModelId, FText& OutReason)
 		return false;
 	}
 	return true; // OnTankChanged redrew it (HandleTankChanged).
+}
+
+// ---------------------------------------------------------------------------------------------
+// Installing and removing equipment (M22)
+
+bool AAquariaTankActor::InstallEquipment(EAquariaEquipmentKind Kind, FName ModelId, FText& OutReason)
+{
+	OutReason = FText::GetEmpty();
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	if (!State)
+	{
+		OutReason = LOCTEXT("InstallNotRunning", "This aquarium is not running.");
+		return false;
+	}
+	const UAquariaEquipmentCatalog* Catalog = Setup.EquipmentCatalog;
+	const FGuid PartId = FGuid::NewGuid();
+	const UAquariaEquipmentDefinition* Bought = nullptr;
+	TFunction<bool()> Install;
+	switch (Kind)
+	{
+	case EAquariaEquipmentKind::Heater:
+	{
+		const UAquariaHeaterDefinition* Model = Catalog ? Catalog->FindHeater(ModelId) : nullptr;
+		if (!State->Heaters.IsEmpty())
+		{
+			OutReason = LOCTEXT("InstallHasHeater", "This tank already has a heater: swap it for another model instead.");
+			return false;
+		}
+		if (!Model)
+		{
+			OutReason = LOCTEXT("InstallHeaterNotOffered", "That heater is not offered for this tank.");
+			return false;
+		}
+		if (!CanFitHeater(*Model, OutReason))
+		{
+			return false;
+		}
+		Bought = Model;
+		Install = [this, Simulation, Model, PartId]() { return Simulation->InstallHeater(ActiveTankId, Model->Spec, PartId, Model->DefaultSetpointC); };
+		break;
+	}
+	case EAquariaEquipmentKind::Light:
+	{
+		const UAquariaLightDefinition* Model = Catalog ? Catalog->FindLight(ModelId) : nullptr;
+		if (!State->Lights.IsEmpty())
+		{
+			OutReason = LOCTEXT("InstallHasLight", "This tank already has a light: swap it for another model instead.");
+			return false;
+		}
+		if (!Model)
+		{
+			OutReason = LOCTEXT("InstallLightNotOffered", "That light is not offered for this tank.");
+			return false;
+		}
+		if (!CanFitLight(*Model, OutReason))
+		{
+			return false;
+		}
+		Bought = Model;
+		Install = [this, Simulation, Model, PartId]() { return Simulation->InstallLight(ActiveTankId, Model->Spec, PartId, Model->DefaultOnHour, Model->DefaultOffHour); };
+		break;
+	}
+	case EAquariaEquipmentKind::AirPump:
+	{
+		const UAquariaAirPumpDefinition* Model = Catalog ? Catalog->FindAirPump(ModelId) : nullptr;
+		if (!State->AirPumps.IsEmpty())
+		{
+			OutReason = LOCTEXT("InstallHasAirPump", "This tank already has an air pump: swap it for another model instead.");
+			return false;
+		}
+		if (!Model)
+		{
+			OutReason = LOCTEXT("InstallAirPumpNotOffered", "That air pump is not offered for this tank.");
+			return false;
+		}
+		if (!CanFitAirPump(*Model, OutReason))
+		{
+			return false;
+		}
+		Bought = Model;
+		const EAquariaAirPumpMode Mode = AquariaEquipmentView::GetNewAirPumpMode(*Model, *State);
+		Install = [this, Simulation, Model, PartId, Mode]() { return Simulation->InstallAirPump(ActiveTankId, Model->Spec, PartId, Mode); };
+		break;
+	}
+	case EAquariaEquipmentKind::Feeder:
+	{
+		const UAquariaFeederDefinition* Model = Catalog ? Catalog->FindFeeder(ModelId) : nullptr;
+		if (!State->Feeders.IsEmpty())
+		{
+			OutReason = LOCTEXT("InstallHasFeeder", "This tank already has a feeder: swap it for another model instead.");
+			return false;
+		}
+		if (!Model)
+		{
+			OutReason = LOCTEXT("InstallFeederNotOffered", "That feeder is not offered for this tank.");
+			return false;
+		}
+		if (!CanFitFeeder(*Model, OutReason))
+		{
+			return false;
+		}
+		Bought = Model;
+		// Switched off: it starts feeding when the player has seen its times.
+		Install = [this, Simulation, Model, PartId]() { return Simulation->InstallFeeder(ActiveTankId, Model->Spec, PartId, Model->DefaultFeedingHours, Model->DefaultPortionMg, false); };
+		break;
+	}
+	default:
+		OutReason = LOCTEXT("InstallFilter", "A filter is not added: every tank keeps its one filter. Swap it for another model instead.");
+		return false;
+	}
+	if (!BuySwap(*Simulation, Bought->DisplayName, Bought->PriceCoins, Bought->Unlock, Install, OutReason))
+	{
+		if (OutReason.IsEmpty())
+		{
+			OutReason = FText::Format(LOCTEXT("InstallRefused", "The tank could not take {0}."), Bought->DisplayName);
+		}
+		return false;
+	}
+	return true; // OnTankChanged drew it and moved the fish's obstacles (HandleTankChanged).
+}
+
+bool AAquariaTankActor::RemoveEquipment(const FGuid& EquipmentId, FText& OutReason)
+{
+	OutReason = FText::GetEmpty();
+	UAquariaSimulationSubsystem* Simulation = GetSimulationSubsystem();
+	const FAquariaTankState* State = Simulation && ActiveTankId.IsValid() ? Simulation->FindTank(ActiveTankId) : nullptr;
+	EAquariaEquipmentKind Kind = EAquariaEquipmentKind::Filter;
+	if (!State || !FAquariaTankSimulator::FindEquipmentKind(*State, EquipmentId, Kind))
+	{
+		OutReason = LOCTEXT("RemoveUnknown", "That part is not in this aquarium.");
+		return false;
+	}
+	if (Kind == EAquariaEquipmentKind::Filter)
+	{
+		OutReason = LOCTEXT("RemoveFilter", "The filter stays: every tank needs one. Swap it for another model instead.");
+		return false;
+	}
+	if (!Simulation->RemoveEquipment(ActiveTankId, EquipmentId))
+	{
+		OutReason = LOCTEXT("RemoveRefused", "That part could not be taken out.");
+		return false;
+	}
+	return true; // OnTankChanged took it from the view and the fish's obstacles (HandleTankChanged).
 }
 
 // ---------------------------------------------------------------------------------------------

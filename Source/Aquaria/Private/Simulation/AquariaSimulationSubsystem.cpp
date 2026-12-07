@@ -550,6 +550,56 @@ bool UAquariaSimulationSubsystem::ReplaceFeeder(const FGuid& TankId, const FGuid
 	return true;
 }
 
+bool UAquariaSimulationSubsystem::InstallHeater(const FGuid& TankId, const FAquariaHeaterSpec& Model, const FGuid& HeaterId, double SetpointC)
+{
+	if (!Simulation.InstallTankHeater(TankId, Model, HeaterId, SetpointC))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::InstallLight(const FGuid& TankId, const FAquariaLightSpec& Model, const FGuid& LightId, double OnHour, double OffHour)
+{
+	if (!Simulation.InstallTankLight(TankId, Model, LightId, OnHour, OffHour))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::InstallAirPump(const FGuid& TankId, const FAquariaAirPumpSpec& Model, const FGuid& AirPumpId, EAquariaAirPumpMode Mode)
+{
+	if (!Simulation.InstallTankAirPump(TankId, Model, AirPumpId, Mode))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::InstallFeeder(const FGuid& TankId, const FAquariaFeederSpec& Model, const FGuid& FeederId, const TArray<double>& Hours, double PortionMg, bool bPowered)
+{
+	if (!Simulation.InstallTankFeeder(TankId, Model, FeederId, Hours, PortionMg, bPowered))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
+bool UAquariaSimulationSubsystem::RemoveEquipment(const FGuid& TankId, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind)
+{
+	if (!Simulation.RemoveTankEquipment(TankId, EquipmentId, OutKind))
+	{
+		return false;
+	}
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
 bool UAquariaSimulationSubsystem::ServiceEquipment(const FGuid& TankId, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind)
 {
 	if (!Simulation.ServiceTankEquipment(TankId, EquipmentId, OutKind))

@@ -63,6 +63,8 @@ struct AQUARIA_API FAquariaHeaterView
 	/** The definition's care notes (may be empty). */
 	FText Notes;
 	TArray<FAquariaHeaterSwapView> Swaps;
+	/** The Remove button's tip (M22): what taking it out does. Removing asks for confirmation and refunds nothing. */
+	FText RemoveTip;
 };
 
 /** One light on the equipment panel (M13). */
@@ -86,6 +88,8 @@ struct AQUARIA_API FAquariaLightView
 	FText Power;
 	FText Notes;
 	TArray<FAquariaEquipmentSwapView> Swaps;
+	/** The Remove button's tip (M22), as FAquariaHeaterView::RemoveTip. */
+	FText RemoveTip;
 };
 
 /** One air pump on the equipment panel (M13). */
@@ -110,6 +114,8 @@ struct AQUARIA_API FAquariaAirPumpView
 	TArray<FAquariaEquipmentSwapView> Swaps;
 	/** It drives the tank's sponge filter (M14): the mode buttons then say what each mode does to the filter. */
 	bool bDrivesFilter = false;
+	/** The Remove button's tip (M22), as FAquariaHeaterView::RemoveTip. */
+	FText RemoveTip;
 
 	FAquariaAirPumpView();
 };
@@ -167,6 +173,8 @@ struct AQUARIA_API FAquariaFeederView
 	FAquariaWearView Wear;
 	FText Notes;
 	TArray<FAquariaEquipmentSwapView> Swaps;
+	/** The Remove button's tip (M22), as FAquariaHeaterView::RemoveTip. */
+	FText RemoveTip;
 };
 
 /** The equipment panel (M12, M13, M15): the room, what keeping the water warm takes, the tank's heaters, lights, air pumps and feeders. */
@@ -195,7 +203,22 @@ struct AQUARIA_API FAquariaEquipmentView
 	/** Shown instead of light cards when there are none. */
 	FText NoLights;
 	TArray<FAquariaAirPumpView> AirPumps;
+	/** Shown instead of air pump cards when there are none (M22). */
+	FText NoAirPumps;
 	TArray<FAquariaFeederView> Feeders;
+	/** Shown instead of feeder cards when there are none (M22). */
+	FText NoFeeders;
+	/**
+	 * What the player can buy for a kind the tank has none of (M22; AquariaEquipmentView::GetHeaterInstalls
+	 * and the like): every catalog model of the kind, "Install: Compact heater (40 coins)", with what
+	 * it would do here and how it comes set, its price and lock, or why it does not fit. Empty for a
+	 * kind the tank has (its part is swapped instead) and without a catalog. A filter is always
+	 * swapped, never installed.
+	 */
+	TArray<FAquariaEquipmentSwapView> HeaterInstalls;
+	TArray<FAquariaEquipmentSwapView> LightInstalls;
+	TArray<FAquariaEquipmentSwapView> AirPumpInstalls;
+	TArray<FAquariaEquipmentSwapView> FeederInstalls;
 	/** What needs attention, most serious first. */
 	TArray<FText> Warnings;
 
@@ -212,11 +235,11 @@ struct AQUARIA_API FAquariaEquipmentViewInput
 	const FAquariaSimTuning* Tuning = nullptr;
 	/** Definitions of the installed heaters, matched by model id (null entries skipped): they name them and give their care notes. */
 	TArray<const UAquariaHeaterDefinition*> HeaterModels;
-	/** The heaters the player can swap in (optional). */
+	/** The equipment the player can swap in, or install for a kind the tank has none of (optional). */
 	const UAquariaEquipmentCatalog* Catalog = nullptr;
 	/** The species living in the tank (null entries skipped): the setpoint is checked against their temperature ranges. */
 	TArray<const UAquariaSpeciesDefinition*> Species;
-	/** Why a catalog heater cannot go into this tank, by model id (AAquariaTankActor::CanFitHeater); absent when it fits. */
+	/** Why a catalog heater cannot go into this tank (in the installed one's place, or new), by model id (AAquariaTankActor::CanFitHeater); absent when it fits. */
 	TMap<FName, FText> HeaterFitProblems;
 	/** Aquascape items standing against the installed heater (AAquariaTankActor::GetItemsCrowdingHeater): each gets a warning. */
 	TArray<FText> ItemsCrowdingHeater;
@@ -360,6 +383,31 @@ namespace AquariaEquipmentView
 
 	/** "Off", "Always" or "At night" (the mode button's label). */
 	AQUARIA_API FText AirPumpModeLabel(EAquariaAirPumpMode Mode);
+
+	/**
+	 * The heaters the panel offers to install in a tank with none (M22): every catalog heater,
+	 * "Install: X", with what it would do here set to its DefaultSetpointC (within its dial), or why
+	 * it does not fit (FitProblems). Empty without a catalog and for a tank with a heater. Build puts
+	 * prices and locks on them; the HUD installs only those that fit.
+	 */
+	AQUARIA_API TArray<FAquariaEquipmentSwapView> GetHeaterInstalls(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning,
+		const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems);
+
+	/** The lights the panel offers to install in a tank with none (M22), on their DefaultOnHour..DefaultOffHour timer; as GetHeaterInstalls. */
+	AQUARIA_API TArray<FAquariaEquipmentSwapView> GetLightInstalls(const FAquariaTankState& Tank, const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems);
+
+	/** The air pumps the panel offers to install in a tank with none (M22), in the mode GetNewAirPumpMode gives; as GetHeaterInstalls. */
+	AQUARIA_API TArray<FAquariaEquipmentSwapView> GetAirPumpInstalls(const FAquariaTankState& Tank, const FAquariaSimTuning& Tuning,
+		const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems);
+
+	/** The feeders the panel offers to install in a tank with none (M22): full, switched off, at their default times and portion; as GetHeaterInstalls. */
+	AQUARIA_API TArray<FAquariaEquipmentSwapView> GetFeederInstalls(const FAquariaTankState& Tank, const UAquariaEquipmentCatalog* Catalog, const TMap<FName, FText>& FitProblems);
+
+	/**
+	 * The mode a newly installed air pump comes set to (M22): its model's DefaultMode, except in a
+	 * tank with an air-driven filter, which flows only on the pump's air: there it runs all the time.
+	 */
+	AQUARIA_API EAquariaAirPumpMode GetNewAirPumpMode(const UAquariaAirPumpDefinition& Model, const FAquariaTankState& Tank);
 
 	/**
 	 * The heaters the panel offers in a heater's place: the catalog's other heaters, each with what

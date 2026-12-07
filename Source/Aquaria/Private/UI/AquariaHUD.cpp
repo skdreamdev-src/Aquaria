@@ -250,6 +250,14 @@ void AAquariaHUD::CreateHudWidget()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->RehomeFish(FishId); }
 	};
+	Callbacks.InstallEquipment = [WeakThis](EAquariaEquipmentKind Kind, FName ModelId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->InstallEquipment(Kind, ModelId); }
+	};
+	Callbacks.RemoveEquipment = [WeakThis](const FGuid& EquipmentId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->RemoveEquipment(EquipmentId); }
+	};
 	Callbacks.CleanMedia = [WeakThis](const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->CleanMedia(FilterId, SlotId, Method); }
@@ -1103,6 +1111,112 @@ bool AAquariaHUD::RehomeFish(const FGuid& FishId)
 		SelectedFish.Invalidate();
 	}
 	ShowFeedback(FText::Format(LOCTEXT("Rehomed", "The {0} left for a new home. Fewer fish make less waste; what is already in the water stays."), MidSentence(Name)));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::InstallEquipment(EAquariaEquipmentKind Kind, FName ModelId)
+{
+	using namespace AquariaUIFormat;
+	AAquariaTankActor* Tank = GetViewedTank();
+	if (!Tank || !Tank->IsRunningInSimulation())
+	{
+		ShowFeedback(LOCTEXT("InstallNoTank", "Nothing installed: no running aquarium in view."));
+		return false;
+	}
+	FText Reason;
+	if (!Tank->InstallEquipment(Kind, ModelId, Reason))
+	{
+		ShowFeedback(Reason);
+		return false;
+	}
+	// How it came set, from the tank as it now is.
+	const FAquariaTankState* State = Tank->GetSimulationState();
+	const UAquariaEquipmentCatalog* Catalog = Tank->GetEquipmentCatalog();
+	const UAquariaEquipmentDefinition* Model = nullptr;
+	FText How;
+	switch (Kind)
+	{
+	case EAquariaEquipmentKind::Heater:
+		Model = Catalog ? Catalog->FindHeater(ModelId) : nullptr;
+		How = State && !State->Heaters.IsEmpty()
+			? FText::Format(LOCTEXT("InstalledHeaterHow", "set to {0} °C"), Compact(State->Heaters[0].SetpointC, 1))
+			: LOCTEXT("InstalledHeaterHowNone", "switched on");
+		break;
+	case EAquariaEquipmentKind::Light:
+		Model = Catalog ? Catalog->FindLight(ModelId) : nullptr;
+		How = State && !State->Lights.IsEmpty()
+			? FText::Format(LOCTEXT("InstalledLightHow", "on its timer from {0} to {1}"), AquariaPlantView::HourText(State->Lights[0].OnHour), AquariaPlantView::HourText(State->Lights[0].OffHour))
+			: LOCTEXT("InstalledLightHowNone", "on its timer");
+		break;
+	case EAquariaEquipmentKind::AirPump:
+	{
+		Model = Catalog ? Catalog->FindAirPump(ModelId) : nullptr;
+		const EAquariaAirPumpMode Mode = State && !State->AirPumps.IsEmpty() ? State->AirPumps[0].Mode : EAquariaAirPumpMode::Off;
+		How = Mode == EAquariaAirPumpMode::Always ? LOCTEXT("InstalledAirAlways", "set to run all the time")
+			: Mode == EAquariaAirPumpMode::LightsOff
+				? (State->Lights.ContainsByPredicate([](const FAquariaLightState& Light) { return Light.bPowered; })
+					? LOCTEXT("InstalledAirNight", "set to run while the lights are off")
+					: LOCTEXT("InstalledAirNightDark", "set to run while the lights are off, which with no light on is all the time"))
+			: LOCTEXT("InstalledAirOff", "switched off: choose when it runs on its card");
+		break;
+	}
+	default:
+		Model = Catalog ? Catalog->FindFeeder(ModelId) : nullptr;
+		How = LOCTEXT("InstalledFeederHow", "full and switched off: check its times, then switch it on");
+		break;
+	}
+	const FText Name = Model && !Model->DisplayName.IsEmpty() ? Model->DisplayName : NameFromId(ModelId);
+	const FText Message = FText::Format(LOCTEXT("Installed", "The {0} was installed, {1}. {2}"), MidSentence(Name), How, Model ? Model->Description : FText::GetEmpty());
+	ShowFeedback(AquariaPriceView::WithPaid(Message, Model ? Model->PriceCoins : 0));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::RemoveEquipment(const FGuid& EquipmentId)
+{
+	using namespace AquariaUIFormat;
+	AAquariaTankActor* Tank = GetViewedTank();
+	const FAquariaTankState* State = Tank && Tank->IsRunningInSimulation() ? Tank->GetSimulationState() : nullptr;
+	EAquariaEquipmentKind Kind = EAquariaEquipmentKind::Filter;
+	FText Name;
+	double Condition = 1.0;
+	bool bWears = true;
+	if (!State || !AquariaEquipmentViewImplHud::DescribeEquipment(*Tank, *State, EquipmentId, Kind, Name, Condition, bWears))
+	{
+		ShowFeedback(LOCTEXT("RemoveNotFound", "That part is not in the aquarium in view."));
+		return false;
+	}
+	FText Reason;
+	if (!Tank->RemoveEquipment(EquipmentId, Reason))
+	{
+		ShowFeedback(Reason);
+		return false;
+	}
+	// What follows, from the tank as it now is.
+	const FAquariaTankState* After = Tank->GetSimulationState();
+	FText Then;
+	switch (Kind)
+	{
+	case EAquariaEquipmentKind::Heater:
+		Then = !After || !After->Heaters.IsEmpty() ? FText::GetEmpty()
+			: After->HeatLossWPerK > 0.0 ? LOCTEXT("RemovedHeaterThen", "The water now drifts toward the room's temperature.")
+			: LOCTEXT("RemovedHeaterThenFixed", "This aquarium's temperature is held fixed, so the water keeps it.");
+		break;
+	case EAquariaEquipmentKind::Light:
+		Then = After && After->Lights.IsEmpty() ? LOCTEXT("RemovedLightThen", "The tank is dark: algae stop growing, and plants slowly shrink, shedding leaves that rot into ammonia.") : FText::GetEmpty();
+		break;
+	case EAquariaEquipmentKind::AirPump:
+		Then = After && After->AirPumps.IsEmpty() && After->Filters.ContainsByPredicate([](const FAquariaFilterState& Filter) { return Filter.IsAirDriven(); })
+			? LOCTEXT("RemovedAirThenFilter", "The sponge filter it drove has stopped: install an air pump or swap the filter.")
+			: FText::GetEmpty();
+		break;
+	default:
+		Then = After && After->Feeders.IsEmpty() ? LOCTEXT("RemovedFeederThen", "Feed the fish by hand.") : FText::GetEmpty();
+		break;
+	}
+	ShowFeedback(Then.IsEmpty() ? FText::Format(LOCTEXT("RemovedOnly", "The {0} was taken out."), MidSentence(Name))
+		: FText::Format(LOCTEXT("Removed", "The {0} was taken out. {1}"), MidSentence(Name), Then));
 	RefreshNow();
 	return true;
 }
@@ -2161,12 +2275,13 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 			EquipmentInput.HeaterModels.Add(Tank->FindHeaterDefinition(Heater.ModelId));
 		}
 		EquipmentInput.ItemsCrowdingHeater = Tank->GetItemsCrowdingHeater();
-		if (EquipmentInput.Catalog && !TankState->Heaters.IsEmpty())
+		// Why a model does not fit: in the installed part's place, or new in a tank with none (M22).
+		if (EquipmentInput.Catalog)
 		{
 			for (const UAquariaHeaterDefinition* Model : EquipmentInput.Catalog->GetHeaters())
 			{
 				FText Reason;
-				if (Model->GetEquipmentId() != TankState->Heaters[0].ModelId && !Tank->CanFitHeater(*Model, Reason))
+				if ((TankState->Heaters.IsEmpty() || Model->GetEquipmentId() != TankState->Heaters[0].ModelId) && !Tank->CanFitHeater(*Model, Reason))
 				{
 					EquipmentInput.HeaterFitProblems.Add(Model->GetEquipmentId(), Reason);
 				}
@@ -2181,23 +2296,23 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 			EquipmentInput.AirPumpModels.Add(Tank->FindAirPumpDefinition(Pump.ModelId));
 		}
 		EquipmentInput.ItemsCrowdingAirStone = Tank->GetItemsCrowdingAirStone();
-		if (EquipmentInput.Catalog && !TankState->Lights.IsEmpty())
+		if (EquipmentInput.Catalog)
 		{
 			for (const UAquariaLightDefinition* Model : EquipmentInput.Catalog->GetLights())
 			{
 				FText Reason;
-				if (Model->GetEquipmentId() != TankState->Lights[0].ModelId && !Tank->CanFitLight(*Model, Reason))
+				if ((TankState->Lights.IsEmpty() || Model->GetEquipmentId() != TankState->Lights[0].ModelId) && !Tank->CanFitLight(*Model, Reason))
 				{
 					EquipmentInput.LightFitProblems.Add(Model->GetEquipmentId(), Reason);
 				}
 			}
 		}
-		if (EquipmentInput.Catalog && !TankState->AirPumps.IsEmpty())
+		if (EquipmentInput.Catalog)
 		{
 			for (const UAquariaAirPumpDefinition* Model : EquipmentInput.Catalog->GetAirPumps())
 			{
 				FText Reason;
-				if (Model->GetEquipmentId() != TankState->AirPumps[0].ModelId && !Tank->CanFitAirPump(*Model, Reason))
+				if ((TankState->AirPumps.IsEmpty() || Model->GetEquipmentId() != TankState->AirPumps[0].ModelId) && !Tank->CanFitAirPump(*Model, Reason))
 				{
 					EquipmentInput.AirPumpFitProblems.Add(Model->GetEquipmentId(), Reason);
 				}
@@ -2207,12 +2322,12 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 		{
 			EquipmentInput.FeederModels.Add(Tank->FindFeederDefinition(Feeder.ModelId));
 		}
-		if (EquipmentInput.Catalog && !TankState->Feeders.IsEmpty())
+		if (EquipmentInput.Catalog)
 		{
 			for (const UAquariaFeederDefinition* Model : EquipmentInput.Catalog->GetFeeders())
 			{
 				FText Reason;
-				if (Model->GetEquipmentId() != TankState->Feeders[0].ModelId && !Tank->CanFitFeeder(*Model, Reason))
+				if ((TankState->Feeders.IsEmpty() || Model->GetEquipmentId() != TankState->Feeders[0].ModelId) && !Tank->CanFitFeeder(*Model, Reason))
 				{
 					EquipmentInput.FeederFitProblems.Add(Model->GetEquipmentId(), Reason);
 				}

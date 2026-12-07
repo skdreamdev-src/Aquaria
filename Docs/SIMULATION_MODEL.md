@@ -264,7 +264,7 @@ In the game, Replace puts in fresh media with the tank catalog's current values 
   - **SetHeaterSetpoint** turns the thermostat, kept on the heater's dial (18–32 °C). The panel turns it 0.5 °C a click; the HUD refuses a setting off the dial rather than clamping it, and says which fish a setting does not suit.
   - **SetHeaterPowered** switches the heater on or off. Off, it never heats and the water drifts toward the room. The panel asks the player to confirm switching it off.
   - **ReplaceHeater** puts a heater of another model in one's place. It keeps the heater's id, switch and setpoint (kept on the new dial) and starts a new energy meter. In the game, the tank swaps only to the catalog's heaters that fit (`AAquariaTankActor::CanFitHeater`: enough water above the substrate, clear of the filter's pipes and of the aquascape).
-  - A tank's setup installs its starting heater; a version 7 save takes the setup's heater on load. Installing a heater in a tank without one is not offered yet (Phase 5, with purchasing).
+  - A tank's setup installs its starting heater; a version 7 save takes the setup's heater on load. Since M22 a tank without a heater can have one installed, and its heater can be taken out (§7.15).
 - **Light actions** (M13). The equipment panel reaches them through `FAquariaSimulation` (`SetTankLightSchedule`, `SetTankLightPowered`, `ReplaceTankLight`). They refuse an unknown tank with a warning; an unknown light, hours off the clock or an unusable model return false. Either way nothing changes.
   - **SetLightSchedule** sets the timer's hours (each 0..24). The panel moves either end an hour a click (`TimerStepHours`), offering a step only if it gives the longer or shorter day its button promises and leaves the light on some hours (24:00 and 00:00 are the same hour). The HUD refuses hours off the clock and a timer that never lights the tank ("to darken it, switch it off"); setup validation warns about one. Its feedback gives the new day's length and, past 10 hours, says that a long day feeds algae.
   - **SetLightPowered** switches a light on or off. The panel asks the player to confirm switching it off: plants stop growing while the tank is dark.
@@ -272,7 +272,7 @@ In the game, Replace puts in fresh media with the tank catalog's current values 
 - **Air pump actions** (M13), through `SetTankAirPumpMode` and `ReplaceTankAirPump`, which refuse as the light actions do.
   - **SetAirPumpMode** chooses Off, Always or At night (while the lights are off). An invalid mode is refused (an installed pump with an invalid mode is set to Off). The panel highlights the mode in use and does not offer it again.
   - **ReplaceAirPump** puts another model in one's place, keeping its id and mode, with a new energy meter. In the game, the tank swaps only to air pumps whose stone fits inside the glass, 1 cm from the filter's pipes, the heater and the aquascape, with the pump's body 1 cm from the canister on the shelf (`AquariaAirPumpLayout`); a refusal names the cause.
-  - A tank's setup installs its starting light and air pump; a version 8 save takes the setup's on load. Adding or removing a light or air pump is not offered yet (Phase 5, with purchasing).
+  - A tank's setup installs its starting light and air pump; a version 8 save takes the setup's on load. Since M22 a tank without one can have one installed, and either can be taken out (§7.15).
 - **ReplaceFilter** (M14) puts a filter of another model in one's place, through `FAquariaSimulation::ReplaceTankFilter`, which refuses an unknown tank with a warning; an unknown filter or an unusable model returns false, changing nothing.
   - It keeps the filter's id, tank and switch. The pump is new (condition 1) with a new energy meter, and the media are the model's, new.
   - What the old media held (debris, a chemical medium's load) leaves the tank, recorded as removed by maintenance.
@@ -285,8 +285,16 @@ In the game, Replace puts in fresh media with the tank catalog's current values 
   - **SetFeederPowered** switches it on or off. Off, it gives no feedings and counts none missed.
   - **RefillFeeder** fills the hopper and returns what it added. In the game the food it adds is paid for (§7.11, M18).
   - **ReplaceFeeder** puts a feeder of another model in one's place, keeping its id, switch, the feeding hours it can give (the first ones, if it gives fewer a day) and the portion (brought into its range), with its own hopper full and a new record. In the game, the tank swaps only to the catalog's feeders whose drum fits on the back rim and keeps 1 cm from the light bar, the filter, the heater's cable and the air pump's airline (`AquariaFeederLayout`); a refusal names the cause. Swaps of other equipment are refused if they would come within 1 cm of the feeder.
-  - A tank's setup installs its starting feeder (the slice's is switched off, its hopper full); a version 10 save takes the setup's feeder on load. Adding or removing a feeder is not offered yet (Phase 5, with purchasing).
+  - A tank's setup installs its starting feeder (the slice's is switched off, its hopper full); a version 10 save takes the setup's feeder on load. Since M22 a tank without one can have one installed, and its feeder can be taken out (§7.15).
 - **ServiceEquipment** (M16) makes a worn or failed part as new (condition 1), through `FAquariaSimulation::ServiceTankEquipment`, which refuses an unknown tank with a warning; an unknown part, an air-driven filter (it has no pump: its air pump is serviced instead) and a light return false, changing nothing. A filter's flow and the air-driven filters' share of the air are worked out again at once. It touches nothing else: a filter keeps its media and bacteria, a heater its setting, a feeder its hopper and record. In the game, each card of a part that wears shows its condition, how long it has left at its present use and a service button ("Service pump", "Replace heater", "New diaphragm", "Clean drum"), offered below 99% (`AquariaWearView::AsNewCondition`); the HUD refuses a part that does not wear or is as new, and its feedback says what the service did. In the game a service is paid for at its model's service price (§7.11, M18). Swapping a part for another model (§6 above) also puts in a new one.
+- **InstallTankHeater / InstallTankLight / InstallTankAirPump / InstallTankFeeder / RemoveTankEquipment** (M22) add and remove parts, through `FAquariaSimulation`.
+  - An install puts in a part of a model with the given id and settings: a heater's setpoint (kept on its dial), a light's timer, an air pump's mode, or a feeder's hours, portion (kept in its range) and switch, with its hopper full. Its energy meter and record start at zero.
+  - It refuses, with a warning and changing nothing, an unknown tank, an invalid id, an id already used in the simulation, an unusable model (checked as a swap checks it, never clamped into use), and anything else the tank's validation refuses. The part is tried on a copy of the tank first.
+  - The simulation does not limit how many of a kind a tank holds; the game installs one of a kind only into a tank that has none (§7.15).
+  - The player's part replaces any the tank was still to take from its setup (an older save's, §6 above), so an install clears that kind's mark.
+  - `RemoveTankEquipment(TankId, EquipmentId)` takes out a heater, light, air pump or feeder and says which kind it was. It refuses, with a warning, an unknown tank or part, and a filter: a filter is swapped, never removed (ReplaceFilter, above).
+  - A removed feeder's hopper food goes with it. That food is outside the system's nitrogen until it is dropped, so removing it changes no balance.
+  - Adding or removing a light or an air pump changes when the air pumps run and so the air-driven filters' flow, which is worked out again at once. With its only pump gone, a sponge filter stops; the panel warns of this before the removal.
 - **RemoveDeadFish** (M9) takes every dead fish out of the tank. The nitrogen still in the bodies leaves the system (a ledger sink); the ammonia they already released stays in the water. The fish panel's "Remove dead fish" button and advice reach it through `FAquariaSimulation::RemoveDeadFish(TankId)`.
 - **AddTankFish / RemoveTankFish** (M21) stock and rehome fish.
   - `FAquariaSimulation::AddTankFish(TankId, SpeciesId, Count)` adds Count fish of a species in the tank's species table and returns their ids. Each has a new id no other fish, tank or part uses, its species' adult body mass, full health, no stress and hunger 0.5.
@@ -707,6 +715,43 @@ The slice tank's 226.8 L carry 152 cm by the rule. Its 12 neons, 6 corydoras and
 
 **Balancing note (M21).** Fish are cheap next to equipment: a part costs 15–160 coins, and a well-kept tank earns 26–47 coins a day at first. The stocking is meant to be limited by the water, not by the coins. What overstocking costs is the water quality and, through it, the daily income (§7.10).
 
+### 7.15 Installing and removing equipment (M22, placeholder prices)
+The equipment panel installs and removes parts in the tank in view. A tank holds at most one part of each kind in the game, and always its one filter.
+
+**Installing.** For a kind the tank has none of (heater, light, air pump, automatic feeder), the panel lists every model its equipment catalog offers, as "Install: {model} ({price})". The price is the one a swap to that model costs (§7.11).
+- A button is disabled, its tooltip saying why, when:
+  - the model is locked (§7.13);
+  - the funds do not cover it;
+  - it would not fit, by the same checks as a swap (§6): the heater against the glass and the other parts, the light's span, the air stone's room, the feeder's place on the rim.
+- Its tooltip says what the part will do in this tank and how it comes set, from its model's content defaults:
+  - a heater at its `DefaultSetpointC` (25 °C), switched on, with how close it would keep the water to that here;
+  - a light on its timer from `DefaultOnHour` to `DefaultOffHour` (10:00 to 20:00);
+  - an air pump in its model's `DefaultMode`. Both catalog pumps run while the lights are off: oxygen at night, and the CO2 left for the plants by day (in a tank with no light switched on, that is all the time, and the tooltip says so). Beside an air-driven filter, a new pump runs all the time instead, so the filter flows day and night (`AquariaEquipmentView::GetNewAirPumpMode`);
+  - a feeder full and switched off, at its default times and portion, so it feeds only once the player has checked them and switched it on.
+- `AAquariaTankActor::InstallEquipment` checks again, refusing with the reason: a tank that already has one of the kind, a model the catalog does not offer, a lock, the funds or the fit. A filter is never installed.
+- An install is charged as one purchase, named after the model. The part goes in at once with a new id and is drawn; a heater or an air stone in the water is in the fish's way. The HUD says what came in, how it was set and what was paid.
+
+**Removing.** The heater, light, air pump and feeder cards each have a remove button ("Remove the heater", and so on), which asks for a confirmation. Its tooltip says what the tank loses:
+- without a heater, the water follows the room, between about its coolest and warmest, and the tooltip names the species that is too cold for (a tank whose temperature is held fixed keeps it);
+- without a light, the tank is dark: algae stop growing, and plants slowly shrink, shedding leaves that rot into ammonia. A pump that runs while the lights are off then runs all the time;
+- without an air pump, the surface trades gas only as the filter stirs it, or an air-driven filter stops;
+- without a feeder, the fish are fed by hand, and the food in its hopper goes with it.
+
+A removed part is gone, with nothing refunded, and the kind's install offers take its card's place. The filter is never removed: every tank keeps one, swapped for another model.
+
+**Saves.** There is no new state. A tank saves the parts it has (version 15), so a removed part stays removed after a load, and an installed one keeps its id and settings.
+
+The prices (placeholders, as for swaps):
+
+| Kind | Models and prices |
+|---|---|
+| Heater | Compact 50 W 25, 100 W 30, 200 W 40, 300 W 50 |
+| Light | Basic LED bar 40, Planted LED bar 90, High-output LED bar 160 |
+| Air pump | Small 20, 150 L/h 35 |
+| Automatic feeder | Automatic feeder 30, Large automatic feeder 50 |
+
+**Balancing note (M22).** Removing earns nothing: there are no running costs to save (energy is metered, not billed, §8), and a part taken out costs its full price to put back. It is for a player who wants another setup, such as no air pump by day for a planted tank's CO2, or hand feeding.
+
 ## 8. Simplifications (intentional, gameplay-first)
 - The tank is well mixed, and there is no settling of particulates onto the substrate. Shed plant leaves are the exception: they settle as litter, which is not drawn, not cleanable yet (substrate vacuuming arrives with maintenance) and not removed by water changes.
 - Food is eaten instantly when offered: the simulation decides at the moment of feeding which fish eat how much. The visible pellets and the fish chasing them (M2) only show that outcome and never change the simulation.
@@ -741,6 +786,10 @@ The slice tank's 226.8 L carry 152 cm by the rule. Its 12 neons, 6 corydoras and
     - They are bought only for the tank in view, as many as it has room for.
     - A rehomed fish earns nothing, and only a healthy one (80% or more) can go.
     - Stocking is a length-per-litre rule of thumb, guidance only. It ignores body shape, filtration, plants and swimming zones, and nothing in the simulation reads it.
+  - Installing and removing equipment (M22):
+    - A tank in the game holds one part of each kind, and always its one filter. The simulation would take more, but the layouts draw only the first of a kind.
+    - A part goes in at once, with no wiring, placing or setup. It comes set to its model's defaults, which the player then changes on its card.
+    - A removed part is gone with nothing refunded. There is no inventory: it cannot be kept, sold or moved to another tank. A feeder's hopper food goes with it.
 - Decomposition doesn't depend on oxygen.
 - Algae (M8) are two pools, a film and floating algae, with no species (no hair algae, diatoms or cyanobacteria). They depend on light, nitrogen and plant competition only: no temperature effect, no phosphate, no CO2. Film capacity scales with the water's volume, not the glass area. There is no UV clarifier, blackout or algae-eating fish yet (UV arrives with more equipment in Phase 4). Since M13 the light's timer is a player lever: algae grow only while the light is on. The film is drawn as a green tint on the side glass and back panel, and floating algae as a green water surface (quantized to 2%). The blockout tank has no front pane, so the view into the tank is never tinted. This is unverified on screen: rendering needs a GPU machine.
 
@@ -791,13 +840,13 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
 ## 9. Deferred, and where it lands
 - Chemical media: done in M11 (activated carbon and zeolite, saturation, exhaustion warnings, replacement, swapping media of the same process), with the limits listed in §8.
 - Plants: done in M7 (growth, light schedule, nitrogen uptake including nitrate, oxygen, shedding, trimming), with the limits listed in §8. Algae: done in M8 (film and floating algae, plant competition, scrubbing, green water), with the limits listed in §8. Fish health and stress: done in M9, with the limits listed in §8. Alkalinity, CO2 and pH: done in M10 (the KH buffer used up by nitrification, CO2 from respiration, plants and the air, pH solved from both, buffer dosing), with the limits listed in §8. CO2 injection, general hardness and water conditioners: Phase 4 equipment and content.
-- Heater and room temperature: done in M12 (thermostat, room cycle, pump heat, setpoint, switch and swaps, the equipment panel), with the limits listed in §8. Installing a heater in a tank without one, several heaters per tank in the game, and cooling: Phase 5 with purchasing and equipment content. Lights and air pumps: done in M13 (timers, switch, modes, swaps, energy, the equipment panel and advice), with the limits listed in §8. Filter types: done in M14 (canister, internal, hang-on-back and air-driven sponge filters, surface agitation, swapping a filter with its bacteria), with the limits listed in §8. An automatic feeder: done in M15 (feeding times, portion, hopper, switch, swaps, the equipment panel and advice), with the limits listed in §8. Equipment wear: done in M16 (filter pumps, heaters, air pumps and feeder drums wear with use and fail, services, the panels' condition rows and warnings), with the limits listed in §8. Services and replacements are paid for since M18. Random faults may follow if playtests want surprises.
+- Heater and room temperature: done in M12 (thermostat, room cycle, pump heat, setpoint, switch and swaps, the equipment panel), with the limits listed in §8. Installing a heater in a tank without one: done in M22. Several heaters per tank in the game, and cooling: later equipment content. Lights and air pumps: done in M13 (timers, switch, modes, swaps, energy, the equipment panel and advice), with the limits listed in §8. Filter types: done in M14 (canister, internal, hang-on-back and air-driven sponge filters, surface agitation, swapping a filter with its bacteria), with the limits listed in §8. An automatic feeder: done in M15 (feeding times, portion, hopper, switch, swaps, the equipment panel and advice), with the limits listed in §8. Equipment wear: done in M16 (filter pumps, heaters, air pumps and feeder drums wear with use and fail, services, the panels' condition rows and warnings), with the limits listed in §8. Services and replacements are paid for since M18. Random faults may follow if playtests want surprises.
 - Economy: the coins, reputation, daily income from care and the finance panel are done in M17, and prices and spending in M18, with the limits listed in §8. The rest of Phase 5:
   - M19: objectives, done (§7.12), with the limits listed in §8;
   - M20: unlocks and the species encyclopedia, done (§7.13), with the limits listed in §8;
   - M21: buying and rehoming fish, done (§7.14), with the limits listed in §8;
-  - M22: adding and removing equipment (an equipment store), next;
-  - M23: tank sizes and formats.
+  - M22: installing and removing equipment, done (§7.15), with the limits listed in §8;
+  - M23: tank sizes and formats, next.
 - Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
 - Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
 
@@ -931,4 +980,14 @@ Additional tests:
     - `Aquaria.World.BuyingFish`: buying from the HUD (paid, recorded, swimming); every refusal; rehoming; save and load; the room; the school started again when full.
   - Content: `Aquaria.Content.ImportedAssetsMatchJson` (the prices against the JSON) and `Aquaria.Content.DefinitionValidation` (a price out of range).
   - Saves: no new state. Bought fish are saved like any other fish (version 15).
+- Installing and removing equipment (M22):
+  - Simulation:
+    - `Aquaria.Sim.Equipment.InstallAndRemove`: installs of each kind with their settings (a setpoint kept on the dial); refusals (unknown tank, invalid or used id, unusable models of each kind); a tank still to take parts from its setup taking the player's instead; a filter never removed; an unknown part or tank; a removed part's id usable again; a feeder's removal leaving the system's nitrogen unchanged; the tank still valid and stepping.
+    - `Aquaria.Sim.Equipment.AirFollows`: a sponge filter's flow following its pump in and out, and a pump that runs while the lights are off following the light's removal.
+  - In the game:
+    - `Aquaria.UI.Panels.EquipmentInstall`: the install offers of each kind in a bare tank, their labels, prices, affordability, locks, fit problems and texts; a night pump's text in a dark and a lit tank; a new pump's mode beside a sponge filter; the remove tips of each kind.
+    - `Aquaria.UI.Hud.EquipmentInstallAndRemove`: the install buttons and their actions, a button disabled when unaffordable, and the remove button's confirmation, armed again for another part when clicked after it.
+    - `Aquaria.World.InstallingEquipment`: removing and installing each kind from the HUD (paid, recorded, drawn, in the fish's way); the refusals, an unaffordable install among them; a locked model; save and load with a part removed and with one installed; beside a sponge filter, its pump's removal stopping it and a new pump, set to run all the time, starting it again.
+  - Content: `Aquaria.Content.ImportedEquipmentMatchesJson` (the air pumps' default mode against the JSON).
+  - Saves: no new state (version 15).
 - Algae (M8), `Aquaria.Sim.Algae.*`: growth needs light and nitrogen; plants compete; capacity, seed and die-off; nitrogen balance with algae growing, dying and scrubbed; scrubbing; floating algae pass the filter, are diluted by water changes and cloud the water; tuning validation. `Aquaria.Scenario.SliceTankAlgae` gives the figures above. In the game: `Aquaria.UI.Panels.AlgaeView` (the algae panel and the water panel's clarity cause), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget, chip and scrub action), `Aquaria.World.Plants` (algae drawn on load, scrubbing through the HUD) and `Aquaria.Save.*` (version 4 saves algae; version 3 saves load with clean glass).

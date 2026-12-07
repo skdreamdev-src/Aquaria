@@ -5782,4 +5782,200 @@ bool FAquariaBuyingFishWorldTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// M22: taking parts out and buying new ones through the HUD, as the tank draws them and as a save keeps them.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaInstallingEquipmentWorldTest, "Aquaria.World.InstallingEquipment", AquariaTest::Flags)
+
+bool FAquariaInstallingEquipmentWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSaveSubsystem* Saves = World.Get()->GetSubsystem<UAquariaSaveSubsystem>();
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SaveTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	if (!Simulation || !TestNotNull(TEXT("The game world has the save subsystem"), Saves))
+	{
+		World.End(*this);
+		return false;
+	}
+	Saves->SetDirectoryOverride(Directory);
+
+	// The test catalog: the 100 W heater costs 40 coins, the 300 W one asks for reputation 50, and
+	// the small air pump comes set to run at night.
+	const FContent Content;
+	const AquariaTest::FTestEquipment& Equipment = Content.Scape.Equipment;
+	Equipment.Medium->PriceCoins = 40;
+	Equipment.Long->Unlock.MinReputation = 50.0;
+	Equipment.SmallAirPump->DefaultMode = EAquariaAirPumpMode::LightsOff;
+
+	const FTransform Transform(FVector(0.0, 0.0, 81.0));
+	AAquariaTankActor* Tank = World.Get()->SpawnActorDeferred<AAquariaTankActor>(AAquariaTankActor::StaticClass(), Transform);
+	if (!TestNotNull(TEXT("The tank spawns"), Tank))
+	{
+		World.End(*this);
+		return false;
+	}
+	Tank->Setup = AquariaTest::MakeSetup(Content.Small.Get(), Content.Large.Get(), Content.Scape);
+	Tank->GetFilter()->FilterModel = Content.Filter.Get();
+	Tank->FinishSpawning(Transform);
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()) || !TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	Controller->Possess(Pawn);
+	UAquariaFishSchoolComponent* School = Tank->GetFishSchool();
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud) || !TestTrue(TEXT("The fish school runs"), School && School->IsRunning()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	auto Feedback = [&]() { Hud->RefreshNow(); return Hud->GetHudState().Feedback.ToString(); };
+	auto TankState = [&]() { return Simulation->FindTank(TankId); };
+	auto Drawn = [](const UInstancedStaticMeshComponent* Mesh) { return Mesh ? Mesh->GetInstanceCount() : -1; };
+	const FAquariaTankState* Start = TankState();
+	if (!TestTrue(TEXT("The setup gives the tank one of each part"), Start && Start->Filters.Num() == 1 && Start->Heaters.Num() == 1 && Start->Lights.Num() == 1
+		&& Start->AirPumps.Num() == 1 && Start->Feeders.Num() == 1))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid FilterId = Start->Filters[0].FilterId;
+	const FGuid HeaterId = Start->Heaters[0].HeaterId;
+	const FGuid LightId = Start->Lights[0].LightId;
+	const FGuid PumpId = Start->AirPumps[0].AirPumpId;
+	const FGuid FeederId = Start->Feeders[0].FeederId;
+	TestTrue(TEXT("...each drawn"), Drawn(Tank->GetHeaterPartsMesh()) == 5 && Drawn(Tank->GetLightPartsMesh()) == 1 && Drawn(Tank->GetAirPumpPartsMesh()) > 0 && Drawn(Tank->GetFeederPartsMesh()) > 0);
+
+	// Refused: a second part of a kind, a filter either way, each saying why.
+	TestFalse(TEXT("A second heater is not installed"), Hud->InstallEquipment(EAquariaEquipmentKind::Heater, Equipment.Medium->GetEquipmentId()));
+	TestEqual(TEXT("...saying to swap instead"), Feedback(), FString(TEXT("This tank already has a heater: swap it for another model instead.")));
+	TestFalse(TEXT("A filter is not installed"), Hud->InstallEquipment(EAquariaEquipmentKind::Filter, Content.Filter->GetModelId()));
+	TestEqual(TEXT("...saying so"), Feedback(), FString(TEXT("A filter is not added: every tank keeps its one filter. Swap it for another model instead.")));
+	TestFalse(TEXT("The filter is not removed"), Hud->RemoveEquipment(FilterId));
+	TestEqual(TEXT("...saying so"), Feedback(), FString(TEXT("The filter stays: every tank needs one. Swap it for another model instead.")));
+	TestFalse(TEXT("An unknown part is not removed"), Hud->RemoveEquipment(FGuid::NewGuid()));
+	TestEqual(TEXT("...saying so"), Feedback(), FString(TEXT("That part is not in the aquarium in view.")));
+
+	// The heater taken out: free, gone from the tank, the view and the fish's way.
+	const double StartingFunds = Simulation->GetEconomy().Funds;
+	const int32 Transactions = Simulation->GetEconomy().Transactions.Num();
+	const int32 Obstacles = School->GetSchool().GetObstacles().Num();
+	TestTrue(TEXT("The heater is taken out"), Hud->RemoveEquipment(HeaterId));
+	TestEqual(TEXT("...said, with what follows"), Feedback(), FString(TEXT("The test heater 200 W was taken out. The water now drifts toward the room's temperature.")));
+	TestTrue(TEXT("...gone from the tank, with nothing paid or refunded"), TankState()->Heaters.IsEmpty() && Simulation->GetEconomy().Funds == StartingFunds
+		&& Simulation->GetEconomy().Transactions.Num() == Transactions);
+	TestTrue(TEXT("...no longer drawn, nor in the fish's way"), Drawn(Tank->GetHeaterPartsMesh()) == 0 && Tank->GetInstalledHeaterModel() == nullptr
+		&& School->GetSchool().GetObstacles().Num() < Obstacles);
+	{
+		const FAquariaEquipmentView& Panel = Hud->GetHudState().Equipment;
+		const FAquariaEquipmentSwapView* Offer = Panel.HeaterInstalls.FindByPredicate([&Equipment](const FAquariaEquipmentSwapView& Each) { return Each.ModelId == Equipment.Medium->GetEquipmentId(); });
+		TestTrue(TEXT("The equipment panel offers the catalog's heaters to install"), Panel.HeaterInstalls.Num() == 4 && Offer && Offer->bFits
+			&& Offer->Label.ToString() == TEXT("Install: Test heater 100 W (40 coins)"));
+	}
+
+	// A locked heater is not sold; the 100 W one is: paid, set to its default, drawn.
+	TestFalse(TEXT("A locked heater is not installed"), Hud->InstallEquipment(EAquariaEquipmentKind::Heater, Equipment.Long->GetEquipmentId()));
+	TestEqual(TEXT("...saying what unlocks it"), Feedback(), FString(TEXT("Test heater 300 W is locked. Unlocks at reputation 50 (your best so far: 20).")));
+	TestTrue(TEXT("The 100 W heater is installed"), Hud->InstallEquipment(EAquariaEquipmentKind::Heater, Equipment.Medium->GetEquipmentId()));
+	TestEqual(TEXT("...said, with how it came and what was paid"), Feedback(), FString(TEXT("The test heater 100 W was installed, set to 25 °C. A test heater. Paid 40 coins.")));
+	const FAquariaHeaterState* NewHeater = TankState()->Heaters.Num() == 1 ? &TankState()->Heaters[0] : nullptr;
+	TestTrue(TEXT("...a new heater of its model, at its default setpoint, switched on"), NewHeater && NewHeater->ModelId == Equipment.Medium->GetEquipmentId()
+		&& NewHeater->SetpointC == Equipment.Medium->DefaultSetpointC && NewHeater->bPowered && NewHeater->HeaterId != HeaterId && NewHeater->Condition == 1.0);
+	TestTrue(TEXT("...paid for: a purchase in the ledger"), Simulation->GetEconomy().Funds == StartingFunds - 40.0 && Simulation->GetEconomy().Transactions.Last().Kind == EAquariaTransactionKind::Purchase
+		&& Simulation->GetEconomy().Transactions.Last().Label == TEXT("Test heater 100 W"));
+	TestTrue(TEXT("...drawn, and in the fish's way again"), Drawn(Tank->GetHeaterPartsMesh()) == 5 && Tank->GetInstalledHeaterModel() == Equipment.Medium.Get()
+		&& School->GetSchool().GetObstacles().Num() == Obstacles);
+
+	// The light: the tank goes dark; another comes on its default timer.
+	TestTrue(TEXT("The light is taken out"), Hud->RemoveEquipment(LightId));
+	TestEqual(TEXT("...said"), Feedback(), FString(TEXT("The test light 1 was taken out. The tank is dark: algae stop growing, and plants slowly shrink, shedding leaves that rot into ammonia.")));
+	TestTrue(TEXT("...not drawn, and nothing lights the tank"), Drawn(Tank->GetLightPartsMesh()) == 0 && TankState()->Lights.IsEmpty() && FAquariaTankSimulator::GetLightHoursPerDay(*TankState()) == 0.0);
+	TestTrue(TEXT("The basic light is installed"), Hud->InstallEquipment(EAquariaEquipmentKind::Light, Equipment.BasicLight->GetEquipmentId()));
+	TestEqual(TEXT("...on its timer"), Feedback(), FString(TEXT("The test light 0.6 was installed, on its timer from 10:00 to 20:00. A test light.")));
+	TestTrue(TEXT("...drawn"), Drawn(Tank->GetLightPartsMesh()) == 1 && Tank->GetInstalledLightModel() == Equipment.BasicLight.Get());
+
+	// The air pump: a new one comes in its model's mode.
+	TestTrue(TEXT("The air pump is taken out"), Hud->RemoveEquipment(PumpId) && TankState()->AirPumps.IsEmpty() && Drawn(Tank->GetAirPumpPartsMesh()) == 0);
+	TestEqual(TEXT("...said"), Feedback(), FString(TEXT("The test air pump 150 L/h was taken out.")));
+	TestTrue(TEXT("The small air pump is installed"), Hud->InstallEquipment(EAquariaEquipmentKind::AirPump, Equipment.SmallAirPump->GetEquipmentId()));
+	TestTrue(FString::Printf(TEXT("...set to run at night, as its model comes (%s)"), *Feedback()), Feedback().StartsWith(TEXT("The test air pump 60 L/h was installed, set to run while the lights are off."))
+		&& TankState()->AirPumps.Num() == 1 && TankState()->AirPumps[0].Mode == EAquariaAirPumpMode::LightsOff && Drawn(Tank->GetAirPumpPartsMesh()) > 0);
+
+	// The feeder: its food goes with it, and the system's nitrogen is unchanged.
+	const double SystemN = TankState()->GetSystemNitrogenMgN();
+	TestTrue(TEXT("The feeder is taken out"), Hud->RemoveEquipment(FeederId));
+	TestEqual(TEXT("...said"), Feedback(), FString(TEXT("The test feeder 10 g was taken out. Feed the fish by hand.")));
+	TestTrue(TEXT("...gone and not drawn; food by hand falls where it always did"), TankState()->Feeders.IsEmpty() && Drawn(Tank->GetFeederPartsMesh()) == 0
+		&& Tank->GetFeederDropPointLocal().Equals(Tank->GetFeedingPointLocal()));
+	TestEqual(TEXT("...the system's nitrogen unchanged (hopper food is dry food outside the water)"), TankState()->GetSystemNitrogenMgN(), SystemN, 1e-9);
+
+	// Saved without a feeder: the save keeps it so (the setup's is not given back).
+	FAquariaSaveResult Saved;
+	TestTrue(TEXT("The game is saved"), Saves->SaveGame(TEXT("no_feeder"), Saved));
+	TestTrue(TEXT("The large feeder is installed"), Hud->InstallEquipment(EAquariaEquipmentKind::Feeder, Equipment.LargeFeeder->GetEquipmentId()));
+	TestEqual(TEXT("...full and switched off"), Feedback(), FString(TEXT("The test feeder 30 g was installed, full and switched off: check its times, then switch it on. A test feeder.")));
+	const FAquariaFeederState* NewFeeder = TankState()->Feeders.Num() == 1 ? &TankState()->Feeders[0] : nullptr;
+	TestTrue(TEXT("...full, off, at its default times and portion"), NewFeeder && NewFeeder->FoodInHopperMg == 30000.0 && !NewFeeder->bPowered
+		&& NewFeeder->FeedingHours == TArray<double>({ 11.0, 18.0 }) && NewFeeder->PortionMg == 600.0 && Drawn(Tank->GetFeederPartsMesh()) > 0);
+	const FGuid NewFeederId = NewFeeder ? NewFeeder->FeederId : FGuid();
+	FAquariaLoadResult Loaded;
+	TestTrue(TEXT("The save without a feeder loads"), Saves->LoadGame(TEXT("no_feeder"), Loaded));
+	TestTrue(TEXT("...and the tank has none, drawn so"), TankState() && TankState()->Feeders.IsEmpty() && !TankState()->bFeedersFromSetup && Drawn(Tank->GetFeederPartsMesh()) == 0);
+	TestTrue(TEXT("...with the parts bought before it was saved"), TankState() && TankState()->Heaters.Num() == 1 && TankState()->Heaters[0].ModelId == Equipment.Medium->GetEquipmentId()
+		&& TankState()->Lights.Num() == 1 && TankState()->Lights[0].ModelId == Equipment.BasicLight->GetEquipmentId() && Drawn(Tank->GetHeaterPartsMesh()) == 5);
+	TestTrue(TEXT("A feeder is installed again"), Hud->InstallEquipment(EAquariaEquipmentKind::Feeder, Equipment.LargeFeeder->GetEquipmentId()));
+	const FGuid AgainId = TankState()->Feeders.Num() == 1 ? TankState()->Feeders[0].FeederId : FGuid();
+	TestTrue(TEXT("The game is saved with it"), Saves->SaveGame(TEXT("with_feeder"), Saved));
+	TestTrue(TEXT("...and loads with it"), Saves->LoadGame(TEXT("with_feeder"), Loaded) && TankState()->Feeders.Num() == 1 && TankState()->Feeders[0].FeederId == AgainId
+		&& AgainId != NewFeederId && Drawn(Tank->GetFeederPartsMesh()) > 0);
+
+	// Beside a sponge filter: taking out its only air pump stops it, and a new pump comes set to run
+	// all the time (though the small one's model comes set for the night), so the filter flows again.
+	const TStrongObjectPtr<UAquariaFilterModelDefinition> SpongeFilter = AquariaTest::MakeFilterModelOfType(EAquariaFilterType::Sponge);
+	Equipment.Catalog->Filters.Add(SpongeFilter.Get());
+	FText Reason;
+	TestTrue(FString::Printf(TEXT("The sponge filter is swapped in (%s)"), *Reason.ToString()), Tank->ReplaceFilter(SpongeFilter->GetModelId(), Reason) && TankState()->Filters[0].IsAirDriven());
+	TestTrue(TEXT("The air pump driving it is taken out"), TankState()->AirPumps.Num() == 1 && Hud->RemoveEquipment(TankState()->AirPumps[0].AirPumpId));
+	TestEqual(TEXT("...saying the filter stopped"), Feedback(), FString(TEXT("The test air pump 60 L/h was taken out. The sponge filter it drove has stopped: install an air pump or swap the filter.")));
+	TestEqual(TEXT("...which it has"), TankState()->Filters[0].CurrentFlowLph, 0.0);
+	{
+		Hud->RefreshNow();
+		const FAquariaFilterView* Card = Hud->GetHudState().Filtration.FindFilter(FilterId);
+		TestTrue(FString::Printf(TEXT("The filter's card says to install an air pump (%s)"), Card ? *Card->Maintenance.ToString() : TEXT("missing")),
+			Card && Card->Maintenance.ToString().Contains(TEXT("install an air pump (Equipment panel)")));
+		const FAquariaEquipmentSwapView* Offer = Hud->GetHudState().Equipment.AirPumpInstalls.FindByPredicate([&](const FAquariaEquipmentSwapView& View) { return View.ModelId == Equipment.SmallAirPump->GetEquipmentId(); });
+		TestTrue(TEXT("...and the equipment panel offers one that fits beside the sponge"), Offer && Offer->bFits && Offer->Price.bAffordable && !Offer->bLocked);
+	}
+	TestTrue(TEXT("A new air pump is installed"), Hud->InstallEquipment(EAquariaEquipmentKind::AirPump, Equipment.SmallAirPump->GetEquipmentId()));
+	TestTrue(FString::Printf(TEXT("...set to run all the time (%s)"), *Feedback()), Feedback().StartsWith(TEXT("The test air pump 60 L/h was installed, set to run all the time."))
+		&& TankState()->AirPumps.Num() == 1 && TankState()->AirPumps[0].Mode == EAquariaAirPumpMode::Always);
+	TestTrue(FString::Printf(TEXT("...and the sponge filter flows again (%.1f L/h)"), TankState()->Filters[0].CurrentFlowLph), TankState()->Filters[0].CurrentFlowLph > 0.0);
+
+	// Short of coins: an install the funds do not cover is refused, and nothing changes.
+	TestTrue(TEXT("The heater is taken out again"), TankState()->Heaters.Num() == 1 && Hud->RemoveEquipment(TankState()->Heaters[0].HeaterId));
+	TestTrue(TEXT("Spending down to 10 coins"), Simulation->Buy(AquariaPriceView::MakeCharge(EAquariaTransactionKind::Purchase, FText::FromString(TEXT("Test spend")), Simulation->GetEconomy().Funds - 10.0, TankId),
+		[]() { return true; }) == EAquariaPurchaseResult::Done && Simulation->GetEconomy().Funds == 10.0);
+	{
+		Hud->RefreshNow();
+		const FAquariaEquipmentSwapView* Offer = Hud->GetHudState().Equipment.HeaterInstalls.FindByPredicate([&](const FAquariaEquipmentSwapView& View) { return View.ModelId == Equipment.Medium->GetEquipmentId(); });
+		TestTrue(TEXT("The panel shows the 40-coin heater as unaffordable"), Offer && !Offer->Price.bAffordable);
+	}
+	TestFalse(TEXT("A heater the funds do not cover is not installed"), Hud->InstallEquipment(EAquariaEquipmentKind::Heater, Equipment.Medium->GetEquipmentId()));
+	TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Feedback()), Feedback().Contains(TEXT("Test heater 100 W costs 40 coins: you have 10 coins.")));
+	TestTrue(TEXT("...and nothing changes"), TankState()->Heaters.IsEmpty() && Simulation->GetEconomy().Funds == 10.0 && Drawn(Tank->GetHeaterPartsMesh()) == 0
+		&& Simulation->GetEconomy().Transactions.Last().Label == TEXT("Test spend"));
+	World.End(*this);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

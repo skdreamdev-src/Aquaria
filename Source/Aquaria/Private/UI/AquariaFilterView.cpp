@@ -567,7 +567,7 @@ FAquariaFiltrationView AquariaFilterView::Build(const FAquariaFiltrationViewInpu
 		else if (bNoAir)
 		{
 			Card.Maintenance = Tank.AirPumps.IsEmpty()
-				? LOCTEXT("MaintenanceNoPump", "Without an air pump this filter does nothing: swap it for a filter with its own pump.")
+				? LOCTEXT("MaintenanceNoPump", "Without an air pump this filter does nothing: install an air pump (Equipment panel), or swap it for a filter with its own pump.")
 				: LOCTEXT("MaintenanceNoAir", "Run the air pump (Equipment panel): a sponge filter filters only while air flows, and its bacteria starve without flow.");
 		}
 		else if (Load >= CloggingLoad)

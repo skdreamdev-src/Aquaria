@@ -239,6 +239,16 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	static bool FindEquipmentKind(const FAquariaTankState& Tank, const FGuid& EquipmentId, EAquariaEquipmentKind& OutKind);
 
 	/**
+	 * Takes a heater, light, air pump or feeder out of the tank (M22: the player removed it). Its
+	 * energy and feeding tallies go with it. A feeder's hopper food goes too: dry food outside the
+	 * water, never part of the system's nitrogen. The air-driven filters take the air and light
+	 * left at once (default tuning; the host refreshes them with its own). Returns false, changing
+	 * nothing, for an id the tank does not have and for a filter: a tank keeps its filter, which is
+	 * swapped (ReplaceFilter), not removed. OutKind, when given, gets what the id is (also when refused).
+	 */
+	static bool RemoveEquipment(FAquariaTankState& Tank, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind = nullptr);
+
+	/**
 	 * True when Model is usable: a model id, a hopper within (0, MaxHopperCapacityMg], portions
 	 * with 0 < MinPortionMg <= MaxPortionMg <= MaxPortionLimitMg and 1..MaxFeedingsLimit feedings a
 	 * day. Otherwise appends one message per problem, each starting with Where.

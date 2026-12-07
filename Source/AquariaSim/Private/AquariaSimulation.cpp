@@ -956,6 +956,102 @@ bool FAquariaSimulation::ReplaceTankFeeder(const FGuid& TankId, const FGuid& Fee
 	return FAquariaTankSimulator::ReplaceFeeder(*Tank, FeederId, Model);
 }
 
+bool FAquariaSimulation::InstallTankPart(const FGuid& TankId, const FGuid& PartId, TArray<FString> ModelErrors, TFunctionRef<void(FAquariaTankState&)> Install, const TCHAR* Caller)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("%s: tank %s is not registered."), Caller, *TankId.ToString());
+		return false;
+	}
+	// The model is checked before Install, which would clamp its values into use.
+	TArray<FString> Errors = MoveTemp(ModelErrors);
+	if (!Errors.IsEmpty())
+	{
+		for (const FString& Error : Errors)
+		{
+			UE_LOG(LogAquariaSim, Warning, TEXT("%s: %s"), Caller, *Error);
+		}
+		return false;
+	}
+	if (!PartId.IsValid())
+	{
+		Errors.Add(TEXT("the new part needs a valid id."));
+	}
+	else if (IsIdInUse(PartId))
+	{
+		Errors.Add(FString::Printf(TEXT("id %s is already used in this simulation."), *PartId.ToString()));
+	}
+	FAquariaTankState Candidate = *Tank;
+	Install(Candidate);
+	AquariaStateValidation::ValidateTank(Candidate, Errors);
+	if (!Errors.IsEmpty())
+	{
+		for (const FString& Error : Errors)
+		{
+			UE_LOG(LogAquariaSim, Warning, TEXT("%s: %s"), Caller, *Error);
+		}
+		return false;
+	}
+	*Tank = MoveTemp(Candidate);
+	return AquariaSimulationImpl::RefreshAirDriven(*Tank, Tuning, true);
+}
+
+bool FAquariaSimulation::InstallTankHeater(const FGuid& TankId, const FAquariaHeaterSpec& Model, const FGuid& HeaterId, double SetpointC)
+{
+	TArray<FString> ModelErrors;
+	FAquariaTankSimulator::IsUsableHeater(Model, TEXT("The new heater"), ModelErrors);
+	return InstallTankPart(TankId, HeaterId, MoveTemp(ModelErrors), [&](FAquariaTankState& Tank)
+		{
+			Tank.bHeatersFromSetup = false;
+			FAquariaTankSimulator::InstallHeater(Tank, Model, HeaterId, SetpointC);
+		}, TEXT("InstallTankHeater"));
+}
+
+bool FAquariaSimulation::InstallTankLight(const FGuid& TankId, const FAquariaLightSpec& Model, const FGuid& LightId, double OnHour, double OffHour)
+{
+	TArray<FString> ModelErrors;
+	FAquariaTankSimulator::IsUsableLight(Model, TEXT("The new light"), ModelErrors);
+	return InstallTankPart(TankId, LightId, MoveTemp(ModelErrors), [&](FAquariaTankState& Tank)
+		{
+			Tank.bLightsFromSetup = false;
+			FAquariaTankSimulator::InstallLight(Tank, Model, LightId, OnHour, OffHour);
+		}, TEXT("InstallTankLight"));
+}
+
+bool FAquariaSimulation::InstallTankAirPump(const FGuid& TankId, const FAquariaAirPumpSpec& Model, const FGuid& AirPumpId, EAquariaAirPumpMode Mode)
+{
+	TArray<FString> ModelErrors;
+	FAquariaTankSimulator::IsUsableAirPump(Model, TEXT("The new air pump"), ModelErrors);
+	return InstallTankPart(TankId, AirPumpId, MoveTemp(ModelErrors), [&](FAquariaTankState& Tank)
+		{
+			Tank.bAirPumpsFromSetup = false;
+			FAquariaTankSimulator::InstallAirPump(Tank, Model, AirPumpId, Mode);
+		}, TEXT("InstallTankAirPump"));
+}
+
+bool FAquariaSimulation::InstallTankFeeder(const FGuid& TankId, const FAquariaFeederSpec& Model, const FGuid& FeederId, const TArray<double>& Hours, double PortionMg, bool bPowered)
+{
+	TArray<FString> ModelErrors;
+	FAquariaTankSimulator::IsUsableFeeder(Model, TEXT("The new feeder"), ModelErrors);
+	return InstallTankPart(TankId, FeederId, MoveTemp(ModelErrors), [&](FAquariaTankState& Tank)
+		{
+			Tank.bFeedersFromSetup = false;
+			FAquariaTankSimulator::InstallFeeder(Tank, Model, FeederId, Hours, PortionMg, bPowered);
+		}, TEXT("InstallTankFeeder"));
+}
+
+bool FAquariaSimulation::RemoveTankEquipment(const FGuid& TankId, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind)
+{
+	FAquariaTankState* Tank = Tanks.Find(TankId);
+	if (!Tank)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("RemoveTankEquipment: tank %s is not registered."), *TankId.ToString());
+		return false;
+	}
+	return AquariaSimulationImpl::RefreshAirDriven(*Tank, Tuning, FAquariaTankSimulator::RemoveEquipment(*Tank, EquipmentId, OutKind));
+}
+
 bool FAquariaSimulation::ServiceTankEquipment(const FGuid& TankId, const FGuid& EquipmentId, EAquariaEquipmentKind* OutKind)
 {
 	FAquariaTankState* Tank = Tanks.Find(TankId);
