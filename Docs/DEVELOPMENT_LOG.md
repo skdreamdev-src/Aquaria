@@ -4,6 +4,105 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-07 — M32: Soak test, log review and a content fix (Phase 7)
+
+### Decisions
+- **A soak run inside the game, judged by the game and by a script.** A long run must play the game as it is played: aquariums bought, furnished, cycled, stocked and looked after, saved and loaded, the panels and views moved through. A script driving the window from outside cannot do that offscreen. So the game runs it itself, only when started with `-AquariaSoak=<folder>` and never in a Shipping build (as the M28 capture run). `Scripts/Soak.ps1` starts a packaged Development game, watches the process from outside and judges what the game cannot see: its exit, the log outside the run, handles, threads and crash reports.
+- **Every warning fails the run, unless listed with its reason.** A game that runs as it should warns of nothing. The game's allowance list is empty. The script accepts only the two driver warnings this machine always logs at start (an out-of-date Intel driver), each with its reason. Errors never pass.
+- **Growth is judged from the run's second quarter to its last**, by medians, so the start's loading and the first saves do not count as a leak:
+  - committed memory: over 64 MB and 5% fails;
+  - UObjects: over 1,000 and 5% fails;
+  - the save file: over 64 KiB and 10% fails;
+  - handles: over 1,000 and 25% fails; threads: over 20 and 25% fails;
+  - the working set is only noted: Windows trims and refills it.
+- **The aquariums are checked as the scenario tests check them.** Every sample, each aquarium must validate, gain no invalid-value corrections or sanitized nitrogen, and balance its nitrogen within 1e-6 of what passed through it.
+- **A keeper, not a player.** `FAquariaSoakKeeper` follows a fixed routine at fixed hours: furnishing, feeding by the ration, fishless cycling, stocking once the filter is established (as the panels advise), and daily and weekly care. It buys through the economy, so it spends and earns as a player does. It is not judgement and does not balance anything.
+  - First version: one portion a day for an empty tank, with weekly water changes. After 75 game days the bought tanks' bacteria had reached maturity 0.23, and none was stocked.
+  - Now an empty tank gets the smallest portion at each of the four feeding hours, and none of its water is changed.
+  - Without water changes, nitrification uses the soft water's KH up and the pH crashes (§7.3's old tank syndrome); the 60-minute soak's Classic 100 reached pH 5.1. The keeper now does what the water panel advises for a low KH: it adds a dose of buffer daily while the KH reads below the caution level (0.5 dKH).
+- **The pellet warning became information.** A school with more food in its tank than it shows warned at every feeding; at the fastest speed with hand feeding that was hundreds of lines a minute. The skipped pellets are a display limit, not a fault. It now logs once a run, as `Log`, and counts the rest.
+- **A content bug the soak found: no light fit the Nano 45 or the Cube 60.**
+  - The bars are 90–110 cm long and must not be longer than the tank is wide (46 and 62 cm with glass).
+  - Two short lights were added: the Compact LED (40 cm, 7 W, brightness 0.6, 30 coins) and the Compact planted LED (55 cm, 12 W, brightness 1.0, 70 coins).
+  - A Nano 45 with a heater and a light now costs about 145 coins.
+  - A content test checks that every format can take a heater and a light rated for its water that fit beside its starter filter.
+- **The capture run's room setup is shared.** `AquariaRunSetup::FillRoom` and `ParseNumber` moved out of the capture subsystem, so both runs buy the same room.
+
+### Completed
+- `Diagnostics/AquariaSoak.h/.cpp`:
+  - `FAquariaSoakOptions`;
+  - `FAquariaLogTally`, an output device counting warnings and errors by category, verbosity and message (digits as `#`; at most 200 kinds);
+  - `AquariaSoak::MeasureGrowth`, `StartOf`, `CheckTank`, `Evaluate` and the allowance list;
+  - `FAquariaSoakKeeper`.
+- `Diagnostics/AquariaSoakSubsystem.h/.cpp`: the run, its samples, saves and loads (into `<folder>/Saves`), the moves through panels, aquariums and views, `report.json`, and the OK or FAILED line.
+- `Diagnostics/AquariaRunSetup.h/.cpp`, shared with the capture run.
+- `Scripts/Soak.ps1`.
+- `Data/equipment.json`: `light.led_compact` and `light.led_compact_planted`, imported (`DA_Light_LedCompact`, `DA_Light_LedCompactPlanted`).
+- Fish schools: the skipped-pellets message once a run, as information.
+- Tests:
+  - new: `Aquaria.Diagnostics.SoakOptions`, `Aquaria.Diagnostics.SoakLogTally` (keys, kinds, 1,000 warnings from a parallel loop, the overflow) and `Aquaria.Diagnostics.SoakEvaluate` (a steady run, each failure and note), and `Aquaria.World.SoakKeeper` (a stocked tank's care over 15 days, and a bare tank furnished, its low KH buffered, cycled on food and stocked);
+  - extended: `Aquaria.Diagnostics.NoCaptureUnlessAsked` (no soak either) and `Aquaria.Content.ImportedEquipmentMatchesJson` (five lights). `Aquaria.Content.ImportedTankFormatsMatchJson` now checks that every format can take a heater and a light.
+- Docs:
+  - `TECHNICAL_ARCHITECTURE.md`: *Soak run (M32)* and what ticks;
+  - `SIMULATION_MODEL.md`: the light prices and the M23 balancing note;
+  - `RISK_REGISTER.md`: rows for long play and for cycling a bought aquarium;
+  - CLAUDE.md: the Soak line.
+
+### Measured
+The 60-minute soak (`Scripts/Soak.ps1 -Minutes 60`, packaged Development game, this machine: i7-8700, 64 GB, Intel UHD Graphics 630, D3D11, offscreen at 1280 × 720, four aquariums at 21,600×; `Saved/Soak/m32-60min`) passed:
+
+| Measure | Start → end | Second quarter → last quarter (medians) |
+|---|---|---|
+| Game days | 0.0 → 899.9 (900 expected) | |
+| Frame rate | 59.8 → 60.0 FPS (vsync) | |
+| Committed memory | 427 → 439 MB | 436.5 → 438.3 MB |
+| Working set | 553 → 569 MB | 566.8 → 568.7 MB |
+| UObjects | 35,838 → 35,793 | 35,793 → 35,793 |
+| Save file | 59.6 KB (day 30) → 65.3 KB (day 900) | 65,221 → 65,240 bytes |
+| Handles, threads (from outside) | | 662 → 662, 37 → 37 |
+| Private memory (from outside) | | 437 → 438 MB |
+
+- 30 saves and loads: saving took 17–45 ms (mostly 26–28), loading 6–10 ms. The save grew by 5.6 KB with the 15 fish bought by day 90, then stayed within 0.2 KB.
+- Nothing was logged in the counting window. Outside it, only the two accepted driver warnings.
+- Care over 900 game days:
+  - 6 heaters and lights installed; 15 fish bought in 2 stockings (the Cube 60 on day 67, the Nano 45 on day 82);
+  - 14,400 feedings, 364 water changes, 85 media rinses, 10 chemical media replaced, 1,407 plant trims, 512 glass scrubs, 161 services;
+  - no fish died, and nothing was refused, unaffordable or failed.
+- **The Classic 100 was never stocked.** On day 900 its water was at pH 5.1 with the KH gone, ammonia at 4.7 mg N/L and nitrite at 2.6. Its bacteria stood at 0.25–0.37 (AOB) and 0.10–0.15 (NOB). See *Known issues*.
+- After the keeper's buffer dosing, a 15-minute soak (225 game days, `Saved/Soak/m32-15min-buffer`) passed the same way: committed memory 433.7 → 434.5 MB (medians), objects flat, 8 saves and loads, 3 buffer doses, no fish died. On day 225 its Classic 100 held pH 7.3 and KH 0.68 dKH, with ammonia and nitrite at 0.01 mg N/L. Its bacteria kept up with all they were fed, at maturity 0.16/0.12, so the panel still says "cycling" and the keeper never stocks it.
+- The four 5-minute soaks while building it (75 game days each) ran the same: 60 FPS, committed memory 426–435 MB, objects 35.8k, handles about 670, saves of 56–63 KB in about 20 ms.
+
+### Review
+One review agent read the change. Four findings, all confirmed and fixed:
+- **The scripts could take another program for the game.** `Soak.ps1`, `SmokeTest.ps1` and `DisplayCheck.ps1` take the starter's child as the game, found by its parent's process id. Windows reuses ids, and a process whose parent exited keeps that id, so an unrelated program could be sampled and, at the end, stopped. Now only a child whose executable is in the package's binaries counts.
+- **A run that did not do what was asked could pass.** A clock that never advanced, a room with fewer aquariums than asked, or a simulation found paused were at most notes. Now each fails the run. The clock must run at least a quarter of the game days the run's time asks for; a note says so below 95%.
+- **A warning at the edge of the counting window could be judged by nobody.** The "counting" line was logged before the tally listened, and the "stopped" line after it stopped. The tally now listens first and stops last.
+- **A reused `-Out` could show an earlier run's report.** It could not give a false pass, since the OK line comes from this run's log, but it could print another run's figures. The script now ignores a report older than the run.
+
+### Verification
+- `Scripts/Build.ps1` (editor): succeeded, no warnings. The game target was built by `Scripts/Package.ps1`.
+- `Scripts/RunEditorScript.ps1 -Script Scripts/Editor/ImportContent.py`: OK, the two new light assets and the updated catalog.
+- `Scripts/RunTests.ps1`: 302 of 302 passed, before and after the review's fixes. Two tests (`Aquaria.Fish.School.DeadFishSinkRollAndStayContained`, `Aquaria.Scenario.SliceTankTannins`) caught the editor's own `LogHttp` warning (below).
+- `Scripts/Package.ps1 -Configuration Development -Clean`: OK, 999 MB, 1.7 min of UAT.
+- `Scripts/SmokeTest.ps1` and `Scripts/DisplayCheck.ps1` on that package, with the new process filter: OK.
+- `Scripts/Soak.ps1`: four 5-minute runs while building it (75 game days each, all OK; the third found the light bug, the fourth confirmed the fix), the 60-minute run above, and a 15-minute run after the buffer dosing.
+- After the buffer dosing (soak code and its test only), `Aquaria.Diagnostics.*` and `Aquaria.World.SoakKeeper` were run again (7 of 7), not the whole suite: no other code changed.
+
+### Known issues
+- **A bought aquarium with a large filter cannot be cycled empty to "established".** This is a design gap the soak found, for the next milestone.
+  - The Tanks panel says "add fish once it is established", meaning half the filter's bacteria grown (`AquariaFilterView::EstablishedMaturity`). It does not say how to cycle an empty tank.
+  - Bacteria grow to the population their food supports (`SIMULATION_MODEL.md` §5: growth balances starvation at an ammonia availability near 0.08). The smallest portion four times a day is 40 mg of food, about 2.8 mg N.
+  - That supports more than half of the Nano's and Cube's 40 mg N/day sponge, but only about a tenth of a Classic format's 440 mg N/day canister. Feeding more would be needed, and the game never says to.
+  - The soak's Nano 45 and Cube 60 established in 67–82 game days. Its Classic 100 never did: with its KH buffered it settled at maturity 0.16, with ammonia and nitrite at 0.01 mg N/L, which a test kit would call cycled.
+  - Cycling must become something the player is taught and can finish (FILTRATION_SYSTEM_SPEC: "a teachable progression rather than an arbitrary waiting gate"): how to feed an empty tank, and a test of "established" that a filter sized above its load can pass, such as ammonia and nitrite staying near zero.
+- Two of the soak's notes are open items from before: this machine's graphics driver is out of date, and the soak runs offscreen on an Intel UHD 630.
+- The soak's keeper is a fixed routine. It shows that the game runs and keeps its state for hundreds of days. It does not show that the balance is right.
+- The M28 four-aquarium capture measured bare bought tanks (no fish, plants or light). With the soak's keeper the room is furnished and stocked, but the capture still fills the room bare.
+- The pellet message is logged once per school run. After it, pellets a school cannot show are only counted, so the log no longer shows how often a tank held more food than it draws.
+- In the editor, test runs sometimes log the editor's Home Screen checking for the internet (`SHomeScreen::CheckInternetConnection`, a request to a public site) and timing out (`LogHttp`). It is the engine's editor, not the game: the packaged game's soak and smoke-test logs have no `LogHttp` line.
+
+---
+
 ## 2026-12-07 — M31: Window mode and resolution settings (Phase 7)
 
 ### Decisions

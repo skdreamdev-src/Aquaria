@@ -12,6 +12,8 @@
 #include "AquariaCarbonate.h"
 #include "AquariaEconomy.h"
 #include "AquariaSimUnits.h"
+#include "AquariaStocking.h"
+#include "AquariaWaterGuidance.h"
 #include "AquariaTankState.h"
 #include "AquariaTankSimulator.h"
 #include "Camera/AquariaCameraPawn.h"
@@ -22,6 +24,7 @@
 #include "Components/RectLightComponent.h"
 #include "Core/AquariaGameMode.h"
 #include "Core/AquariaPlayerController.h"
+#include "Diagnostics/AquariaSoak.h"
 #include "Dom/JsonObject.h"
 #include "EnhancedInputComponent.h"
 #include "Engine/World.h"
@@ -6766,6 +6769,190 @@ bool FAquariaWaterEffectsWorldTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("An aquarium taken away stops its effects, which no longer follow the settings"), !Effects->IsStarted() && !Effects->IsComponentTickEnabled()
 		&& !Settings->OnSettingsChanged.IsBoundToObject(Effects));
 
+	World.End(*this);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The soak's keeper (M32)
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSoakKeeperWorldTest, "Aquaria.World.SoakKeeper", AquariaTest::Flags)
+
+bool FAquariaSoakKeeperWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	FContent Content;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform::Identity);
+	if (!TestNotNull(TEXT("The world simulates"), Simulation) || !Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+
+	// A second tank, bare as one bought (M23): no heater, no light, no fish; its filter established.
+	AAquariaTankActor* Bare = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 400.0, 0.0)));
+	if (!Bare || !TestTrue(TEXT("The second tank runs"), Bare->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid BareId = Bare->GetActiveTankId();
+	{
+		const FAquariaTankState BareState = *Simulation->FindTank(BareId);
+		for (const FAquariaHeaterState& Heater : BareState.Heaters)
+		{
+			Simulation->RemoveEquipment(BareId, Heater.HeaterId);
+		}
+		for (const FAquariaLightState& Light : BareState.Lights)
+		{
+			Simulation->RemoveEquipment(BareId, Light.LightId);
+		}
+		for (const FAquariaFishState& Fish : BareState.Fish)
+		{
+			Simulation->RemoveTankFish(BareId, Fish.FishId);
+		}
+		const FAquariaTankState* Stripped = Simulation->FindTank(BareId);
+		TestTrue(TEXT("The second tank is bare"), Stripped && Stripped->Heaters.IsEmpty() && Stripped->Lights.IsEmpty() && Stripped->Fish.IsEmpty());
+	}
+
+	// Through a save, as a long run would leave it: the heater worn, the sponge 60% full of debris
+	// (inert, so its nitrogen is unchanged), and one fish about to die of ammonia.
+	FGuid HeaterId;
+	FGuid SpongeId;
+	FGuid DyingFishId;
+	{
+		FAquariaSaveData Data = Simulation->CaptureSaveData();
+		FAquariaTankState* State = Data.Tanks.FindByPredicate([&TankId](const FAquariaTankState& Each) { return Each.TankId == TankId; });
+		// (Iterated in place: "State ? State->Filters : TArray()" would iterate, and change, a copy.)
+		FAquariaMediaSlotState* Sponge = nullptr;
+		for (int32 FilterIndex = 0; State && FilterIndex < State->Filters.Num(); ++FilterIndex)
+		{
+			for (FAquariaMediaSlotState& Slot : State->Filters[FilterIndex].MediaSlots)
+			{
+				Sponge = !Sponge && Slot.Process != EAquariaFilterProcess::Chemical && Slot.DebrisCapacityMg > 0.0 ? &Slot : Sponge;
+			}
+		}
+		if (!TestNotNull(TEXT("The tank is in the save"), State) || !TestTrue(TEXT("It has a heater and fish"), !State->Heaters.IsEmpty() && !State->Fish.IsEmpty())
+			|| !TestNotNull(TEXT("...and a medium that holds debris"), Sponge))
+		{
+			World.End(*this);
+			return false;
+		}
+		HeaterId = State->Heaters[0].HeaterId;
+		State->Heaters[0].Condition = 0.1;
+		SpongeId = Sponge->SlotId;
+		Sponge->DebrisInertMg = 0.6 * Sponge->DebrisCapacityMg - Sponge->DebrisDegradableMg;
+		DyingFishId = State->Fish[0].FishId;
+		State->Fish[0].Health = 1e-9;
+		State->Fish[0].Stress = 1.0;
+		State->Fish[0].HarmCause = EAquariaStressor::Ammonia;
+		// The bare tank's KH nearly used up (0.2 dKH), as a long cycle without water changes leaves it.
+		FAquariaTankState* BareSaved = Data.Tanks.FindByPredicate([&BareId](const FAquariaTankState& Each) { return Each.TankId == BareId; });
+		if (!TestNotNull(TEXT("The bare tank is in the save"), BareSaved) || !TestTrue(TEXT("...with some KH"), BareSaved->Water.GetKhDkh() > 0.2))
+		{
+			World.End(*this);
+			return false;
+		}
+		BareSaved->Water.AlkalinityMgCaCO3 *= 0.2 / BareSaved->Water.GetKhDkh();
+		FAquariaLoadReport Report;
+		if (!TestTrue(FString::Printf(TEXT("The changed save loads (%s)"), *FString::Join(Report.Errors, TEXT("; "))), Simulation->ApplySaveData(Data, Report)))
+		{
+			World.End(*this);
+			return false;
+		}
+	}
+	const FAquariaSoakTankStart Start = AquariaSoak::StartOf(*Simulation->FindTank(TankId));
+	const FAquariaSoakTankStart BareStart = AquariaSoak::StartOf(*Simulation->FindTank(BareId));
+	const int32 FishAtStart = Simulation->FindTank(TankId)->Fish.Num();
+	FAquariaSoakKeeper BareKeeper;
+	BareKeeper.Look(*Bare, *Simulation);
+	TestEqual(TEXT("The keeper furnishes the bare tank at once: a heater and a light"), BareKeeper.GetCounts().Installed, 2);
+	TestTrue(TEXT("...which it holds now"), !Simulation->FindTank(BareId)->Heaters.IsEmpty() && !Simulation->FindTank(BareId)->Lights.IsEmpty());
+	TestEqual(TEXT("Without fish it feeds a portion at every hour, to cycle the filter"), BareKeeper.GetDailyPortions(BareId), 4);
+	TestEqual(TEXT("...the 08:00 one now"), BareKeeper.GetCounts().Feedings, 1);
+	TestTrue(TEXT("Its KH reads below the caution level"), FAquariaWaterGuidance::GetTestKitKhDkh(Simulation->FindTank(BareId)->Water) < Simulation->GetWaterGuidance().KhCautionDkh);
+
+	// 09:00 on day 1: the 08:00 feeding is still due, once.
+	FAquariaSoakKeeper Keeper;
+	Keeper.Look(*Tank, *Simulation);
+	TestEqual(TEXT("At 09:00 on day 1 the keeper feeds the 08:00 portion"), Keeper.GetCounts().Feedings, 1);
+	Keeper.Look(*Tank, *Simulation);
+	TestEqual(TEXT("...once"), Keeper.GetCounts().Feedings, 1);
+	const int32 Portions = Keeper.GetDailyPortions(TankId);
+	const double RationMg = Simulation->GetDailyRationMg(TankId);
+	TestTrue(FString::Printf(TEXT("It feeds %d portion(s) of %.1f mg a day: the daily ration of %.1f mg, at most 4"), Portions, Tank->GetFeedPortionMg(), RationMg),
+		Portions >= 1 && Portions <= 4 && (Portions == 4 || Portions * Tank->GetFeedPortionMg() >= RationMg - 1e-6));
+
+	// Fifteen days, looked at every 10 game minutes, as frames at the game's fastest are.
+	const int32 StepsPerLook = FMath::RoundToInt32(600.0 / Simulation->GetClock().StepSeconds);
+	const int32 Looks = FMath::RoundToInt32(15.0 * AquariaUnits::SecondsPerDay / 600.0);
+	for (int32 Look = 0; Look < Looks; ++Look)
+	{
+		Simulation->RunSteps(StepsPerLook);
+		Keeper.Look(*Tank, *Simulation);
+		BareKeeper.Look(*Bare, *Simulation);
+	}
+	const FAquariaSoakKeeper::FCounts& Counts = Keeper.GetCounts();
+	const FAquariaTankState* State = Simulation->FindTank(TankId);
+	if (!TestNotNull(TEXT("The tank still runs"), State))
+	{
+		World.End(*this);
+		return false;
+	}
+	AddInfo(FString::Printf(TEXT("15 days: %d feedings, %d water changes, %d media rinsed, %d replaced, %d plants trimmed, %d scrubs, %d services, %d refills; %d not affordable, %d failed; %d of %d fish alive"),
+		Counts.Feedings, Counts.WaterChanges, Counts.MediaRinsed, Counts.MediaReplaced, Counts.PlantsTrimmed, Counts.GlassScrubs, Counts.Services, Counts.Refills, Counts.Unaffordable, Counts.Failed,
+		State->Fish.Num(), FishAtStart));
+	// Day 1 from 09:00 to day 16 at 09:00: the 08:00 feeding on 16 days, the others on 15. A death
+	// lowers the ration, so the portions may have changed since.
+	const int32 PortionsAfter = Keeper.GetDailyPortions(TankId);
+	const int32 FewestPortions = FMath::Min(Portions, PortionsAfter);
+	const int32 MostPortions = FMath::Max(Portions, PortionsAfter);
+	TestTrue(FString::Printf(TEXT("It fed its portions at their hours every day: %d feedings, %d to %d a day"), Counts.Feedings, FewestPortions, MostPortions),
+		FewestPortions >= 1 && Counts.Feedings >= 15 * FewestPortions + 1 && Counts.Feedings <= 15 * MostPortions + 1);
+	TestEqual(TEXT("A week begins on days 8 and 15: two water changes"), Counts.WaterChanges, 2);
+	TestEqual(TEXT("...and two scrubs of the glass"), Counts.GlassScrubs, 2);
+	TestTrue(TEXT("The sponge, 60% full, was rinsed at the first week's care"), Counts.MediaRinsed >= 1);
+	const FAquariaMediaSlotState* Sponge = nullptr;
+	for (const FAquariaFilterState& Filter : State->Filters)
+	{
+		Sponge = Sponge ? Sponge : Filter.MediaSlots.FindByPredicate([&SpongeId](const FAquariaMediaSlotState& Slot) { return Slot.SlotId == SpongeId; });
+	}
+	TestTrue(TEXT("...and holds less than half its debris now"), Sponge && Sponge->GetDebrisMg() < FAquariaSoakKeeper::RinseAtDebrisFraction * Sponge->DebrisCapacityMg);
+	TestTrue(TEXT("The worn heater was serviced at the first day's end"), Counts.Services >= 1 && State->FindHeater(HeaterId) && State->FindHeater(HeaterId)->Condition > AquariaWear::ServiceSoonCondition);
+	TestEqual(TEXT("The fish about to die died of ammonia, and was seen"), Keeper.GetDeaths().FindRef(TEXT("Ammonia")), 1);
+	TestFalse(TEXT("...and taken out"), State->FindDeadFish(DyingFishId) != nullptr);
+	TestTrue(TEXT("...the day after"), Counts.DeadRemoved >= 1);
+	TestEqual(TEXT("Nothing due was refused or unaffordable"), Counts.Failed + Counts.Unaffordable, 0);
+	TArray<FString> Problems;
+	const bool bHealthy = AquariaSoak::CheckTank(*State, Start, TEXT("the tank"), Problems);
+	TestTrue(FString::Printf(TEXT("The tank's state is valid and its nitrogen balances (%s)"), *FString::Join(Problems, TEXT("; "))), bHealthy && Problems.IsEmpty());
+
+	// The bare tank, its filter established, was stocked the next day with the species most kept.
+	const FAquariaTankState* BareNow = Simulation->FindTank(BareId);
+	const FAquariaSoakKeeper::FCounts& BareCounts = BareKeeper.GetCounts();
+	AddInfo(FString::Printf(TEXT("The bare tank: %d installed, %d fish bought in %d stocking(s), %d feedings, %d buffer doses (KH %.2f dKH now), %d of them alive; %d not affordable, %d failed"),
+		BareCounts.Installed, BareCounts.FishBought, BareCounts.Stockings, BareCounts.Feedings, BareCounts.BufferDoses, BareNow ? FAquariaWaterGuidance::GetTestKitKhDkh(BareNow->Water) : 0.0,
+		BareNow ? BareNow->Fish.Num() : 0, BareCounts.Unaffordable, BareCounts.Failed));
+	TestTrue(TEXT("Its low KH was dosed with buffer at the first day's care"), BareCounts.BufferDoses >= 1);
+	TestTrue(TEXT("...and has not fallen to the danger level since"), BareNow && FAquariaWaterGuidance::GetTestKitKhDkh(BareNow->Water) >= Simulation->GetWaterGuidance().KhDangerDkh);
+	TestTrue(TEXT("The bare tank was stocked once, with the small species (6 of the first tank's 8)"), BareCounts.Stockings == 1 && BareCounts.FishBought > 0 && BareNow
+		&& BareNow->Fish.Num() == BareCounts.FishBought && BareNow->Fish[0].SpeciesId == Content.Small->SpeciesId);
+	TestTrue(TEXT("...to the comfortable load at most"), BareNow && AquariaStocking::GetLoad(*BareNow, Simulation->GetTuning()) <= AquariaStocking::ComfortableLoad + 1e-9);
+	TestEqual(TEXT("...and nothing was refused"), BareCounts.Failed + BareCounts.Unaffordable, 0);
+	Problems.Reset();
+	const bool bBareHealthy = BareNow && AquariaSoak::CheckTank(*BareNow, BareStart, TEXT("the bare tank"), Problems);
+	TestTrue(FString::Printf(TEXT("Its state is valid and its nitrogen balances (%s)"), *FString::Join(Problems, TEXT("; "))), bBareHealthy);
+
+	// Watching alone notes no fish twice.
+	Keeper.Watch(*Tank, *Simulation);
+	TestEqual(TEXT("A fish is counted dead once"), Keeper.GetDeathCount(), FishAtStart - State->Fish.Num());
 	World.End(*this);
 	return true;
 }

@@ -117,6 +117,7 @@ void UAquariaFishSchoolComponent::StopSchool()
 	School = FAquariaFishSchoolSim();
 	ShownPellets = 0;
 	PelletInstanceUpdates = 0;
+	bLoggedSkippedPellets = false;
 }
 
 int32 UAquariaFishSchoolComponent::ShowFeeding(const FAquariaFeedResult& Result, const FVector& DropPointLocal)
@@ -127,10 +128,12 @@ int32 UAquariaFishSchoolComponent::ShowFeeding(const FAquariaFeedResult& Result,
 	}
 	const FAquariaFishSchoolSim::FFeedingPellets Feeding = MakeFeedingPellets(Result, FoodMgPerPellet, School.GetSettings().MaxPellets, &PelletRoundingCredits, &EatenPelletCredit);
 	const int32 Shown = School.DropFeeding(DropPointLocal, FoodSpreadCm, Feeding);
-	if (Shown < Feeding.Num())
+	if (Shown < Feeding.Num() && !bLoggedSkippedPellets)
 	{
-		UE_LOG(LogAquaria, Warning, TEXT("%s: %d of a feeding's %d pellets are not shown (too much food in the tank at once)."),
-			*GetPathName(), Feeding.Num() - Shown, Feeding.Num());
+		// A drawing limit, not a fault: the food is simulated whole. Said once a run; the stats count the rest.
+		bLoggedSkippedPellets = true;
+		UE_LOG(LogAquaria, Log, TEXT("%s: %d of a feeding's %d pellets are not shown (too much food in the tank at once: %d in the tank, %d waiting); from now on such pellets are only counted."),
+			*GetPathName(), Feeding.Num() - Shown, Feeding.Num(), School.GetSettings().MaxPellets, School.GetSettings().MaxQueuedPellets);
 	}
 	UpdateInstanceTransforms();
 	return Shown;

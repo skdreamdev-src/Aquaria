@@ -66,7 +66,10 @@ public:
 	/**
 	 * Shows a feeding decided by the simulation (see MakeFeedingPellets): each fish chases and
 	 * eats the pellets of its own meal; the uneaten share sinks, settles and fades as waste.
-	 * Pellets that do not fit in the tank yet drop as room frees up.
+	 * Pellets that do not fit in the tank yet drop as room frees up. Pellets that find no room even
+	 * to wait are not shown (the food is still simulated): the school's stats count them
+	 * (FStats::PelletsSkipped), and the first time in a run it is logged, once (M32: feeding fast,
+	 * at the game's fastest speed, would otherwise log at every feeding).
 	 * Returns the number of pellets the feeding is shown as (dropped now or queued).
 	 */
 	int32 ShowFeeding(const FAquariaFeedResult& Result, const FVector& DropPointLocal);
@@ -177,6 +180,8 @@ private:
 	/** Pellet instances shown by the last update; only those and the current pellets are rewritten. */
 	int32 ShownPellets = 0;
 	int64 PelletInstanceUpdates = 0;
+	/** Whether this run has logged pellets not shown (it does once). */
+	bool bLoggedSkippedPellets = false;
 	bool bRunning = false;
 	bool bReportedUpdateFailure = false;
 };

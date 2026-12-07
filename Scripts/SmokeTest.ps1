@@ -53,9 +53,11 @@ if ($already.Count -gt 0) {
 }
 
 # The game is the starter's child (the starter waits for it); Windows keeps the parent's id even
-# after the parent has gone.
+# after the parent has gone. Only a child run from the package's binaries: Windows reuses process
+# ids, so a process whose parent has exited may name the starter's id as its parent.
 function Get-GameProcess([int]$StarterId) {
     @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $StarterId" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($binaries + '\', [System.StringComparison]::OrdinalIgnoreCase) } |
         ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
 }
 

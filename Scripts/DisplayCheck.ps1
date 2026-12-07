@@ -72,8 +72,12 @@ foreach ($file in @($settingsFile, $userSettingsFile)) {
     else { $kept[$file] = $null }
 }
 
+# Only a child run from the package's binaries: Windows reuses process ids, and a process whose
+# parent has exited keeps that parent's id, so another program may name the starter's id as its
+# parent.
 function Get-GameProcess([int]$StarterId) {
     @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $StarterId" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($binaries + '\', [System.StringComparison]::OrdinalIgnoreCase) } |
         ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
 }
 

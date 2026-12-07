@@ -4,7 +4,7 @@
 #include "Camera/AquariaCameraPawn.h"
 #include "ContentStreaming.h"
 #include "Core/AquariaPlayerController.h"
-#include "Data/AquariaTankFormatDefinition.h"
+#include "Diagnostics/AquariaRunSetup.h"
 #include "Dom/JsonObject.h"
 #include "DynamicRHI.h"
 #include "Engine/Engine.h"
@@ -23,7 +23,6 @@
 #include "RHIGlobals.h"
 #include "RHIStrings.h"
 #include "Room/AquariaRoomSubsystem.h"
-#include "Save/AquariaSaveData.h"
 #include "Scalability.h"
 #include "Settings/AquariaGraphics.h"
 #include "Serialization/JsonSerializer.h"
@@ -74,28 +73,6 @@ namespace AquariaCaptureImpl
 		return Json;
 	}
 
-	/**
-	 * A number option (Key is "Name="): true, with the number, when the command line has it and it
-	 * is a finite number; when it is there but is not one, false and a note in OutErrors.
-	 */
-	bool ParseNumber(const TCHAR* CommandLine, const TCHAR* Key, double& OutValue, TArray<FString>& OutErrors)
-	{
-		FString Text;
-		if (!FParse::Value(CommandLine, Key, Text))
-		{
-			return false;
-		}
-		Text.TrimStartAndEndInline();
-		const double Value = Text.IsNumeric() ? FCString::Atod(*Text) : 0.0;
-		if (!Text.IsNumeric() || !FMath::IsFinite(Value))
-		{
-			OutErrors.Add(FString::Printf(TEXT("-%s%s is not a number; keeping the default."), Key, *Text));
-			return false;
-		}
-		OutValue = Value;
-		return true;
-	}
-
 	FString CVarText(const TCHAR* Name)
 	{
 		const IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(Name);
@@ -113,7 +90,7 @@ FAquariaCaptureOptions FAquariaCaptureOptions::Parse(const TCHAR* CommandLine, T
 	// Up to a space (or the closing quote of a quoted folder), not to a ',' or ')': a folder may have them.
 	FParse::Value(CommandLine, TEXT("AquariaCapture="), Options.OutDir, /*bShouldStopOnSeparator*/ false);
 	Options.OutDir.TrimStartAndEndInline();
-	using AquariaCaptureImpl::ParseNumber;
+	using AquariaRunSetup::ParseNumber;
 	double Number = 0.0;
 	if (ParseNumber(CommandLine, TEXT("AquariaCaptureTanks="), Number, OutErrors))
 	{
@@ -295,42 +272,13 @@ bool UAquariaCaptureSubsystem::SetUpRoom()
 	using namespace AquariaCaptureImpl;
 	UWorld* World = GetWorld();
 	UAquariaSimulationSubsystem* Simulation = World ? World->GetSubsystem<UAquariaSimulationSubsystem>() : nullptr;
-	UAquariaRoomSubsystem* Room = World ? World->GetSubsystem<UAquariaRoomSubsystem>() : nullptr;
 	AAquariaTankActor* RoomTank = GetRoomTank();
-	if (!Simulation || !Room || !RoomTank)
+	if (!Simulation || !RoomTank)
 	{
 		return false;
 	}
-	// More aquariums: coins and reputation enough to buy them, the formats in the catalog's order.
-	if (Options.Tanks > 1)
-	{
-		FAquariaSaveData Data = Simulation->CaptureSaveData();
-		Data.Economy.Funds = 100000.0;
-		Data.Economy.Reputation = AquariaEconomy::MaxReputation;
-		Data.Progression.PeakReputation = AquariaEconomy::MaxReputation;
-		FAquariaLoadReport Report;
-		if (!Simulation->ApplySaveData(Data, Report))
-		{
-			Notes.Add(TEXT("Could not give the coins and reputation to buy aquariums."));
-		}
-		const UAquariaTankFormatCatalog* Catalog = Room->GetFormatCatalog();
-		for (const UAquariaTankFormatDefinition* Format : Catalog ? Catalog->GetFormats() : TArray<const UAquariaTankFormatDefinition*>())
-		{
-			if (Format && Room->GetTanks().Num() < Options.Tanks)
-			{
-				FText Reason;
-				if (!Room->BuyTank(Format->FormatId, Reason))
-				{
-					Notes.Add(FString::Printf(TEXT("Could not buy %s: %s"), *Format->FormatId.ToString(), *Reason.ToString()));
-				}
-			}
-		}
-	}
-	TanksInRoom = Room->GetTanks().Num();
-	if (TanksInRoom < Options.Tanks)
-	{
-		Notes.Add(FString::Printf(TEXT("The room holds %d aquarium(s), not the %d asked for."), TanksInRoom, Options.Tanks));
-	}
+	// More aquariums: bought, with the coins and reputation given.
+	TanksInRoom = AquariaRunSetup::FillRoom(*World, Options.Tanks, Notes);
 	// Midday, with the lights on, and the simulation paused so nothing changes (with a speed asked,
 	// it runs only while each level is measured).
 	if (const FAquariaTankState* State = Simulation->FindTank(RoomTank->GetActiveTankId()))
