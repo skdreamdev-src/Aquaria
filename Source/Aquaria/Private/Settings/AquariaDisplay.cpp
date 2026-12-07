@@ -62,6 +62,11 @@ namespace AquariaDisplayImpl
 	}
 }
 
+FAquariaScreen::FAquariaScreen()
+	: Modes(AquariaDisplay::GetCommonResolutions())
+{
+}
+
 void FAquariaDisplayConfirm::Start(const FAquariaSettings& InKept, double NowSeconds)
 {
 	if (!bPending)
@@ -237,6 +242,8 @@ FAquariaScreen AquariaDisplay::QueryScreen()
 		// No window: the default screen stands.
 		return Screen;
 	}
+	// What the card lists, and nothing when it lists none.
+	Screen.Modes.Reset();
 	// Slate keeps the screens' metrics up to date.
 	FDisplayMetrics Metrics;
 	// Its constructor leaves the sizes unset.

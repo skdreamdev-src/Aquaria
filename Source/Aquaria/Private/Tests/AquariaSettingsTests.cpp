@@ -879,20 +879,20 @@ bool FAquariaSettingsDisplayTest::RunTest(const FString& Parameters)
 		return FString::Join(Parts, TEXT(" "));
 	};
 
-	// The default screen (1920 x 1080, listing none): the engine then takes only the screen's own
-	// for Fullscreen; a window can be any size.
+	// The default screen: 1920 x 1080, listing the common resolutions, as a graphics card does.
 	const FAquariaScreen Default;
-	TestEqual(TEXT("Fullscreen offers only the screen's own on a screen listing none"),
-		Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Fullscreen, Default)), FString(TEXT("1920x1080")));
+	TestEqual(TEXT("Fullscreen offers what the screen lists up to its own, which is last"),
+		Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Fullscreen, Default)), FString(TEXT("1280x720 1280x800 1366x768 1440x900 1600x900 1680x1050 1920x1080")));
 	TestEqual(TEXT("A window must fit within 90% of the screen (1728 x 972)"),
 		Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Windowed, Default)), FString(TEXT("1280x720 1280x800 1366x768 1440x900 1600x900")));
 	TestTrue(TEXT("Borderless offers none: it is the screen's"), AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Borderless, Default).IsEmpty());
-	// The same screen listing the common resolutions, as a graphics card does.
-	FAquariaScreen Listing;
-	Listing.Modes = TArray<FIntPoint>(AquariaDisplay::GetCommonResolutions());
-	TestEqual(TEXT("Fullscreen offers what it lists up to its own, which is last"),
-		Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Fullscreen, Listing)), FString(TEXT("1280x720 1280x800 1366x768 1440x900 1600x900 1680x1050 1920x1080")));
-	TestEqual(TEXT("...and a window the same as before"), Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Windowed, Listing)),
+	// The same screen listing none (over Remote Desktop, a card driving no screen): the engine then
+	// takes only the screen's own for Fullscreen; a window can be any size.
+	FAquariaScreen Unlisted;
+	Unlisted.Modes.Reset();
+	TestEqual(TEXT("Fullscreen offers only the screen's own on a screen listing none"),
+		Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Fullscreen, Unlisted)), FString(TEXT("1920x1080")));
+	TestEqual(TEXT("...and a window the same as on one that lists them"), Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Windowed, Unlisted)),
 		Text(AquariaDisplay::GetResolutionChoices(EAquariaWindowMode::Windowed, Default)));
 
 	// A screen that lists its own: duplicates and sizes below 1280 x 720 or above the screen go.
@@ -937,24 +937,24 @@ bool FAquariaSettingsDisplayTest::RunTest(const FString& Parameters)
 		|| AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, -1, Default));
 	TestFalse(TEXT("Borderless is the first window mode"), AquariaSettings::CanStep(Settings, EAquariaSetting::WindowMode, -1));
 	TestTrue(TEXT("The window mode steps to Fullscreen"), AquariaSettings::Step(Settings, EAquariaSetting::WindowMode, 1) && Settings.WindowMode == EAquariaWindowMode::Fullscreen);
-	TestFalse(TEXT("On a screen listing none, its own is all Fullscreen offers"), AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, 1, Default)
-		|| AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, -1, Default));
-	TestFalse(TEXT("At the screen's own, the resolution cannot go up"), AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, 1, Listing));
-	TestTrue(TEXT("...it goes down to the next offered"), AquariaSettings::Step(Settings, EAquariaSetting::Resolution, -1, Listing) && Settings.Resolution == FIntPoint(1680, 1050));
+	TestFalse(TEXT("On a screen listing none, its own is all Fullscreen offers"), AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, 1, Unlisted)
+		|| AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, -1, Unlisted));
+	TestFalse(TEXT("At the screen's own, the resolution cannot go up"), AquariaSettings::CanStep(Settings, EAquariaSetting::Resolution, 1, Default));
+	TestTrue(TEXT("...it goes down to the next offered"), AquariaSettings::Step(Settings, EAquariaSetting::Resolution, -1, Default) && Settings.Resolution == FIntPoint(1680, 1050));
 	int32 Steps = 0;
-	while (AquariaSettings::Step(Settings, EAquariaSetting::Resolution, -1, Listing) && Steps < 20)
+	while (AquariaSettings::Step(Settings, EAquariaSetting::Resolution, -1, Default) && Steps < 20)
 	{
 		++Steps;
 	}
 	TestTrue(TEXT("...down to 1280 x 720 in five more"), Steps == 5 && Settings.Resolution == FIntPoint(1280, 720));
 	Steps = 0;
-	while (AquariaSettings::Step(Settings, EAquariaSetting::Resolution, 1, Listing) && Steps < 20)
+	while (AquariaSettings::Step(Settings, EAquariaSetting::Resolution, 1, Default) && Steps < 20)
 	{
 		++Steps;
 	}
 	TestTrue(TEXT("...and up again in six to the largest, kept as (0, 0)"), Steps == 6 && Settings.Resolution == FIntPoint::ZeroValue);
 	Settings.Resolution = FIntPoint(2560, 1440);
-	TestTrue(TEXT("A resolution from another screen steps from the one it comes to"), AquariaSettings::Step(Settings, EAquariaSetting::Resolution, -1, Listing) && Settings.Resolution == FIntPoint(1680, 1050));
+	TestTrue(TEXT("A resolution from another screen steps from the one it comes to"), AquariaSettings::Step(Settings, EAquariaSetting::Resolution, -1, Default) && Settings.Resolution == FIntPoint(1680, 1050));
 	TestTrue(TEXT("The window mode steps to Windowed, the last"), AquariaSettings::Step(Settings, EAquariaSetting::WindowMode, 1) && Settings.WindowMode == EAquariaWindowMode::Windowed
 		&& !AquariaSettings::CanStep(Settings, EAquariaSetting::WindowMode, 1));
 	TestEqual(TEXT("...where 1680 x 1050 does not fit: the nearest window that does"), AquariaDisplay::ToText(AquariaDisplay::ResolveResolution(Settings, Default)), AquariaDisplay::ToText(FIntPoint(1600, 900)));
@@ -1019,8 +1019,7 @@ bool FAquariaSettingsDisplaySubsystemTest::RunTest(const FString& Parameters)
 	FAquariaDisplayTestHooks Hooks;
 	Hooks.Apply = [&Applied](const FAquariaDisplayPlan& Plan, AquariaDisplay::EApply How) { Applied.Add(Plan); };
 	Hooks.Now = [&Now]() { return Now; };
-	// A 1920 x 1080 screen listing the common resolutions, as a graphics card does.
-	Hooks.Screen.Modes = TArray<FIntPoint>(AquariaDisplay::GetCommonResolutions());
+	// The default screen: 1920 x 1080, listing the common resolutions.
 	Subsystem->SetDisplayTestHooks(Hooks);
 	int32 Reverts = 0;
 	FAquariaDisplayPlan RevertedTo;

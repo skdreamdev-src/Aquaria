@@ -91,6 +91,10 @@ One review agent read the change (no build or runs); each finding was checked ag
 - **Runs that failed first:**
   - The first DisplayCheck, before the review, expected the offscreen screen to be larger and asked for a 1280 × 720 window, which did not fit there. It now starts from the defaults and uses the largest sizes, so it holds on any screen.
   - The first run after the review failed only on the start lines: the viewport is not sized when the window has just opened, and a (0, 0) size was printed as "largest". It is now printed as 0x0, and a status line on the first frame checks the viewport at start.
+- **The settings golden file of version 4:**
+  - **First attempt.** The file written from 53c575b, the M31 commit, held `"resolution": "largest"`, the default. That would have hidden a resolution lost by a later migration. The writer steps each setting once on the default screen, and since the review's fix that screen listed no resolutions, so Fullscreen there had only one.
+  - **Fix.** The default screen, used only by tests and by code without a screen, now lists the common resolutions, as a card does. A screen read from the computer is unchanged: it lists what its card lists, so the packaged game DisplayCheck ran is unaffected.
+  - **Checks after the fix.** The editor and game targets build; the full suite passes, 298 of 298. The file was written again from the fix's commit, with the entry below.
 
 ### Known issues
 - **Not seen on a screen.** Offscreen the window is a null one. Whether each mode shows as it should on a monitor — the black-screen fallback, Alt+Tab from Fullscreen, the window's place — is unchecked: `Docs/RELEASE_CHECKLIST.md` lists the checks.

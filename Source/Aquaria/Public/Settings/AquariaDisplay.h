@@ -5,17 +5,20 @@
 
 /**
  * The screen the display settings choose from (M31): its size and the resolutions it can show.
- * The default is a 1920 x 1080 screen that lists none (what tests and code without a screen use):
- * Fullscreen then offers only 1920 x 1080, and a window the common sizes that fit.
+ * The default (what tests and code without a screen use) is a 1920 x 1080 screen listing the
+ * common resolutions (AquariaDisplay::GetCommonResolutions), as a graphics card does.
  */
 struct AQUARIA_API FAquariaScreen
 {
+	FAquariaScreen();
+
 	/** The main screen's own resolution (the desktop's), pixels. */
 	FIntPoint Desktop = FIntPoint(1920, 1080);
 	/**
-	 * The resolutions the graphics card lists for it, any order. Empty when it lists none: the engine
-	 * then takes only the screen's own for Fullscreen (it replaces any other with it), so that is
-	 * all Fullscreen offers; a window can still be any size.
+	 * The resolutions the graphics card lists for it, any order. Empty when it lists none (over
+	 * Remote Desktop, or a graphics card that drives no screen): the engine then takes only the
+	 * screen's own for Fullscreen (it replaces any other with it), so that is all Fullscreen offers;
+	 * a window can still be any size.
 	 */
 	TArray<FIntPoint> Modes;
 
