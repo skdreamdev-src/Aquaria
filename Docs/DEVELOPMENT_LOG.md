@@ -4,6 +4,51 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-07 — M36 (2): Release check of AQUARIA 0.9.0
+
+The release procedure (`RELEASE_CHECKLIST.md`) run on version 0.9.0, commit `e6c6f0e` (M36), with no uncommitted changes or untracked files. Machine: Intel Core i7-8700 (6 cores), 64 GB, Intel UHD Graphics 630 (DirectX 11, driver 26.20.100.7642), Windows 11 Pro 10.0.26200.
+
+### Results, step by step
+1. **What is released:** version 0.9.0, a release candidate. The company and copyright are still the placeholders.
+2. **The automated tests:** 316 of 316 on the code of `e6c6f0e` (its review fixes changed only scripts and docs; M36's entry).
+3. **The Development package:** `Package.ps1 -Configuration Development -Clean`, 1,030 MB in 2.2 min. On it:
+   - `DisplayCheck.ps1`: OK.
+   - `AutoSaveCheck.ps1`: OK, all five runs.
+   - `Soak.ps1 -Minutes 60` (`Saved/Soak/v0.9.0-60min`): OK. Four aquariums, kept as a careful player would:
+     - 3,600 s, game days 0 to 899.9.
+     - Fish went from 20 to 50, and none died.
+     - 30 saves and loads, none with a problem; the largest save was 70.2 KB, saved in 29 ms or less and loaded in 7 ms.
+     - Committed memory 438 → 437 MB; objects 35,844 → 35,799; handles (662) and threads (37) unchanged.
+     - No warning, error or state problem.
+     - 58.0–60.0 FPS in the 240 samples. One frame took 488 ms, in the sample of the save and load at day 180; M32's 60-minute soak had two such hitches (590 and 508 ms).
+     - The care given: 14,614 feedings, 498 water changes, 88 media rinsed, 8 replaced, 161 services, 6 pieces of equipment installed, 30 fish bought, and nothing refused or failed.
+4. **The Shipping package:** `Package.ps1 -Configuration Shipping -Clean`, 446 MB in 2.1 min. Its symbols are in `Saved\Packaged\Shipping\Symbols`.
+5. **The release check:** `ReleaseCheck.ps1 -Zip`: all 34 checks passed (`Saved\Release\Check-20261207-153442`).
+   - Both packages were made from `e6c6f0e` with no changes, at 0.9.0.
+   - Both executables of each package carry the name, version, company, copyright and icon.
+   - Each package holds the guide, the runtime's installer and the effect materials.
+   - Shipping holds no symbols.
+   - Each package ran for 60 s. The Development package logged `[AQUARIA] Version: AQUARIA 0.9.0 (Development)` and found the guide beside it.
+
+   The archive: `Saved\Release\AQUARIA-0.9.0-Windows.zip`, 308 MB, 29 entries, with no `.pdb` and no `Saved` folder.
+   - SHA-256 `135BFC726A700FD7C35C21EC7E12D67A16CD02C78778B7887E6A855133F763DD`, the same in the `.sha256` file.
+   - Unpacked into a folder of its own (446 MB, at a short path in the temp folder), its `Aquaria.exe` ran for 60 s under `SmokeTest.ps1` without a crash report.
+6. **On a screen:** not made. This machine runs the game offscreen only. The checks in this file, and *The executables*, are still to make.
+7. **On a clean PC:** not made. That the starter offers the Visual C++ runtime on a PC without it is still to check.
+8. **Recorded** here. The commit is tagged `v0.9.0`: an annotated tag, which says that steps 6 and 7 are still to make.
+
+### Known issues
+- **0.9.0 is a release candidate,** not a release to players:
+  - steps 6 and 7 are still to make;
+  - the company and copyright are placeholders;
+  - there is no installer or code signature;
+  - prices, pay and art are placeholders;
+  - 60 FPS is unmeasured on a graphics card.
+- **One hitch per long soak at a save and load** (488 ms here). In play a load happens only on F9 or at the start.
+- **Open items from before:** as in M36.
+
+---
+
 ## 2026-12-07 — M36: Release preparation (Phase 7)
 
 ### Decisions
