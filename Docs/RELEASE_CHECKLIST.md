@@ -36,3 +36,16 @@ Record for each screen tested: its size, the graphics card, each check's result,
 8. **Shipping.** Repeat 2 with a Shipping package.
 
 Record each check's result.
+
+## Help and the player guide (M35)
+
+The tests check the Help panel's controls against the keys the game reads, and the player guide word for word against the panel. `Scripts\Package.ps1` checks the guide is beside the game. These checks make sure a player can read them and open the guide. Use a Shipping package where it says so.
+
+1. **The panel.** Start the game and press F1. Expect the Help panel on the right, beginning with *Getting started*, and the strip's Help button lit. Scroll to the end: the five groups of controls, *Words the game uses* and *The player guide*. Press F1 again: it closes. Press H, then F1: the interface comes back with the panel open.
+2. **Every key does what it says.** Go down the panel's controls and press each key (in construction mode for its group, after Enter for the buttons). Note any that does something else or nothing.
+3. **Read at the largest sizes.** In Settings set Interface size 150% and Text size Larger, then open Help. Expect every line readable, the keys' column wrapping inside its width, nothing cut off, and the status strip clear of the panel. Repeat with High contrast on.
+4. **Open the guide.** In Borderless, press Open the guide. Expect the guide in the system's text editor (Notepad, unless the player chose another for `.txt` files), the message "The player guide opens in your text editor.", and the game still running behind it. Switch back with Alt+Tab. Repeat in Fullscreen; the game may leave the full screen while the editor has it, and must come back as it was.
+5. **The guide's text.** In that editor, read the guide from start to end: it is Markdown read as plain text. Note anything hard to follow.
+6. **Shipping.** Repeat 1 and 4 with a Shipping package (it writes no log, so the Help panel's guide line, "The player guide says more: <path>", shows where it found the guide).
+
+Record each check's result.

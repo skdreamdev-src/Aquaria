@@ -235,6 +235,7 @@ namespace AquariaHudTests
 			Callbacks.ResetSettings = [this]() { Calls.Add(TEXT("reset settings")); };
 			Callbacks.KeepDisplay = [this]() { Calls.Add(TEXT("keep display")); };
 			Callbacks.RevertDisplay = [this]() { Calls.Add(TEXT("revert display")); };
+			Callbacks.OpenGuide = [this]() { Calls.Add(TEXT("open guide")); };
 			return Callbacks;
 		}
 
@@ -1849,6 +1850,83 @@ bool FAquariaHudSettingsTest::RunTest(const FString& Parameters)
 	const TSharedPtr<STextBlock> LabelBack = FindText(Hud, TEXT("Interface size"));
 	TestTrue(TEXT("Back to the standard display, everything is as before"), Hud->GetUiScale() == 1.0f && LabelBack.IsValid() && LabelBack->GetFont().Size == NormalSize
 		&& LabelBack->GetColorAndOpacity().GetSpecifiedColor().Equals(AquariaHudTheme::Standard().Text) && AnyBorderTinted(Hud, AquariaHudTheme::Standard().Surface));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHudHelpTest, "Aquaria.UI.Hud.HelpPanel", AquariaTest::Flags)
+
+bool FAquariaHudHelpTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaHudTests;
+	const FString GuidePath = TEXT("C:/Games/Aquaria/PLAYER_GUIDE.txt");
+	FAquariaHudState State;
+	State.bHasTank = true;
+	State.Help = AquariaHelpView::Build(GuidePath);
+	FRecorder Recorder;
+	const TSharedRef<SAquariaHud> Hud = SNew(SAquariaHud, Recorder.MakeCallbacks()).ConfirmDelaySeconds(0.0);
+	Hud->SetState(State);
+	auto Click = [&](const FString& Label)
+	{
+		const TSharedPtr<SButton> Button = FindButton(Hud, Label);
+		if (!Button.IsValid())
+		{
+			AddError(FString::Printf(TEXT("No button \"%s\" is shown."), *Label));
+			return FString();
+		}
+		Recorder.Calls.Reset();
+		Button->SimulateClick();
+		return Recorder.Calls.IsEmpty() ? FString() : Recorder.Calls.Last();
+	};
+	const FString OpenHelp = FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::Help));
+
+	TestEqual(TEXT("The strip's Help button opens the panel"), Click(TEXT("Help")), OpenHelp);
+	{
+		const TSharedPtr<STextBlock> Tip = TipText(FindButton(Hud, TEXT("Help")));
+		TestTrue(TEXT("...and its tooltip names the key"), Tip.IsValid() && Tip->GetText().ToString().StartsWith(TEXT("Help (F1)")));
+	}
+	TestFalse(TEXT("The panel is closed"), AnyContains(Hud->CollectTexts(), TEXT("Getting started")));
+
+	State.Panel = EAquariaHudPanel::Help;
+	Hud->SetState(State);
+	const TArray<FString> Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The panel shows how to begin"), AnyContains(Texts, TEXT("Getting started")) && AnyContains(Texts, TEXT("Keep the water healthy and the fish thrive")));
+	TestTrue(TEXT("...each group of controls"), AnyContains(Texts, TEXT("Camera")) && AnyContains(Texts, TEXT("The aquarium")) && AnyContains(Texts, TEXT("Panels, saving and the window"))
+		&& AnyContains(Texts, TEXT("Construction mode (B)")) && AnyContains(Texts, TEXT("The buttons by keyboard (after Enter)")));
+	TestTrue(TEXT("...the keys beside what they do"), AnyContains(Texts, TEXT("Right mouse button + drag")) && AnyContains(Texts, TEXT("Orbit around the aquarium"))
+		&& AnyContains(Texts, TEXT("F1")) && AnyContains(Texts, TEXT("This help")));
+	TestTrue(TEXT("...the words the game uses"), AnyContains(Texts, TEXT("Words the game uses")) && AnyContains(Texts, *AquariaHelp::GetGlossary()[0].Term.ToString()));
+	TestTrue(TEXT("...and where the player guide is"), AnyContains(Texts, *(TEXT("The player guide says more: ") + GuidePath)));
+	{
+		const TSharedPtr<SButton> Open = FindButton(Hud, TEXT("Open the guide"));
+		TestTrue(TEXT("With the guide found, it can be opened"), Open.IsValid() && Open->IsEnabled());
+	}
+	TestEqual(TEXT("Open the guide asks the HUD to open it"), Click(TEXT("Open the guide")), FString(TEXT("open guide")));
+	TestEqual(TEXT("The Help button closes the panel again"), Click(TEXT("Help")), FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::None)));
+
+	// Without the guide: said so, and the button cannot be used.
+	State.Help = AquariaHelpView::Build(FString());
+	Hud->SetState(State);
+	{
+		const TSharedPtr<SButton> Open = FindButton(Hud, TEXT("Open the guide"));
+		TestTrue(TEXT("Without the guide, it cannot be opened"), Open.IsValid() && !Open->IsEnabled());
+		TestTrue(TEXT("...and the panel says it is missing"), AnyContains(Hud->CollectTexts(), TEXT("(PLAYER_GUIDE.txt) is not with this copy of the game")));
+	}
+
+	// The keyboard reaches the chip (M25).
+	TestTrue(TEXT("The keyboard can reach the Help button"), Hud->GetFocusableControlIds().ContainsByPredicate([](const FString& Id) { return Id.EndsWith(TEXT(":chip help")); }));
+
+	// Laid out on a 1920 x 1080 screen at the largest sizes, the open Help panel leaves the strip clear.
+	State.Help = AquariaHelpView::Build(GuidePath);
+	State.Display.UiScale = AquariaSettings::MaxUiScale;
+	State.Display.TextScale = AquariaSettings::GetTextScale(EAquariaTextSize::Larger);
+	Hud->SetState(State);
+	Hud->Tick(FGeometry::MakeRoot(FVector2D(1920.0, 1080.0), FSlateLayoutTransform()), 0.0, 1.0f / 60.0f);
+	Hud->SlatePrepass(1.0f);
+	const float Width = Hud->GetLogicalWidth();
+	const FVector2D StatusSize = Hud->GetStatusSize();
+	const FVector2D PanelSize = Hud->GetPanelSize();
+	AddInfo(FString::Printf(TEXT("At 150%% and Larger text on 1920 px: strip %.0f x %.0f, Help panel %.0f x %.0f, of %.0f."), StatusSize.X, StatusSize.Y, PanelSize.X, PanelSize.Y, Width));
+	TestTrue(TEXT("The strip stays clear of the open Help panel"), PanelSize.X > 0.0 && StatusSize.X + PanelSize.X + 3.0 * 16.0 <= Width + 0.5);
 	return true;
 }
 

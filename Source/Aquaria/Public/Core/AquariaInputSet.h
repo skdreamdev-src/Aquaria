@@ -15,7 +15,8 @@ class UInputMappingContext;
  * Keys: WASD pan, Q/E orbit, F feed, P or Space pause, 1-4 simulation speed, Tab panels,
  * H hide UI, F5 save, F9 load (press twice), R reset view, F3 debug overlay, B construction mode,
  * Page Down / Page Up the next / previous aquarium of the room (M23), O the settings (M24),
- * C the next camera view and V the camera's drift (M25).
+ * C the next camera view and V the camera's drift (M25), F1 the help (M35). The Help panel's
+ * controls (AquariaHelp::GetControls) list them all; a test checks them against this mapping.
  * In construction mode: [ and ] (or , and .) turn, - and = (or the keypad's) size, the arrow
  * keys nudge, M moves the selected item, Delete or Backspace removes it, G toggles snapping,
  * Ctrl+Z undoes, Ctrl+Y redoes, Esc cancels (in the editor's Play mode Esc stops play: use the
@@ -100,6 +101,10 @@ struct AQUARIA_API FAquariaInputSet
 	/** O: open or close the settings (M24). */
 	UPROPERTY()
 	TObjectPtr<UInputAction> ToggleSettings;
+
+	/** F1: open or close the help: getting started, the controls and the words the game uses (M35). */
+	UPROPERTY()
+	TObjectPtr<UInputAction> ToggleHelp;
 
 	/** C: the next camera view: front, top, left, right (M25). */
 	UPROPERTY()

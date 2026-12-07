@@ -81,4 +81,5 @@ The aquarium remains visible behind or beside this panel.
 - Destructive actions require confirmation or undo.
 - Use consistent units and terminology.
 - Provide contextual help for technical terms.
+  *Status (M35): the Help panel (F1, or the status strip's Help button) has getting started in nine steps, every control in five groups (the camera, the aquarium, the panels and saving, construction mode, the buttons by keyboard) and "Words the game uses", a glossary of the panels' terms. Its controls come from one table that a test checks against the keys the game reads, and the controls line at the bottom and construction's keys are made from it. The player guide (`Docs/PLAYER_GUIDE.md`, `PLAYER_GUIDE.txt` beside the packaged game) says the same and more; the panel's Open the guide opens it in the player's text editor, and a test checks it word for word against the game's steps, controls and glossary. The panels' own tooltips and "what to do" lines stay the help in context.*
 - Keep a clear distinction between warning, critical alert, and informational hint.

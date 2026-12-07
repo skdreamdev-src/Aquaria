@@ -14,10 +14,14 @@
     A Shipping package leaves out the debug symbols (players do not need its 200+ MB .pdb); the
     script copies them to <Out>\Symbols, beside the package, to read crash reports from it.
 
+    It copies Docs\PLAYER_GUIDE.md beside the game as <Out>\Windows\PLAYER_GUIDE.txt (M35), where
+    the game's Help panel (F1) finds it and opens it in the player's text editor.
+
     Then it checks the package: UAT's exit code, the game's executable, that the content the game
     loads by path rather than by reference is in it (the effect materials in /Game/Aquaria/Effects,
-    which Config\DefaultGame.ini cooks always), and that a Shipping package holds no .pdb. It exits
-    1 if any check fails.
+    which Config\DefaultGame.ini cooks always), that the player guide is beside the game, the same
+    file as Docs\PLAYER_GUIDE.md, and that a Shipping package holds no .pdb. It exits 1 if any
+    check fails.
 
     A Development package keeps the log, the console and the capture run
     (Scripts\Capture.ps1 -Exe <Out>\Windows\Aquaria.exe), and keeps its saves and settings in
@@ -131,6 +135,21 @@ else {
         }
     }
 }
+# The player guide (M35) beside the game, where its Help panel looks for it (FPaths::RootDir) and
+# where a player finds it. A .txt opens in any text editor; the Markdown reads as plain text.
+$guideSource = Join-Path $root 'Docs\PLAYER_GUIDE.md'
+$guide = Join-Path $package 'PLAYER_GUIDE.txt'
+if ($uatExit -eq 0 -and (Test-Path -LiteralPath $package)) {
+    if (-not (Test-Path -LiteralPath $guideSource)) {
+        $problems += "no player guide at $guideSource"
+    }
+    else {
+        Copy-Item -LiteralPath $guideSource -Destination $guide -Force
+        if (-not (Test-Path -LiteralPath $guide) -or (Get-FileHash -LiteralPath $guide).Hash -ne (Get-FileHash -LiteralPath $guideSource).Hash) {
+            $problems += "the player guide was not copied to $guide"
+        }
+    }
+}
 if ($Configuration -eq 'Shipping' -and $uatExit -eq 0) {
     $debugFiles = @(Get-ChildItem -LiteralPath $package -Recurse -File -Filter '*.pdb' -ErrorAction SilentlyContinue)
     if ($debugFiles.Count -gt 0) {
@@ -155,5 +174,5 @@ if ($problems.Count -gt 0) {
 $ownSaved = Join-Path $package 'Aquaria\Saved'
 $size = (Get-ChildItem -LiteralPath $package -Recurse -File | Where-Object { -not $_.FullName.StartsWith($ownSaved + '\', [System.StringComparison]::OrdinalIgnoreCase) } | Measure-Object -Property Length -Sum).Sum / 1MB
 $kept = if ($Configuration -eq 'Shipping') { "; its symbols are in $symbols" } else { '' }
-Write-Host ("OK: {0} package in {1} ({2:N0} MB); the effect materials are in it{3}." -f $Configuration, $package, $size, $kept)
+Write-Host ("OK: {0} package in {1} ({2:N0} MB); the effect materials and the player guide are in it{3}." -f $Configuration, $package, $size, $kept)
 exit 0

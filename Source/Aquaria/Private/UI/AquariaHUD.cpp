@@ -22,7 +22,9 @@
 #include "Data/AquariaTankFormatDefinition.h"
 #include "Room/AquariaRoomSubsystem.h"
 #include "Framework/Application/SlateApplication.h"
+#include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
+#include "Misc/Paths.h"
 #include "Save/AquariaAutoSaveSubsystem.h"
 #include "Save/AquariaSaveSubsystem.h"
 #include "Scape/AquariaConstructionComponent.h"
@@ -194,6 +196,10 @@ void AAquariaHUD::BeginPlay()
 		ConstructionChangedHandle = Construction->OnChanged.AddUObject(this, &AAquariaHUD::MarkUIDirty);
 		ConstructionMessageHandle = Construction->OnMessage.AddUObject(this, &AAquariaHUD::HandleConstructionMessage);
 	}
+	// The Help panel (M35): its content, and where the player guide is (beside a package's game, or Docs/).
+	HelpView = AquariaHelpView::Build(AquariaHelp::FindGuide(FPaths::RootDir(), FPaths::ProjectDir()));
+	UE_LOG(LogAquaria, Log, TEXT("[AQUARIA] Help: the player guide is %s"),
+		HelpView.GuidePath.IsEmpty() ? TEXT("not found") : *HelpView.GuidePath);
 	StartUiSound();
 	CreateHudWidget();
 	GetWorldTimerManager().SetTimer(RefreshTimer, this, &AAquariaHUD::HandleRefreshTimer, FMath::Max(RefreshIntervalSeconds, 0.05f), true);
@@ -372,6 +378,10 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.StartNewAquarium = [WeakThis]()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->StartNewAquarium(); }
+	};
+	Callbacks.OpenGuide = [WeakThis]()
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->OpenGuide(); }
 	};
 	Callbacks.KeepDisplay = [WeakThis]()
 	{
@@ -1338,13 +1348,23 @@ void AAquariaHUD::CyclePanel()
 
 void AAquariaHUD::ToggleSettingsPanel()
 {
-	if (Panel == EAquariaHudPanel::Settings && !bUIHidden)
+	TogglePanelShown(EAquariaHudPanel::Settings);
+}
+
+void AAquariaHUD::ToggleHelpPanel()
+{
+	TogglePanelShown(EAquariaHudPanel::Help);
+}
+
+void AAquariaHUD::TogglePanelShown(EAquariaHudPanel Which)
+{
+	if (Panel == Which && !bUIHidden)
 	{
 		OpenPanel(EAquariaHudPanel::None);
 		return;
 	}
 	bUIHidden = false;
-	OpenPanel(EAquariaHudPanel::Settings);
+	OpenPanel(Which);
 }
 
 void AAquariaHUD::ShowCameraView(EAquariaCameraView View)
@@ -1541,6 +1561,44 @@ void AAquariaHUD::HandleAutoSave(const FAquariaAutoSaveEvent& Event)
 		ShowFeedback(Message, true);
 	}
 	RefreshNow();
+}
+
+bool AAquariaHUD::OpenGuide()
+{
+	const FString Path = HelpView.GuidePath;
+	if (Path.IsEmpty() || !FPaths::FileExists(Path))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("GuideNotFound", "The player guide ({0}) is not with this copy of the game."),
+			FText::FromString(AquariaHelp::GetGuideFileName())));
+		RefreshNow();
+		return false;
+	}
+	bool bOpened = false;
+	if (GuideOpenerForTest)
+	{
+		bOpened = GuideOpenerForTest(Path);
+	}
+	else if (GIsAutomationTesting)
+	{
+		// A test never starts a text editor, even one that forgot SetGuideForTest.
+		UE_LOG(LogAquaria, Display, TEXT("[AQUARIA] Help: not opening %s under automated tests."), *Path);
+	}
+	else
+	{
+		bOpened = FPlatformProcess::LaunchFileInDefaultExternalApplication(*Path, nullptr, ELaunchVerb::Open, false);
+	}
+	ShowFeedback(bOpened
+		? LOCTEXT("GuideOpened", "The player guide opens in your text editor.")
+		: FText::Format(LOCTEXT("GuideNotOpened", "No program here opens the player guide; it is {0}"), FText::FromString(Path)));
+	RefreshNow();
+	return bOpened;
+}
+
+void AAquariaHUD::SetGuideForTest(const FString& Path, TFunction<bool(const FString&)> Opener)
+{
+	HelpView = AquariaHelpView::Build(Path);
+	GuideOpenerForTest = MoveTemp(Opener);
+	MarkUIDirty();
 }
 
 bool AAquariaHUD::StartNewAquarium()
@@ -2711,6 +2769,7 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	State.Feedback = Feedback;
 	State.bFeedbackWhenHidden = bFeedbackWhenHidden;
 	State.ControlsHint = FText::FromString(AquariaDebugText::GetControlsHelp());
+	State.Help = HelpView;
 	// The camera (M25): the view the View button turns to next, and the drift.
 	const AAquariaPlayerController* CameraController = Cast<AAquariaPlayerController>(GetOwningPlayerController());
 	const AAquariaCameraPawn* CameraPawn = CameraController ? CameraController->GetCameraPawn() : nullptr;

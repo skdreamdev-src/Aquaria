@@ -109,7 +109,7 @@ Validate references and required ranges in editor or automated tests.
 Implemented in M4: see §11, *Save and load*.
 
 ## 9. UI architecture
-*As built in M3 and M6: see §11 (`AAquariaHUD`, the view builders, `SAquariaHud` and `UAquariaConstructionComponent`); the player's display settings since M24 (§11, *Settings and accessibility*); keyboard navigation of the HUD's buttons since M25 (§11, *Camera views and keyboard navigation*).*
+*As built in M3 and M6: see §11 (`AAquariaHUD`, the view builders, `SAquariaHud` and `UAquariaConstructionComponent`); the player's display settings since M24 (§11, *Settings and accessibility*); keyboard navigation of the HUD's buttons since M25 (§11, *Camera views and keyboard navigation*); the Help panel and the player guide since M35 (§11, *Help and the player guide*).*
 - Widgets observe view-model/state providers.
 - Do not have widgets directly own simulation rules.
 - Use events/delegates for refresh.
@@ -126,7 +126,7 @@ Implemented in M4: see §11, *Save and load*.
 - Avoid per-frame full-world scans.
 - Use Unreal Insights and built-in profiling tools before optimization.
 
-## 11. Implemented structure (as of M34)
+## 11. Implemented structure (as of M35)
 Sections 1–10 are the original proposal. This section records what exists.
 
 ### Modules
@@ -351,6 +351,18 @@ Sections 1–10 are the original proposal. This section records what exists.
   - The toolbars are wrap boxes that wrap at the screen's width (kept from the widget's tick), and the status strip wraps short of an open panel. The space kept clear for the toolbar, the strip and the feedback line follows their real size, never less than before M24. At 150% and Larger text on a 1920 px screen, the toolbar, 1450 units on one line, wraps to two lines within the 1280 available (`Aquaria.UI.Hud.SettingsPanel`, measured, not drawn).
 - The Settings panel (`AquariaSettingsView`, the strip's Settings button or O; not in Tab's cycle) shows its sections (display, camera, messages, sound since M26 and graphics since M28, which begins with the window and resolution since M31), each setting with what it changes written under it, a switch as one On/Off button, a value as - and + (disabled at its ends), Reset to defaults (confirmed), the file's problems and where settings are kept. A display change waiting to be kept puts its question, with Keep and Go back, above everything (M31).
 
+**Help and the player guide (M35, `Aquaria`)**
+- `AquariaHelp` (`UI/AquariaHelpView.h`) holds the controls once: each row (`FAquariaControl`) has the keys as the player reads them ("P or Space"), what they do, a short hint ("P/Space pause") and the input set's actions and keys it stands for (`Bound`, with the key held with it: Ctrl, the right or middle mouse button). Rows for keys the input set does not read (the HUD's own while it has the keyboard, Alt+Enter and F11, the cursor in construction mode) have no actions.
+  - `Aquaria.UI.Help.ControlsMatchTheBindings` checks the table against `FAquariaInputSet::Create`'s mapping both ways: every row's keys are mapped to its actions (chords resolved through each mapping's `UInputTriggerChordAction`), and every pressed action of the input set is in some row. A key added, moved or dropped in one place and not the other fails it.
+  - The one-line hints come from it: the HUD's controls line (`AquariaDebugText::GetControlsHelp`, the camera, aquarium and interface groups) and construction's keys (`FAquariaConstructionView::KeysHint`) are `AquariaHelp::ControlsLine` of their groups. Before M35 both were hand-written strings.
+  - It also holds the getting-started steps and the glossary ("Words the game uses": the terms the panels use, with filtration's rules as the filtration spec states them).
+- `AquariaHelpView::Build` makes the Help panel's content (`FAquariaHelpView`): getting started, the five groups of controls, the glossary, where the player guide is and two notes. `AAquariaHUD` builds it once at `BeginPlay` and logs where it found the guide (`[AQUARIA] Help: the player guide is …`).
+- The Help panel (`EAquariaHudPanel::Help`; F1, `FAquariaInputSet::ToggleHelp`, or the strip's Help button, before Settings; not in Tab's cycle). F1 and O go through `AAquariaHUD::TogglePanelShown`: either opens its panel, showing a hidden interface, or closes it when it is open and shown. The panel's rows are label and text, the label column narrow for step numbers and wide (wrapping) for keys and terms.
+- The player guide, `Docs/PLAYER_GUIDE.md`: the same steps, controls and glossary, and more on the water, the filter, fish, plants, equipment, the economy, saving and settings. `Aquaria.UI.Help.GuideMatchesTheGame` reads it and fails unless its numbered steps, its controls tables (a `### <group title>` heading and `| keys | what |` rows) and its glossary lines (`- **Term**: Meaning`) are word for word the game's, in the game's order.
+  - `Scripts/Package.ps1` copies it beside the packaged game as `Windows/PLAYER_GUIDE.txt` and checks the copy's hash. `AquariaHelp::FindGuide` looks for `<RootDir>/PLAYER_GUIDE.txt` (a package's `Windows` folder), else `<ProjectDir>/Docs/PLAYER_GUIDE.md` (the editor).
+  - The panel's Open the guide (`AAquariaHUD::OpenGuide`) opens it with `FPlatformProcess::LaunchFileInDefaultExternalApplication` and says whether it did; without the guide the button is disabled and the panel says it is not with this copy. Tests open it through a stand-in (`SetGuideForTest`), never a text editor.
+- The first start's message adds "F1 shows how to begin and the controls."
+
 **Camera views and keyboard navigation (M25, `Aquaria`)**
 - Preset views (`EAquariaCameraView`; `FAquariaOrbitCamera::SetView`, `MakeViewState`): front (the default view), top, left side and right side. C and the toolbar's View button go through them; the button's tooltip names the next one, and each says what it shows.
   - The top view looks down from the lowest pitch (−80°, was −70°). The side views look level from the yaw limit (80° off the front).
@@ -503,7 +515,8 @@ Sections 1–10 are the original proposal. This section records what exists.
 - `Scripts/Package.ps1` runs UAT's BuildCookRun for Win64 (`-build -cook -stage -pak -archive`) in Development or Shipping, archiving into `Saved/Packaged/<Configuration>` (the game is `Windows/Aquaria.exe`, a starter that runs `Windows/Aquaria/Binaries/Win64/Aquaria[-Win64-Shipping].exe` and waits for it). UAT's output goes to `Saved/Logs/Package-<Configuration>.log`, written as UTF-8 by the script (its stderr lines taken as text, so one does not end the run).
   - UAT archives over a folder without removing what it holds, so the script refuses a `Windows` folder that is not empty. `-Clean` deletes it first, and only if it holds an AQUARIA package (a Development package's saves go with it).
   - A Shipping package is staged without debug files (`-nodebuginfo`); the script copies the executable's symbols to `<Out>/Symbols`, beside the package, for reading its crash reports.
-  - It fails unless UAT exits 0, the game exists, the package holds the effect materials and a Shipping package holds no `.pdb`. The effect materials are loaded by path, so only `DirectoriesToAlwaysCook` cooks them. UE 5.8 cooks into its Zen store, not loose files, so the check reads the staged `Manifest_UFSFiles_Win64.txt`. The size it reports leaves out what a Development game has written into its own `Saved` folder.
+  - It copies `Docs/PLAYER_GUIDE.md` beside the game as `Windows/PLAYER_GUIDE.txt` (M35), where the Help panel finds it.
+  - It fails unless UAT exits 0, the game exists, the package holds the effect materials and the player guide (the same file as `Docs/PLAYER_GUIDE.md`), and a Shipping package holds no `.pdb`. The effect materials are loaded by path, so only `DirectoriesToAlwaysCook` cooks them. UE 5.8 cooks into its Zen store, not loose files, so the check reads the staged `Manifest_UFSFiles_Win64.txt`. The size it reports leaves out what a Development game has written into its own `Saved` folder.
 - Where a packaged game keeps its saves and settings: a Development package beside itself (`Windows/Aquaria/Saved`); a Shipping one in `%LOCALAPPDATA%\Aquaria\Saved` (the engine counts a Shipping desktop game as installed). A Shipping game writes no log and has no console or capture run.
 - `Scripts/SmokeTest.ps1 -Exe <package>/Aquaria.exe` is the check for a package with no capture run, above all a Shipping one. It refuses to start while a game from the same package runs. It starts the starter offscreen at 1280 × 720 and fails if the game, the starter's child process, is not running after `-Seconds` (it never quits by itself). It stops the game (offscreen there is no window to ask to close), fails on a crash report written meanwhile, and lists what the run wrote into the Saved folder. Whatever happens, Ctrl+C included, it stops what it started and nothing else; it deletes nothing.
 - `Scripts/Capture.ps1 -Exe` refuses a Shipping package: it has no capture run, so it would never quit.

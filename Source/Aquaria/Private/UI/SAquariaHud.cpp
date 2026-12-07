@@ -1528,6 +1528,9 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 	case EKind::StartNewAquarium:
 		if (Callbacks.StartNewAquarium) { Callbacks.StartNewAquarium(); }
 		break;
+	case EKind::OpenGuide:
+		if (Callbacks.OpenGuide) { Callbacks.OpenGuide(); }
+		break;
 	}
 	if (Action.bNeedsConfirmation)
 	{
@@ -1711,6 +1714,29 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 			})
 			[
 				MakeText(State.Objectives.Chip, 10, Text, true, false)
+			]
+		];
+	}
+	// The help (M35), before the settings at the end of the top bar.
+	{
+		const bool bOpen = State.Panel == EAquariaHudPanel::Help;
+		NoteKey(FString::Printf(TEXT("help h%d"), bOpen ? 1 : 0));
+		Strip->AddSlot()
+		[
+			SNew(SButton)
+			.IsFocusable(false)
+			.AddMetaData(MakeFocusMeta(TEXT("chip help"), LOCTEXT("HelpChip", "Help"),
+				LOCTEXT("HelpChipTip", "Help (F1): how to begin, the controls and the words the game uses."),
+				FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Help), true))
+			.ButtonStyle(&Button(bOpen))
+			.ToolTip(AquariaHudStyle::MakeTip(LOCTEXT("HelpChipTip", "Help (F1): how to begin, the controls and the words the game uses.")))
+			.OnClicked_Lambda([this, bOpen]()
+			{
+				HandleAction(FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Help));
+				return FReply::Handled();
+			})
+			[
+				MakeText(LOCTEXT("HelpChip", "Help"), 10, Text, true, false)
 			]
 		];
 	}
@@ -1902,6 +1928,10 @@ TSharedRef<SWidget> SAquariaHud::BuildPanel()
 	case EAquariaHudPanel::Settings:
 		Title = LOCTEXT("SettingsTitle", "Settings");
 		Body = BuildSettingsPanel();
+		break;
+	case EAquariaHudPanel::Help:
+		Title = LOCTEXT("HelpTitle", "Help");
+		Body = BuildHelpPanel();
 		break;
 	case EAquariaHudPanel::Fish:
 	default:
@@ -3257,6 +3287,81 @@ TSharedRef<SWidget> SAquariaHud::BuildDisplayQuestion()
 				]
 			]
 		];
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildHelpPanel()
+{
+	using namespace AquariaHudStyle;
+	const FAquariaHelpView& View = State.Help;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+	if (!View.bAvailable)
+	{
+		Add(MakeText(LOCTEXT("HelpUnavailable", "The help is not available here."), 9, DimText), 0.0f);
+		return Box;
+	}
+
+	for (const FAquariaHelpSection& Section : View.Sections)
+	{
+		Add(MakeSectionTitle(Section.Title), 4.0f);
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		if (!Section.Intro.IsEmpty())
+		{
+			CardBox->AddSlot().AutoHeight()[MakeText(Section.Intro, 9, DimText)];
+		}
+		// A step's number takes a narrow column; keys and words a wider one, wrapped.
+		bool bShortLabels = true;
+		for (const FAquariaHelpRow& Row : Section.Rows)
+		{
+			bShortLabels &= Row.Label.ToString().Len() <= 3;
+		}
+		const float LabelWidth = Scaled(bShortLabels ? 18.0f : 128.0f);
+		for (int32 Index = 0; Index < Section.Rows.Num(); ++Index)
+		{
+			const FAquariaHelpRow& Row = Section.Rows[Index];
+			const float Top = Index == 0 && Section.Intro.IsEmpty() ? 0.0f : 4.0f;
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 8.0f, 0.0f))
+				[
+					SNew(SBox).WidthOverride(LabelWidth)[MakeText(Row.Label, 9, Text, true)]
+				]
+				+ SHorizontalBox::Slot().FillWidth(1.0f)
+				[
+					MakeText(Row.Text, 9)
+				]
+			];
+		}
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f, 6.0f))[CardBox], 2.0f);
+	}
+
+	// The player guide says more; it opens in the player's own text editor.
+	FAquariaHudAction OpenGuide;
+	OpenGuide.Kind = FAquariaHudAction::EKind::OpenGuide;
+	Add(MakeSectionTitle(LOCTEXT("GuideTitle", "The player guide")), 4.0f);
+	Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f, 6.0f))
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()[MakeText(View.GuideNote, 9, DimText)]
+			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 6.0f, 0.0f, 0.0f))
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.0f)
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					BuildActionButton(LOCTEXT("GuideOpen", "Open the guide"), View.GuideTooltip, OpenGuide, false, !View.GuidePath.IsEmpty())
+				]
+			]
+		], 2.0f);
+	for (const FText& Note : View.Notes)
+	{
+		Add(MakeText(Note, 9, DimText), 4.0f);
+	}
+	return Box;
 }
 
 TSharedRef<SWidget> SAquariaHud::BuildSettingsPanel()

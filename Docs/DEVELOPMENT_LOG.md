@@ -4,6 +4,58 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-07 — M35: Help and the player guide (Phase 7)
+
+### Decisions
+- **One table of controls, checked against the game's keys.** The HUD's controls line and construction's keys were hand-written strings, and a key added since (O, C, V) had to be remembered in each. Now `AquariaHelp::GetControls` holds every control once: the keys as the player reads them, what they do, a short hint, and the input set's actions and keys the row stands for. A test checks it against `FAquariaInputSet::Create`'s mapping both ways, chords included, so the Help panel, the guide and the hints cannot drift from what the game reads. Keys the input set does not read (the HUD's own while it has the keyboard, Alt+Enter and F11, the cursor in construction) are rows without actions.
+- **The guide is checked word for word.** `Docs/PLAYER_GUIDE.md` repeats the steps, the controls and the glossary, and says more on the water, the filter, the fish, plants, equipment, the economy, saving and settings. A test reads it and fails unless those three parts are the game's, word for word and in order. The rest of it was checked by hand against the code, and by the review.
+- **F1 and a Help button, not a tutorial.** A guided tutorial would need scripted steps and states; the game already explains each reading in its panels. The Help panel says how to begin in nine steps and where everything is, and the first start's message points to F1. Help is out of Tab's cycle, like Settings, and F1 and O behave alike (`TogglePanelShown`).
+- **The guide ships as a text file beside the game** (`PLAYER_GUIDE.txt`), opened in the player's own text editor from the panel. Markdown reads well enough as plain text, and nothing new has to render it.
+
+### Completed
+- **Input:** `FAquariaInputSet::ToggleHelp` (F1), bound in `AAquariaPlayerController`; `AAquariaHUD::ToggleHelpPanel`.
+- **`AquariaHelp` and `AquariaHelpView`** (`UI/AquariaHelpView.h`): the controls in five groups, the getting-started steps, 17 terms, `ControlsLine`, `FindGuide` and the panel's content.
+- **UI:** the Help panel and the strip's Help button in `SAquariaHud`; `AAquariaHUD::OpenGuide` and the log line saying where the guide is; the controls line and construction's keys made from the table; the first start's message.
+- **Docs:** `PLAYER_GUIDE.md` (new); `TECHNICAL_ARCHITECTURE.md` (*Help and the player guide*, packaging); `UI_UX_SPECIFICATION.md` §10; `RELEASE_CHECKLIST.md` (*Help and the player guide*, six checks); `CLAUDE.md` (`Package.ps1`).
+- **Scripts:** `Package.ps1` copies the guide beside the game and checks the copy.
+- **Tests:** `Aquaria.UI.Help.ControlsMatchTheBindings`, `Aquaria.UI.Help.View`, `Aquaria.UI.Help.GuideMatchesTheGame`, `Aquaria.UI.Hud.HelpPanel` (with its layout at 150% and Larger text); F1 in `Aquaria.World.Settings` (the key, the panel, the guide found in `Docs`, opening it through a stand-in); `Aquaria.UI.InputBindings` (54 mappings).
+
+### Review
+One review agent checked every statement of the guide and the Help panel against the code and data, and read the C++ and the script. It found these problems, all confirmed in the code and fixed:
+- **Swapping the filter.** The guide said a new model "comes with new media, so its bacteria must grow again". The bacteria move over with the media (`ReplaceFilter`), as the Filtration panel itself says.
+- **A save that cannot be loaded.** The guide said nothing is then saved by itself, and named `quick.damaged.json`. Since M34 the save is set aside as `quick.set-aside.json` and the new aquarium is saved by itself; saving stops only if setting it aside fails.
+- **Nitrate.** "Water changes are the only way nitrate leaves the tank" contradicted the glossary: plants and algae take some. Changed in the game's step and the guide.
+- **Bought aquariums are bare.** The guide implied each comes with a heater, light, air pump and feeder; only the first does. Cycling is calibrated at 25 °C, and the bacteria grow more slowly in the cooler room, so the step and the guide now say to install a heater first.
+- **Smaller ones:**
+  - At Danger the Water panel says to change half the water, not 25%.
+  - "Drying out" kills no bacteria in the simulation, so it is gone from the glossary.
+  - The Up and Left arrows go to the button before, not the next.
+  - One goal pays no reputation.
+  - The sponge filter has a single medium.
+  - Placed driftwood is never soaked.
+- **Hardening.** `OpenGuide` now opens nothing under automated tests unless a test gives it a stand-in, so a test that forgets one cannot start a text editor. The world test checks this.
+- **Limits it noted and I kept:**
+  - The guide test checks the game's steps, controls and glossary in the guide, not the rest of the guide's prose: that is checked by reading.
+  - The rows for keys the input set does not read (the buttons by keyboard, Alt+Enter and F11) are not checked against code.
+  - Which of two keys in one row does which (`[` or `]`) is left to the older `Aquaria.UI.InputBindings`.
+
+### Verification
+- `Scripts/Build.ps1` (editor): succeeded, no warnings.
+- `Scripts/RunTests.ps1`, the full suite: 315 of 315 before the review's fixes and 315 of 315 after them (the Help, HUD, input and settings tests were run first).
+- `Scripts/Package.ps1 -Configuration Development -Clean`: OK, 1,001 MB, with `PLAYER_GUIDE.txt` beside the game, the same bytes as `Docs/PLAYER_GUIDE.md`.
+- `Scripts/SmokeTest.ps1`: OK, 60 s. The packaged game's log says `[AQUARIA] Help: the player guide is <package>/Windows/PLAYER_GUIDE.txt`: it finds the guide through `FPaths::RootDir()`.
+- `Scripts/Soak.ps1 -Minutes 15` (`Saved/Soak/m35-15min`): OK. 225 game days with four aquariums looked after; 20 fish to 50, none dead; committed memory 432 → 434 MB (434.5 and 434.1 MB in the second and last quarters); objects 35,844 → 35,799; save 70.0 → 70.1 KB; handles 666 → 664; 60 FPS.
+- Not run: `DisplayCheck.ps1` and `AutoSaveCheck.ps1` (nothing they check changed; the first start's message gained a sentence), and a Shipping package.
+
+### Known issues
+- **Checked offscreen only.** Opening the guide in a text editor over the game, and the panel at the largest sizes on a screen, are `RELEASE_CHECKLIST.md` checks still to make.
+- **No guided tutorial**, and the panels' terms are explained in the glossary, not by a tooltip on each word.
+- **The guide is English only**, like the game.
+- **Drying the media is not simulated**, though `FILTRATION_SYSTEM_SPEC.md` names it as a harm to the bacteria; the glossary no longer says it is.
+- **Open items from before:** as in M34.
+
+---
+
 ## 2026-12-07 — M34: Keeping the player's progress (Phase 7)
 
 ### Decisions

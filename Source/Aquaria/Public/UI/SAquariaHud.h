@@ -13,6 +13,7 @@
 #include "UI/AquariaFilterView.h"
 #include "UI/AquariaFinanceView.h"
 #include "UI/AquariaFishView.h"
+#include "UI/AquariaHelpView.h"
 #include "UI/AquariaHudTheme.h"
 #include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaPlantView.h"
@@ -45,7 +46,9 @@ enum class EAquariaHudPanel : uint8
 	/** The room's aquariums: viewing each, and buying more to set up beside them (M23). */
 	Tanks,
 	/** The player's settings: display, camera and messages (M24). Opened from the status strip or with O; not in the panel cycle. */
-	Settings
+	Settings,
+	/** How to begin, the controls and the words the game uses (M35). Opened from the status strip or with F1; not in the panel cycle. */
+	Help
 };
 
 /** Everything the HUD widget shows. Built by AAquariaHUD from simulation state on events. */
@@ -93,6 +96,8 @@ struct AQUARIA_API FAquariaHudState
 	FAquariaSettingsView Settings;
 	/** The Settings panel's card on keeping the aquarium: its saving and starting a new one (M34). */
 	FAquariaProgressView Progress;
+	/** The Help panel (M35). */
+	FAquariaHelpView Help;
 
 	EAquariaHudPanel Panel = EAquariaHudPanel::None;
 	/** Showcase mode: every element hidden. */
@@ -207,7 +212,9 @@ struct AQUARIA_API FAquariaHudAction
 		/** Go back to the display last kept (M31). */
 		RevertDisplay,
 		/** Set the aquarium aside and start a new one (M34). */
-		StartNewAquarium
+		StartNewAquarium,
+		/** Open the player guide in the system's text editor (M35). */
+		OpenGuide
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -364,6 +371,7 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void()> KeepDisplay;
 	TFunction<void()> RevertDisplay;
 	TFunction<void()> StartNewAquarium;
+	TFunction<void()> OpenGuide;
 	/** A button's sound (M26): Click when one is used, Arm when one asks to be confirmed, Refuse when the keyboard presses one that cannot be used. */
 	TFunction<void(EAquariaSynthCue)> PlaySound;
 };
@@ -524,6 +532,7 @@ private:
 	TSharedRef<SWidget> BuildSpeciesPanel();
 	TSharedRef<SWidget> BuildTanksPanel();
 	TSharedRef<SWidget> BuildSettingsPanel();
+	TSharedRef<SWidget> BuildHelpPanel();
 	/** A display change waiting to be kept (M31): the question and its two answers, in the middle of the screen. */
 	TSharedRef<SWidget> BuildDisplayQuestion();
 	TSharedRef<SWidget> BuildConstructionToolbar();

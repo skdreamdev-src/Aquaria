@@ -61,6 +61,21 @@ public:
 	/** The settings key (O, M24): opens the Settings panel, showing a hidden UI, or closes it when it is open. */
 	void ToggleSettingsPanel();
 
+	/** The help key (F1, M35): opens the Help panel, showing a hidden UI, or closes it when it is open. */
+	void ToggleHelpPanel();
+
+	/** Opens the player guide in the system's text editor (the Help panel's button). False if it cannot. */
+	bool OpenGuide();
+
+	/** What the Help panel shows, built once at BeginPlay (M35). */
+	const FAquariaHelpView& GetHelpView() const { return HelpView; }
+
+	/**
+	 * Tests: the player guide at Path (empty: none), opened with Opener instead of the system's
+	 * editor. Without an opener, OpenGuide opens nothing under automated tests.
+	 */
+	void SetGuideForTest(const FString& Path, TFunction<bool(const FString&)> Opener);
+
 	/** Says which view the camera turned to (C or the View button, M25). */
 	void ShowCameraView(EAquariaCameraView View);
 
@@ -368,6 +383,8 @@ private:
 	void NoteCycle(const FGuid& TankId, bool bAnnounce, bool bAppend);
 	/** Says, once at the start, that a saved game can be loaded. */
 	void ShowSaveHint();
+	/** Opens Which (Settings, Help), showing a hidden UI, or closes it when it is open and shown. */
+	void TogglePanelShown(EAquariaHudPanel Which);
 	void RecordWater(const FGuid& TankId);
 	void CreateHudWidget();
 	void RemoveHudWidget();
@@ -391,6 +408,10 @@ private:
 	FAquariaHudState HudState;
 	EAquariaHudPanel Panel = EAquariaHudPanel::None;
 	bool bUIHidden = false;
+	/** The Help panel's content (M35): it does not change while the game runs. */
+	FAquariaHelpView HelpView;
+	/** Opens the player guide; null for the system's editor (SetGuideForTest). */
+	TFunction<bool(const FString&)> GuideOpenerForTest;
 	FGuid SelectedFish;
 	FName SelectedSpecies;
 	FAquariaEncyclopediaFilter SpeciesFilter;

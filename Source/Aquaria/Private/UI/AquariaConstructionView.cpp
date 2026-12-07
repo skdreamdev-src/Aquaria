@@ -6,6 +6,7 @@
 #include "Tank/AquariaTankGeometry.h"
 #include "Engine/World.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
+#include "UI/AquariaHelpView.h"
 #include "UI/AquariaUIFormat.h"
 #include "UI/AquariaUnlockView.h"
 
@@ -113,7 +114,8 @@ FAquariaConstructionView AquariaConstructionView::Build(const FAquariaConstructi
 			Compact(AquariaConstruction::FineNudgeCm, 2), Compact(AquariaConstruction::FineTurnStepDeg, 1), Compact(AquariaConstruction::FineScaleStep, 2));
 	View.ItemCount = FText::Format(LOCTEXT("ItemCount", "{0} of {1} items"), FText::AsNumber(Input.Items.Num()), FText::AsNumber(AquariaScapePlacement::MaxItemsPerTank));
 	View.bFull = Input.Items.Num() >= AquariaScapePlacement::MaxItemsPerTank;
-	View.KeysHint = LOCTEXT("Keys", "Click place or select | [ ] turn | - = size | Arrows nudge | M move | Del remove | Ctrl+Z undo | Ctrl+Y redo | G snap | Esc back | B done");
+	// From the Help panel's controls (M35), which a test checks against the input set's keys.
+	View.KeysHint = FText::FromString(AquariaHelp::ControlsLine({ EAquariaControlGroup::Construction }));
 
 	// The item panel: every item the catalog offers, grouped by category.
 	if (Input.Catalog)

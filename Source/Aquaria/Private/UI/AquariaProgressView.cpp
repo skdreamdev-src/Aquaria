@@ -147,7 +147,7 @@ FText AquariaProgressView::Message(const FAquariaAutoSaveEvent& Event, bool& bOu
 				? LOCTEXT("StartedNewRequest", "A new aquarium. It is saved by itself as you play and when you quit (Settings).")
 				: LOCTEXT("StartedNewRequestNoAuto", "A new aquarium. Nothing is saved by itself here: save with F5.");
 		}
-		return LOCTEXT("StartedNewFirst", "A new aquarium. It is saved by itself as you play and when you quit, and goes on from there next time (Settings).");
+		return LOCTEXT("StartedNewFirst", "A new aquarium. It is saved by itself as you play and when you quit, and goes on from there next time (Settings). F1 shows how to begin and the controls.");
 	case EAquariaAutoSaveEvent::SaveFailed:
 		bOutProblem = true;
 		return FText::Format(LOCTEXT("SaveFailed", "Saving by itself failed: {0} The save before it is unchanged; try saving with F5."), FirstError(Event.Errors));

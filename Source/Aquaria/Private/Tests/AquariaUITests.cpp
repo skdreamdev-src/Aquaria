@@ -268,6 +268,7 @@ bool FAquariaInputBindingsTest::RunTest(const FString& Parameters)
 		{ Set.NextTank, EKeys::PageDown, TEXT("Page Down views the next aquarium") },
 		{ Set.PreviousTank, EKeys::PageUp, TEXT("Page Up views the previous aquarium") },
 		{ Set.ToggleSettings, EKeys::O, TEXT("O opens the settings") },
+		{ Set.ToggleHelp, EKeys::F1, TEXT("F1 opens the help") },
 		{ Set.NextView, EKeys::C, TEXT("C turns the camera to its next view") },
 		{ Set.ToggleDrift, EKeys::V, TEXT("V starts or stops the camera's drift") },
 		{ Set.FocusHud, EKeys::Enter, TEXT("Enter gives the keyboard to the HUD's buttons") },
@@ -311,7 +312,7 @@ bool FAquariaInputBindingsTest::RunTest(const FString& Parameters)
 	};
 	TestTrue(TEXT("Ctrl+Z undoes"), IsPressedWithCtrl(IndexOf(Set.GetBuildCommand(EAquariaBuildCommand::Undo), EKeys::Z)));
 	TestTrue(TEXT("Ctrl+Y redoes"), IsPressedWithCtrl(IndexOf(Set.GetBuildCommand(EAquariaBuildCommand::Redo), EKeys::Y)));
-	TestEqual(TEXT("No other mappings exist"), Mappings.Num(), 53);
+	TestEqual(TEXT("No other mappings exist"), Mappings.Num(), 54);
 
 	// Apart from the two chorded mouse drags, no key does two things.
 	TSet<FKey> Keys;

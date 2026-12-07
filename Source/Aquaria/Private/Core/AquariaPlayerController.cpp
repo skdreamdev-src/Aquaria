@@ -55,6 +55,7 @@ void AAquariaPlayerController::SetupInputComponent()
 	Input->BindAction(InputSet.NextTank, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleNextTank);
 	Input->BindAction(InputSet.PreviousTank, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandlePreviousTank);
 	Input->BindAction(InputSet.ToggleSettings, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleToggleSettings);
+	Input->BindAction(InputSet.ToggleHelp, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleToggleHelp);
 	Input->BindAction(InputSet.NextView, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleNextView);
 	Input->BindAction(InputSet.ToggleDrift, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleToggleDrift);
 	Input->BindAction(InputSet.FocusHud, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleFocusHud);
@@ -167,6 +168,14 @@ void AAquariaPlayerController::ToggleSettings()
 	if (AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD()))
 	{
 		Hud->ToggleSettingsPanel();
+	}
+}
+
+void AAquariaPlayerController::ToggleHelp()
+{
+	if (AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD()))
+	{
+		Hud->ToggleHelpPanel();
 	}
 }
 
@@ -530,6 +539,11 @@ void AAquariaPlayerController::HandleToggleBuild()
 void AAquariaPlayerController::HandleToggleSettings()
 {
 	ToggleSettings();
+}
+
+void AAquariaPlayerController::HandleToggleHelp()
+{
+	ToggleHelp();
 }
 
 void AAquariaPlayerController::HandleNextView()

@@ -6,6 +6,7 @@
 #include "AquariaSimTuning.h"
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
+#include "UI/AquariaHelpView.h"
 
 namespace AquariaDebugTextImpl
 {
@@ -55,7 +56,8 @@ FString AquariaDebugText::FormatTimeScale(double TimeScale)
 
 FString AquariaDebugText::GetControlsHelp()
 {
-	return TEXT("Click fish inspect | Right-drag orbit | Middle-drag pan | Wheel zoom | WASD pan | Q/E rotate | F feed | P/Space pause | 1-4 speed | Tab panels | PgUp/PgDn tanks | B build | H hide UI | O settings | C views | V drift | Enter buttons by keyboard | F5 save | F9 load | R reset view | F3 overlay");
+	// From the Help panel's controls (M35), which a test checks against the input set's keys.
+	return AquariaHelp::ControlsLine({ EAquariaControlGroup::Camera, EAquariaControlGroup::Aquarium, EAquariaControlGroup::Interface });
 }
 
 TArray<FAquariaDebugLine> AquariaDebugText::BuildLines(const FAquariaDebugTextInput& Input)

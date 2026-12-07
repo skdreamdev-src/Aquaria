@@ -65,6 +65,9 @@ public:
 	/** Opens or closes the Settings panel (O, M24). */
 	void ToggleSettings();
 
+	/** Opens or closes the Help panel (F1, M35). */
+	void ToggleHelp();
+
 	/** Turns the camera to its next view (C, M25) and says which. Returns false without a camera. */
 	bool CycleCameraView();
 
@@ -177,6 +180,7 @@ private:
 	void HandleToggleBuild();
 	void HandleBuildCommand(int32 Index);
 	void HandleToggleSettings();
+	void HandleToggleHelp();
 	void HandleNextView();
 	void HandleToggleDrift();
 	void HandleFocusHud();

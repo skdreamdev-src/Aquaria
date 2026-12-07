@@ -6093,6 +6093,40 @@ bool FAquariaSettingsWorldTest::RunTest(const FString& Parameters)
 	Hud->CyclePanel();
 	TestEqual(TEXT("Tab from the settings closes the panel (they are not in the cycle)"), Hud->GetPanel(), EAquariaHudPanel::None);
 
+	// The help (M35): F1, the panel's content, and the player guide.
+	Hud->SetUIHidden(true);
+	TestTrue(TEXT("F1 opens the help, showing a hidden UI"), Fire(Keys.ToggleHelp) == 1 && Hud->GetPanel() == EAquariaHudPanel::Help && !Hud->IsUIHidden());
+	TestTrue(TEXT("...with how to begin and the controls"), Hud->GetHudState().Help.bAvailable && Hud->GetHudState().Help.Sections.Num() == 7);
+	TestTrue(FString::Printf(TEXT("...and the player guide, from Docs in the editor (%s)"), *Hud->GetHelpView().GuidePath),
+		Hud->GetHelpView().GuidePath.EndsWith(TEXT("Docs/PLAYER_GUIDE.md")) && FPaths::FileExists(Hud->GetHelpView().GuidePath));
+	TestTrue(TEXT("The HUD's hint names F1"), Hud->GetHudState().ControlsHint.ToString().Contains(TEXT("F1 help")));
+	Fire(Keys.ToggleSettings);
+	TestEqual(TEXT("O from the help opens the settings"), Hud->GetPanel(), EAquariaHudPanel::Settings);
+	TestTrue(TEXT("F1 again opens the help"), Fire(Keys.ToggleHelp) == 1 && Hud->GetPanel() == EAquariaHudPanel::Help);
+	TestTrue(TEXT("...and once more closes it"), Fire(Keys.ToggleHelp) == 1 && Hud->GetPanel() == EAquariaHudPanel::None);
+	Hud->OpenPanel(EAquariaHudPanel::Help);
+	Hud->CyclePanel();
+	TestEqual(TEXT("Tab from the help closes the panel (it is not in the cycle)"), Hud->GetPanel(), EAquariaHudPanel::None);
+	{
+		// Tests never start a text editor: the guide is opened through a stand-in.
+		const FString RealGuide = Hud->GetHelpView().GuidePath;
+		FString Opened;
+		Hud->SetGuideForTest(RealGuide, [&Opened](const FString& Path) { Opened = Path; return true; });
+		TestTrue(TEXT("The guide is opened"), Hud->OpenGuide() && Opened == RealGuide);
+		TestTrue(TEXT("...and the player told"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("opens in your text editor")));
+		Hud->SetGuideForTest(RealGuide, [](const FString&) { return false; });
+		TestFalse(TEXT("A guide no program opens"), Hud->OpenGuide());
+		TestTrue(TEXT("...says where it is"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("No program here opens the player guide; it is ")));
+		Opened.Reset();
+		Hud->SetGuideForTest(FString(), [&Opened](const FString& Path) { Opened = Path; return true; });
+		TestTrue(TEXT("Without a guide nothing is opened"), !Hud->OpenGuide() && Opened.IsEmpty());
+		TestTrue(TEXT("...and the player told"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("is not with this copy of the game")));
+		// Without a stand-in, a test still opens nothing, and the log says so.
+		AddExpectedMessagePlain(TEXT("[AQUARIA] Help: not opening"), ELogVerbosity::Display, EAutomationExpectedMessageFlags::Contains, 1);
+		Hud->SetGuideForTest(RealGuide, nullptr);
+		TestFalse(TEXT("Under automated tests the system's editor is never started"), Hud->OpenGuide());
+	}
+
 	// Message time.
 	TestTrue(TEXT("A longer message time is set"), Hud->ChangeSetting(EAquariaSetting::MessageSeconds, 1));
 	TestEqual(TEXT("...and the HUD's messages follow"), Hud->FeedbackSeconds, 12.0f);
