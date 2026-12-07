@@ -126,14 +126,14 @@ Implemented in M4: see §11, *Save and load*.
 - Avoid per-frame full-world scans.
 - Use Unreal Insights and built-in profiling tools before optimization.
 
-## 11. Implemented structure (as of M25)
+## 11. Implemented structure (as of M26)
 Sections 1–10 are the original proposal. This section records what exists.
 
 ### Modules
 | Module | Depends on | Holds |
 |---|---|---|
 | `AquariaSim` | Core, CoreUObject | The deterministic simulation: units, tuning, state structs, the fixed-step clock, the tank simulator, the multi-tank host and the strict state validation a load uses. No actors, rendering, files or UI; tested without a world. |
-| `Aquaria` | Engine, InputCore, EnhancedInput, AquariaSim (EngineSettings, Json, Slate and SlateCore privately; in editor builds also UnrealEd, privately, for the tank identity's editor hooks and the editor-only tests, and MeshDescription for the tests) | Everything in the world: tank, filter visual, aquascape, fish, camera, input, the HUD and its panels, saving and loading, data assets, and the presentation and content tests. |
+| `Aquaria` | Engine, InputCore, EnhancedInput, AquariaSim, AudioMixer (the sound's `USynthComponent`, M26) (EngineSettings, Json, Slate and SlateCore privately; in editor builds also UnrealEd, privately, for the tank identity's editor hooks and the editor-only tests, and MeshDescription for the tests) | Everything in the world: tank, filter visual, aquascape, fish, camera, input, the HUD and its panels, saving and loading, data assets, and the presentation and content tests. |
 
 ### Class map
 **Simulation core (`AquariaSim`)**
@@ -334,7 +334,7 @@ Sections 1–10 are the original proposal. This section records what exists.
 
 **Settings and accessibility (M24, `Aquaria`)**
 - `FAquariaSettings` (`Settings/AquariaSettings.h`): the player's settings, kept apart from saved games: interface size (80–150%), text size (small, normal, large, larger), high contrast, camera speed (25–300%), inverted tilt, reduced motion, how long a message stays (4–30 s) and four message switches (the day's pay, goals and unlocks, feeder feedings, wear warnings). `AquariaSettings` holds their ranges and steps, `Sanitize` (out-of-range values clamped, unknown ones defaulted, each noted), `Step` and `CanStep` (what the panel's buttons do) and the file format (`ToJson`, `FromJson`).
-- The file is `Saved/Settings/settings.json`, flat JSON with a `version` (`AquariaSettings::SchemaVersion`, 1). A file that is not JSON, has no numeric version or is from a later version is not used: the defaults are, with a warning, and the file is left alone until the player changes a setting. A value that is missing, of the wrong type or out of range takes its default or nearest valid value, with a note. Future versions add a migration step as saves do.
+- The file is `Saved/Settings/settings.json`, flat JSON with a `version` (`AquariaSettings::SchemaVersion`: 1, and 2 since M26, which added the sound; *Sound* below). A file that is not JSON, has no numeric version or is from a later version is not used: the defaults are, with a warning, and the file is left alone until the player changes a setting. A value that is missing, of the wrong type or out of range takes its default or nearest valid value, with a note. A later version adds its values with their defaults for an older file, without a note, as version 2 did.
 - `UAquariaSettingsSubsystem` (a game instance subsystem, so settings outlive worlds and loads) reads the file at start, writes it on every change and broadcasts `OnSettingsChanged`.
   - A change is written to `settings.json.tmp`, then moved over `settings.json`, so a write cut short never leaves half a file. Unreal's move deletes the old file first and is not atomic: if the move fails after that, the `.tmp` is kept, and a start that finds no `settings.json` reads it instead. The move does not retry, so a file held by another program never stalls the game.
   - A write that fails keeps the change for the session and is shown in the panel. A successful write clears what the last read found wrong with the file.
@@ -347,7 +347,7 @@ Sections 1–10 are the original proposal. This section records what exists.
 - `SAquariaHud` applies the display at each rebuild: a scoped active palette, text scale and interface scale (`FScopedTheme`) that the style helpers read; fonts and panel widths scale with the text; an `SDPIScaler` around the whole HUD scales it by the interface size. A change of display rebuilds every part.
   - Tooltips (`MakeTip`) use the palette and both sizes themselves: Slate opens them in windows of their own, outside the scaler.
   - The toolbars are wrap boxes that wrap at the screen's width (kept from the widget's tick), and the status strip wraps short of an open panel. The space kept clear for the toolbar, the strip and the feedback line follows their real size, never less than before M24. At 150% and Larger text on a 1920 px screen, the toolbar, 1450 units on one line, wraps to two lines within the 1280 available (`Aquaria.UI.Hud.SettingsPanel`, measured, not drawn).
-- The Settings panel (`AquariaSettingsView`, the strip's Settings button or O; not in Tab's cycle) shows the three sections, each setting with what it changes written under it, a switch as one On/Off button, a value as - and + (disabled at its ends), Reset to defaults (confirmed), the file's problems and where settings are kept.
+- The Settings panel (`AquariaSettingsView`, the strip's Settings button or O; not in Tab's cycle) shows the four sections (display, camera, messages and, since M26, sound), each setting with what it changes written under it, a switch as one On/Off button, a value as - and + (disabled at its ends), Reset to defaults (confirmed), the file's problems and where settings are kept.
 
 **Camera views and keyboard navigation (M25, `Aquaria`)**
 - Preset views (`EAquariaCameraView`; `FAquariaOrbitCamera::SetView`, `MakeViewState`): front (the default view), top, left side and right side. C and the toolbar's View button go through them; the button's tooltip names the next one, and each says what it shows.
@@ -374,6 +374,51 @@ Sections 1–10 are the original proposal. This section records what exists.
   - A line above the feedback line says what the button does, or why it cannot be used, and which keys to press. Keyboard players never see tooltips.
   - Navigation ends when the keyboard goes elsewhere (a click in the scene focuses the viewport: `OnFocusLost`), when the UI is hidden and before the HUD widget is removed. Enter with the UI hidden says how to show it.
 
+**Sound (M26, `Aquaria`)**
+- Every sound is made in code (`FAquariaSynth`, `Audio/AquariaSynth.h`); the game ships no audio files, so none can come from a source it has no rights to. One synth makes any mix of four continuous layers and plays short cues on top. Mono, at the device's sample rate. Simplified for the game: the sounds are designed to be heard and told apart quietly, not recorded or measured.
+  - The layers (`EAquariaSynthParam`), each a level the synth glides to sample by sample (time constants 0.03–0.5 s), so no change clicks:
+    - Water: white noise through two low-passes (500 and 250 Hz), with a faint band between 600 and 2000 Hz. A slow swell from two unrelated cycles (14 s and 34 s) moves it between 40% and 100%.
+    - Hum: a motor's 100 Hz (mains at 50 Hz) and its octave at half. Roughness adds a third harmonic, a wavering level and a rattle of noise once a cycle.
+    - Trickle: noise through a band-pass at 2.5 kHz, its level wandering at about 15 Hz.
+    - Bubbles: a Poisson process at the rate asked (up to 40 a second). Each bubble is a short note at 500–1600 Hz, rising by half as it leaves the stone (Minnaert's resonance, simplified): small bubbles ring higher and shorter.
+    - Volume: the output's gain.
+  - The cues (`EAquariaSynthCue`), decaying notes with an optional partial and noise:
+    - Click: 2 kHz, 10 ms.
+    - Arm: two rising notes.
+    - Refuse: two low, falling bumps.
+    - Problem: a falling pair of soft bells (an inharmonic partial), the longest.
+    - Report: a rising fifth, quieter.
+    - Plop: a short note gliding up, as a drip.
+    - FeederTick: two dry ticks, then a plop.
+    - A button's cue asked for several times in one block sounds once; plops and feeder turns are spread out, at most three at a time.
+  - Limits: 32 tones at once, at most 16 of them bubbles, so a cue always finds room. Nothing is allocated while generating.
+  - Deterministic: the same seed, levels and cues give the same samples, however the output is split into blocks (xorshift noise; the swell is worked out on a sample count).
+  - Bounded: every sample is finite and within [−1, 1]. Measured at full level, the layers peak at 0.02 (the hum) to 0.14 (the water) and the cues at 0.08–0.15; a soft limit above 0.8 keeps a pile-up within 1 (a sample that is not a number gives 0). A level within 1e-6 of its target is put on it, so a fading level reaches 0 exactly, never denormal; the generator also flushes denormals while it renders. Measured: everything at once, with every cue three times every 10 ms, peaks at 0.43.
+- `UAquariaSynthComponent` (a `USynthComponent`) plays a synth through the engine's audio mixer.
+  - The game thread sets levels (`SetLevel`) and asks for cues (`PlayCue`) on `FAquariaSynthControls`: levels as atomic targets, cues as atomic counters. So the game thread never waits, and nothing queues up while no device renders (tests, `-nosound`), where the levels and counts can still be read.
+  - Each start of the source makes an `FAquariaSynthGenerator` (`CreateSoundGenerator`, an `ISoundGenerator`): a synth of its own, rendered on one thread, sharing only the controls (held by a thread-safe shared pointer, so a generator the mixer keeps after the source is gone reads valid memory). It takes the levels and new cues at the start of each block, starts at the player's volume at once with its layers gliding in, and plays only the cues asked for after it was made, so a restart replays nothing.
+  - `RenderOffline` renders on the game thread through a generator of its own (the same class), for tests.
+  - A source playing when it is unregistered (its components re-registered) plays again when it is registered; the soundscape stops its sources at `EndPlay`, not on unregistering.
+- `UAquariaTankSoundscape` (`Audio/AquariaTankSounds.h`): one aquarium's sound. The tank actor makes it in game worlds only, at run time (`RF_Transient`), so the startup map and its files do not change. Its four sources (`EAquariaTankVoice`) are attached to the tank:
+  - Water: at the water's centre. The wash, and food from the player's hand (three plops on `OnTankFed`).
+  - Filter: at the filter's body (the canister on the stand, the internal filter, the hang-on-back's box, the sponge). The hum, roughness and trickle.
+  - Air: at the air stone. The bubbles.
+  - Feeder: at its drum. A turn for each feeding given in a batch of steps (`OnTankStepped`'s `FeederFeedings`; a missed one is silent).
+  - Each source is spatialized: heard in full within 3 m and fading to nothing over 9 m more, so the aquarium in view is heard and its neighbours faintly. A source without its equipment waits silent at the water's centre. The tank re-places them when the filter, air pump or feeder changes.
+- `AquariaTankSounds::ComputeLevels`: what a tank's state sounds like, worked out on `OnTankChanged` and `OnTankStepped` (and at start and after a load), never polled.
+  - Water: 0.5 still, rising to 1 with the filter's flow as a share of its rated flow.
+  - Hum: a filter on its own pump that is powered and has not failed. A sponge filter has no motor.
+  - Roughness: from half the pump's life (0 at condition 0.5, 0.5 at the wear warning's 0.25, near 1 just before it fails). A failed pump is silent, so its roughness is 0.
+  - Trickle: the flow share. A filter switched off or failed is still at once, though its last step's flow is still recorded.
+  - Bubbles: 0.2 a second per L/h of air from the pumps that run at the light of now, as worn (60 L/h: 12 a second). That is the rule the drawn bubbles follow, so a pump switched on is heard at once.
+- `AAquariaHUD` owns the interface's source (`GetUiSound`): unspatialized and heard while paused (`bIsUISound`), made at `BeginPlay` even without Slate.
+  - `SAquariaHud` asks for a button's sound through `FAquariaHudCallbacks::PlaySound`: Click when an action is carried out (before it runs, so a problem it causes chimes after), Arm when one is armed (not again for a double-click's second half, which leaves it armed), and Refuse when the keyboard presses a button that cannot be used (a mouse cannot press one).
+  - `ShowProblem` chimes Problem; `ShowReport` chimes Report when the report is shown (not while a problem waits on screen). A step's messages (`HandleUIStepped`) chime once when they are all said, for the most pressing (a problem over a report it replaced), and only if the player can see them: not while the interface is hidden, unless the message was shown even so. The player's own results (`ShowFeedback`) do not chime: their button clicked.
+- The settings (file version 2): the master volume (80% by default) and three kinds' volumes (`EAquariaSoundCategory`: the water and bubbles, the equipment, the interface), each 0–100% in tenths, and Mute. A sound plays at the master volume times its kind's (`AquariaSettings::GetSoundVolume`), 0 when muted.
+  - The soundscapes and the HUD apply it on `OnSettingsChanged` as each source's Volume level, which the synth glides to (no zero-volume culling, no click).
+  - A version 1 file is read with the sound at its defaults and no note; it is written as version 2 at the next change.
+- Not verified here: what the speakers play. The tests render the synth's samples and check their properties (level, spectrum, rates, ends, determinism, the wiring); they run with `-nosound`, so no source plays. The device's mixing, the spatialization and the levels by ear need a check on a machine with sound.
+
 ### Data flow
 1. `ImportContent.py` writes the data assets and the startup map's tank setup from `Data/*.json`.
 2. `AAquariaTankActor::BeginPlay` validates the setup and acquires the tank's state from the subsystem by `TankId`. The starting state comes from `AquariaTankSetup::BuildInitialState`, with every child id derived from the `TankId`. The actor then draws the state's aquascape and starts the fish with its obstacles.
@@ -386,6 +431,7 @@ Sections 1–10 are the original proposal. This section records what exists.
 9. Buying an aquarium (M23): the Tanks panel's confirmed Buy reaches `AAquariaHUD::BuyTank`, which calls the room subsystem (the room above). The new tank's actor acquires its state like a placed one (2), the simulation's `OnTankChanged` and the room's `OnRoomChanged` mark the HUD out of date, and the controller turns the camera to it.
 10. A setting (M24): the Settings panel's button reaches `AAquariaHUD::ChangeSetting` or `ResetSettings`, which call the settings subsystem. It writes the file and broadcasts `OnSettingsChanged`; the HUD rebuilds with the new display and the controller applies the camera settings.
 11. Keyboard navigation (M25): with the HUD focused, Slate routes key events along the focus path, from the HUD up to the game's viewport. The HUD handles its keys; Enter on a button calls `SAquariaHud::HandleAction`, the same path as a click (5), and every other key reaches the game's bindings unchanged.
+12. Sound (M26): on `OnTankStepped`, `OnTankChanged` and `OnTankReplaced` the tank actor passes its soundscape the levels its state gives, and its feedings (`OnTankFed`, the report's feeder feedings). Each source's levels and cues reach its generator on the audio thread as atomics, and the audio mixer pulls the samples. The HUD's widget asks for button sounds through its callbacks; the HUD chimes a step's problem or report once, if shown. The settings' volumes arrive by `OnSettingsChanged`.
 
 ### Save and load
 - **Where.** `Saved/SaveGames/Aquaria/` (`FAquariaSaveStorage::GetDefaultDirectory`). There is one slot for now, `quick`, used by F5, F9 and the toolbar. Slot names are 1–32 letters, digits, `_` or `-`, and never a name Windows reserves for a device (CON, PRN, AUX, NUL, COM1–9, LPT1–9), so they are always safe file names. A packaged game keeps `Saved` beside the game unless it runs as installed or with `-SaveToUserDir`; packaging (Phase 6) decides which.
@@ -483,5 +529,7 @@ Sections 1–10 are the original proposal. This section records what exists.
 - The construction component, only while an item is in hand (it follows the cursor, and does nothing when the cursor hasn't moved).
 - The camera pawn, for smoothing and, while it runs, the drift.
 - The player controller, for the engine's input processing (also while paused).
+
+No sound source ticks (M26): the audio mixer pulls each source's samples on its own thread, and the levels change on events.
 
 Everything else reacts to events. The HUD doesn't tick: a timer checks every 0.25 s whether an event marked it out of date, and the widget has one short active timer only while a destructive action waits for confirmation. The debug overlay is drawn by the viewport each frame from cached lines.

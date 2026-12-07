@@ -1289,11 +1289,20 @@ bool SAquariaHud::IsArmed(const FAquariaHudAction& Action) const
 	return Confirm.IsArmed(Action.GetKey(), FPlatformTime::Seconds());
 }
 
+void SAquariaHud::PlaySound(EAquariaSynthCue Cue) const
+{
+	if (Callbacks.PlaySound)
+	{
+		Callbacks.PlaySound(Cue);
+	}
+}
+
 bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 {
 	const double Now = FPlatformTime::Seconds();
 	if (Action.bNeedsConfirmation)
 	{
+		const bool bWasArmed = Confirm.IsArmed(Action.GetKey(), Now);
 		if (!Confirm.Request(Action.GetKey(), Now))
 		{
 			// Armed: its button now asks for confirmation; it reverts when the request times out.
@@ -1301,6 +1310,11 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 			if (!ArmExpiryTimer.IsValid())
 			{
 				ArmExpiryTimer = RegisterActiveTimer(0.1f, FWidgetActiveTimerDelegate::CreateSP(this, &SAquariaHud::HandleArmExpiry));
+			}
+			if (!bWasArmed)
+			{
+				// A double-click's second half leaves it armed: it is not sounded again.
+				PlaySound(EAquariaSynthCue::Arm);
 			}
 			return false;
 		}
@@ -1311,6 +1325,8 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 		Confirm.Reset();
 		Rebuild();
 	}
+	// Before it is carried out: what it does may show a problem, whose chime should follow the click.
+	PlaySound(EAquariaSynthCue::Click);
 
 	using EKind = FAquariaHudAction::EKind;
 	switch (Action.Kind)
@@ -3778,6 +3794,11 @@ bool SAquariaHud::HandleNavigationKey(const FKeyEvent& KeyEvent)
 				// A copy: carrying it out can rebuild the part and replace the button and its metadata.
 				const FAquariaHudAction Action = FocusedMeta->Action;
 				HandleAction(Action);
+			}
+			else if (FocusedMeta)
+			{
+				// The focus line already says why it cannot be used.
+				PlaySound(EAquariaSynthCue::Refuse);
 			}
 		}
 		return true;

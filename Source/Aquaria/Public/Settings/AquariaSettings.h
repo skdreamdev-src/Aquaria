@@ -25,7 +25,24 @@ enum class EAquariaSetting : uint8
 	GoalMessages,
 	FeedingReports,
 	WearWarnings,
+	/** The sound settings (M26). */
+	MasterVolume,
+	AmbienceVolume,
+	EquipmentVolume,
+	InterfaceVolume,
+	Mute,
 	Count
+};
+
+/** Which volume a sound follows (M26), besides the master volume. */
+enum class EAquariaSoundCategory : uint8
+{
+	/** The aquarium's water: its wash, bubbles and food landing. */
+	Ambience,
+	/** The equipment: a filter's motor and outflow, a feeder's drum. */
+	Equipment,
+	/** The interface's buttons and messages. */
+	Interface
 };
 
 /**
@@ -60,6 +77,19 @@ struct AQUARIA_API FAquariaSettings
 	/** A part wearing out, before it fails. */
 	bool bWearWarnings = true;
 
+	// The sound (M26): each volume 0..1 in tenths. A sound plays at the master volume times its own.
+
+	/** Every sound. */
+	double MasterVolume = 0.8;
+	/** The water, the bubbles and food landing (EAquariaSoundCategory::Ambience). */
+	double AmbienceVolume = 1.0;
+	/** A filter's motor and outflow, a feeder's drum (EAquariaSoundCategory::Equipment). */
+	double EquipmentVolume = 1.0;
+	/** The buttons and messages (EAquariaSoundCategory::Interface). */
+	double InterfaceVolume = 1.0;
+	/** No sound at all; the volumes are kept for when it is back. */
+	bool bMuted = false;
+
 	bool operator==(const FAquariaSettings& Other) const;
 	bool operator!=(const FAquariaSettings& Other) const { return !(*this == Other); }
 };
@@ -67,8 +97,11 @@ struct AQUARIA_API FAquariaSettings
 /** The settings' ranges and steps, their file format and their changes (M24). */
 namespace AquariaSettings
 {
-	/** The settings file's layout; a file of a later version is not read. */
-	inline constexpr int32 SchemaVersion = 1;
+	/**
+	 * The settings file's layout; a file of a later version is not read. Version 2 (M26) added the
+	 * sound: a version 1 file is read with the sound at its defaults, without a note.
+	 */
+	inline constexpr int32 SchemaVersion = 2;
 
 	inline constexpr double MinUiScale = 0.8;
 	inline constexpr double MaxUiScale = 1.5;
@@ -78,6 +111,10 @@ namespace AquariaSettings
 	inline constexpr double CameraSpeedStep = 0.25;
 	inline constexpr double MinMessageSeconds = 4.0;
 	inline constexpr double MaxMessageSeconds = 30.0;
+	inline constexpr double VolumeStep = 0.1;
+
+	/** The gain a sound of Category plays at: 0 when muted, else the master volume times the category's. */
+	AQUARIA_API double GetSoundVolume(const FAquariaSettings& Settings, EAquariaSoundCategory Category);
 
 	/** The text scale of a size: 0.9, 1, 1.15 or 1.3. */
 	AQUARIA_API double GetTextScale(EAquariaTextSize Size);

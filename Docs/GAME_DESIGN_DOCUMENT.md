@@ -145,6 +145,7 @@ Examples:
 - Establish a healthy planted tank with balanced lighting and nutrients.
 
 ## 14. Audio and atmosphere
+*Status (M26): every sound is made in code, so none needs a licence: the water's wash and slow swell; a filter's motor hum (rougher as its pump wears) and the water running back from it, both silent when it stops; the air stone's bubbles, faster with more air; food landing; a feeder's drum; and quiet button sounds and chimes for problems and reports. Each aquarium's sounds come from their equipment and fade with distance, so its neighbours are heard faintly. The Settings panel has a master volume, one each for the water and bubbles, the equipment and the interface, and Mute. No plant or room ambience yet, and nothing is verified by ear (`TECHNICAL_ARCHITECTURE.md` §11, *Sound*).*
 - Gentle water ambience, filter hum at low level, subtle bubbles, plant/room ambience.
 - Distinct UI sounds kept quiet and non-intrusive.
 - Fish and equipment audio should be spatially subtle.

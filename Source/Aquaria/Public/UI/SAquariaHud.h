@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
+#include "Audio/AquariaSynth.h"
 #include "AquariaEquipmentState.h"
 #include "AquariaTankState.h"
 #include "UI/AquariaAlgaeView.h"
@@ -346,6 +347,8 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void()> ResetSettings;
 	TFunction<void()> NextCameraView;
 	TFunction<void()> ToggleCameraDrift;
+	/** A button's sound (M26): Click when one is used, Arm when one asks to be confirmed, Refuse when the keyboard presses one that cannot be used. */
+	TFunction<void(EAquariaSynthCue)> PlaySound;
 };
 
 /**
@@ -389,6 +392,8 @@ public:
 	 * again within a few seconds carries it out. Returns true if the action was carried out.
 	 */
 	bool HandleAction(const FAquariaHudAction& Action);
+	/** Asks the owner to play a button's sound (Callbacks.PlaySound). */
+	void PlaySound(EAquariaSynthCue Cue) const;
 
 	/** True while Action waits for its confirming second request. */
 	bool IsArmed(const FAquariaHudAction& Action) const;

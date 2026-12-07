@@ -919,7 +919,38 @@ void AAquariaTankActor::StartSimulation()
 		StartFishSchool(*Current);
 		UpdateAlgaeLook(*Current, true);
 		UpdateLightAndAirLook(*Current, true);
+		StartSounds(*Current);
 	}
+}
+
+void AAquariaTankActor::StartSounds(const FAquariaTankState& State)
+{
+	const UWorld* World = GetWorld();
+	if (!World || !World->IsGameWorld())
+	{
+		return;
+	}
+	if (!Sounds)
+	{
+		Sounds = NewObject<UAquariaTankSoundscape>(this, MakeUniqueObjectName(this, UAquariaTankSoundscape::StaticClass(), TEXT("Sounds")), RF_Transient);
+		Sounds->SetupAttachment(TankRoot);
+		Sounds->RegisterComponent();
+	}
+	Sounds->ApplyLevels(AquariaTankSounds::ComputeLevels(State));
+	Sounds->StartSounds(AquariaTankActorImpl::SeedFromId(ActiveTankId), GetSoundPlaces());
+}
+
+FAquariaTankSoundPlaces AAquariaTankActor::GetSoundPlaces() const
+{
+	FAquariaTankSoundPlaces Places;
+	Places.Water = Setup.Geometry.GetWaterBox().GetCenter();
+	const FAquariaFilterLayout FilterLayout = GetFilterLayout();
+	Places.Filter = FilterLayout.Parts.IsEmpty() ? Places.Water : FilterLayout.CanisterCenter;
+	const FAquariaAirPumpLayout AirLayout = GetAirPumpLayout();
+	Places.Air = AirLayout.IsEmpty() ? Places.Water : AirLayout.Stone;
+	const FAquariaFeederLayout FeederLayout = GetFeederLayout();
+	Places.Feeder = FeederLayout.IsEmpty() ? Places.Water : FeederLayout.DrumCenter;
+	return Places;
 }
 
 void AAquariaTankActor::TakeScapeFromSetupIfNeeded()
@@ -2421,6 +2452,11 @@ void AAquariaTankActor::HandleTankReplaced(const FGuid& ReplacedTankId)
 	{
 		StartFishSchool(*State);
 		UpdateLightAndAirLook(*State, true);
+		if (Sounds)
+		{
+			Sounds->PlaceVoices(GetSoundPlaces());
+			Sounds->ApplyLevels(AquariaTankSounds::ComputeLevels(*State));
+		}
 	}
 	RefreshScape();
 }
@@ -2436,16 +2472,25 @@ void AAquariaTankActor::HandleScapeChanged(const FGuid& ChangedTankId)
 void AAquariaTankActor::HandleTankStepped(const FGuid& SteppedTankId, const FAquariaStepReport& Report)
 {
 	// The feeder's feedings of these steps (M15) drop their pellets under its drum, as a hand
-	// feeding drops them at the feeding point (HandleTankFed).
-	if (SteppedTankId == ActiveTankId && FishSchool && !Report.FeederFeedings.IsEmpty())
+	// feeding drops them at the feeding point (HandleTankFed), and its drum is heard (M26).
+	if (SteppedTankId == ActiveTankId && !Report.FeederFeedings.IsEmpty())
 	{
 		const FVector DropPoint = GetFeederDropPointLocal();
+		int32 Given = 0;
 		for (const FAquariaFeederFeeding& Feeding : Report.FeederFeedings)
 		{
 			if (!Feeding.bMissed && Feeding.Result.FoodMg > 0.0)
 			{
-				FishSchool->ShowFeeding(Feeding.Result, DropPoint);
+				++Given;
+				if (FishSchool)
+				{
+					FishSchool->ShowFeeding(Feeding.Result, DropPoint);
+				}
 			}
+		}
+		if (Sounds)
+		{
+			Sounds->PlayFeederFeedings(Given);
 		}
 	}
 	HandleTankChanged(SteppedTankId);
@@ -2484,7 +2529,8 @@ void AAquariaTankActor::HandleTankChanged(const FGuid& ChangedTankId)
 	{
 		DrawHeater();
 	}
-	if (GetInstalledFeederModelId() != DrawnFeederModelId)
+	const bool bFeederChanged = GetInstalledFeederModelId() != DrawnFeederModelId;
+	if (bFeederChanged)
 	{
 		DrawFeeder(); // out of the water: the fish's obstacles stay
 	}
@@ -2500,6 +2546,14 @@ void AAquariaTankActor::HandleTankChanged(const FGuid& ChangedTankId)
 	if ((bHeaterChanged || bFilterChanged || bLightOrAirChanged) && FishSchool && FishSchool->IsRunning())
 	{
 		FishSchool->SetObstacles(BuildSwimObstacles());
+	}
+	if (Sounds)
+	{
+		if (bFilterChanged || bLightOrAirChanged || bFeederChanged)
+		{
+			Sounds->PlaceVoices(GetSoundPlaces());
+		}
+		Sounds->ApplyLevels(AquariaTankSounds::ComputeLevels(*State));
 	}
 	if (!Setup.ScapeCatalog)
 	{
@@ -2564,6 +2618,10 @@ void AAquariaTankActor::StopSimulation(bool bRemoveState)
 			Simulation->ReleaseTank(ActiveTankId, this, bRemoveState || bUsingSessionId);
 		}
 	}
+	if (Sounds)
+	{
+		Sounds->StopSounds();
+	}
 	TankFedHandle.Reset();
 	TankReplacedHandle.Reset();
 	ScapeChangedHandle.Reset();
@@ -2591,6 +2649,10 @@ void AAquariaTankActor::HandleTankFed(const FGuid& FedTankId, const FAquariaFeed
 	if (FedTankId == ActiveTankId && FishSchool)
 	{
 		FishSchool->ShowFeeding(Result, GetFeedingPointLocal());
+	}
+	if (FedTankId == ActiveTankId && Sounds && Result.FoodMg > 0.0)
+	{
+		Sounds->PlayHandFeeding();
 	}
 }
 

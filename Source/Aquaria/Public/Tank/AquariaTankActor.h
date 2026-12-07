@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Audio/AquariaTankSounds.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Fish/AquariaFishSchoolSim.h"
 #include "Scape/AquariaScapeHistory.h"
@@ -455,6 +456,10 @@ public:
 
 	UAquariaFishSchoolComponent* GetFishSchool() const { return FishSchool; }
 	UAquariaFilterComponent* GetFilter() const { return Filter; }
+	/** The aquarium's sound (M26), made when it starts in a game world; null before, and in the editor. */
+	UAquariaTankSoundscape* GetSounds() const { return Sounds; }
+	/** Where the aquarium's sounds come from: the water's centre, the filter's body, the air stone and the feeder's drum. */
+	FAquariaTankSoundPlaces GetSoundPlaces() const;
 
 	// AActor
 	virtual void OnConstruction(const FTransform& Transform) override;
@@ -562,6 +567,8 @@ private:
 	bool StepScapeHistory(bool bUndo);
 	/** (Re)starts the visible fish from the live state's fish. */
 	void StartFishSchool(const FAquariaTankState& State);
+	/** Makes the aquarium's sound (once, in a game world) and starts it at the state's levels (M26). */
+	void StartSounds(const FAquariaTankState& State);
 	UAquariaSimulationSubsystem* GetSimulationSubsystem() const;
 
 	/**
@@ -674,6 +681,10 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UAquariaFishSchoolComponent> FishSchool;
+
+	/** Made at run time in game worlds only, so levels and their saved files do not change (M26). */
+	UPROPERTY(Transient)
+	TObjectPtr<UAquariaTankSoundscape> Sounds;
 
 	/** Placeholder assets; hard references keep them cooked. */
 	UPROPERTY()

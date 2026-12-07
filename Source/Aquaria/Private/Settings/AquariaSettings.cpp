@@ -80,6 +80,7 @@ namespace AquariaSettingsImpl
 		case EAquariaSetting::GoalMessages:   return &Settings.bGoalMessages;
 		case EAquariaSetting::FeedingReports: return &Settings.bFeedingReports;
 		case EAquariaSetting::WearWarnings:   return &Settings.bWearWarnings;
+		case EAquariaSetting::Mute:           return &Settings.bMuted;
 		default:                              return nullptr;
 		}
 	}
@@ -110,6 +111,25 @@ namespace AquariaSettingsImpl
 	const TCHAR* const KeyGoalMessages = TEXT("goal_messages");
 	const TCHAR* const KeyFeedingReports = TEXT("feeding_reports");
 	const TCHAR* const KeyWearWarnings = TEXT("wear_warnings");
+	// Version 2 (M26).
+	const TCHAR* const KeyMasterVolume = TEXT("master_volume");
+	const TCHAR* const KeyAmbienceVolume = TEXT("ambience_volume");
+	const TCHAR* const KeyEquipmentVolume = TEXT("equipment_volume");
+	const TCHAR* const KeyInterfaceVolume = TEXT("interface_volume");
+	const TCHAR* const KeyMuted = TEXT("muted");
+
+	/** A volume setting's value, or null for another setting. */
+	double* FindVolume(FAquariaSettings& Settings, EAquariaSetting Setting)
+	{
+		switch (Setting)
+		{
+		case EAquariaSetting::MasterVolume:    return &Settings.MasterVolume;
+		case EAquariaSetting::AmbienceVolume:  return &Settings.AmbienceVolume;
+		case EAquariaSetting::EquipmentVolume: return &Settings.EquipmentVolume;
+		case EAquariaSetting::InterfaceVolume: return &Settings.InterfaceVolume;
+		default:                               return nullptr;
+		}
+	}
 
 	void ReadNumber(const FJsonObject& Root, const TCHAR* Key, double& Out, TArray<FString>& OutNotes)
 	{
@@ -151,7 +171,27 @@ bool FAquariaSettings::operator==(const FAquariaSettings& Other) const
 	return UiScale == Other.UiScale && TextSize == Other.TextSize && bHighContrast == Other.bHighContrast
 		&& CameraSpeed == Other.CameraSpeed && bInvertCameraY == Other.bInvertCameraY && bReducedMotion == Other.bReducedMotion
 		&& MessageSeconds == Other.MessageSeconds && bDayReports == Other.bDayReports && bGoalMessages == Other.bGoalMessages
-		&& bFeedingReports == Other.bFeedingReports && bWearWarnings == Other.bWearWarnings;
+		&& bFeedingReports == Other.bFeedingReports && bWearWarnings == Other.bWearWarnings
+		&& MasterVolume == Other.MasterVolume && AmbienceVolume == Other.AmbienceVolume && EquipmentVolume == Other.EquipmentVolume
+		&& InterfaceVolume == Other.InterfaceVolume && bMuted == Other.bMuted;
+}
+
+double AquariaSettings::GetSoundVolume(const FAquariaSettings& Settings, EAquariaSoundCategory Category)
+{
+	if (Settings.bMuted)
+	{
+		return 0.0;
+	}
+	double Own = Settings.InterfaceVolume;
+	switch (Category)
+	{
+	case EAquariaSoundCategory::Ambience:  Own = Settings.AmbienceVolume; break;
+	case EAquariaSoundCategory::Equipment: Own = Settings.EquipmentVolume; break;
+	default: break;
+	}
+	// Each within 0..1 even in settings not sanitized (a value that is not a number is silent).
+	auto Unit = [](double Value) { return FMath::IsFinite(Value) ? FMath::Clamp(Value, 0.0, 1.0) : 0.0; };
+	return Unit(Settings.MasterVolume) * Unit(Own);
 }
 
 double AquariaSettings::GetTextScale(EAquariaTextSize Size)
@@ -196,6 +236,10 @@ void AquariaSettings::Sanitize(FAquariaSettings& Settings, TArray<FString>* OutN
 	SanitizeValue(Settings.UiScale, MinUiScale, MaxUiScale, Defaults.UiScale, KeyUiScale, OutNotes);
 	SanitizeValue(Settings.CameraSpeed, MinCameraSpeed, MaxCameraSpeed, Defaults.CameraSpeed, KeyCameraSpeed, OutNotes);
 	SanitizeValue(Settings.MessageSeconds, MinMessageSeconds, MaxMessageSeconds, Defaults.MessageSeconds, KeyMessageSeconds, OutNotes);
+	SanitizeValue(Settings.MasterVolume, 0.0, 1.0, Defaults.MasterVolume, KeyMasterVolume, OutNotes);
+	SanitizeValue(Settings.AmbienceVolume, 0.0, 1.0, Defaults.AmbienceVolume, KeyAmbienceVolume, OutNotes);
+	SanitizeValue(Settings.EquipmentVolume, 0.0, 1.0, Defaults.EquipmentVolume, KeyEquipmentVolume, OutNotes);
+	SanitizeValue(Settings.InterfaceVolume, 0.0, 1.0, Defaults.InterfaceVolume, KeyInterfaceVolume, OutNotes);
 	if (static_cast<uint8>(Settings.TextSize) > static_cast<uint8>(EAquariaTextSize::Larger))
 	{
 		Settings.TextSize = Defaults.TextSize;
@@ -244,6 +288,10 @@ bool AquariaSettings::Step(FAquariaSettings& Settings, EAquariaSetting Setting, 
 		break;
 	}
 	default:
+		if (double* Volume = FindVolume(Settings, Setting))
+		{
+			*Volume = StepOnGrid(*Volume, 0.0, 1.0, VolumeStep, Direction);
+		}
 		break;
 	}
 	if (Settings == Before)
@@ -269,6 +317,11 @@ FString AquariaSettings::ToJson(const FAquariaSettings& Settings)
 	Root->SetBoolField(KeyGoalMessages, Settings.bGoalMessages);
 	Root->SetBoolField(KeyFeedingReports, Settings.bFeedingReports);
 	Root->SetBoolField(KeyWearWarnings, Settings.bWearWarnings);
+	Root->SetNumberField(KeyMasterVolume, Settings.MasterVolume);
+	Root->SetNumberField(KeyAmbienceVolume, Settings.AmbienceVolume);
+	Root->SetNumberField(KeyEquipmentVolume, Settings.EquipmentVolume);
+	Root->SetNumberField(KeyInterfaceVolume, Settings.InterfaceVolume);
+	Root->SetBoolField(KeyMuted, Settings.bMuted);
 	FString Json;
 	const TSharedRef<TJsonWriter<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>::Create(&Json);
 	FJsonSerializer::Serialize(Root, Writer);
@@ -321,6 +374,15 @@ bool AquariaSettings::FromJson(const FString& Json, FAquariaSettings& Out, TArra
 	ReadBool(*Root, KeyGoalMessages, Out.bGoalMessages, OutNotes);
 	ReadBool(*Root, KeyFeedingReports, Out.bFeedingReports, OutNotes);
 	ReadBool(*Root, KeyWearWarnings, Out.bWearWarnings, OutNotes);
+	// A version 1 file is from before the sound (M26): the sound takes its defaults without a note.
+	if (Version >= 2.0)
+	{
+		ReadNumber(*Root, KeyMasterVolume, Out.MasterVolume, OutNotes);
+		ReadNumber(*Root, KeyAmbienceVolume, Out.AmbienceVolume, OutNotes);
+		ReadNumber(*Root, KeyEquipmentVolume, Out.EquipmentVolume, OutNotes);
+		ReadNumber(*Root, KeyInterfaceVolume, Out.InterfaceVolume, OutNotes);
+		ReadBool(*Root, KeyMuted, Out.bMuted, OutNotes);
+	}
 	Sanitize(Out, &OutNotes);
 	return true;
 }

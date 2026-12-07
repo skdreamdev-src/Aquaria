@@ -1,6 +1,7 @@
 #include "UI/AquariaHUD.h"
 
 #include "Aquaria.h"
+#include "Audio/AquariaSynthComponent.h"
 #include "AquariaCarbonate.h"
 #include "AquariaEconomy.h"
 #include "AquariaSimUnits.h"
@@ -182,6 +183,7 @@ void AAquariaHUD::BeginPlay()
 		ConstructionChangedHandle = Construction->OnChanged.AddUObject(this, &AAquariaHUD::MarkUIDirty);
 		ConstructionMessageHandle = Construction->OnMessage.AddUObject(this, &AAquariaHUD::HandleConstructionMessage);
 	}
+	StartUiSound();
 	CreateHudWidget();
 	GetWorldTimerManager().SetTimer(RefreshTimer, this, &AAquariaHUD::HandleRefreshTimer, FMath::Max(RefreshIntervalSeconds, 0.05f), true);
 	ShowSaveHint();
@@ -224,7 +226,35 @@ void AAquariaHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	UIFedHandle.Reset();
 	UIClockHandle.Reset();
 	RemoveHudWidget();
+	if (UiSound)
+	{
+		UiSound->Stop();
+	}
 	Super::EndPlay(EndPlayReason);
+}
+
+void AAquariaHUD::StartUiSound()
+{
+	if (!UiSound)
+	{
+		UiSound = NewObject<UAquariaSynthComponent>(this, MakeUniqueObjectName(this, UAquariaSynthComponent::StaticClass(), TEXT("UiSound")), RF_Transient);
+		UiSound->bIsUISound = true;
+		UiSound->bAllowSpatialization = false;
+		UiSound->RegisterComponent();
+	}
+	const UAquariaSettingsSubsystem* Settings = GetSettingsSubsystem();
+	const FAquariaSettings Current = Settings ? Settings->GetSettings() : FAquariaSettings();
+	UiSound->SetLevel(EAquariaSynthParam::Volume, static_cast<float>(AquariaSettings::GetSoundVolume(Current, EAquariaSoundCategory::Interface)));
+	// Without an audio device (tests, -nosound) Start does nothing, and the cues are still counted.
+	UiSound->Start();
+}
+
+void AAquariaHUD::PlayUiSound(EAquariaSynthCue Cue)
+{
+	if (UiSound)
+	{
+		UiSound->PlayCue(Cue);
+	}
 }
 
 void AAquariaHUD::CreateHudWidget()
@@ -309,6 +339,10 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.ChangeSetting = [WeakThis](EAquariaSetting Setting, int32 Direction)
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ChangeSetting(Setting, Direction); }
+	};
+	Callbacks.PlaySound = [WeakThis](EAquariaSynthCue Cue)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->PlayUiSound(Cue); }
 	};
 	Callbacks.ResetSettings = [WeakThis]()
 	{
@@ -531,6 +565,8 @@ void AAquariaHUD::HandleUIStepped(const FGuid& TankId, const FAquariaStepReport&
 	// is on screen (ShowReport, ShowProblem).
 	const FAquariaSettings Settings = GetSettings();
 	const int32 FeedbackBefore = FeedbackCount;
+	// The messages said chime once, for what stands on screen at the end (Chime).
+	bSayingStep = true;
 	if (!Report.CareDays.IsEmpty() && Settings.bDayReports)
 	{
 		ShowCareDays(TankId, Report);
@@ -558,6 +594,8 @@ void AAquariaHUD::HandleUIStepped(const FGuid& TankId, const FAquariaStepReport&
 	{
 		ShowDeaths(TankId, Report);
 	}
+	bSayingStep = false;
+	FlushChime();
 	MarkUIDirty();
 }
 
@@ -1107,6 +1145,7 @@ void AAquariaHUD::ShowReport(const FText& Text)
 		return;
 	}
 	ShowFeedback(Text);
+	Chime(EAquariaSynthCue::Report);
 }
 
 void AAquariaHUD::ShowProblem(const FText& Text)
@@ -1119,6 +1158,31 @@ void AAquariaHUD::ShowProblem(const FText& Text)
 	}
 	ShowFeedback(FText::Join(FText::FromString(TEXT("\n")), Problems));
 	ShownProblems = MoveTemp(Problems);
+	Chime(EAquariaSynthCue::Problem);
+}
+
+void AAquariaHUD::Chime(EAquariaSynthCue Cue)
+{
+	if (!PendingChime.IsSet() || Cue == EAquariaSynthCue::Problem)
+	{
+		PendingChime = Cue;
+	}
+	if (!bSayingStep)
+	{
+		FlushChime();
+	}
+}
+
+void AAquariaHUD::FlushChime()
+{
+	if (PendingChime.IsSet())
+	{
+		if (!bUIHidden || bFeedbackWhenHidden)
+		{
+			PlayUiSound(PendingChime.GetValue());
+		}
+		PendingChime.Reset();
+	}
 }
 
 bool AAquariaHUD::IsProblemShowing() const
@@ -1336,6 +1400,10 @@ FAquariaSettings AAquariaHUD::GetSettings() const
 void AAquariaHUD::HandleSettingsChanged(const FAquariaSettings& Settings)
 {
 	FeedbackSeconds = static_cast<float>(Settings.MessageSeconds);
+	if (UiSound)
+	{
+		UiSound->SetLevel(EAquariaSynthParam::Volume, static_cast<float>(AquariaSettings::GetSoundVolume(Settings, EAquariaSoundCategory::Interface)));
+	}
 	RefreshNow();
 }
 

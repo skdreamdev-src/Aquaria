@@ -19,6 +19,11 @@ namespace AquariaSettingsViewImpl
 		case EAquariaSetting::GoalMessages:   return LOCTEXT("GoalMessages", "Goals and unlocks");
 		case EAquariaSetting::FeedingReports: return LOCTEXT("FeedingReports", "Feeder feedings");
 		case EAquariaSetting::WearWarnings:   return LOCTEXT("WearWarnings", "Wear warnings");
+		case EAquariaSetting::MasterVolume:   return LOCTEXT("MasterVolume", "Volume");
+		case EAquariaSetting::AmbienceVolume: return LOCTEXT("AmbienceVolume", "Water and bubbles");
+		case EAquariaSetting::EquipmentVolume: return LOCTEXT("EquipmentVolume", "Equipment");
+		case EAquariaSetting::InterfaceVolume: return LOCTEXT("InterfaceVolume", "Interface");
+		case EAquariaSetting::Mute:           return LOCTEXT("Mute", "Mute");
 		default:                              return FText::GetEmpty();
 		}
 	}
@@ -49,6 +54,16 @@ namespace AquariaSettingsViewImpl
 			return LOCTEXT("FeedingReportsTip", "Say what an automatic feeder gave at each feeding. A missed feeding is always said.");
 		case EAquariaSetting::WearWarnings:
 			return LOCTEXT("WearWarningsTip", "Say when a part is wearing out, before it fails. A part that fails is always said.");
+		case EAquariaSetting::MasterVolume:
+			return LOCTEXT("MasterVolumeTip", "The volume of every sound; each kind below plays at this times its own.");
+		case EAquariaSetting::AmbienceVolume:
+			return LOCTEXT("AmbienceVolumeTip", "The aquarium's water, the air stone's bubbles and food landing.");
+		case EAquariaSetting::EquipmentVolume:
+			return LOCTEXT("EquipmentVolumeTip", "A filter's motor and the water running back from it, and a feeder's drum. A filter that stops falls quiet.");
+		case EAquariaSetting::InterfaceVolume:
+			return LOCTEXT("InterfaceVolumeTip", "The buttons, and the chimes for a problem or a report.");
+		case EAquariaSetting::Mute:
+			return LOCTEXT("MuteTip", "No sound at all. The volumes are kept for when the sound is back on.");
 		default:
 			return FText::GetEmpty();
 		}
@@ -102,6 +117,14 @@ FText AquariaSettingsView::ValueText(const FAquariaSettings& Settings, EAquariaS
 		return AquariaSettingsViewImpl::Percent(Settings.CameraSpeed);
 	case EAquariaSetting::MessageSeconds:
 		return FText::Format(LOCTEXT("Seconds", "{0} s"), FText::AsNumber(FMath::RoundToInt32(Settings.MessageSeconds)));
+	case EAquariaSetting::MasterVolume:
+		return AquariaSettingsViewImpl::Percent(Settings.MasterVolume);
+	case EAquariaSetting::AmbienceVolume:
+		return AquariaSettingsViewImpl::Percent(Settings.AmbienceVolume);
+	case EAquariaSetting::EquipmentVolume:
+		return AquariaSettingsViewImpl::Percent(Settings.EquipmentVolume);
+	case EAquariaSetting::InterfaceVolume:
+		return AquariaSettingsViewImpl::Percent(Settings.InterfaceVolume);
 	default:
 		return FText::GetEmpty();
 	}
@@ -115,6 +138,8 @@ FAquariaSettingsView AquariaSettingsView::Build(const FAquariaSettings& Settings
 	View.Sections.Add(MakeSection(Settings, LOCTEXT("Camera", "Camera"), { EAquariaSetting::CameraSpeed, EAquariaSetting::InvertCameraY, EAquariaSetting::ReducedMotion }));
 	View.Sections.Add(MakeSection(Settings, LOCTEXT("Messages", "Messages"),
 		{ EAquariaSetting::MessageSeconds, EAquariaSetting::DayReports, EAquariaSetting::GoalMessages, EAquariaSetting::FeedingReports, EAquariaSetting::WearWarnings }));
+	View.Sections.Add(MakeSection(Settings, LOCTEXT("Sound", "Sound"),
+		{ EAquariaSetting::MasterVolume, EAquariaSetting::AmbienceVolume, EAquariaSetting::EquipmentVolume, EAquariaSetting::InterfaceVolume, EAquariaSetting::Mute }));
 	View.bCanReset = bAvailable && Settings != FAquariaSettings();
 	View.ResetTooltip = View.bCanReset
 		? LOCTEXT("ResetTip", "Put every setting back to its default.")

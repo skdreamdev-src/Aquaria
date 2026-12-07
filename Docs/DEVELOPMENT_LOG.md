@@ -4,6 +4,97 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M26: Sound (Phase 6)
+
+### Decisions
+- **Every sound is made in code.** The game ships no audio files, so none can come from a source it has no rights to, and every sound can be tested without a device. One synth (`FAquariaSynth`) makes four continuous layers and short cues. The sounds are simplified for the game: designed to be heard and told apart quietly, not recorded or measured.
+- **The sounds follow the simulation, and change nothing in it.**
+  - The water's wash is never silent: half level when still, rising with the filter's flow.
+  - A filter on its own pump hums while it runs (100 Hz, a motor on 50 Hz mains), and the water running back is as loud as its flow is a share of its rated flow.
+  - A worn pump sounds rough from half its life, half rough at the wear warning, fully rough near failure. A filter that fails or is switched off is silent at once: the silence and the problem's chime say it.
+  - Bubbles come at random, 0.2 a second per L/h of air (a 60 L/h pump: 12 a second), from the pumps that run at the light of now, which is when the bubbles are drawn.
+  - Food from the hand lands as three plops; a feeder's feeding is its drum's two ticks and a plop. A missed feeding is silent (its message chimes).
+- **Each aquarium sounds from its equipment, quietly.** Four spatialized sources per tank: the water's centre, the filter's body, the air stone and the feeder's drum. Each is heard in full within 3 m and fades to nothing over 9 m more, so the aquarium in view is heard and its neighbours faintly. They are made at run time in game worlds only, so the map's files do not change.
+- **The interface's sounds back up what the screen says; they never replace it.**
+  - A button used clicks, and one that asks to be confirmed sounds armed (not again for a double-click's second half). A button the keyboard presses that cannot be used sounds refused.
+  - A problem chimes (a falling pair of soft bells), and a report the player did not ask for chimes more quietly when it is shown. The player's own results do not chime: their button already clicked.
+  - The interface's source is not spatialized and is heard while paused.
+- **The player sets the volumes.**
+  - A master volume (80% by default), and one each for the water and bubbles, the equipment and the interface (100%), in tenths, and Mute.
+  - A sound plays at the master volume times its kind's, 0 when muted; the volumes are kept while muted.
+  - The settings file is version 2. A version 1 file is read with the sound at its defaults and no note, and is written as version 2 at the next change.
+- **Levels glide, never jump.** Each level, the volume included, eases to its target in 0.03–0.5 s, so a change or a mute never clicks, and no source is culled at zero volume.
+- **The game thread never waits for the audio thread.** Levels pass as atomic targets and cues as atomic counters, which the audio thread reads at the start of each block. Nothing queues while no device renders (tests, `-nosound`).
+- **Not in M26:** plant or room ambience, fish sounds, sounds for construction (placing, moving), and anything heard by ear: this machine has no sound device in use for testing, and the tests run with `-nosound`.
+
+### Completed
+- **`Aquaria`:**
+  - `FAquariaSynth` (`Audio/AquariaSynth.h`): the layers (`EAquariaSynthParam`: water, hum, roughness, trickle, bubble rate, volume), the cues (`EAquariaSynthCue`: click, arm, refuse, problem, report, plop, feeder tick), the tone pool (32, at most 16 bubbles), the soft limit, the deterministic noise.
+  - `UAquariaSynthComponent`: a `USynthComponent` taking levels and cues through atomics (`FAquariaSynthControls`; `SetLevel`, `PlayCue`, `GetLevel`, `GetCueCount`), with a generator (`FAquariaSynthGenerator`, an `ISoundGenerator`) for each playing, and `RenderOffline` for tests.
+  - `UAquariaTankSoundscape` and `AquariaTankSounds` (`ComputeLevels`, `GetCategory`, the constants): the aquarium's four sources.
+  - `AAquariaTankActor`: `StartSounds`, `GetSounds`, `GetSoundPlaces`, and the levels, places and feedings passed on its simulation events.
+  - `AAquariaHUD`: the interface's source (`GetUiSound`, `StartUiSound`, `PlayUiSound`), the problem and report chimes, and the interface volume on `OnSettingsChanged`.
+  - `SAquariaHud`: `FAquariaHudCallbacks::PlaySound` and `PlaySound` (click, arm, refuse).
+  - `FAquariaSettings`: the four volumes and Mute, `EAquariaSoundCategory`, `AquariaSettings::GetSoundVolume`, the file's version 2 with the version 1 migration; the Settings panel's Sound section.
+  - `Aquaria.Build.cs`: AudioMixer, publicly.
+- **Tests:**
+
+  | What | Tests |
+  |---|---|
+  | The synth: silence when asked nothing, the glides, the volume, the same samples in any blocks, a pile-up of everything (finite, within 1, the tone pool full and no more), the fade on mute and its exact end (`Aquaria.Audio.Synth`) | 1 |
+  | The layers: the hum's 100 and 200 Hz and nothing between, the worn motor's harmonic and rattle, the water deeper than the trickle, the swell, the trickle coming and going, the bubbles' Poisson rate (`Aquaria.Audio.SynthLayers`) | 1 |
+  | The cues: each heard, each ending (no tone left, its last half second silent), a button's cue once a block, plops spread, the caps (`Aquaria.Audio.SynthCues`) | 1 |
+  | The source: ranges, counts, rendering without a device as the synth does, no cue played late or twice, a later playing at its rate and the volume set with none of the old cues (`Aquaria.Audio.SynthComponent`) | 1 |
+  | The levels from a tank's state: still water, flow, wear, failure, switched off, a sponge filter, air pumps by mode and light, the kinds' volumes (`Aquaria.Audio.TankLevels`) | 1 |
+  | In a running game: the four sources and their places, the levels on steps and changes, the bubbles at once, the plops and the feeder, the volumes and Mute, the buttons' click and arm, a report hidden not chiming, a report and a failure in one step chiming once for the failure, and a tank taken away stopping its sound (`Aquaria.World.Sound`) | 1 |
+
+  Also extended: `Aquaria.Settings.Model` (the volumes, Mute, the version 1 migration), `Aquaria.UI.SettingsView` (the Sound section), `Aquaria.UI.Hud.SettingsPanel` (8 +/− buttons, 4 switches) and `Aquaria.UI.Hud.KeyboardNavigation` (Click, Arm, Refuse).
+- **Docs:**
+  - `TECHNICAL_ARCHITECTURE.md`: §11 *Sound*, the module table (AudioMixer), the data flow (12), what ticks, the settings' version.
+  - `GAME_DESIGN_DOCUMENT.md` §14, `UI_UX_SPECIFICATION.md` §9 and `SIMULATION_MODEL.md` §9: status.
+
+### Review
+An independent review read the M26 changes and the engine's synth, sound-generator and audio-component sources; it did not build or run anything. It found these sound: the synth's maths (the filters' stability at every allowed rate, the glides, the Poisson bubbles, the tones' lengths and the soft limit), the atomics' memory order for levels and counters, the cue counts' wrap-free arithmetic, the settings' migration, the soundscape's delegates, and no shadowing. None of its findings was High.
+
+Its findings:
+- **Medium, confirmed and fixed: chimes for messages the player never saw.**
+  - A report or problem chimed even while the interface was hidden, where its text is not shown; and a step that said a report and then a problem replacing it chimed both.
+  - A step's messages now chime once when they are all said (`HandleUIStepped`), for the most pressing (a problem over a report), and only if the player can see them. `Aquaria.World.Sound` checks both cases.
+- **Low, confirmed and fixed: one synth could be rendered from two threads.** After `Stop`, which the engine carries out later, the audio thread could still be rendering while `RenderOffline` ran on the game thread, and a restart at the same rate replayed cues the old playing had not reached.
+  - Each start now makes an `FAquariaSynthGenerator` (an `ISoundGenerator`) with a synth of its own; it shares only the atomic controls, held by a thread-safe shared pointer. `RenderOffline` uses a separate generator on the game thread. A playing starts at the player's volume at once and plays no cue asked before it (`Aquaria.Audio.SynthComponent`).
+- **Low, plausible and fixed: denormal numbers as a level fades to 0.** A level within 1e-6 of its target is now put on it, so a fade ends at exactly 0, and the generator flushes denormals while it renders. A sample that is not a number now gives 0 rather than a full-scale 1.
+- **Low, plausible and fixed: a source re-registered stayed silent.** The engine stops a synth on unregistering and nothing started it again. A source that was playing now plays again when registered, and the soundscape stops its sources at `EndPlay` rather than on unregistering. Not testable here: without a device no source starts.
+- **Low, confirmed and fixed, the docs:** the layers' peaks (the hum peaks at 0.02, not 0.06), Refuse being the keyboard's only, and the roughness at failure (a failed pump is silent, so 0, not 1).
+- **Low, confirmed and fixed, tests that claimed more than they showed:**
+  - "A tank taken away stops its sound" checked only a flag; it now also checks the soundscape no longer follows the settings.
+  - "At most MaxTones tones" sampled only between blocks; the synth now keeps the most tones it had (`GetMostTones`), and the pile-up fills the pool to exactly 32.
+  - "Fades within a few tens of milliseconds" checked only the last 100 ms; it now checks under 1% of the level 0.15–0.25 s after the mute (measured 0.4%) and exact silence from 0.5 s.
+
+### Verification (executed on this machine)
+- **Builds:** the editor target built with no warnings or errors before and after the review fixes; the game target built with none after them.
+- **Bugs the new tests found, fixed:**
+  - The trickle came and went too little (its loudest 50 ms 1.96 times its quietest); its envelope now swings more (2.3 times).
+  - A confirmation's double-click sounded armed twice; the second half no longer does.
+- **Measured** (`Aquaria.Audio.*`, 48 kHz, full level): RMS and peak of the water 0.031 and 0.143, the hum 0.014 and 0.023, the trickle 0.014 and 0.081, the bubbles 0.011 and 0.079; everything at once with every cue three times every 10 ms peaks at 0.43 with 32 tones; bubbles 206 started for 200 expected and 624 for 600; the longest cue (Problem) is heard above −40 dB for 2.1 s; a pump at condition 0.30 sounds 0.40 rough.
+- **Full automation suite:**
+  - **Before the review fixes:** 284 of 284 passed, with no declared test missing and no warnings.
+  - **After the review fixes, on the final code:** **284 of 284 passed**, with nothing missing. One test (`Aquaria.Fish.School.DeadFishSinkRollAndStayContained`) carried a warning that is not the game's: the engine's own HTTP connectivity check timed out reaching the internet while it ran.
+  - The fixes' tests were not re-run with the fixes undone.
+- **Import:** `ImportContent.py` ran twice on the final code. All 54 `.uasset` and `.umap` files hashed the same after each run, and the same as after M23: M26 changes no content.
+- **Not verified:**
+  - Anything heard. The tests run with `-nosound`, so no source plays: the mixing, the spatialization, the levels by ear and the restart after re-registering need a machine with sound.
+  - The engine creating the generators on a real device (`CreateSoundGenerator`), checked by reading the engine source; `RenderOffline` runs the same generator class.
+
+### Known issues and open items
+- **Nothing heard or rendered has been verified.** This machine is reached over RDP, has no sound device in use for the tests, and has an Intel UHD 630 with a deny-listed driver. The sounds and the visuals need a check on a machine with both.
+- **Sound left for later:** plant or room ambience, fish sounds, and sounds for construction.
+- **The 75% framing** holds at 21:9 only (61% at 16:9, 55% at 16:10, 46% at 4:3), unchanged by M26.
+- **Not yet settings:** key rebinding, gamepad and graphics (with profiling).
+- **Pay is flat per aquarium,** and prices are placeholders, to balance in playtests.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+
+---
+
 ## 2026-12-06 — M25: Camera views and keyboard navigation (Phase 6)
 
 ### Decisions

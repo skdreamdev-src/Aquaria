@@ -25,7 +25,7 @@ struct AQUARIA_API FAquariaSettingsSectionView
 	TArray<FAquariaSettingRowView> Rows;
 };
 
-/** The Settings panel (M24): display, camera and messages, and how to reset them. */
+/** The Settings panel (M24): display, camera, messages and sound (M26), and how to reset them. */
 struct AQUARIA_API FAquariaSettingsView
 {
 	TArray<FAquariaSettingsSectionView> Sections;

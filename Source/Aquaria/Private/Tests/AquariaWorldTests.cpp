@@ -46,6 +46,7 @@
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankActor.h"
 #include "UI/AquariaHUD.h"
+#include "Audio/AquariaSynthComponent.h"
 #include "UI/AquariaPriceView.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/UnrealType.h"
@@ -6024,7 +6025,7 @@ bool FAquariaSettingsWorldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Messages stay the default 8 s"), Hud->FeedbackSeconds, 8.0f);
 	TestTrue(TEXT("The camera runs at its normal speed, gliding"), Controller->GetCameraSpeedScale() == 1.0 && !Pawn->IsReducedMotion() && !Controller->bInvertOrbitPitch);
 	Hud->RefreshNow();
-	TestTrue(TEXT("The HUD shows the settings"), Hud->GetHudState().Settings.Sections.Num() == 3 && !Hud->GetHudState().Settings.bCanReset);
+	TestTrue(TEXT("The HUD shows the settings"), Hud->GetHudState().Settings.Sections.Num() == 4 && !Hud->GetHudState().Settings.bCanReset);
 
 	// The settings key.
 	Controller->InitInputSystem();
@@ -6323,6 +6324,195 @@ bool FAquariaCameraViewsWorldTest::RunTest(const FString& Parameters)
 		Hud->SetUIHidden(false);
 	}
 	Pawn->OnCameraModeChanged.Remove(Counter);
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSoundWorldTest, "Aquaria.World.Sound", AquariaTest::Flags)
+
+bool FAquariaSoundWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSettingsSubsystem* SoundSettings = UAquariaSettingsSubsystem::Find(World.Get());
+	if (!Simulation || !TestNotNull(TEXT("The game instance keeps the settings"), SoundSettings))
+	{
+		World.End(*this);
+		return false;
+	}
+	// The filter's pump wears out in 4 h of running, so it fails here (M16).
+	const FContent Content;
+	Content.Filter->Spec.PumpLifeHours = 4.0;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()) || !TestNotNull(TEXT("The player controller spawns"), Controller)
+		|| !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	Pawn->FocusOnTank(Tank);
+	const FGuid TankId = Tank->GetActiveTankId();
+	auto State = [&]() { return Simulation->FindTank(TankId); };
+
+	// The aquarium's sources.
+	UAquariaTankSoundscape* Sounds = Tank->GetSounds();
+	if (!TestNotNull(TEXT("A running aquarium has its sound"), Sounds))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestTrue(TEXT("...started, attached to the tank"), Sounds->IsStarted() && Sounds->IsRegistered() && Sounds->GetAttachParent() == Tank->GetRootComponent()
+		&& Sounds->GetRelativeTransform().Equals(FTransform::Identity));
+	auto Voice = [Sounds](EAquariaTankVoice Which) { return Sounds->GetVoice(Which); };
+	bool bVoices = true;
+	for (int32 Index = 0; Index < static_cast<int32>(EAquariaTankVoice::Count); ++Index)
+	{
+		const UAquariaSynthComponent* Each = Voice(static_cast<EAquariaTankVoice>(Index));
+		bVoices &= Each && Each->IsRegistered() && Each->GetAttachParent() == Sounds && Each->bAllowSpatialization && !Each->bIsUISound && Each->bOverrideAttenuation
+			&& Each->AttenuationOverrides.bAttenuate && Each->AttenuationOverrides.bSpatialize
+			&& Each->AttenuationOverrides.AttenuationShapeExtents.X == AquariaTankSounds::InnerRadiusCm && Each->AttenuationOverrides.FalloffDistance == AquariaTankSounds::FalloffCm;
+	}
+	TestTrue(TEXT("...four sources, each spatialized, heard in full within 3 m and fading over 9 m more"), bVoices);
+	const FAquariaTankSoundPlaces Places = Tank->GetSoundPlaces();
+	TestTrue(TEXT("The water is heard from its centre, the filter from its body, the bubbles from the stone and the feeder from its drum"),
+		Places.Water.Equals(Tank->Setup.Geometry.GetWaterBox().GetCenter()) && Places.Filter.Equals(Tank->GetFilterLayout().CanisterCenter)
+		&& Places.Air.Equals(Tank->GetAirPumpLayout().Stone) && Places.Feeder.Equals(Tank->GetFeederLayout().DrumCenter) && !Places.Filter.Equals(Places.Water, 1.0));
+	bool bPlaced = true;
+	for (int32 Index = 0; Index < static_cast<int32>(EAquariaTankVoice::Count); ++Index)
+	{
+		const EAquariaTankVoice Which = static_cast<EAquariaTankVoice>(Index);
+		bPlaced &= Voice(Which) && Voice(Which)->GetRelativeLocation().Equals(Places.Get(Which));
+	}
+	TestTrue(TEXT("...each source placed there"), bPlaced);
+
+	// The levels follow the state.
+	Simulation->RunSteps(5);
+	const FAquariaTankSoundLevels Running = Sounds->GetLevels();
+	TestTrue(TEXT("Once it steps, the filter's motor hums and its water runs back"), Running.Hum == 1.0f && Running.Trickle > 0.0f && Running.Water > AquariaTankSounds::StillWater);
+	TestTrue(TEXT("...the levels its state gives"), State() && Running == AquariaTankSounds::ComputeLevels(*State()));
+	TestTrue(TEXT("...passed to its sources"), Voice(EAquariaTankVoice::Filter)->GetLevel(EAquariaSynthParam::Hum) == 1.0f
+		&& Voice(EAquariaTankVoice::Filter)->GetLevel(EAquariaSynthParam::Trickle) == Running.Trickle
+		&& Voice(EAquariaTankVoice::Water)->GetLevel(EAquariaSynthParam::Water) == Running.Water);
+	TestEqual(TEXT("The setup's air pump is off: no bubbles"), Voice(EAquariaTankVoice::Air)->GetLevel(EAquariaSynthParam::BubbleRate), 0.0f);
+	const FGuid PumpId = AquariaTankSetup::MakeAirPumpId(TankId);
+	Simulation->SetAirPumpMode(TankId, PumpId, EAquariaAirPumpMode::Always);
+	const double Airflow = State() && State()->AirPumps.Num() == 1 ? State()->AirPumps[0].GetEffectiveAirflowLph() : 0.0;
+	TestTrue(FString::Printf(TEXT("Switched on, its bubbles are heard at once, as they are drawn (%.0f L/h)"), Airflow), Airflow > 0.0
+		&& Voice(EAquariaTankVoice::Air)->GetLevel(EAquariaSynthParam::BubbleRate) == static_cast<float>(Airflow * AquariaTankSounds::BubblesPerLph)
+		&& Tank->GetBubblesMesh() && Tank->GetBubblesMesh()->GetInstanceCount() > 0);
+	Simulation->SetAirPumpMode(TankId, PumpId, EAquariaAirPumpMode::Off);
+	TestEqual(TEXT("...and stop when it is off"), Voice(EAquariaTankVoice::Air)->GetLevel(EAquariaSynthParam::BubbleRate), 0.0f);
+
+	// Feedings.
+	const int32 Plops = Voice(EAquariaTankVoice::Water)->GetCueCount(EAquariaSynthCue::Plop);
+	FAquariaFeedResult Fed;
+	TestTrue(TEXT("Food from the hand lands on the water: three pieces are heard"), Simulation->FeedTank(TankId, 20.0, Fed) && Fed.FoodMg > 0.0
+		&& Voice(EAquariaTankVoice::Water)->GetCueCount(EAquariaSynthCue::Plop) == Plops + 3);
+	UAquariaSynthComponent* Ui = Hud->GetUiSound();
+	if (!TestNotNull(TEXT("The HUD has the interface's sound"), Ui))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestTrue(TEXT("...not spatialized, heard while paused"), Ui->IsRegistered() && Ui->bIsUISound && !Ui->bAllowSpatialization);
+	const int32 Reports = Ui->GetCueCount(EAquariaSynthCue::Report);
+	TestTrue(TEXT("The setup's feeder is switched on"), Simulation->SetFeederPowered(TankId, AquariaTankSetup::MakeFeederId(TankId), true));
+	Simulation->RunSteps(130); // 09:05 -> 11:15, past its 11:00 feeding
+	TestEqual(TEXT("The feeder's drum is heard turning once"), Voice(EAquariaTankVoice::Feeder)->GetCueCount(EAquariaSynthCue::FeederTick), 1);
+	TestEqual(TEXT("...and the feeding's report chimes, once"), Ui->GetCueCount(EAquariaSynthCue::Report), Reports + 1);
+	// A message the player cannot see does not chime.
+	const FGuid FeederId = AquariaTankSetup::MakeFeederId(TankId);
+	Hud->SetUIHidden(true);
+	TestTrue(TEXT("The feeder is set to feed at 11:30"), Simulation->SetFeederSchedule(TankId, FeederId, { 11.5 }));
+	Simulation->RunSteps(30); // -> 11:45
+	TestEqual(TEXT("With the interface hidden, the feeder is heard"), Voice(EAquariaTankVoice::Feeder)->GetCueCount(EAquariaSynthCue::FeederTick), 2);
+	TestEqual(TEXT("...and its report, not shown, does not chime"), Ui->GetCueCount(EAquariaSynthCue::Report), Reports + 1);
+	Hud->SetUIHidden(false);
+
+	// The volumes.
+	auto VolumeOf = [](const UAquariaSynthComponent* Each) { return Each ? Each->GetLevel(EAquariaSynthParam::Volume) : -1.0f; };
+	TestTrue(TEXT("At the defaults every source plays at the master volume, 80%"), VolumeOf(Voice(EAquariaTankVoice::Water)) == 0.8f && VolumeOf(Voice(EAquariaTankVoice::Filter)) == 0.8f
+		&& VolumeOf(Ui) == 0.8f);
+	TestTrue(TEXT("The volume is turned down to 70%"), Hud->ChangeSetting(EAquariaSetting::MasterVolume, -1));
+	TestTrue(TEXT("...and the equipment's to 90%"), Hud->ChangeSetting(EAquariaSetting::EquipmentVolume, -1));
+	TestTrue(TEXT("...and the interface's to 50%"), Hud->ChangeSetting(EAquariaSetting::InterfaceVolume, -1) && Hud->ChangeSetting(EAquariaSetting::InterfaceVolume, -1)
+		&& Hud->ChangeSetting(EAquariaSetting::InterfaceVolume, -1) && Hud->ChangeSetting(EAquariaSetting::InterfaceVolume, -1) && Hud->ChangeSetting(EAquariaSetting::InterfaceVolume, -1));
+	AddInfo(FString::Printf(TEXT("Volumes: water %.3f, bubbles %.3f, filter %.3f, feeder %.3f, interface %.3f"), VolumeOf(Voice(EAquariaTankVoice::Water)),
+		VolumeOf(Voice(EAquariaTankVoice::Air)), VolumeOf(Voice(EAquariaTankVoice::Filter)), VolumeOf(Voice(EAquariaTankVoice::Feeder)), VolumeOf(Ui)));
+	TestTrue(TEXT("The water and bubbles follow at once: 70%"), FMath::IsNearlyEqual(VolumeOf(Voice(EAquariaTankVoice::Water)), 0.7f, 1e-5f)
+		&& FMath::IsNearlyEqual(VolumeOf(Voice(EAquariaTankVoice::Air)), 0.7f, 1e-5f));
+	TestTrue(TEXT("...the filter and feeder: 63%"), FMath::IsNearlyEqual(VolumeOf(Voice(EAquariaTankVoice::Filter)), 0.63f, 1e-5f)
+		&& FMath::IsNearlyEqual(VolumeOf(Voice(EAquariaTankVoice::Feeder)), 0.63f, 1e-5f));
+	TestTrue(TEXT("...the interface: 35%"), FMath::IsNearlyEqual(VolumeOf(Ui), 0.35f, 1e-5f));
+	TestTrue(TEXT("Mute silences every source"), Hud->ChangeSetting(EAquariaSetting::Mute, 1) && VolumeOf(Voice(EAquariaTankVoice::Water)) == 0.0f
+		&& VolumeOf(Voice(EAquariaTankVoice::Feeder)) == 0.0f && VolumeOf(Ui) == 0.0f);
+	TestTrue(TEXT("...and unmuting brings the volumes back"), Hud->ChangeSetting(EAquariaSetting::Mute, 1) && FMath::IsNearlyEqual(VolumeOf(Voice(EAquariaTankVoice::Filter)), 0.63f, 1e-5f)
+		&& FMath::IsNearlyEqual(VolumeOf(Ui), 0.35f, 1e-5f));
+
+	// The interface's buttons.
+	const TSharedPtr<SAquariaHud> Widget = Hud->GetHudWidget();
+	if (TestTrue(TEXT("The HUD widget is up"), Widget.IsValid()))
+	{
+		const int32 Clicks = Ui->GetCueCount(EAquariaSynthCue::Click);
+		const int32 Arms = Ui->GetCueCount(EAquariaSynthCue::Arm);
+		Widget->HandleAction(FAquariaHudAction::MakeOpenPanel(EAquariaHudPanel::Water));
+		TestTrue(TEXT("A button used clicks"), Ui->GetCueCount(EAquariaSynthCue::Click) == Clicks + 1 && Hud->GetPanel() == EAquariaHudPanel::Water);
+		FAquariaHudAction Close = FAquariaHudAction::MakeOpenPanel(EAquariaHudPanel::None);
+		Close.bNeedsConfirmation = true;
+		Widget->HandleAction(Close);
+		TestTrue(TEXT("One that asks to be confirmed sounds armed, not clicked"), Ui->GetCueCount(EAquariaSynthCue::Arm) == Arms + 1
+			&& Ui->GetCueCount(EAquariaSynthCue::Click) == Clicks + 1 && Hud->GetPanel() == EAquariaHudPanel::Water);
+		Widget->HandleAction(Close);
+		TestTrue(TEXT("...not again for a double-click's second half, which leaves it armed"), Ui->GetCueCount(EAquariaSynthCue::Arm) == Arms + 1
+			&& Ui->GetCueCount(EAquariaSynthCue::Click) == Clicks + 1 && Hud->GetPanel() == EAquariaHudPanel::Water);
+		FPlatformProcess::Sleep(0.45f);
+		Widget->HandleAction(Close);
+		TestTrue(TEXT("...and clicks when confirmed"), Ui->GetCueCount(EAquariaSynthCue::Click) == Clicks + 2 && Ui->GetCueCount(EAquariaSynthCue::Arm) == Arms + 1
+			&& Hud->GetPanel() == EAquariaHudPanel::None);
+	}
+
+	// The pump wears: it sounds rough, then falls silent when it fails, and the failure chimes.
+	const double Condition = State() && State()->Filters.Num() == 1 ? State()->Filters[0].PumpCondition : -1.0;
+	const float Rough = Voice(EAquariaTankVoice::Filter)->GetLevel(EAquariaSynthParam::Roughness);
+	AddInfo(FString::Printf(TEXT("After 2.75 h the pump's condition is %.3f and it sounds %.3f rough"), Condition, Rough));
+	TestTrue(TEXT("Past half its life, the pump sounds worn"), Condition > 0.0 && Condition < AquariaTankSounds::RoughBelowCondition && Rough > 0.0f
+		&& Rough == AquariaTankSounds::ComputeLevels(*State()).Roughness);
+	const int32 Problems = Ui->GetCueCount(EAquariaSynthCue::Problem);
+	const int32 ReportsBeforeFailure = Ui->GetCueCount(EAquariaSynthCue::Report);
+	// The feeder feeds at 13:30 in the same steps as the pump fails (13:00): its report is said, then the failure.
+	TestTrue(TEXT("The feeder is set to feed at 13:30"), Simulation->SetFeederSchedule(TankId, FeederId, { 13.5 }));
+	Simulation->RunSteps(150); // 11:50 -> 14:20
+	const FAquariaTankSoundLevels Failed = Sounds->GetLevels();
+	TestTrue(TEXT("Once it fails the motor is silent, nothing runs back and the water is still"), State() && State()->Filters.Num() == 1 && State()->Filters[0].HasPumpFailed()
+		&& Failed.Hum == 0.0f && Failed.Trickle == 0.0f && Failed.Water == AquariaTankSounds::StillWater
+		&& Voice(EAquariaTankVoice::Filter)->GetLevel(EAquariaSynthParam::Hum) == 0.0f);
+	TestEqual(TEXT("The feeder fed in those steps"), Voice(EAquariaTankVoice::Feeder)->GetCueCount(EAquariaSynthCue::FeederTick), 3);
+	TestTrue(TEXT("...and the failure chimes, once, for the problem shown: not for the report it replaced"), Ui->GetCueCount(EAquariaSynthCue::Problem) == Problems + 1
+		&& Ui->GetCueCount(EAquariaSynthCue::Report) == ReportsBeforeFailure);
+
+	// A tank taken away stops its sound.
+	TestTrue(TEXT("A running aquarium's sound follows the settings"), SoundSettings->OnSettingsChanged.IsBoundToObject(Sounds));
+	const TWeakObjectPtr<UAquariaTankSoundscape> WeakSounds = Sounds;
+	Tank->Destroy();
+	const UAquariaTankSoundscape* After = WeakSounds.Get(true);
+	TestTrue(TEXT("An aquarium taken away stops its sound, and no longer follows the settings"), (!After || !After->IsStarted())
+		&& !SoundSettings->OnSettingsChanged.IsBoundToObject(Sounds));
+
 	World.End(*this);
 	return true;
 }

@@ -46,6 +46,11 @@ namespace AquariaSettingsTests
 		Settings.bGoalMessages = false;
 		Settings.bFeedingReports = false;
 		Settings.bWearWarnings = false;
+		Settings.MasterVolume = 0.5;
+		Settings.AmbienceVolume = 0.3;
+		Settings.EquipmentVolume = 0.0;
+		Settings.InterfaceVolume = 0.7;
+		Settings.bMuted = true;
 		return Settings;
 	}
 }
@@ -61,6 +66,8 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...without high contrast, inverted tilt or reduced motion"), !Defaults.bHighContrast && !Defaults.bInvertCameraY && !Defaults.bReducedMotion);
 	TestTrue(TEXT("...with messages for 8 s, every kind of them said"), Defaults.MessageSeconds == 8.0 && Defaults.bDayReports && Defaults.bGoalMessages
 		&& Defaults.bFeedingReports && Defaults.bWearWarnings);
+	TestTrue(TEXT("...with the sound on, at 80% and every kind at its full share (M26)"), !Defaults.bMuted && Defaults.MasterVolume == 0.8 && Defaults.AmbienceVolume == 1.0
+		&& Defaults.EquipmentVolume == 1.0 && Defaults.InterfaceVolume == 1.0);
 
 	// Switches flip; values step on their grid and stop at their ends.
 	int32 Switches = 0;
@@ -77,7 +84,7 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 		TestTrue(FString::Printf(TEXT("Switch %d flips either way"), Index), AquariaSettings::Step(Flipped, Setting, -1) && AquariaSettings::IsOn(Flipped, Setting) != bWas
 			&& AquariaSettings::Step(Flipped, Setting, 1) && AquariaSettings::IsOn(Flipped, Setting) == bWas);
 	}
-	TestEqual(TEXT("Seven settings are switches"), Switches, 7);
+	TestEqual(TEXT("Eight settings are switches"), Switches, 8);
 	TestFalse(TEXT("A value is not a switch"), AquariaSettings::IsSwitch(EAquariaSetting::UiScale) || AquariaSettings::IsSwitch(EAquariaSetting::MessageSeconds));
 	FAquariaSettings Settings;
 	TestFalse(TEXT("A step of 0 changes nothing"), AquariaSettings::Step(Settings, EAquariaSetting::HighContrast, 0) || AquariaSettings::Step(Settings, EAquariaSetting::UiScale, 0));
@@ -130,19 +137,52 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	Between = Settings;
 	TestTrue(TEXT("...and down to the one before"), AquariaSettings::Step(Between, EAquariaSetting::MessageSeconds, -1) && Between.MessageSeconds == 4.0);
 
+	// The sound (M26): volumes in tenths from 0 to 100%, a sound at the master volume times its own.
+	TestTrue(TEXT("The volume goes up a tenth"), AquariaSettings::Step(Settings, EAquariaSetting::MasterVolume, 1) && FMath::IsNearlyEqual(Settings.MasterVolume, 0.9, 1e-9));
+	TestEqual(TEXT("...to 100% in one more step"), WalkTo(EAquariaSetting::MasterVolume, 1), 1);
+	TestTrue(TEXT("...where it stops"), Settings.MasterVolume == 1.0 && !AquariaSettings::CanStep(Settings, EAquariaSetting::MasterVolume, 1));
+	for (const EAquariaSetting Volume : { EAquariaSetting::AmbienceVolume, EAquariaSetting::EquipmentVolume, EAquariaSetting::InterfaceVolume })
+	{
+		TestEqual(FString::Printf(TEXT("Volume %d goes down to 0 in ten steps"), static_cast<int32>(Volume)), WalkTo(Volume, -1), 10);
+	}
+	TestTrue(TEXT("...each stopping at 0"), Settings.AmbienceVolume == 0.0 && Settings.EquipmentVolume == 0.0 && Settings.InterfaceVolume == 0.0
+		&& !AquariaSettings::CanStep(Settings, EAquariaSetting::InterfaceVolume, -1));
+	TestFalse(TEXT("A volume is not a switch, Mute is"), AquariaSettings::IsSwitch(EAquariaSetting::MasterVolume) || !AquariaSettings::IsSwitch(EAquariaSetting::Mute));
+	{
+		FAquariaSettings Sound;
+		Sound.MasterVolume = 0.5;
+		Sound.AmbienceVolume = 0.4;
+		Sound.EquipmentVolume = 1.0;
+		Sound.InterfaceVolume = 0.0;
+		TestTrue(TEXT("A sound plays at the master volume times its own"), FMath::IsNearlyEqual(AquariaSettings::GetSoundVolume(Sound, EAquariaSoundCategory::Ambience), 0.2, 1e-9)
+			&& AquariaSettings::GetSoundVolume(Sound, EAquariaSoundCategory::Equipment) == 0.5 && AquariaSettings::GetSoundVolume(Sound, EAquariaSoundCategory::Interface) == 0.0);
+		Sound.bMuted = true;
+		TestTrue(TEXT("Muted, nothing plays"), AquariaSettings::GetSoundVolume(Sound, EAquariaSoundCategory::Equipment) == 0.0);
+		Sound.bMuted = false;
+		Sound.MasterVolume = std::numeric_limits<double>::quiet_NaN();
+		Sound.EquipmentVolume = 3.0;
+		TestTrue(TEXT("A volume not sanitized is kept within 0..1 (not a number: silent)"), AquariaSettings::GetSoundVolume(Sound, EAquariaSoundCategory::Equipment) == 0.0);
+		Sound.MasterVolume = 1.0;
+		TestTrue(TEXT("...one above 1 is 1"), AquariaSettings::GetSoundVolume(Sound, EAquariaSoundCategory::Equipment) == 1.0);
+	}
+
 	// Out-of-range values are brought back, and say so.
 	FAquariaSettings Wild;
 	Wild.UiScale = 9.0;
 	Wild.CameraSpeed = std::numeric_limits<double>::quiet_NaN();
 	Wild.MessageSeconds = 1.0;
 	Wild.TextSize = static_cast<EAquariaTextSize>(9);
+	Wild.MasterVolume = -0.5;
+	Wild.InterfaceVolume = std::numeric_limits<double>::infinity();
 	TArray<FString> Notes;
 	AquariaSettings::Sanitize(Wild, &Notes);
 	TestTrue(TEXT("A size too large becomes the largest"), Wild.UiScale == AquariaSettings::MaxUiScale && AnyContains(Notes, TEXT("ui_scale 9 is outside")));
 	TestTrue(TEXT("A speed that is not a number becomes the default"), Wild.CameraSpeed == Defaults.CameraSpeed && AnyContains(Notes, TEXT("camera_speed is not a number")));
 	TestTrue(TEXT("A time too short becomes the shortest"), Wild.MessageSeconds == AquariaSettings::MinMessageSeconds && AnyContains(Notes, TEXT("message_seconds 1 is outside")));
 	TestTrue(TEXT("An unknown text size becomes normal"), Wild.TextSize == EAquariaTextSize::Normal && AnyContains(Notes, TEXT("text_size is not a text size")));
-	TestEqual(TEXT("...one note each"), Notes.Num(), 4);
+	TestTrue(TEXT("A volume below 0 is 0, one that is not a number its default"), Wild.MasterVolume == 0.0 && Wild.InterfaceVolume == Defaults.InterfaceVolume
+		&& AnyContains(Notes, TEXT("master_volume -0.5 is outside")) && AnyContains(Notes, TEXT("interface_volume is not a number")));
+	TestEqual(TEXT("...one note each"), Notes.Num(), 6);
 	Notes.Reset();
 	FAquariaSettings Fine = MakeChanged();
 	AquariaSettings::Sanitize(Fine, &Notes);
@@ -151,7 +191,8 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	// The file: every value comes back.
 	const FAquariaSettings Changed = MakeChanged();
 	const FString Json = AquariaSettings::ToJson(Changed);
-	TestTrue(TEXT("The file names its version and its values"), Json.Contains(TEXT("\"version\"")) && Json.Contains(TEXT("\"text_size\": \"larger\"")) && Json.Contains(TEXT("\"ui_scale\"")));
+	TestTrue(TEXT("The file names its version and its values"), Json.Contains(TEXT("\"version\": 2")) && Json.Contains(TEXT("\"text_size\": \"larger\"")) && Json.Contains(TEXT("\"ui_scale\""))
+		&& Json.Contains(TEXT("\"master_volume\"")) && Json.Contains(TEXT("\"muted\": true")));
 	FAquariaSettings Read;
 	Notes.Reset();
 	TestTrue(TEXT("It reads back"), AquariaSettings::FromJson(Json, Read, Notes));
@@ -172,14 +213,30 @@ bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...which says so"), Read == Defaults && AnyContains(Notes, TEXT("has no version")));
 	TestFalse(TEXT("Nor one with a broken version"), ReadOnly(TEXT("{ \"version\": 1.5 }"), Read, Notes) || ReadOnly(TEXT("{ \"version\": \"1\" }"), Read, Notes)
 		|| ReadOnly(TEXT("{ \"version\": 0 }"), Read, Notes));
-	TestFalse(TEXT("Nor one from a later game"), ReadOnly(TEXT("{ \"version\": 2, \"ui_scale\": 1.2 }"), Read, Notes));
-	TestTrue(TEXT("...which says so"), Read == Defaults && AnyContains(Notes, TEXT("is of version 2, from a later version")));
+	TestFalse(TEXT("Nor one from a later game"), ReadOnly(TEXT("{ \"version\": 3, \"ui_scale\": 1.2 }"), Read, Notes));
+	TestTrue(TEXT("...which says so"), Read == Defaults && AnyContains(Notes, TEXT("is of version 3, from a later version")));
 
 	TestTrue(TEXT("A file of this version missing values is used"), ReadOnly(TEXT("{ \"version\": 1, \"ui_scale\": 1.3, \"day_reports\": false }"), Read, Notes));
 	TestTrue(TEXT("...with what it has"), FMath::IsNearlyEqual(Read.UiScale, 1.3, 1e-9) && !Read.bDayReports);
 	TestTrue(TEXT("...and the defaults for the rest"), Read.TextSize == EAquariaTextSize::Normal && Read.MessageSeconds == 8.0 && Read.bGoalMessages && !Read.bHighContrast);
 	TestEqual(TEXT("...noting each one missing"), Notes.Num(), 9);
 	TestTrue(TEXT("...by name"), AnyContains(Notes, TEXT("text_size is missing")) && AnyContains(Notes, TEXT("wear_warnings is missing")));
+	TestTrue(TEXT("A version 1 file, from before the sound, has the sound at its defaults"), Read.MasterVolume == Defaults.MasterVolume && Read.InterfaceVolume == Defaults.InterfaceVolume && !Read.bMuted);
+	TestFalse(TEXT("...without a note for it"), AnyContains(Notes, TEXT("volume")) || AnyContains(Notes, TEXT("muted")));
+
+	const FString Version1 = TEXT("{ \"version\": 1, \"ui_scale\": 1.2, \"text_size\": \"large\", \"high_contrast\": true, \"camera_speed\": 0.5, \"invert_camera_y\": false,"
+		" \"reduced_motion\": false, \"message_seconds\": 12, \"day_reports\": true, \"goal_messages\": false, \"feeding_reports\": true, \"wear_warnings\": true }");
+	TestTrue(TEXT("A whole version 1 file is read"), ReadOnly(*Version1, Read, Notes));
+	TestTrue(TEXT("...without a note"), Notes.IsEmpty());
+	TestTrue(TEXT("...its settings kept"), FMath::IsNearlyEqual(Read.UiScale, 1.2, 1e-9) && Read.TextSize == EAquariaTextSize::Large && Read.bHighContrast && !Read.bGoalMessages);
+	TestTrue(TEXT("...and the sound at its defaults"), Read.MasterVolume == 0.8 && Read.AmbienceVolume == 1.0 && Read.EquipmentVolume == 1.0 && !Read.bMuted);
+	TestTrue(TEXT("Written again, it is version 2 with the sound"), AquariaSettings::ToJson(Read).Contains(TEXT("\"version\": 2")) && AquariaSettings::ToJson(Read).Contains(TEXT("\"interface_volume\"")));
+
+	TestTrue(TEXT("A version 2 file missing the sound is used"), ReadOnly(TEXT("{ \"version\": 2, \"master_volume\": 0.3 }"), Read, Notes));
+	TestTrue(TEXT("...with what it has"), FMath::IsNearlyEqual(Read.MasterVolume, 0.3, 1e-9) && Read.AmbienceVolume == 1.0);
+	TestTrue(TEXT("...noting the sound missing too"), Notes.Num() == 15 && AnyContains(Notes, TEXT("ambience_volume is missing")) && AnyContains(Notes, TEXT("muted is missing")));
+	TestTrue(TEXT("A volume out of range is brought within it"), ReadOnly(TEXT("{ \"version\": 2, \"equipment_volume\": 4, \"muted\": \"yes\" }"), Read, Notes)
+		&& Read.EquipmentVolume == 1.0 && !Read.bMuted && AnyContains(Notes, TEXT("equipment_volume 4 is outside")) && AnyContains(Notes, TEXT("muted is not true or false")));
 
 	TestTrue(TEXT("A file with wrong values is used"), ReadOnly(TEXT("{ \"version\": 1, \"ui_scale\": \"big\", \"text_size\": \"huge\", \"high_contrast\": 1, \"camera_speed\": 7,"
 		" \"invert_camera_y\": true, \"reduced_motion\": false, \"message_seconds\": 12, \"day_reports\": true, \"goal_messages\": true, \"feeding_reports\": \"no\", \"wear_warnings\": true }"), Read, Notes));
@@ -396,13 +453,14 @@ bool FAquariaSettingsViewTest::RunTest(const FString& Parameters)
 {
 	using namespace AquariaSettingsTests;
 	const FAquariaSettingsView View = AquariaSettingsView::Build(FAquariaSettings(), {});
-	if (!TestEqual(TEXT("Three sections"), View.Sections.Num(), 3))
+	if (!TestEqual(TEXT("Four sections"), View.Sections.Num(), 4))
 	{
 		return false;
 	}
-	TestTrue(TEXT("...display, camera and messages"), View.Sections[0].Title.ToString() == TEXT("Display") && View.Sections[1].Title.ToString() == TEXT("Camera")
-		&& View.Sections[2].Title.ToString() == TEXT("Messages"));
-	TestTrue(TEXT("...of 3, 3 and 5 settings"), View.Sections[0].Rows.Num() == 3 && View.Sections[1].Rows.Num() == 3 && View.Sections[2].Rows.Num() == 5);
+	TestTrue(TEXT("...display, camera, messages and sound"), View.Sections[0].Title.ToString() == TEXT("Display") && View.Sections[1].Title.ToString() == TEXT("Camera")
+		&& View.Sections[2].Title.ToString() == TEXT("Messages") && View.Sections[3].Title.ToString() == TEXT("Sound"));
+	TestTrue(TEXT("...of 3, 3, 5 and 5 settings"), View.Sections[0].Rows.Num() == 3 && View.Sections[1].Rows.Num() == 3 && View.Sections[2].Rows.Num() == 5
+		&& View.Sections[3].Rows.Num() == 5);
 	TSet<EAquariaSetting> Shown;
 	for (const FAquariaSettingsSectionView& Section : View.Sections)
 	{
@@ -459,6 +517,18 @@ bool FAquariaSettingsViewTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("At its smallest the text cannot shrink"), RowOf(Changed, EAquariaSetting::TextSize)->Value.ToString() == TEXT("Small") && !RowOf(Changed, EAquariaSetting::TextSize)->bCanDecrease);
 	TestTrue(TEXT("At its longest the message time cannot grow"), RowOf(Changed, EAquariaSetting::MessageSeconds)->Value.ToString() == TEXT("30 s") && !RowOf(Changed, EAquariaSetting::MessageSeconds)->bCanIncrease);
 	TestTrue(TEXT("A switch that is on shows On"), RowOf(Changed, EAquariaSetting::HighContrast)->bOn && RowOf(Changed, EAquariaSetting::HighContrast)->Value.ToString() == TEXT("On"));
+	{
+		FAquariaSettings Quiet;
+		Quiet.MasterVolume = 0.0;
+		Quiet.InterfaceVolume = 1.0;
+		Quiet.bMuted = true;
+		const FAquariaSettingsView Sound = AquariaSettingsView::Build(Quiet, {});
+		TestTrue(TEXT("A volume shows as a percentage: at 0 it cannot go down"), RowOf(Sound, EAquariaSetting::MasterVolume)->Value.ToString() == TEXT("0%")
+			&& !RowOf(Sound, EAquariaSetting::MasterVolume)->bCanDecrease && RowOf(Sound, EAquariaSetting::MasterVolume)->bCanIncrease);
+		TestTrue(TEXT("...at 100% it cannot go up"), RowOf(Sound, EAquariaSetting::InterfaceVolume)->Value.ToString() == TEXT("100%") && !RowOf(Sound, EAquariaSetting::InterfaceVolume)->bCanIncrease);
+		TestTrue(TEXT("Mute is a switch, on when muted"), RowOf(Sound, EAquariaSetting::Mute)->bSwitch && RowOf(Sound, EAquariaSetting::Mute)->bOn && RowOf(Sound, EAquariaSetting::Mute)->Value.ToString() == TEXT("On"));
+		TestTrue(TEXT("...and says the volumes are kept"), RowOf(Sound, EAquariaSetting::Mute)->Tooltip.ToString().Contains(TEXT("volumes are kept")));
+	}
 	TestTrue(TEXT("Changed settings can be reset"), Changed.bCanReset && Changed.ResetTooltip.ToString().Contains(TEXT("back to its default")));
 
 	const FAquariaSettingsView Noted = AquariaSettingsView::Build(Large, { TEXT("ui_scale 7 is outside 0.8..1.5: 1.5 is used.") });

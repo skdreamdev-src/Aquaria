@@ -13,6 +13,7 @@ class UAquariaConstructionComponent;
 class UAquariaRoomSubsystem;
 class UAquariaSettingsSubsystem;
 class UAquariaSpeciesDefinition;
+class UAquariaSynthComponent;
 class UAquariaSimulationSubsystem;
 class UGameViewportClient;
 
@@ -269,6 +270,9 @@ public:
 	/** The state the UI showed at the last refresh. */
 	const FAquariaHudState& GetHudState() const { return HudState; }
 
+	/** The interface's sound (M26): its buttons and its problem and report chimes. Made at BeginPlay, even without Slate. */
+	UAquariaSynthComponent* GetUiSound() const { return UiSound; }
+
 	/** The Slate UI, or null where Slate is not running. */
 	TSharedPtr<SAquariaHud> GetHudWidget() const { return HudWidget; }
 
@@ -341,6 +345,20 @@ private:
 	void RecordWater(const FGuid& TankId);
 	void CreateHudWidget();
 	void RemoveHudWidget();
+	/** Makes and starts the interface's sound at the interface volume (M26). */
+	void StartUiSound();
+	void PlayUiSound(EAquariaSynthCue Cue);
+	/**
+	 * A message shown chimes (M26): once for a step's messages, when they are all said
+	 * (HandleUIStepped), for the most pressing of them (a problem over a report); at once otherwise.
+	 */
+	void Chime(EAquariaSynthCue Cue);
+	/** Plays the chime waiting, if the player can see the message: not while the interface is hidden, unless it was shown even so. */
+	void FlushChime();
+
+	/** Unspatialized, and heard while the game is paused (bIsUISound). */
+	UPROPERTY(Transient)
+	TObjectPtr<UAquariaSynthComponent> UiSound;
 
 	TSharedPtr<SAquariaHud> HudWidget;
 	TWeakObjectPtr<UGameViewportClient> WidgetViewport;
@@ -358,6 +376,10 @@ private:
 	int32 FeedbackCount = 0;
 	bool bFeedbackWhenHidden = false;
 	double FeedbackShownAtSeconds = 0.0;
+	/** The chime of the messages a step said, played when the step's are all said. */
+	TOptional<EAquariaSynthCue> PendingChime;
+	/** HandleUIStepped is saying a step's messages. */
+	bool bSayingStep = false;
 	/** The problems the feedback line shows, oldest first; empty when it shows something else. */
 	TArray<FText> ShownProblems;
 	bool bUIDirty = true;

@@ -8,7 +8,8 @@ public class Aquaria : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "AquariaSim" });
+		// AudioMixer: the sounds are synthesized in code (Audio/UAquariaSynthComponent, a USynthComponent; M26).
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "AquariaSim", "AudioMixer" });
 
 		// Json: save files (Save/AquariaSaveCodec), and the content tests compare the imported assets with Data/*.json.
 		// Slate, SlateCore: the game UI (SAquariaHud) is built in Slate, so it needs no assets.
