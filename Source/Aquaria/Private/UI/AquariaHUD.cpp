@@ -23,6 +23,7 @@
 #include "Room/AquariaRoomSubsystem.h"
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/PlatformTime.h"
+#include "Save/AquariaAutoSaveSubsystem.h"
 #include "Save/AquariaSaveSubsystem.h"
 #include "Scape/AquariaConstructionComponent.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
@@ -36,6 +37,7 @@
 #include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaPriceView.h"
+#include "UI/AquariaProgressView.h"
 #include "UI/AquariaRoomView.h"
 #include "Settings/AquariaSettingsSubsystem.h"
 #include "UI/AquariaSettingsView.h"
@@ -171,6 +173,13 @@ void AAquariaHUD::BeginPlay()
 	{
 		RoomChangedHandle = Room->OnRoomChanged.AddUObject(this, &AAquariaHUD::MarkUIDirty);
 	}
+	// The automatic saving (M34): its start and failures are told; its status is in Settings.
+	if (UAquariaAutoSaveSubsystem* AutoSave = GetAutoSave())
+	{
+		BoundAutoSave = AutoSave;
+		AutoSaveHandle = AutoSave->OnAutoSave.AddUObject(this, &AAquariaHUD::HandleAutoSave);
+		AutoSaveStatusHandle = AutoSave->OnStatusChanged.AddUObject(this, &AAquariaHUD::MarkUIDirty);
+	}
 	// The player's settings (M24): the message time now, the rest as the HUD is built.
 	if (UAquariaSettingsSubsystem* Settings = GetSettingsSubsystem())
 	{
@@ -208,6 +217,14 @@ void AAquariaHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		Room->OnRoomChanged.Remove(RoomChangedHandle);
 	}
 	RoomChangedHandle.Reset();
+	if (UAquariaAutoSaveSubsystem* AutoSave = BoundAutoSave.Get())
+	{
+		AutoSave->OnAutoSave.Remove(AutoSaveHandle);
+		AutoSave->OnStatusChanged.Remove(AutoSaveStatusHandle);
+	}
+	BoundAutoSave.Reset();
+	AutoSaveHandle.Reset();
+	AutoSaveStatusHandle.Reset();
 	if (UAquariaSettingsSubsystem* Settings = BoundSettings.Get())
 	{
 		Settings->OnSettingsChanged.Remove(SettingsChangedHandle);
@@ -351,6 +368,10 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.ResetSettings = [WeakThis]()
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ResetSettings(); }
+	};
+	Callbacks.StartNewAquarium = [WeakThis]()
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->StartNewAquarium(); }
 	};
 	Callbacks.KeepDisplay = [WeakThis]()
 	{
@@ -1070,6 +1091,11 @@ namespace AquariaHUDImpl
 void AAquariaHUD::ShowSaveHint()
 {
 	using namespace AquariaHUDImpl;
+	if (const UAquariaAutoSaveSubsystem* AutoSave = GetAutoSave(); AutoSave && AutoSave->IsActive())
+	{
+		// The game goes on from the save by itself (M34), and says so.
+		return;
+	}
 	const UWorld* World = GetWorld();
 	UAquariaSaveSubsystem* Saves = World ? World->GetSubsystem<UAquariaSaveSubsystem>() : nullptr;
 	if (!Saves || !Saves->HasSave(UAquariaSaveSubsystem::QuickSlot))
@@ -1488,6 +1514,47 @@ bool AAquariaHUD::ResetSettings()
 	}
 	ShowFeedback(LOCTEXT("SettingsReset", "Every setting is back to its default."));
 	RefreshNow();
+	return true;
+}
+
+UAquariaAutoSaveSubsystem* AAquariaHUD::GetAutoSave() const
+{
+	const UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UAquariaAutoSaveSubsystem>() : nullptr;
+}
+
+void AAquariaHUD::HandleAutoSave(const FAquariaAutoSaveEvent& Event)
+{
+	bool bProblem = false;
+	const FText Message = AquariaProgressView::Message(Event, bProblem);
+	if (Message.IsEmpty())
+	{
+		MarkUIDirty();
+		return;
+	}
+	if (bProblem)
+	{
+		ShowProblem(Message);
+	}
+	else
+	{
+		ShowFeedback(Message, true);
+	}
+	RefreshNow();
+}
+
+bool AAquariaHUD::StartNewAquarium()
+{
+	UAquariaAutoSaveSubsystem* AutoSave = GetAutoSave();
+	TArray<FString> Errors;
+	if (!AutoSave || !AutoSave->StartNewAquarium(Errors))
+	{
+		ShowFeedback(FText::Format(LOCTEXT("StartNewFailed", "No new aquarium was started; this one goes on: {0}"),
+			Errors.IsEmpty() ? LOCTEXT("StartNewUnavailable", "this world cannot start one.") : FText::FromString(Errors[0])), true);
+		RefreshNow();
+		return false;
+	}
+	ShowFeedback(LOCTEXT("StartingNew", "Starting a new aquarium..."), true);
 	return true;
 }
 
@@ -2666,6 +2733,13 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	}
 	State.Settings = AquariaSettingsView::Build(Settings, SettingsSubsystem ? SettingsSubsystem->GetLoadNotes() : TArray<FString>(),
 		SettingsSubsystem != nullptr, SettingsSubsystem && SettingsSubsystem->DidLastWriteFail(), AquariaGraphics::IsIntegratedGpu(), UAquariaSettingsSubsystem::AppliesGraphics(), Display);
+	if (const UAquariaAutoSaveSubsystem* AutoSave = GetAutoSave())
+	{
+		const FDateTime NowUtc = FDateTime::UtcNow();
+		// The local time's offset, to the minute (the two clocks are read a moment apart).
+		const FTimespan Offset = FTimespan::FromMinutes(FMath::RoundToDouble((FDateTime::Now() - NowUtc).GetTotalMinutes()));
+		State.Progress = AquariaProgressView::Build(AutoSave->GetStatus(), NowUtc, Offset);
+	}
 	for (const double Preset : AAquariaPlayerController::TimeScalePresets)
 	{
 		State.SpeedLabels.Add(FText::FromString(AquariaDebugText::FormatTimeScale(Preset).Replace(TEXT("game "), TEXT(""))));

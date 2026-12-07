@@ -10,6 +10,8 @@
 
 enum class EAquariaCameraView : uint8;
 class AAquariaTankActor;
+struct FAquariaAutoSaveEvent;
+class UAquariaAutoSaveSubsystem;
 class UAquariaConstructionComponent;
 class UAquariaRoomSubsystem;
 class UAquariaSettingsSubsystem;
@@ -143,6 +145,12 @@ public:
 
 	/** Goes back to the display last kept (M31). Returns false, saying so, if no change waits. */
 	bool RevertDisplay();
+
+	/**
+	 * Sets the aquarium aside and starts a new one (M34; the Settings panel asks first). Returns
+	 * false, saying why, if it could not; on success the map opens again.
+	 */
+	bool StartNewAquarium();
 
 	/** The player's settings: the settings subsystem's, or the defaults without one. */
 	FAquariaSettings GetSettings() const;
@@ -297,6 +305,9 @@ private:
 	UAquariaSimulationSubsystem* GetSimulation() const;
 	UAquariaRoomSubsystem* GetRoom() const;
 	UAquariaSettingsSubsystem* GetSettingsSubsystem() const;
+	UAquariaAutoSaveSubsystem* GetAutoSave() const;
+	/** What the automatic saving did (M34): its message, if it has one for the player. */
+	void HandleAutoSave(const FAquariaAutoSaveEvent& Event);
 	/** Takes the settings that are not drawn (the message time), and rebuilds the HUD with them. */
 	void HandleSettingsChanged(const FAquariaSettings& Settings);
 	/** A display change went back by itself, not kept in time (M31): say so. */
@@ -408,6 +419,9 @@ private:
 	FDelegateHandle UIClockHandle;
 	FDelegateHandle UIReplacedHandle;
 	FDelegateHandle RoomChangedHandle;
+	TWeakObjectPtr<UAquariaAutoSaveSubsystem> BoundAutoSave;
+	FDelegateHandle AutoSaveHandle;
+	FDelegateHandle AutoSaveStatusHandle;
 	TWeakObjectPtr<UAquariaSettingsSubsystem> BoundSettings;
 	FDelegateHandle SettingsChangedHandle;
 	FDelegateHandle DisplayRevertedHandle;

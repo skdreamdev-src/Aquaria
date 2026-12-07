@@ -15,6 +15,8 @@ Persistent elements:
 - Aquarium viewport remains visually dominant.
 - Optional hide-UI showcase mode.
 
+*Status (M34): the game keeps the player's progress without being asked: it goes on from the last save at start ("Welcome back: your aquarium goes on from Day 3, 14:00…") and saves every 5 minutes while anything changes and on quitting, without announcing routine saves. Settings' first card, Your aquarium, says how the aquarium is kept, when it was last saved (the game time and the player's clock), any failure and the save folder, with Save now and Start a new aquarium (confirmed; the aquarium before is set aside, never deleted). A save that cannot be loaded, a failed save and a second copy of the game are said as problems.*
+
 ## 3. Water quality panel
 Show:
 - Overall status with text and icon, not color alone.

@@ -31,6 +31,9 @@ struct AQUARIA_API FAquariaLoadResult
 	TArray<FString> Errors;
 };
 
+/** A slot was written or loaded (M34): the slot and what it holds. */
+DECLARE_MULTICAST_DELEGATE_TwoParams(FAquariaOnSaveSlot, const FString& /*Slot*/, const FAquariaSaveSummary& /*Summary*/);
+
 /**
  * Saves and loads a world's simulation in named slots (JSON files, see FAquariaSaveStorage and
  * AquariaSaveCodec). Game and PIE worlds only.
@@ -62,6 +65,18 @@ public:
 
 	/** True when Slot has a save or a backup on disk. */
 	bool HasSave(const FString& Slot) const;
+
+	/**
+	 * Moves Slot's save and backup aside, never deleting them (FAquariaSaveStorage::SetAside; M34,
+	 * starting a new aquarium). OutPaths gets where they went. The slot then holds nothing, and no
+	 * longer counts as this session's.
+	 */
+	bool SetAside(const FString& Slot, TArray<FString>& OutPaths, TArray<FString>& OutErrors);
+
+	/** After a save is written, with the slot and what it holds. */
+	FAquariaOnSaveSlot OnSlotWritten;
+	/** After a save is loaded (the world then holds it), with the slot and what it held. */
+	FAquariaOnSaveSlot OnSlotLoaded;
 
 	/**
 	 * True when this world saved into Slot or loaded it. A save on disk that is not (left by an

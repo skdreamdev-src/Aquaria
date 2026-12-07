@@ -10,7 +10,11 @@
  *   <Directory>/<slot>.backup.json   the save before it
  *   <Directory>/<slot>.damaged.json  a save that could not be read, kept apart for diagnosis
  *   <Directory>/<slot>.newer.json    a save from a newer game version, kept apart for that game
- * A file kept apart never overwrites another: later ones are named <slot>.damaged-2.json and so on.
+ *   <Directory>/<slot>.set-aside.json and <slot>.set-aside.backup.json
+ *                                    a save and its backup set aside when the player starts a new
+ *                                    aquarium (M34)
+ * A file kept apart never overwrites another: later ones are named <slot>.damaged-2.json,
+ * <slot>.set-aside-2.json and so on.
  *
  * A save is written to a temporary file and checked before it replaces anything, so a crash or
  * a full disk while saving never leaves a half-written save in place of a good one. Saving never
@@ -60,7 +64,17 @@ public:
 	/** Reads the latest save (bBackup false) or the backup. Returns false, with a message, if there is none or it cannot be read. */
 	bool Read(const FString& Slot, bool bBackup, FString& OutText, TArray<FString>& OutErrors) const;
 
-	/** Deletes every file of the slot, those kept apart included (tests and "delete save"). Returns false if one could not be deleted. */
+	/**
+	 * Moves the slot's latest save and its backup aside (M34: the player starts a new aquarium), as
+	 * <slot>.set-aside[-N].json and <slot>.set-aside[-N].backup.json, with the first N free for
+	 * both, so the slot is empty and nothing is deleted. OutPaths gets where each file went, the
+	 * latest save first. A slot with neither file returns true and moves nothing. Returns false,
+	 * with messages, if the slot name is invalid or a file could not be moved: a latest save moved
+	 * before the backup failed is put back.
+	 */
+	bool SetAside(const FString& Slot, TArray<FString>& OutPaths, TArray<FString>& OutErrors) const;
+
+	/** Deletes every file of the slot, those kept apart and set aside included (tests and "delete save"). Returns false if one could not be deleted. */
 	bool DeleteSlot(const FString& Slot) const;
 
 private:

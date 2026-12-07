@@ -17,6 +17,7 @@
 #include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaRoomView.h"
+#include "UI/AquariaProgressView.h"
 #include "UI/AquariaSettingsView.h"
 #include "UI/AquariaWaterView.h"
 
@@ -90,6 +91,8 @@ struct AQUARIA_API FAquariaHudState
 	FAquariaHudDisplay Display;
 	/** The Settings panel (M24). */
 	FAquariaSettingsView Settings;
+	/** The Settings panel's card on keeping the aquarium: its saving and starting a new one (M34). */
+	FAquariaProgressView Progress;
 
 	EAquariaHudPanel Panel = EAquariaHudPanel::None;
 	/** Showcase mode: every element hidden. */
@@ -202,7 +205,9 @@ struct AQUARIA_API FAquariaHudAction
 		/** Keep the display change waiting to be kept (M31). */
 		KeepDisplay,
 		/** Go back to the display last kept (M31). */
-		RevertDisplay
+		RevertDisplay,
+		/** Set the aquarium aside and start a new one (M34). */
+		StartNewAquarium
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -301,6 +306,8 @@ struct AQUARIA_API FAquariaHudAction
 	/** Keeping is itself the answer to a question: no confirmation. */
 	static FAquariaHudAction MakeKeepDisplay();
 	static FAquariaHudAction MakeRevertDisplay();
+	/** Starting a new aquarium sets this one aside, so it asks for confirmation. */
+	static FAquariaHudAction MakeStartNewAquarium();
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -356,6 +363,7 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void()> ToggleCameraDrift;
 	TFunction<void()> KeepDisplay;
 	TFunction<void()> RevertDisplay;
+	TFunction<void()> StartNewAquarium;
 	/** A button's sound (M26): Click when one is used, Arm when one asks to be confirmed, Refuse when the keyboard presses one that cannot be used. */
 	TFunction<void(EAquariaSynthCue)> PlaySound;
 };

@@ -755,6 +755,14 @@ FAquariaHudAction FAquariaHudAction::MakeResetSettings()
 	return Action;
 }
 
+FAquariaHudAction FAquariaHudAction::MakeStartNewAquarium()
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::StartNewAquarium;
+	Action.bNeedsConfirmation = true;
+	return Action;
+}
+
 FAquariaHudAction FAquariaHudAction::MakeKeepDisplay()
 {
 	FAquariaHudAction Action;
@@ -1516,6 +1524,9 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 		break;
 	case EKind::RevertDisplay:
 		if (Callbacks.RevertDisplay) { Callbacks.RevertDisplay(); }
+		break;
+	case EKind::StartNewAquarium:
+		if (Callbacks.StartNewAquarium) { Callbacks.StartNewAquarium(); }
 		break;
 	}
 	if (Action.bNeedsConfirmation)
@@ -3262,6 +3273,40 @@ TSharedRef<SWidget> SAquariaHud::BuildSettingsPanel()
 	for (const FText& Problem : View.Problems)
 	{
 		Add(MakeText(Problem, 9, Advice), 2.0f);
+	}
+	// The aquarium's saving (M34), first: it matters more than any setting.
+	const FAquariaProgressView& Progress = State.Progress;
+	if (Progress.bAvailable)
+	{
+		Add(MakeSectionTitle(LOCTEXT("ProgressTitle", "Your aquarium")), 4.0f);
+		TSharedRef<SVerticalBox> ProgressBox = SNew(SVerticalBox);
+		auto AddLine = [&ProgressBox](const TSharedRef<SWidget>& Widget, float Top = 3.0f)
+		{
+			ProgressBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+		};
+		FAquariaHudAction SaveNow;
+		SaveNow.Kind = FAquariaHudAction::EKind::Save;
+		AddLine(MakeText(Progress.Summary, 10), 0.0f);
+		AddLine(MakeText(Progress.LastSaved, 9, DimText));
+		if (!Progress.Problem.IsEmpty())
+		{
+			AddLine(MakeText(Progress.Problem, 9, Advice));
+		}
+		if (!Progress.Folder.IsEmpty())
+		{
+			AddLine(MakeText(Progress.Folder, 9, DimText));
+		}
+		AddLine(SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f)
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				BuildActionButton(LOCTEXT("ProgressSave", "Save now"), Progress.SaveTooltip, SaveNow)
+			]
+			+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+			[
+				BuildActionButton(LOCTEXT("ProgressNew", "Start a new aquarium"), Progress.StartNewTooltip, FAquariaHudAction::MakeStartNewAquarium(), false, Progress.bCanStartNew)
+			], 6.0f);
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f, 6.0f))[ProgressBox], 2.0f);
 	}
 	for (const FAquariaSettingsSectionView& Section : View.Sections)
 	{

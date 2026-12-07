@@ -236,6 +236,70 @@ bool FAquariaSaveStorage::Read(const FString& Slot, bool bBackup, FString& OutTe
 	return true;
 }
 
+bool FAquariaSaveStorage::SetAside(const FString& Slot, TArray<FString>& OutPaths, TArray<FString>& OutErrors) const
+{
+	FString Reason;
+	if (!IsValidSlotName(Slot, &Reason))
+	{
+		OutErrors.Add(Reason);
+		return false;
+	}
+	IFileManager& Files = IFileManager::Get();
+	const FString Main = GetSlotPath(Slot);
+	const FString Backup = GetBackupPath(Slot);
+	const bool bMain = Files.FileExists(*Main);
+	const bool bBackup = Files.FileExists(*Backup);
+	if (!bMain && !bBackup)
+	{
+		return true;
+	}
+	// The first number free for both names, so a save and its backup stay a pair.
+	FString MainAside;
+	FString BackupAside;
+	for (int32 Number = 1; Number <= 999 && MainAside.IsEmpty(); ++Number)
+	{
+		const FString Stem = Number == 1 ? FString::Printf(TEXT("%s.set-aside"), *Slot) : FString::Printf(TEXT("%s.set-aside-%d"), *Slot, Number);
+		const FString MainCandidate = FPaths::Combine(Directory, Stem + TEXT(".json"));
+		const FString BackupCandidate = FPaths::Combine(Directory, Stem + TEXT(".backup.json"));
+		if (!Files.FileExists(*MainCandidate) && !Files.FileExists(*BackupCandidate))
+		{
+			MainAside = MainCandidate;
+			BackupAside = BackupCandidate;
+		}
+	}
+	if (MainAside.IsEmpty())
+	{
+		OutErrors.Add(FString::Printf(TEXT("There is no free name to set the save of slot \"%s\" aside; nothing was moved."), *Slot));
+		return false;
+	}
+	if (bMain)
+	{
+		if (!Files.Move(*MainAside, *Main, false, true, false, true))
+		{
+			OutErrors.Add(FString::Printf(TEXT("Could not move %s to %s; nothing was moved."), *Main, *MainAside));
+			return false;
+		}
+		OutPaths.Add(MainAside);
+	}
+	if (bBackup)
+	{
+		if (!Files.Move(*BackupAside, *Backup, false, true, false, true))
+		{
+			const bool bPutBack = !bMain || Files.Move(*Main, *MainAside, false, true, false, true);
+			OutErrors.Add(bPutBack
+				? FString::Printf(TEXT("Could not move %s to %s; nothing was moved."), *Backup, *BackupAside)
+				: FString::Printf(TEXT("Could not move %s to %s, nor put the latest save back: it is in %s."), *Backup, *BackupAside, *MainAside));
+			if (bPutBack)
+			{
+				OutPaths.Reset();
+			}
+			return false;
+		}
+		OutPaths.Add(BackupAside);
+	}
+	return true;
+}
+
 bool FAquariaSaveStorage::DeleteSlot(const FString& Slot) const
 {
 	if (!IsValidSlotName(Slot))
@@ -243,15 +307,23 @@ bool FAquariaSaveStorage::DeleteSlot(const FString& Slot) const
 		return false;
 	}
 	TArray<FString> Paths = { GetSlotPath(Slot), GetBackupPath(Slot), GetBackupPath(Slot) + TEXT(".old"), GetSlotPath(Slot) + TEXT(".tmp") };
-	for (const TCHAR* Kind : { TEXT("damaged"), TEXT("newer") })
+	for (const TCHAR* Kind : { TEXT("damaged"), TEXT("newer"), TEXT("set-aside") })
 	{
 		TArray<FString> Found;
 		IFileManager::Get().FindFiles(Found, *FPaths::Combine(Directory, FString::Printf(TEXT("%s.%s*.json"), *Slot, Kind)), true, false);
 		for (const FString& Name : Found)
 		{
-			// Only the names FindKeptApartPath makes (the pattern would also match others).
-			const FString Rest = Name.Mid(Slot.Len() + FCString::Strlen(Kind) + 1);
-			if (Rest == TEXT(".json") || (Rest.StartsWith(TEXT("-")) && Rest.EndsWith(TEXT(".json")) && Rest.Mid(1, Rest.Len() - 6).IsNumeric()))
+			// Only the names FindKeptApartPath and SetAside make (the pattern would also match others).
+			FString Rest = Name.Mid(Slot.Len() + FCString::Strlen(Kind) + 1);
+			if (!Rest.RemoveFromEnd(TEXT(".backup.json")))
+			{
+				Rest.RemoveFromEnd(TEXT(".json"));
+			}
+			else if (FCString::Strcmp(Kind, TEXT("set-aside")) != 0)
+			{
+				continue;
+			}
+			if (Name.EndsWith(TEXT(".json")) && (Rest.IsEmpty() || (Rest.StartsWith(TEXT("-")) && Rest.Len() > 1 && Rest.Mid(1).IsNumeric())))
 			{
 				Paths.Add(FPaths::Combine(Directory, Name));
 			}

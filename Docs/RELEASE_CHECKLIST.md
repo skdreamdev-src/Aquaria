@@ -21,3 +21,18 @@ For each check, open Settings (O); the Graphics section begins with Window and R
 11. **Reset.** Press Reset to defaults and confirm. If the display changes, the question appears; keep it. Expect Borderless at the screen's own resolution.
 
 Record for each screen tested: its size, the graphics card, each check's result, and anything shown wrongly.
+
+## Keeping the player's progress (M34)
+
+`Scripts\AutoSaveCheck.ps1 -Exe <package>\Windows\Aquaria.exe` checks a Development package offscreen: a first start saves on the timer and on quitting, the next start goes on from that save, a new aquarium sets the saves aside, the start after it begins new, and a second copy started while one runs neither loads nor saves. Quitting there is the console's `quit`. These checks make sure that the ways a player really closes the game save too. Use a Shipping package where it says so (its saves are in `%LOCALAPPDATA%\Aquaria\Saved\SaveGames\Aquaria`; a Development package's in `<package>\Windows\Aquaria\Saved\SaveGames\Aquaria`). Set aside any saves there first, and put them back after.
+
+1. **First start.** With no save, start the game. Expect the message "A new aquarium. It is saved by itself as you play and when you quit…". Open Settings (O): the first card, *Your aquarium*, says it is saved by itself every 5 minutes and when you quit, and "Not saved yet: this aquarium is new."
+2. **Closing the window.** In Windowed mode, feed the fish (F) and note the clock on the status strip. Close the window with its X button. Expect `quick.json` in the save folder. Start again. Expect "Welcome back: your aquarium goes on from Day …", at the time noted (a few seconds later at most).
+3. **Alt+F4.** In Borderless, press Alt+F4, and start again. Expect the same.
+4. **Every 5 minutes.** Leave the game running for 6 minutes. Expect `quick.json`'s modified time to change without anything pressed. Settings shows "Last saved: … at <your clock>".
+5. **Start a new aquarium.** In Settings, press Start a new aquarium. It asks to confirm: press it again. Expect the aquarium to start again, with the message naming `quick.set-aside.json`. Expect `quick.set-aside.json` and `quick.set-aside.backup.json` in the save folder. Quit and start again. Expect the new aquarium, not the one set aside.
+6. **A save that cannot be loaded.** Quit, and replace `quick.json` and `quick.backup.json` with a text file holding `{`. Start. Expect a problem message ("The saved aquarium could not be loaded (it is damaged), so a new one has started, and is saved by itself. The old save is kept in the save folder as quick.set-aside….json"). Expect that file and its `.backup.json` to hold the `{`, and Settings to say it is saved by itself.
+7. **Two copies.** With the game running, start it a second time. Expect the second copy to show "Another copy of the game is running…", Settings there to say nothing is saved by itself, and its Start a new aquarium to be greyed. Quit the second, then the first: expect the first's aquarium on the next start.
+8. **Shipping.** Repeat 2 with a Shipping package.
+
+Record each check's result.

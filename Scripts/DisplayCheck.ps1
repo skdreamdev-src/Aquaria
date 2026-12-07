@@ -3,7 +3,8 @@
     Check the window mode and resolution settings in a packaged Development AQUARIA (M31).
 .DESCRIPTION
     Runs the package's game four times, rendering offscreen, each with console commands given with
-    -ExecCmds (Aquaria.Display is in development builds only), and reads its log and files. The
+    -ExecCmds (Aquaria.Display is in development builds only) and -AquariaNoAutoSave (M34: no run
+    goes on from a save or writes one), and reads its log and files. The
     first run starts from the default settings (borderless):
       1. A change not kept: windowed, at the largest window. The engine must take it, and it must
          go back by itself, 15 s later, to the borderless display the game started with.
@@ -111,7 +112,7 @@ function Stop-Run($Starter) {
 function Invoke-Run([string]$Name, [string]$Commands, [string]$Done, [switch]$Quits) {
     $token = 'AquariaDisplayCheck' + [guid]::NewGuid().ToString('N')
     Write-Host "Run '$Name': -ExecCmds=`"$Commands`""
-    $starter = Start-Process -FilePath $gameExe -ArgumentList '-RenderOffscreen', '-nosound', '-unattended', "-ExecCmds=`"$Commands`"", "-$token" -PassThru
+    $starter = Start-Process -FilePath $gameExe -ArgumentList '-RenderOffscreen', '-nosound', '-unattended', '-AquariaNoAutoSave', "-ExecCmds=`"$Commands`"", "-$token" -PassThru
     $text = $null
     try {
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)

@@ -4,6 +4,75 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-07 — M34: Keeping the player's progress (Phase 7)
+
+### Decisions
+- **The game saves by itself, in the quick slot F5 and F9 use.** A player who quits without pressing F5 found a fresh aquarium at the next start: every save was by hand. Now the game goes on from the last save at start, saves every 5 minutes (real time) while anything changes, and saves when its world is torn down. One slot keeps one aquarium and its backup, and F5 and F9 keep working as before.
+- **Saved on tear-down, not on `EndPlay`.** `UGameEngine::PreExit` and `LoadMap` call `BeginTearingDown` (which broadcasts `FWorldDelegates::OnWorldBeginTearDown`) before the actors' `EndPlay`, where the tanks give up their states. Saving there catches every way out: the window's X, Alt+F4, the console's `quit` and opening a map. A crash or a killed process loses up to the interval, 5 minutes.
+- **Off where it would surprise:** in the editor's Play (a developer's runs never go on from, or save over, each other by themselves), under automated tests, in soak and capture runs, with `-AquariaNoAutoSave` (which the package checks pass), and in a second copy of the game (below). Tests turn it on in their own worlds, with a folder of their own.
+- **Nothing is ever deleted to make room.**
+  - Starting a new aquarium renames the slot's save and backup to `quick.set-aside[-N].json` and `quick.set-aside[-N].backup.json` (the first number free for both), then opens the map again with the URL option `AquariaNew=<name>`. The game never loads a set-aside save by itself.
+  - A save that cannot be loaded at start is set aside the same way, and the new aquarium is saved by itself. Only if it cannot be set aside does saving by itself stay off until the player saves (`SaveNotLoaded`).
+- **Two copies of the game must not share the slot.** A copy that saves by itself holds `autosave.lock` in the save folder open for writing, shared for reading only, until its process ends. A second copy cannot open it: it neither loads nor saves by itself, says so, and refuses a new aquarium. `FPlatformProcess::IsFirstInstance` was not used: its mutex is shared by every Unreal program on the machine.
+- **The player sees it in Settings, not in a stream of messages.** A routine save is not announced. The start is ("Welcome back: your aquarium goes on from Day 3, 14:00, where it was saved"), and so are failures, as problems. Settings' first card, *Your aquarium*, says how the aquarium is kept, when it was last saved (game time and the player's clock), any failure and the save folder, with Save now and Start a new aquarium (confirmed first).
+
+### Completed
+- **Saves:** `FAquariaSaveStorage::SetAside` (rename, never delete; the main file put back if its backup cannot follow), and `DeleteSlot` handles the set-aside files. `UAquariaSaveSubsystem` has `SetAside` and the `OnSlotWritten` and `OnSlotLoaded` events.
+- **`UAquariaAutoSaveSubsystem`** (a world subsystem, `Save/AquariaAutoSaveSubsystem.h`):
+  - the policy (`AquariaAutoSave::WhyOff`, `ParseInterval`, `FindNewAquariumOption`, `TryLockSaveFolder`);
+  - the start, polled four times a second until an aquarium runs (a packaged game first begins play in an empty world);
+  - the interval and tear-down saves, with changes tracked from the simulation's, the room's and the saves' events;
+  - `StartNewAquarium`, and the map not opening (`OnTravelFailure`);
+  - `GetStatus`, `OnAutoSave` and `OnStatusChanged`;
+  - the development console command `Aquaria.AutoSave status|save|new|quit [seconds]`.
+- **UI:** `AquariaProgressView` (the Settings card and the messages), the card in `SAquariaHud`, and the HUD's messages and Start a new aquarium. The F5 hint is no longer shown when the game saves by itself.
+- **Scripts:** `Scripts/AutoSaveCheck.ps1` (new: five runs of a Development package). `SmokeTest.ps1` and `DisplayCheck.ps1` pass `-AquariaNoAutoSave`.
+- **Tests:** `Aquaria.Save.SetAside`, `Aquaria.Save.AutoSavePolicy` (with the folder's lock), `Aquaria.UI.Panels.ProgressView` and `Aquaria.World.AutoSave`, seven worlds in a row:
+  1. a first start, saves on the timer, none while nothing changes, a save by hand, and the save on quitting holding the state as it was;
+  2. going on from it, and a new aquarium setting both files aside;
+  3. the world opened as that new aquarium;
+  4. a damaged save, set aside;
+  5. a save that reads but the room refuses, set aside with its backup, both kept;
+  6. an old new-aquarium option with a save in the slot, and a map that does not open;
+  7. a new aquarium over a save from another session.
+- **Docs:** `TECHNICAL_ARCHITECTURE.md` (*Automatic saving (M34)*), `RELEASE_CHECKLIST.md` (*Keeping the player's progress*, eight checks on a screen), `RISK_REGISTER.md` (lost progress), `UI_UX_SPECIFICATION.md` §2 and `CLAUDE.md` (`AutoSaveCheck.ps1`).
+
+### Review
+One review agent read the change (engine source included). It found these problems, all confirmed and fixed:
+- **A save that reads but cannot be loaded would have been deleted.** The first version left an unloadable save in the slot and stopped saving until the player pressed F5. A save made by hand only keeps a file apart when the file cannot be read. One that reads, but is refused (by the room after a content change, say), became the backup instead, and the next save deleted it. Such a save is now set aside at start, under a name of its own. Round 5 of the world test makes one.
+- **Starting a new aquarium could rotate out a backup.** Saving first, over a slot this session never wrote or loaded (the editor's Play, a save not loaded), pushed its backup out. Such a save is now set aside before anything is saved.
+- **The new-aquarium option outlived its travel.** The world's last URL keeps it, so a later `open` of the map would have started new and then saved over the slot. It now counts only while the slot is empty.
+- **Two copies of the game shared the slot.** Each saved over the other's aquarium. Fixed with the folder's lock.
+- **Two texts were not true.** "It is saved by itself" was said where nothing is (the editor's Play). "Nothing changed" was said after a failed new aquarium, when the save before it had been made.
+- **A map that did not open left saving off for the session.** The failure is now handled, and the map is opened by its full package name.
+- **`AutoSaveCheck.ps1` held the package's saves only in memory** and could lose them if removing the run's files failed. They are now copied to `Saved/AutoSaveCheck/<time>` and put back from there, and the copy is kept unless every file is back.
+
+### Verification
+- `Scripts/Build.ps1` (editor): succeeded, no warnings.
+- `Scripts/RunTests.ps1`, the full suite: 311 of 311 before the review's fixes and 311 of 311 after them (the 21 save, autosave and HUD tests were run first).
+- `Scripts/Package.ps1 -Configuration Development -Clean`: OK, 1,000 MB.
+- `Scripts/AutoSaveCheck.ps1` on that package: OK, all five runs.
+  - A first start saved at 600 and 1200 game seconds on the timer and at 1500 on quitting.
+  - The next start went on from 1500 and saved 1800 on quitting.
+  - A new aquarium set both files aside and opened the map again by its full name.
+  - The start after it began new.
+  - A second copy found the folder held and neither loaded nor saved, while the first went on saving.
+  - The first try failed on my own check: it expected `quick.json` unchanged while the first copy was, rightly, saving it.
+  - I put a marker file in the package's save folder beforehand. It came back byte for byte, and the copy on disk was removed.
+- `Scripts/SmokeTest.ps1`: OK, 60 s, and no save written (it passes `-AquariaNoAutoSave`).
+- `Scripts/DisplayCheck.ps1`: OK.
+- `Scripts/Soak.ps1 -Minutes 15` (`Saved/Soak/m34-15min`): OK. 225 game days with four aquariums: 20 fish became 50 with none dying, 3,818 feedings, and nothing refused. Committed memory 434.7 → 435.4 MB (medians of the second quarter and the last), objects 35,796 → 35,796, save 70.0 → 70.2 KB, handles 664 → 662, 60 FPS. The game does not save by itself in a soak, as designed.
+- Not run: a Shipping package. Its saves go to `%LOCALAPPDATA%`, which is a `RELEASE_CHECKLIST.md` check.
+
+### Known issues
+- **Checked only offscreen.** Closing the window with X and Alt+F4 on a screen are `RELEASE_CHECKLIST.md` checks still to make. The console's `quit` goes through the same `PreExit`.
+- **A crash or a killed process loses up to 5 minutes.**
+- **The editor's Play does not save by itself.** Use F5 and F9 there.
+- **A set-aside save is never loaded by the game.** To go back to one, rename it to `quick.json` while the game is closed. There is no list of aquariums to choose from.
+- **Open items from before:** as in M33.
+
+---
+
 ## 2026-12-07 — M33: Cycling a bought aquarium (Phase 7)
 
 ### Decisions

@@ -9,7 +9,8 @@
 
     It refuses to start while a game from the same package is running (it could not tell the two
     apart, and would count the other's crash reports). It starts the starter rendering offscreen
-    (no window shown) at 1280x720, waits -Seconds, and fails if the game, the starter's child, has
+    (no window shown) at 1280x720 with -AquariaNoAutoSave (M34: it neither goes on from a save there
+    nor writes one), waits -Seconds, and fails if the game, the starter's child, has
     exited by then (it never quits by itself). Then it asks the game to close and stops it if it has
     not within 20 s (rendering offscreen it has no window to close, so it is stopped), and fails if
     a crash report was written while it ran:
@@ -64,7 +65,7 @@ function Get-GameProcess([int]$StarterId) {
 $startTime = Get-Date
 $problems = @()
 Write-Host ("Starting {0} ({1}) for {2} s; its Saved folder: {3}" -f $gameExe, $(if ($isShipping) { 'Shipping' } else { 'Development' }), $Seconds, $saved)
-$starter = Start-Process -FilePath $gameExe -ArgumentList '-RenderOffscreen', '-windowed', '-ResX=1280', '-ResY=720', '-ForceRes', '-nosound', '-unattended' -PassThru
+$starter = Start-Process -FilePath $gameExe -ArgumentList '-RenderOffscreen', '-windowed', '-ResX=1280', '-ResY=720', '-ForceRes', '-nosound', '-unattended', '-AquariaNoAutoSave' -PassThru
 try {
     Start-Sleep -Seconds $Seconds
     $games = @(Get-GameProcess $starter.Id)

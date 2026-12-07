@@ -82,6 +82,23 @@ bool UAquariaSaveSubsystem::SaveGame(const FString& Slot, FAquariaSaveResult& Ou
 	OutResult.Path = Storage.GetSlotPath(Slot);
 	OutResult.Summary = AquariaSaveCodec::Summarize(Data, Slot, false);
 	UE_LOG(LogAquaria, Log, TEXT("Saved %d tank(s) to %s."), Data.Tanks.Num(), *OutResult.Path);
+	OnSlotWritten.Broadcast(Slot, OutResult.Summary);
+	return true;
+}
+
+bool UAquariaSaveSubsystem::SetAside(const FString& Slot, TArray<FString>& OutPaths, TArray<FString>& OutErrors)
+{
+	const FAquariaSaveStorage Storage(GetDirectory());
+	if (!Storage.SetAside(Slot, OutPaths, OutErrors))
+	{
+		UE_LOG(LogAquaria, Warning, TEXT("Could not set slot %s aside:\n  %s"), *Slot, *FString::Join(OutErrors, TEXT("\n  ")));
+		return false;
+	}
+	SessionSlots.Remove(Slot);
+	for (const FString& Path : OutPaths)
+	{
+		UE_LOG(LogAquaria, Log, TEXT("Set slot %s aside as %s."), *Slot, *Path);
+	}
 	return true;
 }
 
@@ -239,5 +256,6 @@ bool UAquariaSaveSubsystem::LoadGame(const FString& Slot, FAquariaLoadResult& Ou
 	{
 		UE_LOG(LogAquaria, Warning, TEXT("Slot %s: the latest save could not be used; its backup was loaded."), *Slot);
 	}
+	OnSlotLoaded.Broadcast(Slot, OutResult.Summary);
 	return true;
 }
