@@ -1,4 +1,4 @@
-// M28 tests: the capture and profiling run's own logic. The frame statistics (AquariaFrameStats),
+// M28-M29 tests: the capture and profiling run's own logic. The frame statistics (AquariaFrameStats),
 // the options a run reads from its command line (FAquariaCaptureOptions), and that no capture
 // starts without being asked. The run itself is checked by running it (Scripts/Capture.ps1).
 
@@ -74,9 +74,23 @@ bool FAquariaDiagnosticsCaptureOptionsTest::RunTest(const FString& Parameters)
 	const FAquariaCaptureOptions Unquoted = FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=D:/Captures(1),b/run -AquariaCaptureTanks=2"), Errors);
 	TestTrue(TEXT("An unquoted folder keeps its ',' and ')' (it ends at a space)"), Unquoted.OutDir == TEXT("D:/Captures(1),b/run") && Unquoted.Tanks == 2 && Errors.IsEmpty());
 
-	const FAquariaCaptureOptions Clamped = FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureTanks=9 -AquariaCaptureSeconds=1000 -AquariaCaptureSettle=0 -AquariaCaptureTimeout=5"), Errors);
-	TestTrue(TEXT("Values out of range are clamped: 4 aquariums, 120 s, 1 s settling, a 60 s timeout"), Clamped.Tanks == 4 && Clamped.MeasureSeconds == 120.0 && Clamped.SettleSeconds == 1.0
-		&& Clamped.TimeoutSeconds == 60.0 && Errors.IsEmpty());
+	const FAquariaCaptureOptions Clamped = FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureTanks=9 -AquariaCaptureSeconds=1000 -AquariaCaptureSettle=0 -AquariaCaptureTimeout=5 -AquariaCaptureSpeed=99999"), Errors);
+	TestTrue(TEXT("Values out of range are clamped: 4 aquariums, 120 s, 1 s settling, a 60 s timeout, the game's fastest speed"), Clamped.Tanks == 4 && Clamped.MeasureSeconds == 120.0 && Clamped.SettleSeconds == 1.0
+		&& Clamped.TimeoutSeconds == 60.0 && Clamped.SimSpeed == 21600.0 && Errors.IsEmpty());
+	TestTrue(TEXT("The simulation is paused unless a speed is asked for; a negative one pauses it"), Defaults.SimSpeed == 0.0
+		&& FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureSpeed=3600"), Errors).SimSpeed == 3600.0
+		&& FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureSpeed=-5"), Errors).SimSpeed == 0.0 && Errors.IsEmpty());
+	for (const TCHAR* NotANumber : { TEXT("-AquariaCapture=X -AquariaCaptureSpeed=nan"), TEXT("-AquariaCapture=X -AquariaCaptureSpeed=fast"), TEXT("-AquariaCapture=X -AquariaCaptureSpeed=1e9") })
+	{
+		Errors.Reset();
+		TestTrue(FString::Printf(TEXT("A speed that is not a plain number keeps the simulation paused, and says so (%s)"), NotANumber),
+			FAquariaCaptureOptions::Parse(NotANumber, Errors).SimSpeed == 0.0 && Errors.Num() == 1 && Errors[0].Contains(TEXT("AquariaCaptureSpeed")));
+	}
+	Errors.Reset();
+	const FAquariaCaptureOptions Words = FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureTanks=two -AquariaCaptureSeconds=long -AquariaCaptureTimeout=inf"), Errors);
+	TestTrue(TEXT("...as does any number option: each keeps its default, with a note each"), Words.Tanks == 1 && Words.MeasureSeconds == 10.0 && Words.TimeoutSeconds == 2400.0 && Errors.Num() == 3);
+	Errors.Reset();
+	TestTrue(TEXT("Aquariums are whole: 2.9 is 2"), FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureTanks=2.9"), Errors).Tanks == 2 && Errors.IsEmpty());
 
 	for (const TCHAR* BadList : { TEXT("-AquariaCapture=X -AquariaCaptureQuality=1,5"), TEXT("-AquariaCapture=X -AquariaCaptureQuality=high"), TEXT("-AquariaCapture=X -AquariaCaptureQuality=1.5") })
 	{

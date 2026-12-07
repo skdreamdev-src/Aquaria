@@ -5,7 +5,8 @@
 .DESCRIPTION
     Starts the game (the editor binary with -game, on uncooked content) with a graphics device,
     offscreen, at the resolution asked, and -AquariaCapture=<Out>: UAquariaCaptureSubsystem sets
-    the room up (midday, the simulation paused, -Tanks aquariums), and for each quality level waits
+    the room up (midday, the simulation paused, -Tanks aquariums; with -SimSpeed it runs while each
+    level is measured, and the report gives the game time it ran and the fish alive), and for each quality level waits
     until no shader compiles and nothing streams, measures the frame, game, render, RHI and GPU
     times for -Seconds, takes a screenshot and logs the GPU's passes (ProfileGPU). Then it
     screenshots the four views, writes report.json and quits.
@@ -19,13 +20,16 @@
     down and closed its log is reported and not counted (see RunEditorScript.ps1 -Render).
 
     Measured with the editor binary, the game thread carries editor code: its CPU times are
-    higher than a packaged game's. The GPU's are the same.
+    higher than a packaged game's. The GPU's are the same. -Exe runs a packaged Development game
+    instead (Scripts\Package.ps1; a Shipping game has no capture run).
 .EXAMPLE
     .\Scripts\Capture.ps1
 .EXAMPLE
     .\Scripts\Capture.ps1 -Tanks 4 -Quality 1,3 -Seconds 20 -Out Saved\Capture\four
 .EXAMPLE
     .\Scripts\Capture.ps1 -Out Saved\Capture\tsr -AntiAliasing tsr -NoViews
+.EXAMPLE
+    .\Scripts\Capture.ps1 -Exe Saved\Packaged\Development\Windows\Aquaria.exe -Out Saved\Capture\packaged
 #>
 param(
     [string]$Out,
@@ -45,15 +49,35 @@ param(
     # More arguments for the game, to compare settings: e.g. -EngineArgs '-ExecCmds="r.SSR.Quality 0"'
     # (console variables the capture does not set itself).
     [string[]]$EngineArgs = @(),
+    # A packaged Development game to run instead of the editor binary.
+    [string]$Exe,
+    # How fast the simulation runs while each level is measured (paused otherwise), game seconds a
+    # real second: 0 keeps it paused (the default); 21600 is the game's fastest (6 h/s), to measure
+    # the simulation's cost and run its events. The picture then changes with the time of day.
+    [ValidateRange(0, 21600)]
+    [double]$SimSpeed = 0,
     [string]$EngineDir
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Common.ps1')
 
-$editorCmd = Get-AquariaEditorCmd $EngineDir
 $project = Get-AquariaProjectFile
 $root = Split-Path $project
+if ($Exe) {
+    $gameCmd = if ([System.IO.Path]::IsPathRooted($Exe)) { $Exe } else { Join-Path $root $Exe }
+    if (-not (Test-Path -LiteralPath $gameCmd)) { throw "No game at $gameCmd (Scripts\Package.ps1 makes one)." }
+    # A Shipping game has no capture run: it would never quit, and this script would wait for ever.
+    $shippingGame = Join-Path (Split-Path $gameCmd) 'Aquaria\Binaries\Win64\Aquaria-Win64-Shipping.exe'
+    if ((Test-Path -LiteralPath $shippingGame) -or ((Split-Path $gameCmd -Leaf) -like '*-Shipping.exe')) {
+        throw "$gameCmd is a Shipping game, which has no capture run; package Development, or check a Shipping game with Scripts\SmokeTest.ps1."
+    }
+    $gameArgs = @()
+}
+else {
+    $gameCmd = Get-AquariaEditorCmd $EngineDir
+    $gameArgs = @($project, '-game')
+}
 if (-not $Out) {
     $Out = Join-Path $root ("Saved\Capture\" + (Get-Date -Format 'yyyyMMdd-HHmmss') + "-tanks$Tanks")
 }
@@ -64,18 +88,20 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $logFile = Join-Path $root 'Saved\Logs\Capture.log'
 $startTime = Get-Date
 
-$editorArgs = @(
+$editorArgs = $gameArgs + @(
     # -ForceRes: without it the engine shrinks a window that does not fit the desktop (1920x1080
     # on a 1920x1080 desktop becomes 888x500).
-    $project, '-game', '-RenderOffscreen', '-windowed', "-ResX=$ResX", "-ResY=$ResY", '-ForceRes',
+    '-RenderOffscreen', '-windowed', "-ResX=$ResX", "-ResY=$ResY", '-ForceRes',
     '-unattended', '-nopause', '-nosplash', '-nosound', "-abslog=$logFile",
     "-AquariaCapture=$Out", "-AquariaCaptureTanks=$Tanks", "-AquariaCaptureQuality=$((($Quality -join ',') -replace '\s', ''))",
-    "-AquariaCaptureSeconds=$Seconds", "-AquariaCaptureViews=$(if ($NoViews) { 0 } else { 1 })", "-AquariaCaptureAA=$AntiAliasing"
+    "-AquariaCaptureSeconds=$Seconds", "-AquariaCaptureViews=$(if ($NoViews) { 0 } else { 1 })", "-AquariaCaptureAA=$AntiAliasing",
+    "-AquariaCaptureSpeed=$SimSpeed"
 ) + $EngineArgs
 Write-Host "Capturing into $Out (this can take many minutes the first time: shaders compile)"
-& $editorCmd @editorArgs
+# Piped so PowerShell waits for a packaged game too (a windowed program, which & alone does not wait for).
+& $gameCmd @editorArgs | Out-Null
 $editorExit = $LASTEXITCODE
-Write-Host "Log: $logFile (editor exit code $editorExit)"
+Write-Host "Log: $logFile (game exit code $editorExit)"
 
 $problems = @()
 $wroteLog = (Test-Path -LiteralPath $logFile) -and (Get-Item -LiteralPath $logFile).LastWriteTime -ge $startTime
@@ -116,7 +142,7 @@ else {
     if (-not $report.succeeded) {
         $problems += "the report says it failed: $($report.failure)"
     }
-    Write-Host ("Machine: {0}; {1} ({2}, {3}); {4}; {5} aquarium(s); anti-aliasing {6}" -f $report.machine.cpu, $report.machine.gpu, $report.machine.rhi, $report.machine.feature_level, $report.resolution, $report.aquariums, $report.anti_aliasing)
+    Write-Host ("Machine: {0}; {1} ({2}, {3}); {4}; {5} aquarium(s); anti-aliasing {6}; simulation speed {7}" -f $report.machine.cpu, $report.machine.gpu, $report.machine.rhi, $report.machine.feature_level, $report.resolution, $report.aquariums, $report.anti_aliasing, $report.simulation_speed)
     foreach ($level in $report.levels) {
         Write-Host ("  quality {0}: {1:N1} FPS; frame {2:N2} ms (p95 {3:N2}); game {4:N2}, render {5:N2}, GPU {6:N2} ms" -f `
             $level.quality, $level.fps_mean, $level.frame_ms.mean, $level.frame_ms.p95, $level.game_thread_ms.mean, $level.render_thread_ms.mean, $level.gpu_ms.mean)

@@ -14,3 +14,5 @@
 | Blender exports are inconsistent | Medium | Verify one test asset and document pipeline before batch export |
 | Overly realistic simulation becomes tedious | Medium | Tune for readability and player agency; make assumptions explicit |
 | Visual asset workload grows too quickly | High | Establish reusable modular assets and content priorities |
+| A package lacks content loaded by path, or keeps an older package's files (M29) | High | `Scripts/Package.ps1` checks the staged manifest for the effect materials and refuses a non-empty package folder unless `-Clean`; `Scripts/SmokeTest.ps1` checks a Shipping package runs |
+| Paths near Windows' 260-character limit (M29: the longest is 228, in a Development package's own `Saved`) | Medium | Keep packages under `Saved/Packaged`; move the repository to a short path such as `D:\Dev\Aquaria` |

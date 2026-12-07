@@ -4,6 +4,113 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-07 — M29: Packaging and Windows build verification (Phase 7)
+
+### Decisions
+- **Packaging is one script, checked by what it produces.** `Scripts/Package.ps1` runs UAT's BuildCookRun (build, cook, stage, pak, archive) for Win64 in Development or Shipping. It trusts the result only when UAT exits 0, the game's executable exists and the package holds the content the game loads by path. A package that looks complete can still lack content nobody refers to.
+- **The content check reads the staged manifest.** UE 5.8 cooks into its Zen store (`Saved/Cooked/Windows/ue.projectstore`), not into loose `.uasset` files, so the first version of the check, which looked for cooked files, failed on a good package. `Manifest_UFSFiles_Win64.txt`, written by staging, lists what went into the package; the effect materials (loaded by path, cooked only by `DirectoriesToAlwaysCook`) must be in it.
+- **A package is built into an empty folder.** UAT archives over what a folder holds without removing anything, so a package built over an older one would keep the older one's leftovers. The script refuses a package folder that is not empty. `-Clean` deletes it first, and only when it holds an AQUARIA package; a Development package's saves go with it, which is why this is not the default.
+- **A Shipping package leaves out its debug symbols.** They are 224 MB that players do not need. Shipping is staged with `-nodebuginfo`, and the script keeps the symbols of the executable it built in `<Out>/Symbols`, beside the package, for reading crash reports from that build.
+- **A Shipping package is checked by a smoke test, not a capture.** Shipping has no log, console or command-line capture. So `Scripts/SmokeTest.ps1` starts it offscreen and checks a minute later that the game itself is still running: the starter `Aquaria.exe` runs `Aquaria/Binaries/Win64/Aquaria-Win64-Shipping.exe` as its child and waits for it. Then it stops the game and looks for a crash report. It stops only what it started and deletes nothing, in `%LOCALAPPDATA%` or anywhere else.
+- **Saves and settings live in two places, by design.** The engine counts a Shipping desktop game as installed (`FApp::IsInstalled()`), so it writes to `%LOCALAPPDATA%\Aquaria\Saved`; a Development package writes beside itself. This is the engine's rule, kept and documented rather than overridden: players get the usual per-user location, and test packages stay self-contained.
+- **The capture measures packaged games and a running simulation.** `Capture.ps1 -Exe` runs a packaged Development game instead of the editor binary, to measure without the editor's overhead. `-SimSpeed` (`-AquariaCaptureSpeed`, 0–21,600 game seconds a second, 0 by default) runs the simulation while each level is measured and keeps it paused otherwise. The GPU figures of such a run do not compare with a paused one, because the scene changes while it is measured. The report records the speed, the game time run and the fish alive.
+- **The cook's open-order logs are ignored.** Each cook rewrites `Build/Windows/FileOpenOrder/`; `.gitignore` leaves out that folder only, as the rest of `Build/` (icons, platform files) is source.
+
+### Completed
+- `Scripts/Package.ps1`: `-Configuration Development|Shipping`, `-Out` (default `Saved/Packaged/<Configuration>`), `-Clean`, `-EngineDir`.
+  - UAT's output is written to `Saved/Logs/Package-<Configuration>.log` as UTF-8, its stderr lines included as text.
+  - The console shows UAT's outcome lines, its time and the package's size, without what a Development game later writes into its own `Saved`.
+  - It exits 1 with the reasons when a check fails: UAT's exit code, the game, the effect materials in the manifest, and no `.pdb` in a Shipping package.
+- `Scripts/SmokeTest.ps1`: `-Exe` (a package's starter), `-Seconds` (60).
+  - It refuses to start while a game from the same package runs.
+  - It finds the game as the starter's child, reports its memory and CPU time, and fails if the game was not running or a crash report appeared.
+  - It stops the game and the starter in a `finally` block, Ctrl+C included, and lists the files the run wrote into the game's Saved folder.
+- `Scripts/Capture.ps1`:
+  - `-Exe`: a packaged Development game, with no project or `-game` arguments. It refuses a Shipping one, waits for the game (a GUI program) to exit, and prints its exit code.
+  - `-SimSpeed`, and the speed in its summary.
+- `UAquariaCaptureSubsystem`:
+  - It parses `-AquariaCaptureSpeed`, clamped to 0–21,600.
+  - Every number option that is not a plain finite number keeps its default and adds a note to the report, as a bad list already did.
+  - With a speed, the simulation runs only while each level is measured. Each level in `report.json` gains `simulated_game_seconds` and `fish_alive`, and the report gains `simulation_speed`.
+- Tests: `Aquaria.Diagnostics.CaptureOptions` covers:
+  - the speed's default (paused), a value in range, the clamp at 21,600 and that a negative speed pauses;
+  - speeds that are not plain numbers (`nan`, `fast`, `1e9`), each keeping the default with a note;
+  - words given for the number of aquariums, the seconds and the timeout;
+  - a fractional number of aquariums, which is truncated.
+- Docs: `TECHNICAL_ARCHITECTURE.md` §11 *Packaging* (new) and the save location; CLAUDE.md's package, smoke-test and capture commands; the status line in `SIMULATION_MODEL.md`.
+
+### Measured (this machine: i7-8700, 64 GB, Intel UHD Graphics 630 on driver 26.20.100.7642; over remote desktop)
+- **Packaging** (the cook reported 0 errors and 0 warnings every time):
+
+  | Package | UAT time | Size |
+  |---|---|---|
+  | Development | 3.7 min the first time; 1.2 min clean after the fixes | 997 MB |
+  | Shipping, with its symbols (before the fixes) | 2.9 min | 645 MB |
+  | Shipping, without them (after) | 1.9 min | 416 MB, plus 224 MB of symbols beside it |
+
+- **The packaged Development game** (`Capture.ps1 -Exe`, 1920 × 1080, one aquarium, Auto: FXAA on this chip, the simulation paused):
+
+  | Level | FPS | p95 frame (ms) | Game thread (ms) | Render thread (ms) | GPU (ms) |
+  |---|---|---|---|---|---|
+  | Low | 86.0 | 18.2 | 1.58 | 9.9 | 11.6 |
+  | Medium | 30.4 | 54.3 | 1.82 | 13.3 | 32.8 |
+  | High | 18.9 | 86.6 | 2.02 | 17.8 | 52.7 |
+  | Epic | 14.5 | 124.5 | 2.19 | 18.2 | 68.4 |
+
+  The GPU still limits every level, at the same rates as the editor binary in M28 (FXAA Low 87.4, Epic 14.7 there). The game thread is lower than the editor binary's 1.8–5.3 ms.
+- **The simulation's cost** (the packaged Development game, four aquariums, 20 fish, Low, FXAA, 30 s measured, after the review's fixes):
+
+  | Simulation | FPS | Game thread mean (p95), ms | Game time run | Fish alive at the end |
+  |---|---|---|---|---|
+  | Paused | 86.2 | 1.63 (2.06) | 0 | 20 |
+  | 21,600 game s/s | 98.1 | 2.22 (2.72) | 180 h (7.5 days) | 0 |
+
+  - The simulation costs about 0.6 ms a frame at the game's fastest speed with four aquariums. It kept the full speed: 648,060 game seconds in 30 s.
+  - The frame rate is higher while it runs because the picture changes: night falls, and the lights go off.
+  - Nobody fed the fish, so all 20 died within the 7.5 days. The packaged game logged no warning or error from its own code through the deaths and the water going bad, only the two warnings about the old driver.
+- **Before the fixes**, the same at the fastest speed:
+  - the editor binary for 30 s: 97.8 FPS, game thread 2.48 ms (2.0 paused);
+  - the packaged game for 60 s: 101.8 FPS, 1.98 ms.
+  - The editor run reached day 9: all 20 fish dead, the water at Danger, 5 of 9 goals met, reputation 53. It logged no warning or error from the game's code.
+
+### Review
+One review agent read the change (it ran no build or game). It found three Medium and five Low issues; all were checked against the code and are fixed.
+- **Medium: UAT's stderr could abort packaging halfway.** With `$ErrorActionPreference = 'Stop'`, Windows PowerShell turns the first stderr line of `2>&1` into a terminating error. The agent confirmed this with a stub. Package.ps1 now runs UAT under `Continue`, takes every line as text and writes the log as UTF-8 itself, which also replaces the UTF-16 re-encoding.
+- **Medium: the smoke test could leave a game running, or stop the wrong one.** It matched any process under the package's binaries folder: a game already running counted as this run's, and was stopped. A wrong `-Exe` or a path through a junction matched nothing and left the started game running offscreen, and so did Ctrl+C. Now:
+  - it refuses a `-Exe` that is not a package's starter;
+  - it refuses to start while a game from the package runs;
+  - it finds the game as the starter's child process;
+  - it stops what it started in a `finally` block.
+- **Medium: `Capture.ps1 -Exe` accepted a Shipping game,** which has no capture run, so the script would have waited for ever. It now refuses one.
+- **Low: the simulation ran while shaders compiled.** With a speed asked, it started at the room's setup and ran through settling: on a first run, up to 40 minutes at 6 game hours a second. Now it runs only while each level is measured, and the report gives each level's game seconds run and fish alive.
+- **Low: a number option that is not a number was taken as 0** (`-AquariaCaptureSpeed=fast` paused the simulation without a word). Every number option now keeps its default and adds a note, as a bad list already did. There are tests for this.
+- **Low: the package's size could include old files.** UAT archives over a folder without cleaning, and a Development game writes into its own `Saved`. Package.ps1 now refuses a non-empty package folder unless `-Clean`, which deletes only an AQUARIA package. The size leaves out the game's own `Saved`. A clean package measured the same 997 MB.
+- **Low: a trailing backslash in `-Out`** would have escaped the closing quote on UAT's command line. It is trimmed.
+- **Low: the docs** described the simulation's cost as the whole game thread's, and the capture script's description still said the simulation was always paused. Both are corrected; the missing M29 log entry is this one.
+- **Not raised by the review:** the Shipping package carried its 224 MB `.pdb`. Shipping is now staged with `-nodebuginfo`, and the symbols are copied to `<Out>/Symbols`.
+
+### Verification
+- **Builds:** the editor target and the standalone game target build with no warnings, after the review's fixes.
+- **Tests:** the full suite passed, 294 of 294, before and after the review's fixes (the new cases are in an existing test). The diagnostics tests passed 3 of 3 after each change.
+- **Packages:** after the fixes, `Package.ps1 -Clean` rebuilt both packages, and each printed OK: UAT exit 0, the game present, both effect materials in the staged manifest. The Shipping package also held no `.pdb`, and its symbols were in `Symbols`. The log is plain UTF-8.
+- **The refusals:**
+  - Without `-Clean`, `Package.ps1` refused the existing package folder.
+  - `SmokeTest.ps1` refused the inner game binary as `-Exe`, and refused to start while a game from the package was running (that game was then stopped, and no game process was left).
+  - `Capture.ps1 -Exe` refused the Shipping game.
+- **The packaged Development game** ran three captures (`Capture.ps1 -Exe`): one aquarium at every level, and four aquariums paused and at speed. Each printed "Capture OK", its report succeeded, and it exited 0. Its log has only the two warnings about this machine's old graphics driver.
+- **The Shipping game** ran its smoke test twice, before and after the fixes. Each time it was running after 60 s (416–444 MB, 55–61 s of CPU) and was stopped, as offscreen it has no window to close, and there was no crash report. It wrote only CrashReportClient's settings into `%LOCALAPPDATA%\Aquaria\Saved`; its `Logs` folder is empty, as Shipping writes no log.
+- **Content:** unchanged; the 56 content files hash the same as at M28's end.
+
+### Known issues
+- **The smoke test stops the game rather than closing it.** Rendering offscreen it has no window, so the game's own quit and its settings save are not exercised.
+- **The Shipping game is only smoke-tested.** It starts and keeps running offscreen. Nobody has played it, looked at it in a window or checked a save made in it.
+- **The CPU figures come from a remote desktop session**, and the GPU figures from an integrated chip on a driver the engine reports out of date. A machine with a graphics card is still needed to check 60 FPS at High with TSR.
+- **The packages are not signed or versioned:** no installer, no version resource, the engine's default icon.
+- **The packages carry engine plugins the game does not use**, such as the ONNX runtime and DirectML (34 MB). Trimming the enabled plugins is left for later.
+- **Long paths:** the repository's folder is 86 characters long, and its longest file path is 228 of Windows' 260 characters (in the Development package's own `Saved` folder). A deeper output folder could cross the limit. A short path such as `D:\Dev\Aquaria` is safer.
+
+---
+
 ## 2026-12-06 — M28: Profiling and graphics settings (Phase 6)
 
 ### Decisions

@@ -74,6 +74,28 @@ namespace AquariaCaptureImpl
 		return Json;
 	}
 
+	/**
+	 * A number option (Key is "Name="): true, with the number, when the command line has it and it
+	 * is a finite number; when it is there but is not one, false and a note in OutErrors.
+	 */
+	bool ParseNumber(const TCHAR* CommandLine, const TCHAR* Key, double& OutValue, TArray<FString>& OutErrors)
+	{
+		FString Text;
+		if (!FParse::Value(CommandLine, Key, Text))
+		{
+			return false;
+		}
+		Text.TrimStartAndEndInline();
+		const double Value = Text.IsNumeric() ? FCString::Atod(*Text) : 0.0;
+		if (!Text.IsNumeric() || !FMath::IsFinite(Value))
+		{
+			OutErrors.Add(FString::Printf(TEXT("-%s%s is not a number; keeping the default."), Key, *Text));
+			return false;
+		}
+		OutValue = Value;
+		return true;
+	}
+
 	FString CVarText(const TCHAR* Name)
 	{
 		const IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(Name);
@@ -91,10 +113,11 @@ FAquariaCaptureOptions FAquariaCaptureOptions::Parse(const TCHAR* CommandLine, T
 	// Up to a space (or the closing quote of a quoted folder), not to a ',' or ')': a folder may have them.
 	FParse::Value(CommandLine, TEXT("AquariaCapture="), Options.OutDir, /*bShouldStopOnSeparator*/ false);
 	Options.OutDir.TrimStartAndEndInline();
-	int32 Tanks = Options.Tanks;
-	if (FParse::Value(CommandLine, TEXT("AquariaCaptureTanks="), Tanks))
+	using AquariaCaptureImpl::ParseNumber;
+	double Number = 0.0;
+	if (ParseNumber(CommandLine, TEXT("AquariaCaptureTanks="), Number, OutErrors))
 	{
-		Options.Tanks = FMath::Clamp(Tanks, 1, 4);
+		Options.Tanks = FMath::TruncToInt32(FMath::Clamp(Number, 1.0, 4.0));
 	}
 	FString Qualities;
 	if (FParse::Value(CommandLine, TEXT("AquariaCaptureQuality="), Qualities, /*bShouldStopOnSeparator*/ false))
@@ -118,20 +141,21 @@ FAquariaCaptureOptions FAquariaCaptureOptions::Parse(const TCHAR* CommandLine, T
 			OutErrors.Add(FString::Printf(TEXT("-AquariaCaptureQuality=%s is not a list of levels 0..3; measuring 0,1,2,3."), *Qualities));
 		}
 	}
-	double Seconds = Options.MeasureSeconds;
-	if (FParse::Value(CommandLine, TEXT("AquariaCaptureSeconds="), Seconds))
+	if (ParseNumber(CommandLine, TEXT("AquariaCaptureSeconds="), Number, OutErrors))
 	{
-		Options.MeasureSeconds = FMath::IsFinite(Seconds) ? FMath::Clamp(Seconds, 1.0, 120.0) : Options.MeasureSeconds;
+		Options.MeasureSeconds = FMath::Clamp(Number, 1.0, 120.0);
 	}
-	double Settle = Options.SettleSeconds;
-	if (FParse::Value(CommandLine, TEXT("AquariaCaptureSettle="), Settle))
+	if (ParseNumber(CommandLine, TEXT("AquariaCaptureSettle="), Number, OutErrors))
 	{
-		Options.SettleSeconds = FMath::IsFinite(Settle) ? FMath::Clamp(Settle, 1.0, 60.0) : Options.SettleSeconds;
+		Options.SettleSeconds = FMath::Clamp(Number, 1.0, 60.0);
 	}
-	double Timeout = Options.TimeoutSeconds;
-	if (FParse::Value(CommandLine, TEXT("AquariaCaptureTimeout="), Timeout))
+	if (ParseNumber(CommandLine, TEXT("AquariaCaptureTimeout="), Number, OutErrors))
 	{
-		Options.TimeoutSeconds = FMath::IsFinite(Timeout) ? FMath::Clamp(Timeout, 60.0, 7200.0) : Options.TimeoutSeconds;
+		Options.TimeoutSeconds = FMath::Clamp(Number, 60.0, 7200.0);
+	}
+	if (ParseNumber(CommandLine, TEXT("AquariaCaptureSpeed="), Number, OutErrors))
+	{
+		Options.SimSpeed = FMath::Clamp(Number, 0.0, 21600.0);
 	}
 	int32 Views = 1;
 	if (FParse::Value(CommandLine, TEXT("AquariaCaptureViews="), Views))
@@ -212,8 +236,9 @@ void UAquariaCaptureSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	{
 		UE_LOG(LogAquariaCapture, Warning, TEXT("%s"), *Note);
 	}
-	UE_LOG(LogAquariaCapture, Display, TEXT("[AQUARIA] Capture starts: %d aquarium(s), quality levels %s, %.0f s each, into %s"),
-		Options.Tanks, *FString::JoinBy(Options.Qualities, TEXT(","), [](int32 Level) { return FString::FromInt(Level); }), Options.MeasureSeconds, *Options.OutDir);
+	UE_LOG(LogAquariaCapture, Display, TEXT("[AQUARIA] Capture starts: %d aquarium(s), quality levels %s, %.0f s each, the simulation %s, into %s"),
+		Options.Tanks, *FString::JoinBy(Options.Qualities, TEXT(","), [](int32 Level) { return FString::FromInt(Level); }), Options.MeasureSeconds,
+		Options.SimSpeed > 0.0 ? *FString::Printf(TEXT("running at %g game seconds a second while measuring"), Options.SimSpeed) : TEXT("paused"), *Options.OutDir);
 }
 
 TStatId UAquariaCaptureSubsystem::GetStatId() const
@@ -225,6 +250,44 @@ AAquariaTankActor* UAquariaCaptureSubsystem::GetRoomTank() const
 {
 	const UAquariaRoomSubsystem* Room = GetWorld() ? GetWorld()->GetSubsystem<UAquariaRoomSubsystem>() : nullptr;
 	return Room ? Room->GetRoomTank() : nullptr;
+}
+
+void UAquariaCaptureSubsystem::RunSimulation(bool bRun)
+{
+	UAquariaSimulationSubsystem* Simulation = GetWorld() ? GetWorld()->GetSubsystem<UAquariaSimulationSubsystem>() : nullptr;
+	if (!Simulation)
+	{
+		return;
+	}
+	if (bRun && Options.SimSpeed > 0.0)
+	{
+		Simulation->SetTimeScale(Options.SimSpeed);
+		Simulation->SetPaused(false);
+	}
+	else
+	{
+		Simulation->SetPaused(true);
+	}
+}
+
+double UAquariaCaptureSubsystem::GetRoomSimSeconds() const
+{
+	const UAquariaSimulationSubsystem* Simulation = GetWorld() ? GetWorld()->GetSubsystem<UAquariaSimulationSubsystem>() : nullptr;
+	const AAquariaTankActor* RoomTank = GetRoomTank();
+	const FAquariaTankState* State = Simulation && RoomTank ? Simulation->FindTank(RoomTank->GetActiveTankId()) : nullptr;
+	return State ? State->SimTimeSeconds : 0.0;
+}
+
+int32 UAquariaCaptureSubsystem::CountFish() const
+{
+	const UAquariaSimulationSubsystem* Simulation = GetWorld() ? GetWorld()->GetSubsystem<UAquariaSimulationSubsystem>() : nullptr;
+	int32 Count = 0;
+	for (const FGuid& TankId : Simulation ? Simulation->GetTankIds() : TArray<FGuid>())
+	{
+		const FAquariaTankState* State = Simulation->FindTank(TankId);
+		Count += State ? State->Fish.Num() : 0;
+	}
+	return Count;
 }
 
 bool UAquariaCaptureSubsystem::SetUpRoom()
@@ -268,7 +331,8 @@ bool UAquariaCaptureSubsystem::SetUpRoom()
 	{
 		Notes.Add(FString::Printf(TEXT("The room holds %d aquarium(s), not the %d asked for."), TanksInRoom, Options.Tanks));
 	}
-	// Midday, with the lights on, and the simulation paused so nothing changes while measuring.
+	// Midday, with the lights on, and the simulation paused so nothing changes (with a speed asked,
+	// it runs only while each level is measured).
 	if (const FAquariaTankState* State = Simulation->FindTank(RoomTank->GetActiveTankId()))
 	{
 		const double Hour = AquariaUnits::HourOfDay(State->SimTimeSeconds);
@@ -401,6 +465,8 @@ void UAquariaCaptureSubsystem::Tick(float DeltaTime)
 			RhiMs.Reset();
 			GpuMs.Reset();
 			UE_LOG(LogAquariaCapture, Display, TEXT("[AQUARIA] Capture: quality %d settled after %.1f s; measuring"), Level.Quality, StageSeconds);
+			MeasureStartSimSeconds = GetRoomSimSeconds();
+			RunSimulation(true);
 			Enter(EStage::Measure);
 		}
 		break;
@@ -419,7 +485,10 @@ void UAquariaCaptureSubsystem::Tick(float DeltaTime)
 		}
 		if (StageSeconds >= Options.MeasureSeconds)
 		{
+			RunSimulation(false);
 			FAquariaCaptureLevel& Level = Levels.Last();
+			Level.SimulatedSeconds = GetRoomSimSeconds() - MeasureStartSimSeconds;
+			Level.FishAlive = CountFish();
 			Level.Frame = AquariaFrameStats::Summarize(FrameMs);
 			Level.Game = AquariaFrameStats::Summarize(GameMs);
 			Level.Render = AquariaFrameStats::Summarize(RenderMs);
@@ -428,6 +497,11 @@ void UAquariaCaptureSubsystem::Tick(float DeltaTime)
 			UE_LOG(LogAquariaCapture, Display, TEXT("[AQUARIA] Capture: quality %d: frame %.2f ms (%.1f FPS), p95 %.2f; game %.2f, render %.2f, GPU %.2f ms; limited by the %s"),
 				Level.Quality, Level.Frame.Mean, Level.Frame.Mean > 0.0 ? 1000.0 / Level.Frame.Mean : 0.0, Level.Frame.P95, Level.Game.Mean, Level.Render.Mean, Level.Gpu.Mean,
 				AquariaFrameStats::LimitName(Level.Game.Mean, Level.Render.Mean, Level.Gpu.Mean));
+			if (Options.SimSpeed > 0.0)
+			{
+				UE_LOG(LogAquariaCapture, Display, TEXT("[AQUARIA] Capture: quality %d: the simulation ran %.1f game hours while measuring; %d fish alive"),
+					Level.Quality, Level.SimulatedSeconds / AquariaUnits::SecondsPerHour, Level.FishAlive);
+			}
 			Shoot(FString::Printf(TEXT("quality%d_front"), Level.Quality), /*bShowUI*/ true);
 			Enter(EStage::Shoot);
 		}
@@ -555,6 +629,7 @@ void UAquariaCaptureSubsystem::WriteReport(bool bSucceeded, const FString& Why) 
 	}
 	Root->SetNumberField(TEXT("aquariums"), TanksInRoom);
 	Root->SetNumberField(TEXT("measure_seconds"), Options.MeasureSeconds);
+	Root->SetNumberField(TEXT("simulation_speed"), Options.SimSpeed);
 	Root->SetNumberField(TEXT("run_seconds"), RunSeconds);
 
 	TArray<TSharedPtr<FJsonValue>> LevelValues;
@@ -563,6 +638,8 @@ void UAquariaCaptureSubsystem::WriteReport(bool bSucceeded, const FString& Why) 
 		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
 		Json->SetNumberField(TEXT("quality"), Level.Quality);
 		Json->SetNumberField(TEXT("settled_after_seconds"), Level.SettledAfterSeconds);
+		Json->SetNumberField(TEXT("simulated_game_seconds"), Level.SimulatedSeconds);
+		Json->SetNumberField(TEXT("fish_alive"), Level.FishAlive);
 		Json->SetNumberField(TEXT("fps_mean"), Level.Frame.Mean > 0.0 ? 1000.0 / Level.Frame.Mean : 0.0);
 		Json->SetStringField(TEXT("limited_by"), AquariaFrameStats::LimitName(Level.Game.Mean, Level.Render.Mean, Level.Gpu.Mean));
 		Json->SetObjectField(TEXT("frame_ms"), StatsJson(Level.Frame));

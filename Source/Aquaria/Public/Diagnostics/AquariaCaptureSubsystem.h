@@ -30,10 +30,19 @@ struct AQUARIA_API FAquariaCaptureOptions
 	 * game's Auto picks for this computer's graphics card, whatever the player's own settings.
 	 */
 	EAquariaAntiAliasing AntiAliasing = EAquariaAntiAliasing::Auto;
+	/**
+	 * How fast the simulation runs while each level is measured, game seconds a real second (M29,
+	 * -AquariaCaptureSpeed=): 0, the default, keeps it paused, so every level shows the same
+	 * picture; up to 21600, the game's fastest speed (6 game hours a second), to measure what the
+	 * simulation costs and to run the game's events (a day passes every 4 s). It stays paused while
+	 * settling, shooting and profiling, so a long shader compile does not run it for days. The
+	 * picture changes with the time of day, so the GPU's times are not comparable between levels.
+	 */
+	double SimSpeed = 0.0;
 
 	bool IsActive() const { return !OutDir.IsEmpty(); }
 
-	/** Reads the options from a command line. Values out of range are clamped; a bad quality list keeps the default, and OutErrors says so. */
+	/** Reads the options from a command line. Values out of range are clamped; a value that is not a number, or a bad list or method, keeps the default, and OutErrors says so. */
 	static FAquariaCaptureOptions Parse(const TCHAR* CommandLine, TArray<FString>& OutErrors);
 };
 
@@ -48,6 +57,10 @@ struct AQUARIA_API FAquariaCaptureLevel
 	FAquariaFrameStats Gpu;
 	/** Seconds waited for shaders and streaming before measuring. */
 	double SettledAfterSeconds = 0.0;
+	/** Game seconds the simulation ran while measuring (0 when paused; less than speed x seconds when frames exceed the clock's longest step). */
+	double SimulatedSeconds = 0.0;
+	/** Fish alive in every aquarium when the measuring ended. */
+	int32 FishAlive = 0;
 	/** The renderer's settings at this level (AquariaCaptureImpl::RecordedCVars), name and value. */
 	TArray<TPair<FString, FString>> Renderer;
 };
@@ -57,7 +70,7 @@ struct AQUARIA_API FAquariaCaptureLevel
  * with -AquariaCapture=<dir> (never in shipping builds). It sets the room up (midday, the
  * simulation paused so nothing changes, as many aquariums as asked), then for each quality level
  * waits until no shader compiles and nothing streams, measures the frame, game, render, RHI and
- * GPU times, takes a screenshot and logs the GPU's passes (ProfileGPU); then screenshots of the
+ * GPU times (with the simulation running while it measures, if a speed was asked), takes a screenshot and logs the GPU's passes (ProfileGPU); then screenshots of the
  * views. It writes report.json, logs "[AQUARIA] Capture OK" (or FAILED) and quits the game.
  */
 UCLASS()
@@ -104,6 +117,12 @@ private:
 	void Finish(bool bSucceeded, const FString& Why);
 	void WriteReport(bool bSucceeded, const FString& Why) const;
 	AAquariaTankActor* GetRoomTank() const;
+	/** Runs the simulation at the speed asked (no speed: leaves it paused), or pauses it. */
+	void RunSimulation(bool bRun);
+	/** The room tank's game time, in seconds (0 without one). */
+	double GetRoomSimSeconds() const;
+	/** Fish alive in every aquarium. */
+	int32 CountFish() const;
 
 	FAquariaCaptureOptions Options;
 	EStage Stage = EStage::WaitForRoom;
@@ -113,6 +132,7 @@ private:
 	int32 LevelIndex = 0;
 	int32 ViewIndex = 0;
 	int32 FramesSinceRequest = 0;
+	double MeasureStartSimSeconds = 0.0;
 	FString PendingShot;
 	TArray<double> FrameMs;
 	TArray<double> GameMs;
