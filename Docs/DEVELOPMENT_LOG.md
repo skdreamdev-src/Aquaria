@@ -94,7 +94,7 @@ One review agent read the change (no build or runs); each finding was checked ag
 - **The settings golden file of version 4:**
   - **First attempt.** The file written from 53c575b, the M31 commit, held `"resolution": "largest"`, the default. That would have hidden a resolution lost by a later migration. The writer steps each setting once on the default screen, and since the review's fix that screen listed no resolutions, so Fullscreen there had only one.
   - **Fix.** The default screen, used only by tests and by code without a screen, now lists the common resolutions, as a card does. A screen read from the computer is unchanged: it lists what its card lists, so the packaged game DisplayCheck ran is unaffected.
-  - **Checks after the fix.** The editor and game targets build; the full suite passes, 298 of 298. The file was written again from the fix's commit, with the entry below.
+  - **Checks after the fix.** The editor and game targets build; the full suite passes, 298 of 298. The file was written again from the fix's commit, 326b26c: Fullscreen at 1680 × 1050, every other setting one step from its default. `Aquaria.Settings.GoldenFiles` reads versions 1 to 4 without a note, every value kept.
 
 ### Known issues
 - **Not seen on a screen.** Offscreen the window is a null one. Whether each mode shows as it should on a monitor — the black-screen fallback, Alt+Tab from Fullscreen, the window's place — is unchecked: `Docs/RELEASE_CHECKLIST.md` lists the checks.

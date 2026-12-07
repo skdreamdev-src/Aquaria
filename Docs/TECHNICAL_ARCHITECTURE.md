@@ -576,7 +576,7 @@ Sections 1–10 are the original proposal. This section records what exists.
     | 7 | 0d47f1c | M11 | | 15 | 341347c | M22 |
     | 8 | e4c5402 | M12 | | 16 (current) | 81f1a53 | M29 |
 
-    Settings: version 1 from 790a6f3 (M25), 2 from bca341e (M27), 3 (current) from 81f1a53 (M29).
+    Settings: version 1 from 790a6f3 (M25), 2 from bca341e (M27), 3 from 81f1a53 (M29), 4 (current) from 326b26c (M31).
   - Measured (M30): every older save, versions 1 to 15, loads with every value it held unchanged; no migration so far changes or drops anything, so nothing is excepted but the version number. Every older settings file reads without a note and keeps every value.
 - **Loading.** The latest save is read; if it can't be used (unreadable, invalid or from a newer game), the backup is loaded instead and the player is told which of these it was. `ApplySaveData` checks the whole save against this world first and changes nothing unless all of it is valid. It replaces state in place, without reloading the level:
   - A tank in the save and in the world has its state replaced (`FAquariaSimulation::ReplaceTank`). Its actor rebuilds the fish school from the loaded fish: pellets in the water vanish and the fish start from new positions, and dead fish lie where they would have come to rest (M9).
