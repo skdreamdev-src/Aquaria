@@ -124,6 +124,20 @@ bool UAquariaSimulationSubsystem::ReleaseTank(const FGuid& TankId, const UObject
 	return true;
 }
 
+bool UAquariaSimulationSubsystem::RemoveUnownedTank(const FGuid& TankId)
+{
+	const TWeakObjectPtr<const UObject>* Existing = Owners.Find(TankId);
+	if (!Simulation.ContainsTank(TankId) || (Existing && Existing->IsValid()))
+	{
+		return false;
+	}
+	Owners.Remove(TankId);
+	Simulation.RemoveTank(TankId);
+	UnsavedTanks.Remove(TankId);
+	OnTankChanged.Broadcast(TankId);
+	return true;
+}
+
 bool UAquariaSimulationSubsystem::IsTankSaved(const FGuid& TankId) const
 {
 	return Simulation.ContainsTank(TankId) && !UnsavedTanks.Contains(TankId);
@@ -204,7 +218,6 @@ bool UAquariaSimulationSubsystem::ApplySaveData(const FAquariaSaveData& Data, FA
 		{
 			Simulation.AddTank(MoveTemp(Copy));
 			OutReport.AddedTanks.Add(Tank.TankId);
-			OutReport.Notes.Add(FString::Printf(TEXT("Tank %s from the save has no tank in this world; its state is kept, and simulated, for when one uses it."), *Tank.TankId.ToString()));
 		}
 		Loaded.Add(Tank.TankId);
 	}
@@ -213,7 +226,6 @@ bool UAquariaSimulationSubsystem::ApplySaveData(const FAquariaSaveData& Data, FA
 		if (!SavedIds.Contains(TankId))
 		{
 			OutReport.KeptTanks.Add(TankId);
-			OutReport.Notes.Add(FString::Printf(TEXT("Tank %s is not in the save; it keeps its current state."), *TankId.ToString()));
 		}
 	}
 
@@ -823,6 +835,16 @@ const TArray<FAquariaObjectiveSpec>& UAquariaSimulationSubsystem::GetObjectives(
 const UAquariaObjectiveCatalog* UAquariaSimulationSubsystem::GetObjectiveCatalog() const
 {
 	return ObjectiveCatalog.Get();
+}
+
+EAquariaPurchaseResult UAquariaSimulationSubsystem::BuyTank(const FAquariaCharge& Charge, FAquariaTankState&& NewTank)
+{
+	const EAquariaPurchaseResult Result = Simulation.BuyTank(Charge, MoveTemp(NewTank));
+	if (Result == EAquariaPurchaseResult::Done)
+	{
+		OnTankChanged.Broadcast(Charge.TankId);
+	}
+	return Result;
 }
 
 EAquariaPurchaseResult UAquariaSimulationSubsystem::Buy(const FAquariaCharge& Charge, TFunctionRef<bool()> Action)

@@ -7,6 +7,7 @@
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "InputActionValue.h"
+#include "Room/AquariaRoomSubsystem.h"
 #include "Scape/AquariaConstructionComponent.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
 #include "Tank/AquariaTankActor.h"
@@ -50,6 +51,8 @@ void AAquariaPlayerController::SetupInputComponent()
 	Input->BindAction(InputSet.ToggleUI, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleToggleUI);
 	Input->BindAction(InputSet.QuickSave, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleQuickSave);
 	Input->BindAction(InputSet.QuickLoad, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleQuickLoad);
+	Input->BindAction(InputSet.NextTank, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleNextTank);
+	Input->BindAction(InputSet.PreviousTank, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandlePreviousTank);
 	for (int32 Index = 0; Index < InputSet.TimeScalePresets.Num(); ++Index)
 	{
 		Input->BindAction(InputSet.TimeScalePresets[Index], ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleTimeScalePreset, Index);
@@ -64,6 +67,13 @@ void AAquariaPlayerController::SetupInputComponent()
 void AAquariaPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
+
+	// Bound for every controller (in UE 5.8 one without a local player is not "local"): a load that
+	// takes the tank in view away turns the camera to the room's own.
+	if (UAquariaRoomSubsystem* Room = GetWorld()->GetSubsystem<UAquariaRoomSubsystem>())
+	{
+		RoomChangedHandle = Room->OnRoomChanged.AddUObject(this, &AAquariaPlayerController::HandleRoomChanged);
+	}
 
 	if (!IsLocalController())
 	{
@@ -84,6 +94,16 @@ void AAquariaPlayerController::BeginPlay()
 	}
 }
 
+void AAquariaPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (UAquariaRoomSubsystem* Room = GetWorld() ? GetWorld()->GetSubsystem<UAquariaRoomSubsystem>() : nullptr)
+	{
+		Room->OnRoomChanged.Remove(RoomChangedHandle);
+	}
+	RoomChangedHandle.Reset();
+	Super::EndPlay(EndPlayReason);
+}
+
 AAquariaCameraPawn* AAquariaPlayerController::GetCameraPawn() const
 {
 	return Cast<AAquariaCameraPawn>(GetPawn());
@@ -93,6 +113,65 @@ AAquariaTankActor* AAquariaPlayerController::GetFocusedTank() const
 {
 	const AAquariaCameraPawn* CameraPawn = GetCameraPawn();
 	return CameraPawn ? CameraPawn->GetFocusedTank() : nullptr;
+}
+
+bool AAquariaPlayerController::FocusTank(AAquariaTankActor* Tank)
+{
+	AAquariaCameraPawn* CameraPawn = GetCameraPawn();
+	if (!CameraPawn || !IsValid(Tank))
+	{
+		return false;
+	}
+	if (CameraPawn->GetFocusedTank() == Tank)
+	{
+		return true;
+	}
+	// Construction mode works in one tank: leave it before the view moves to another.
+	if (Construction && Construction->IsActive() && Construction->GetTank() != Tank)
+	{
+		Construction->End();
+	}
+	CameraPawn->FocusOnTank(Tank);
+	if (AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD()))
+	{
+		Hud->RefreshNow();
+	}
+	return true;
+}
+
+bool AAquariaPlayerController::CycleTank(int32 Direction)
+{
+	const UAquariaRoomSubsystem* Room = GetWorld() ? GetWorld()->GetSubsystem<UAquariaRoomSubsystem>() : nullptr;
+	const TArray<AAquariaTankActor*> Tanks = Room ? Room->GetTanks() : TArray<AAquariaTankActor*>();
+	if (Tanks.Num() < 2)
+	{
+		return false;
+	}
+	const int32 Current = Tanks.IndexOfByKey(GetFocusedTank());
+	const int32 Next = Current == INDEX_NONE ? 0 : (Current + (Direction >= 0 ? 1 : Tanks.Num() - 1)) % Tanks.Num();
+	return FocusTank(Tanks[Next]);
+}
+
+void AAquariaPlayerController::HandleRoomChanged()
+{
+	if (GetFocusedTank())
+	{
+		return;
+	}
+	if (const UAquariaRoomSubsystem* Room = GetWorld() ? GetWorld()->GetSubsystem<UAquariaRoomSubsystem>() : nullptr)
+	{
+		FocusTank(Room->GetRoomTank());
+	}
+}
+
+void AAquariaPlayerController::HandleNextTank()
+{
+	CycleTank(1);
+}
+
+void AAquariaPlayerController::HandlePreviousTank()
+{
+	CycleTank(-1);
 }
 
 UAquariaSimulationSubsystem* AAquariaPlayerController::GetSimulationSubsystem() const

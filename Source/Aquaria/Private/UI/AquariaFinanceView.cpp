@@ -31,15 +31,23 @@ namespace AquariaFinanceViewImpl
 		View.Label = ViewedTankId.IsValid() && Day.TankId != ViewedTankId
 			? FText::Format(LOCTEXT("DayOtherTank", "Day {0} · another tank"), FText::AsNumber(Day.Day))
 			: FText::Format(LOCTEXT("DayLabel", "Day {0}"), FText::AsNumber(Day.Day));
-		View.Care = Percent(Day.Care);
-		View.Band = RateScore(Day.Care);
 		View.Income = FText::Format(LOCTEXT("DayIncome", "{0} coins"), SignedCoins(Day.Income));
 		const FText Deaths = Day.Deaths > 0
 			? FText::Format(LOCTEXT("DayDeaths", ", {0} {0}|plural(one=fish,other=fish) died"), FText::AsNumber(Day.Deaths))
 			: FText::GetEmpty();
-		// A day kept for less than a whole day (the first, which starts in the morning) says so.
-		const FText Span = Day.SampledSeconds < AquariaUnits::SecondsPerDay - 1.0
-			? FText::Format(LOCTEXT("DaySpan", ", over {0}"), Duration(Day.SampledSeconds))
+		// A day without fish (M23) is not scored: it paid nothing and left the reputation alone.
+		if (!(Day.StockedSeconds > 0.0))
+		{
+			View.Care = LOCTEXT("DayNoFish", "No fish");
+			View.Band = EAquariaWaterBand::Unknown;
+			View.Detail = FText::Format(LOCTEXT("DayNoFishDetail", "Not scored: the tank held no fish{0}."), Deaths);
+			return View;
+		}
+		View.Care = Percent(Day.Care);
+		View.Band = RateScore(Day.Care);
+		// A day with fish for less than a whole day (the first, which starts in the morning, or a tank stocked during it) says so.
+		const FText Span = Day.StockedSeconds < AquariaUnits::SecondsPerDay - 1.0
+			? FText::Format(LOCTEXT("DaySpan", ", over {0}"), Duration(Day.StockedSeconds))
 			: FText::GetEmpty();
 		View.Detail = FText::Format(LOCTEXT("DayDetail", "Water {0}, fish {1}{2}{3}"), Percent(Day.WaterScore), Percent(Day.FishScore), Deaths, Span);
 		return View;
@@ -59,7 +67,9 @@ namespace AquariaFinanceViewImpl
 	void BuildToday(FAquariaFinanceView& View, const FAquariaTankState& Tank, double Reputation)
 	{
 		const FAquariaCareTally& Tally = Tank.Care;
-		const bool bTallied = Tally.SampledSeconds > 0.0;
+		// Only time with fish is scored (M23).
+		const bool bTallied = Tally.IsStocked();
+		const bool bEmpty = Tank.Fish.IsEmpty() && !bTallied;
 		const double WaterScore = Tally.GetWaterScore();
 		const double FishScore = Tally.GetFishScore();
 		const double Care = AquariaEconomy::GetCare(Tally);
@@ -67,8 +77,9 @@ namespace AquariaFinanceViewImpl
 
 		View.TodayTitle = FText::Format(LOCTEXT("TodayTitle", "Today (day {0}) so far"), FText::AsNumber(Tally.Day));
 		View.Band = bTallied ? RateScore(Care) : EAquariaWaterBand::Unknown;
-		View.CareValue = bTallied ? Percent(Care) : LOCTEXT("CareNotYet", "Not yet");
-		View.Summary = !bTallied ? LOCTEXT("SummaryNotYet", "Today's care is being tallied.")
+		View.CareValue = bTallied ? Percent(Care) : bEmpty ? LOCTEXT("CareNoFish", "No fish") : LOCTEXT("CareNotYet", "Not yet");
+		View.Summary = bEmpty ? LOCTEXT("SummaryNoFish", "Not scored today: no fish")
+			: !bTallied ? LOCTEXT("SummaryNotYet", "Today's care is being tallied.")
 			: View.Band == EAquariaWaterBand::Safe ? LOCTEXT("SummaryGood", "Well kept today")
 			: View.Band == EAquariaWaterBand::Caution ? LOCTEXT("SummaryFair", "Fairly kept today")
 			: LOCTEXT("SummaryPoor", "Poorly kept today");
@@ -94,17 +105,18 @@ namespace AquariaFinanceViewImpl
 		// What the day pays at midnight if the rest of it goes as it has (the payout's own formula).
 		const double Factor = AquariaEconomy::GetReputationFactor(Reputation);
 		const double SoFar = AquariaEconomy::GetIncome(Tally, Reputation);
-		const double RestSeconds = AquariaUnits::DayNumber(Tank.SimTimeSeconds) == Tally.Day
+		const double RestSeconds = AquariaUnits::DayNumber(Tank.SimTimeSeconds) == Tally.Day && !Tank.Fish.IsEmpty()
 			? FMath::Max(AquariaUnits::DayEndSeconds(Tally.Day) - Tank.SimTimeSeconds, 0.0) : 0.0;
 		const double Projected = SoFar + AquariaEconomy::DailyIncomeBase * Care * Factor * RestSeconds / AquariaUnits::SecondsPerDay;
-		View.Earned = !bTallied ? LOCTEXT("EarnedNotYet", "Nothing tallied yet today: each tank is paid at midnight for the day's care.")
+		View.Earned = bEmpty ? LOCTEXT("EarnedNoFish", "A tank is scored only while it holds fish: without them it earns nothing and leaves your reputation alone, so a new tank can cycle empty at no cost.")
+			: !bTallied ? LOCTEXT("EarnedNotYet", "Nothing tallied yet today: each tank is paid at midnight for the day's care.")
 			: FText::Format(LOCTEXT("Earned", "Today so far is worth {0}, paid at midnight. Kept like this until then, the day pays about {1}."),
 				Coins(SoFar), Coins(Projected));
 
 		// The weakest factor first.
 		if (Tank.Fish.IsEmpty())
 		{
-			View.Advice = LOCTEXT("AdviceNoFish", "A tank with no fish earns nothing: income comes from the fish kept in it.");
+			View.Advice = LOCTEXT("AdviceNoFish", "A tank with no fish earns nothing: income comes from the fish kept in it, and only their days move your reputation.");
 		}
 		else if (Deaths > 0)
 		{
@@ -166,28 +178,30 @@ FAquariaFinanceView AquariaFinanceView::Build(const FAquariaFinanceViewInput& In
 
 	const FText FactorText = FText::Format(LOCTEXT("ReputationFactor", "Income x{0}."), Compact(AquariaEconomy::GetReputationFactor(Reputation), 2));
 	FText Heading = LOCTEXT("ReputationHeading", "Reputation follows how well the tanks are kept, a little each day.");
-	// Where today's care takes it at midnight: every tank's day moves it, each by its share of the
-	// day (AquariaEconomy::PayDays), so the tanks' care is averaged over the time each was kept.
+	// Where today's care takes it at midnight: every stocked tank's day moves it, each by its share
+	// of the day with fish (AquariaEconomy::PayDays), so the tanks' care is averaged over that time.
 	TArray<const FAquariaCareTally*> Tallies = Input.Tallies;
 	if (Tallies.IsEmpty() && Input.Tank)
 	{
 		Tallies.Add(&Input.Tank->Care);
 	}
 	double CareSeconds = 0.0;
-	double SampledSeconds = 0.0;
+	double StockedSeconds = 0.0;
+	int32 StockedTanks = 0;
 	for (const FAquariaCareTally* Tally : Tallies)
 	{
-		if (Tally && Tally->SampledSeconds > 0.0)
+		if (Tally && Tally->IsStocked())
 		{
-			CareSeconds += AquariaEconomy::GetCare(*Tally) * Tally->SampledSeconds;
-			SampledSeconds += Tally->SampledSeconds;
+			++StockedTanks;
+			CareSeconds += AquariaEconomy::GetCare(*Tally) * Tally->StockedSeconds;
+			StockedSeconds += Tally->StockedSeconds;
 		}
 	}
-	if (SampledSeconds > 0.0)
+	if (StockedSeconds > 0.0)
 	{
-		const double Average = CareSeconds / SampledSeconds;
+		const double Average = CareSeconds / StockedSeconds;
 		const double Target = Average * AquariaEconomy::MaxReputation;
-		const FText Care = Tallies.Num() > 1
+		const FText Care = StockedTanks > 1
 			? FText::Format(LOCTEXT("ReputationCareTanks", "The tanks' care today ({0} on average)"), Percent(Average))
 			: FText::Format(LOCTEXT("ReputationCareTank", "Today's care ({0})"), Percent(Average));
 		Heading = Target >= Reputation + 0.5 ? FText::Format(LOCTEXT("ReputationRising", "{0} is above it, so it rises at midnight."), Care)

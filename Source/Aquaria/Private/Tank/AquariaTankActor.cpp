@@ -14,6 +14,7 @@
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Fish/AquariaFishSchoolComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -735,6 +736,30 @@ bool AAquariaTankActor::AssignTankIdFromData(const FGuid& NewTankId)
 	return true;
 }
 
+#endif
+
+bool AAquariaTankActor::AssignSpawnedTankId(const FGuid& NewTankId)
+{
+	UWorld* World = GetWorld();
+	if (!NewTankId.IsValid() || IsTemplate() || HasActorBegunPlay() || !World || !World->IsGameWorld())
+	{
+		UE_LOG(LogAquaria, Error, TEXT("%s: AssignSpawnedTankId needs a valid id and a tank spawned in a game world that has not begun play."), *GetName());
+		return false;
+	}
+	for (TActorIterator<AAquariaTankActor> It(World); It; ++It)
+	{
+		if (*It != this && It->GetTankId() == NewTankId)
+		{
+			UE_LOG(LogAquaria, Error, TEXT("%s: tank id %s is already used by %s."), *GetName(), *NewTankId.ToString(), *It->GetName());
+			return false;
+		}
+	}
+	TankId = NewTankId;
+	bSpawnedByRoom = true;
+	return true;
+}
+
+#if WITH_EDITOR
 EDataValidationResult AAquariaTankActor::IsDataValid(FDataValidationContext& Context) const
 {
 	EDataValidationResult Result = CombineDataValidationResults(Super::IsDataValid(Context), EDataValidationResult::Valid);
@@ -823,9 +848,22 @@ void AAquariaTankActor::StartSimulation()
 	{
 		ConfigurationErrors.Add(TEXT("The tank has no id."));
 	}
+	// A bought tank's state is bought or loaded before the room spawns its actor (M23): a fresh one
+	// would start at game time 0, out of step with the room's tanks, so none is built for it.
+	if (bSpawnedByRoom && Simulation && TankId.IsValid() && !Simulation->FindTank(TankId))
+	{
+		ConfigurationErrors.Add(TEXT("The room spawned this tank, but the simulation holds no state for it."));
+	}
 	for (const FString& Warning : ConfigurationWarnings)
 	{
-		UE_LOG(LogAquaria, Warning, TEXT("%s: %s"), *GetName(), *Warning);
+		if (bSpawnedByRoom)
+		{
+			UE_LOG(LogAquaria, Log, TEXT("%s: %s"), *GetName(), *Warning);
+		}
+		else
+		{
+			UE_LOG(LogAquaria, Warning, TEXT("%s: %s"), *GetName(), *Warning);
+		}
 	}
 	if (ConfigurationErrors.Num() > 0)
 	{
@@ -841,7 +879,7 @@ void AAquariaTankActor::StartSimulation()
 	const FAquariaSimTuning* Tuning = &Simulation->GetTuning();
 	FGuid Id = TankId;
 	const FAquariaTankState* State = Simulation->AcquireTank(Id, this, [this, &Id, &Model, Tuning]() { return AquariaTankSetup::BuildInitialState(Id, Setup, Model, Tuning); });
-	if (!State)
+	if (!State && !bSpawnedByRoom)
 	{
 		// Another tank in this world already uses the id (e.g. a copy made outside the editor).
 		Id = FGuid::NewGuid();

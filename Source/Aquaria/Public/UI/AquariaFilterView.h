@@ -163,6 +163,9 @@ struct AQUARIA_API FAquariaFiltrationViewInput
  */
 namespace AquariaFilterView
 {
+	/** Bacterial maturity below which a filter's media count as still establishing (the tank is cycling). */
+	inline constexpr double EstablishedMaturity = 0.5;
+
 	AQUARIA_API FAquariaFiltrationView Build(const FAquariaFiltrationViewInput& Input);
 
 	/**

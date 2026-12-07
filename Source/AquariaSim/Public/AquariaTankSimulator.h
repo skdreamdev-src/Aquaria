@@ -75,6 +75,15 @@ struct AQUARIASIM_API FAquariaTankSimulator
 	static FAquariaTankState MakeTank(const FGuid& TankId, double VolumeL, double TemperatureC, double Ph, double KhDkh);
 
 	/**
+	 * Moves a tank built from scratch (its clock at 0) to the game time the other tanks have reached,
+	 * SimSeconds, as if it had been built then (M23, a tank bought for the room): its clock, every
+	 * time it holds (equipment and media installed, plants planted, fish died) by the same amount,
+	 * and its care tally opened on that day. Returns false, changing nothing, for a time that is
+	 * negative or not finite.
+	 */
+	static bool StartAt(FAquariaTankState& Tank, double SimSeconds);
+
+	/**
 	 * Installs a filter built from a model definition. An invalid FilterId gets a new random id.
 	 * Media slot ids are derived from the filter id (see AquariaIds::Derive).
 	 * The returned reference is valid until Filters changes.

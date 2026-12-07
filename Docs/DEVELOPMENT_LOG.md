@@ -4,6 +4,123 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M23: Aquarium formats and buying aquariums (Phase 5)
+
+### Decisions
+- **Only time with fish is scored.** Each tank's day now tallies and pays only the time it holds living fish (`StockedSeconds`), and the rest of a day in which a fish died. The daily reputation move is shared among the tanks that hold fish (`AquariaEconomy::SharesReputation`), weighted by how long each held them (`GetReputationWeight`).
+  - Before, an empty tank scored a care of 0, which dragged the reputation down. A new tank must cycle empty for days, so buying one would have been punished.
+  - A day with a death is scored to its end, so a wipe-out is not let off, and a tank stocked for minutes barely counts in the share, so it cannot soften another tank's bad day.
+  - A version 15 save counts each day so far, and each day in its history, as stocked throughout, which is how it was scored.
+- **Formats are content.** `Data/tank_formats.json` defines four aquariums (Nano 45, Cube 60, Classic 100, Classic 120), each with its geometry, the filter it comes with, its price and its unlock.
+  - Validation requires the starter filter, rated for the format's water and fitting its geometry. Filtration is mandatory, so an aquarium never arrives without a filter, or with too little.
+  - `tank_setup.json` (schema 2) names the startup aquarium's format instead of spelling out its geometry, so its size lives in one place.
+- **The room is laid out around the map's aquarium.** The room's own tank is the placed, running tank with the lowest id, and it sells its setup's format catalog.
+  - The player buys up to three more (`AquariaRoom::MaxBoughtTanks`, a placeholder for the room's size). They stand in fixed places beside it: turned like it, backs in line, on the same floor, the widest format plus 80 cm apart.
+- **A bought aquarium is new and bare.** It has the format's geometry and starter filter, and the filter is unseeded, so the player cycles it before adding fish. It takes the room's source water at the room's mean temperature and the room tank's catalogs. It has no heater, light, air pump, feeder, fish or aquascape: M22's installs, construction mode and M21's fish purchases fill it.
+- **Each aquarium keeps its own clock.** A new state is moved to the room's game time (`FAquariaTankSimulator::StartAt`): its clock, its parts' install times and its day's tally. It then runs in step with the others.
+- **Buying is one step.** `FAquariaSimulation::Buy` needs the charged tank to be registered, and a new one is not. So `BuyTank` validates the new state, checks the charge names it and the funds cover it, then registers it and spends, all or nothing. The room spawns the actor (`AssignSpawnedTankId`) unstarted before paying, destroys it if the purchase is refused, and starts it once paid; it then acquires the state like a placed tank. A room-spawned actor never builds a fresh state of its own.
+- **Saves list the bought aquariums (version 16), and a load reconciles them.**
+  - A load first checks that the room can set the save's bought aquariums up. If not (no room tank, a format it does not sell or whose data is broken, a placed tank's id, an aquarium of this session in another place or format), nothing is loaded.
+  - After the state is applied, the load takes away the aquariums bought after the save, their state with them, and sets up the missing ones. A save is never a way to keep an aquarium while getting its coins back.
+- **One aquarium is in view; switching is cheap.**
+  - Page Down and Page Up step through the room's aquariums, the Tanks panel's View turns to one, and the tank chip names the one in view.
+  - Switching leaves construction mode, which works in one aquarium.
+  - A load that takes away the aquarium in view turns the camera to the room's own.
+- **A broken format does not stop the room.** Catalog problems warn the room's own aquarium, which runs; a format whose data does not validate is not sold.
+- **A bought aquarium's empty-setup notes are logged, not warned.** "No heater" and "No light" describe the aquarium the player bought, not a content mistake. A room-spawned tank logs its setup warnings at Log level; they are still listed in the debug overlay.
+- **The room's controller binding works without a local player.** In UE 5.8, `IsLocalController` is false for a controller with no local player and no net driver, as in a test world. So the controller binds the room's `OnRoomChanged` before its local-only input setup.
+- **Simplifications** (labelled in `SIMULATION_MODEL.md` §7.16 and §8): aquariums arrive at once, filled and running; the room has three fixed places; a bought aquarium cannot be sold, moved or emptied; pay is flat per aquarium.
+
+### Completed
+- **`AquariaSim`:**
+  - `FAquariaCareTally::StockedSeconds` and `IsStocked`, and the care day's `StockedSeconds`.
+  - `AquariaEconomy::TallyStep` scoring only stocked steps (and the rest of a day with a death), `GetIncome` paying the stocked share, `SharesReputation` and `GetReputationWeight`, by which the host weights the reputation's move.
+  - `FAquariaTankSimulator::StartAt`, `FAquariaSimulation::BuyTank`.
+- **`Aquaria`:**
+  - `UAquariaTankFormatDefinition` and `UAquariaTankFormatCatalog`, with validation.
+  - The setup's `TankFormat` and `TankFormatCatalog`, checked by setup validation and the unlock checks. The HUD's unlock announcements include formats (`AquariaUnlockView::Gather`).
+  - `AquariaRoom` (the places) and `UAquariaRoomSubsystem` (the room's own tank, offers, `FindSoldFormat`, buying, spawning, `CheckLoad` and `ApplyLoad`).
+  - `UAquariaSimulationSubsystem::BuyTank` and `RemoveUnownedTank`; `AAquariaTankActor::AssignSpawnedTankId`.
+  - Save version 16 (`stocked_seconds`, `bought_tanks`, `CheckBoughtTanks`, the migration), and the save subsystem saving the bought aquariums, reconciling them on load and writing the per-tank load notes after the room's.
+  - The finance panel shows a day without fish as "No fish", not scored, and explains that an empty aquarium costs nothing to keep.
+  - `AquariaRoomView`; the HUD's Tanks panel, tank chip, Tanks toolbar button and the panel cycle (species, then tanks); the `ViewTank` and confirmed `BuyTank` actions; `AAquariaHUD::BuyTank` and `ViewTank`.
+  - The controller's `FocusTank` and `CycleTank`, Page Down and Page Up (`FAquariaInputSet::NextTank`, `PreviousTank`), and the refocus on `OnRoomChanged`. The filter view's `EstablishedMaturity` is shared with the room view.
+- **Content:** `Data/tank_formats.json` (four formats); `tank_setup.json` schema 2. `ImportContent.py` imports the formats and catalog into `/Game/Aquaria/Data/Tanks/` and sets the startup aquarium's format and catalog.
+- **11 new automation tests (266 in all):**
+
+  | Area | New tests |
+  |---|---|
+  | Stocked time and buying a tank in the simulation (`Aquaria.Sim.Economy.StockedTime`, `.BuyTank`) | 2 |
+  | Formats imported and validated (`Aquaria.Content.ImportedTankFormatsMatchJson`, `.TankFormatValidation`) | 2 |
+  | The room's places (`Aquaria.Room.Layout`) | 1 |
+  | Buying, saving and loading in the game; broken formats and room-spawned tanks with no state (`Aquaria.World.Room.BuyingTanks`, `.SaveAndLoad`, `.BrokenFormatsAndOrphanedTanks`) | 3 |
+  | The Tanks panel's view and widget (`Aquaria.UI.RoomView`, `Aquaria.UI.Hud.TanksPanel`) | 2 |
+  | Buying, viewing and switching from the HUD, and refocusing after a load (`Aquaria.World.Room.ViewingAndBuyingFromTheHud`) | 1 |
+
+  Existing tests now also cover the bought aquariums in saves (`Aquaria.Save.*`), stocked days in the finance panel (`Aquaria.UI.Panels.*`), the new keys (`Aquaria.UI.InputBindings`) and the panel cycle (`Aquaria.World.HudPanelsAndPicking`).
+- **Docs:**
+  - `SIMULATION_MODEL.md`: the stocked rule (§7.10), `BuyTank` (§6), a new §7.16, the simplifications, the plan (M23 done; Phases 6–7 next) and the tests.
+  - `TECHNICAL_ARCHITECTURE.md`: the formats, the room, the data flow, save version 16 and its load, and bought aquariums' ids.
+
+**Balancing note.** Pay is flat per aquarium (60 coins at full care) and does not grow with size. A small aquarium is therefore the cheapest way to more income: a Nano 45 with a heater and a basic light costs about 155 coins before fish. Prices are placeholders, and scaling pay with stocking or volume is left for playtests.
+
+### Review
+An independent review read the M23 changes; it did not build or run anything. It found these sound:
+- **`StartAt`.** It moves every time the state holds (media, equipment, plants, dead fish), opens the tally on the room's day and clears the streaks, in line with `TallyStep`'s midnight. The tally and streak checks still hold.
+- **Buying in the core.** `FAquariaSimulation::BuyTank` refuses before anything changes, and registers and spends only once the funds cover the price.
+- **Ids and spawning.** Every id of a new tank derives from its new random id. `AssignSpawnedTankId` runs between the deferred spawn and `FinishSpawning`.
+- **Lifetimes.** The HUD and the controller unbind `OnRoomChanged` in `EndPlay`. The camera, the construction component and the room hold weak pointers. The camera turns to the room's own aquarium when a load takes the one in view away.
+- **Saves.**
+  - `CheckLoad` and `CheckBoughtTanks` run before anything changes. `ApplyLoad` removes before it adds, so places can change hands.
+  - The save's funds undo a later purchase. No sequence of saves, purchases and loads duplicates an aquarium or its coins.
+  - The 15→16 migration keeps old scores.
+- **The rest.** `AquariaSim` still uses only Core and CoreUObject, and nothing new logs every frame.
+
+Its findings:
+- **Medium, confirmed and fixed: a wipe-out barely moved the reputation or the pay.**
+  - Only steps ending with living fish were scored. A day whose fish all died at 00:30 counted as 30 minutes, moving the reputation by about −0.19 instead of about −9. Deaths in a day's first step counted for nothing.
+  - A day with a death is now scored to its end, with an empty tank's fish scoring 0 (`Aquaria.Sim.Economy.StockedTime`).
+- **Medium, confirmed and fixed: a tank stocked for minutes halved every other tank's reputation move.**
+  - Each tank that held fish that day took 1/N, however briefly. One fish put into a new aquarium at 23:58 halved the room tank's move, a way to soften bad care.
+  - Each move is now weighted by stocked time (`AquariaEconomy::GetReputationWeight`): the longest stocked share among the days closing together over the sum of their shares. A sharing tank whose day closes in another step counts as a whole day.
+  - Two tanks kept all day still take ½ each, and a 2-minute tank counts for almost nothing (`Aquaria.Sim.Economy.StockedTime`).
+- **Low, confirmed and fixed: a spawn failing after payment kept the coins and left no aquarium.**
+  - The room now spawns the actor, unstarted, before anything is paid, destroys it if the purchase is refused and starts it once paid.
+  - A bought aquarium that then does not run is reported as such by the HUD, not as "its new filter running".
+  - The header said null meant nothing was bought, and the architecture doc that `RemoveUnownedTank` handled a failed spawn; both are corrected.
+  - No automated test makes the spawn or the purchase fail after the offer is checked: neither can fail in a test world once the offer passes. The order was checked by reading.
+- **Low, confirmed and fixed: a saved record differing from the session's only in place or format destroyed the loaded state.**
+  - `ApplyLoad` compared whole records, so it destroyed the actor (its state with it) and spawned a new one, which built a fresh state at game time 0.
+  - Records are now matched by id, and `CheckLoad` refuses a save that puts an aquarium of this session in another place or format.
+  - An actor the room spawns never builds a fresh state: with none in the simulation it does not run (`Aquaria.World.Room.SaveAndLoad`, `.BrokenFormatsAndOrphanedTanks`).
+- **Low, confirmed and fixed: `StartAt`'s result was ignored.** A time it refuses now refuses the purchase. This cannot happen in play, where the room's clock is always valid.
+- **Low, confirmed and fixed: one broken format in the catalog stopped the room's own aquarium.** Catalog problems are now setup warnings. A format whose data does not validate is not offered (`EAquariaTankOffer::Invalid`), bought or loaded (`FindSoldFormat`; `Aquaria.World.Room.BrokenFormatsAndOrphanedTanks`).
+- **Low, confirmed and fixed: the load notes contradicted the room's.** The simulation noted a bought aquarium the room then set up as waiting for a tank, and one it took away as keeping its state. The save subsystem now writes those per-tank notes after the room's, leaving out the aquariums the room set up or took away (`Aquaria.World.Room.SaveAndLoad`).
+- **Low, plausible, fixed: the Tanks panel told aquariums apart by their running ids.** Two bought aquariums that do not run both have none, so View could turn to the wrong one. The panel and `ViewTank` now use the stable ids.
+- **Low, plausible, fixed: the panel counted the free places from the spawned actors,** so a bought aquarium with no actor would make it disagree with the room. It now counts the room's records (`Aquaria.UI.RoomView`).
+- **Not changed: the room uses two UI helpers** (`AquariaPriceView::MakeCharge` and `ShortOfCoins`, `AquariaUnlockView::Make`). The tank actor and the construction component have used them for their purchases since M18–M21. Moving the charge and unlock helpers out of `UI/` would touch every purchase and is left for later.
+- **Not changed: the room's size and spacing are code constants** (`AquariaRoom::MaxBoughtTanks`, `TankGapCm`). They stay documented placeholders until the room itself becomes content.
+- **Not verified by the review: whether a version 16 save without `bought_tanks` is refused.** `Aquaria.Save.*` already tests it ("bought_tanks: is missing.").
+
+### Verification (executed on this machine)
+- **Builds:** the editor target built with no warnings or errors before and after the review fixes; the game target built with none after them.
+- **Full automation suite:**
+  - **Before the review fixes:** 265 of 265 passed, with no declared test missing and no warnings logged.
+  - **After the review fixes:** 266 of 266 passed, the new `Aquaria.World.Room.BrokenFormatsAndOrphanedTanks` included, with nothing missing and no warnings.
+  - **On the final code** (the HUD's message for a bought aquarium that does not run came last): **266 of 266 passed**. One test, `Aquaria.Scenario.SliceTankTannins`, logged a warning: the editor's own connectivity check (`LogHttp`, a request to google.com) timed out. It is not the game's.
+  - The fixes' tests were not re-run with the fixes undone.
+- **Import:** `ImportContent.py` ran twice after the JSON was final, and twice more after the review fixes. All 54 `.uasset` and `.umap` files hashed the same after each run (the new format assets, the catalog, and the map with the startup aquarium's format), and again after the final suite run.
+- **Not verified:** anything on screen (see Known issues).
+
+### Known issues and open items
+- **Nothing rendered has been verified.** This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver. The bought aquariums' places are tested through their transforms, and the Tanks panel through its texts and buttons, not on screen.
+- **Pay is flat per aquarium,** so a small one is the cheapest way to more income. The prices are placeholders, to balance in playtests.
+- **The room is code, not content:** three places, 80 cm apart (`AquariaRoom::MaxBoughtTanks`, `TankGapCm`).
+- **A bought aquarium cannot be sold, moved or emptied.**
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+
+---
+
 ## 2026-12-06 — M22: Installing and removing equipment (Phase 5)
 
 ### Decisions

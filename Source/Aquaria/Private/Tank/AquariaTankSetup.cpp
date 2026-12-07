@@ -9,6 +9,7 @@
 #include "Data/AquariaObjectiveDefinition.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
+#include "Data/AquariaTankFormatDefinition.h"
 #include "Scape/AquariaScapePlacement.h"
 #include "Tank/AquariaFeederLayout.h"
 #include "Tank/AquariaFilterComponent.h"
@@ -25,6 +26,19 @@ namespace AquariaTankSetupImpl
 	FString DescribeSpecies(const UAquariaSpeciesDefinition& Species)
 	{
 		return Species.SpeciesId.IsNone() ? Species.GetName() : Species.SpeciesId.ToString();
+	}
+
+	/** Whether two geometries are the same tank, to within AquariaTankFit::ToleranceCm. */
+	bool IsSameGeometry(const FAquariaTankGeometry& A, const FAquariaTankGeometry& B)
+	{
+		const double Tolerance = AquariaTankFit::ToleranceCm;
+		return FMath::IsNearlyEqual(A.InteriorWidthCm, B.InteriorWidthCm, Tolerance)
+			&& FMath::IsNearlyEqual(A.InteriorDepthCm, B.InteriorDepthCm, Tolerance)
+			&& FMath::IsNearlyEqual(A.InteriorHeightCm, B.InteriorHeightCm, Tolerance)
+			&& FMath::IsNearlyEqual(A.WaterLevelCm, B.WaterLevelCm, Tolerance)
+			&& FMath::IsNearlyEqual(A.SubstrateDepthCm, B.SubstrateDepthCm, Tolerance)
+			&& FMath::IsNearlyEqual(A.GlassThicknessCm, B.GlassThicknessCm, Tolerance)
+			&& FMath::IsNearlyEqual(A.StandHeightCm, B.StandHeightCm, Tolerance);
 	}
 
 	/** Whether everything Rule asks is asked by ByRule too (so what ByRule unlocks, Rule has unlocked). */
@@ -164,6 +178,24 @@ namespace AquariaTankSetupImpl
 				if (Species)
 				{
 					CheckRule(Species, Species->Unlock, DescribeSpecies(*Species));
+				}
+			}
+		}
+
+		if (Setup.TankFormatCatalog)
+		{
+			for (const UAquariaTankFormatDefinition* Format : Setup.TankFormatCatalog->Formats)
+			{
+				if (!Format)
+				{
+					continue;
+				}
+				CheckRule(Format, Format->Unlock, Format->FormatId.ToString());
+				// A bought tank comes with its filter, unchecked like a swapped filter's media.
+				if (Format->StarterFilter && !IsCoveredBy(Format->StarterFilter->Unlock, Format->Unlock))
+				{
+					OutWarnings.Add(FString::Printf(TEXT("Tank format %s comes with filter %s, which unlocks later than the format: buying the tank gives it early."),
+						*Format->FormatId.ToString(), *Format->StarterFilter->GetModelId().ToString()));
 				}
 			}
 		}
@@ -631,6 +663,32 @@ bool AquariaTankSetup::Validate(const FAquariaTankSetup& Setup, const UAquariaFi
 			Context.Items.Add(Check.Placed);
 		}
 	}
+	// The tank's format and the formats the room sells (M23). A sold format with broken data is
+	// not sold (UAquariaRoomSubsystem::GetOffer), so it does not stop this tank: a warning.
+	if (Setup.TankFormatCatalog)
+	{
+		TArray<FString> CatalogErrors;
+		if (!Setup.TankFormatCatalog->Validate(CatalogErrors))
+		{
+			for (const FString& Error : CatalogErrors)
+			{
+				OutWarnings.Add(FString::Printf(TEXT("Tank format catalog %s: %s"), *Setup.TankFormatCatalog->GetName(), *Error));
+			}
+			OutWarnings.Add(TEXT("The room does not sell a tank format whose data has problems."));
+		}
+	}
+	if (Setup.TankFormat)
+	{
+		if (!IsSameGeometry(Setup.Geometry, Setup.TankFormat->Geometry))
+		{
+			OutErrors.Add(FString::Printf(TEXT("Geometry differs from that of its format %s: re-import the setup, or clear TankFormat."), *Setup.TankFormat->FormatId.ToString()));
+		}
+		if (Setup.TankFormatCatalog && Setup.TankFormatCatalog->FindFormat(Setup.TankFormat->FormatId) != Setup.TankFormat)
+		{
+			OutWarnings.Add(FString::Printf(TEXT("The tank's format %s is not in the tank format catalog, so the room does not sell another."), *Setup.TankFormat->FormatId.ToString()));
+		}
+	}
+
 	ValidateUnlocks(Setup, FilterModel, OutErrors, OutWarnings);
 	return OutErrors.Num() == ErrorsBefore;
 }

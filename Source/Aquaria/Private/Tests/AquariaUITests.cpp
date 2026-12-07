@@ -265,6 +265,8 @@ bool FAquariaInputBindingsTest::RunTest(const FString& Parameters)
 		{ Set.ToggleUI, EKeys::H, TEXT("H hides the UI") },
 		{ Set.QuickSave, EKeys::F5, TEXT("F5 saves") },
 		{ Set.QuickLoad, EKeys::F9, TEXT("F9 loads (after a second press)") },
+		{ Set.NextTank, EKeys::PageDown, TEXT("Page Down views the next aquarium") },
+		{ Set.PreviousTank, EKeys::PageUp, TEXT("Page Up views the previous aquarium") },
 		{ Set.TimeScalePresets[0], EKeys::One, TEXT("1 sets speed 1") },
 		{ Set.TimeScalePresets[1], EKeys::Two, TEXT("2 sets speed 2") },
 		{ Set.TimeScalePresets[2], EKeys::Three, TEXT("3 sets speed 3") },
@@ -305,7 +307,7 @@ bool FAquariaInputBindingsTest::RunTest(const FString& Parameters)
 	};
 	TestTrue(TEXT("Ctrl+Z undoes"), IsPressedWithCtrl(IndexOf(Set.GetBuildCommand(EAquariaBuildCommand::Undo), EKeys::Z)));
 	TestTrue(TEXT("Ctrl+Y redoes"), IsPressedWithCtrl(IndexOf(Set.GetBuildCommand(EAquariaBuildCommand::Redo), EKeys::Y)));
-	TestEqual(TEXT("No other mappings exist"), Mappings.Num(), 47);
+	TestEqual(TEXT("No other mappings exist"), Mappings.Num(), 49);
 
 	// Apart from the two chorded mouse drags, no key does two things.
 	TSet<FKey> Keys;

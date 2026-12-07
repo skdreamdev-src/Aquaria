@@ -12,6 +12,7 @@
 #include "AquariaFiltration.h"
 #include "AquariaTankSimulator.h"
 #include "AquariaTankState.h"
+#include "Data/AquariaTankFormatDefinition.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Engine/Level.h"
@@ -42,6 +43,19 @@ namespace AquariaContentTests
 	const TCHAR* const MediaFolder = TEXT("/Game/Aquaria/Data/Media");
 	const TCHAR* const EquipmentFolder = TEXT("/Game/Aquaria/Data/Equipment");
 	const TCHAR* const ObjectivesFolder = TEXT("/Game/Aquaria/Data/Objectives");
+	const TCHAR* const TanksFolder = TEXT("/Game/Aquaria/Data/Tanks");
+
+	/** Whether a geometry is the JSON "geometry" object's (tank_formats.json). */
+	bool SameGeometry(const FJsonObject& Geometry, const FAquariaTankGeometry& Value)
+	{
+		return Value.InteriorWidthCm == Geometry.GetNumberField(TEXT("interior_width_cm"))
+			&& Value.InteriorDepthCm == Geometry.GetNumberField(TEXT("interior_depth_cm"))
+			&& Value.InteriorHeightCm == Geometry.GetNumberField(TEXT("interior_height_cm"))
+			&& Value.WaterLevelCm == Geometry.GetNumberField(TEXT("water_level_cm"))
+			&& Value.SubstrateDepthCm == Geometry.GetNumberField(TEXT("substrate_depth_cm"))
+			&& Value.GlassThicknessCm == Geometry.GetNumberField(TEXT("glass_thickness_cm"))
+			&& Value.StandHeightCm == Geometry.GetNumberField(TEXT("stand_height_cm"));
+	}
 
 	/** Whether a medium spec holds the values of a filter_media.json entry. */
 	bool SameMedium(const FJsonObject& Json, const FAquariaMediaSlotSpec& Spec);
@@ -101,7 +115,9 @@ namespace AquariaContentTests
 			Test.AddError(FString::Printf(TEXT("%s is not valid JSON."), *Path));
 			return nullptr;
 		}
-		if (Root->GetIntegerField(TEXT("schema_version")) != 1)
+		// tank_setup.json names its format from schema 2 (M23); the other files are at 1.
+		const int32 Expected = FCString::Strcmp(FileName, TEXT("tank_setup.json")) == 0 ? 2 : 1;
+		if (Root->GetIntegerField(TEXT("schema_version")) != Expected)
 		{
 			Test.AddError(FString::Printf(TEXT("%s has an unsupported schema_version."), *Path));
 			return nullptr;
@@ -2822,6 +2838,172 @@ bool FAquariaImportedEquipmentTest::RunTest(const FString& Parameters)
 }
 
 // ---------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaImportedTankFormatsTest, "Aquaria.Content.ImportedTankFormatsMatchJson", AquariaTest::Flags)
+
+bool FAquariaImportedTankFormatsTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaContentTests;
+
+	const TSharedPtr<FJsonObject> FormatsFile = LoadDataFile(*this, TEXT("tank_formats.json"));
+	const TSharedPtr<FJsonObject> FilterFile = LoadDataFile(*this, TEXT("filter_models.json"));
+	if (!FormatsFile || !FilterFile)
+	{
+		return false;
+	}
+	TMap<FString, FString> FilterAssetById;
+	for (const TSharedPtr<FJsonValue>& Value : FilterFile->GetArrayField(TEXT("filters")))
+	{
+		FilterAssetById.Add(Value->AsObject()->GetStringField(TEXT("id")), Value->AsObject()->GetStringField(TEXT("asset_name")));
+	}
+	TSet<FString> ExpectedAssets;
+	TArray<const UAquariaTankFormatDefinition*> ExpectedCatalog;
+	double LastVolumeL = 0.0;
+	for (const TSharedPtr<FJsonValue>& Value : FormatsFile->GetArrayField(TEXT("formats")))
+	{
+		const FJsonObject& Json = *Value->AsObject();
+		const FString AssetName = Json.GetStringField(TEXT("asset_name"));
+		const FString Id = Json.GetStringField(TEXT("id"));
+		ExpectedAssets.Add(AssetName);
+		const UAquariaTankFormatDefinition* Format = LoadContent<UAquariaTankFormatDefinition>(TanksFolder, AssetName);
+		ExpectedCatalog.Add(Format);
+		if (!TestNotNull(FString::Printf(TEXT("%s is imported (%s/%s)"), *Id, TanksFolder, *AssetName), Format))
+		{
+			continue;
+		}
+		auto Same = [this, &Id](const TCHAR* Field, bool bSame)
+		{
+			TestTrue(FString::Printf(TEXT("%s: %s matches tank_formats.json"), *Id, Field), bSame);
+		};
+		Same(TEXT("id"), Format->FormatId == FName(*Id));
+		Same(TEXT("display_name"), Format->DisplayName.ToString() == Json.GetStringField(TEXT("display_name")));
+		Same(TEXT("data_status"), SameEnum(Json.GetStringField(TEXT("data_status")), Format->DataStatus));
+		Same(TEXT("description"), Format->Description.ToString() == Json.GetStringField(TEXT("description")));
+		Same(TEXT("care_notes"), Format->CareNotes.ToString() == Json.GetStringField(TEXT("care_notes")));
+		Same(TEXT("geometry"), SameGeometry(*Json.GetObjectField(TEXT("geometry")), Format->Geometry));
+		const FString* FilterAsset = FilterAssetById.Find(Json.GetStringField(TEXT("starter_filter")));
+		Same(TEXT("starter_filter"), FilterAsset && Format->StarterFilter && Format->StarterFilter.Get() == LoadContent<UAquariaFilterModelDefinition>(FilterFolder, *FilterAsset));
+		Same(TEXT("price_coins"), Format->PriceCoins == Json.GetIntegerField(TEXT("price_coins")));
+		Same(TEXT("unlock"), SameUnlock(Json, Format->Unlock));
+		TArray<FString> Errors;
+		TestTrue(FString::Printf(TEXT("%s is valid"), *Id), Format->Validate(Errors));
+		for (const FString& Error : Errors)
+		{
+			AddError(FString::Printf(TEXT("%s: %s"), *Id, *Error));
+		}
+		// The Tanks panel lists them smallest first, and the slice sells every one for coins.
+		TestTrue(FString::Printf(TEXT("%s holds more water than the format before it (%.1f L)"), *Id, Format->GetWaterVolumeL()), Format->GetWaterVolumeL() > LastVolumeL);
+		LastVolumeL = Format->GetWaterVolumeL();
+		TestTrue(FString::Printf(TEXT("%s has a price"), *Id), Format->PriceCoins > 0);
+	}
+	TestTrue(TEXT("The first format is offered from the start, so a new game can buy a tank"),
+		!ExpectedCatalog.IsEmpty() && ExpectedCatalog[0] && ExpectedCatalog[0]->Unlock.MinReputation <= 0.0 && ExpectedCatalog[0]->Unlock.RequiredObjectives.IsEmpty());
+	const FString CatalogName = FormatsFile->GetStringField(TEXT("catalog_asset_name"));
+	ExpectedAssets.Add(CatalogName);
+	if (const UAquariaTankFormatCatalog* Catalog = LoadContent<UAquariaTankFormatCatalog>(TanksFolder, CatalogName); TestNotNull(TEXT("The tank format catalog is imported"), Catalog))
+	{
+		TestTrue(TEXT("The tank format catalog lists every format in tank_formats.json, in order"), Catalog->GetFormats() == ExpectedCatalog);
+		TArray<FString> Errors;
+		TestTrue(TEXT("The tank format catalog is valid"), Catalog->Validate(Errors));
+		for (const FString& Error : Errors)
+		{
+			AddError(FString::Printf(TEXT("Tank format catalog: %s"), *Error));
+		}
+		TestEqual(TEXT("The slice sells four formats"), Catalog->GetFormats().Num(), 4);
+		TestEqual(TEXT("The room spaces tanks by the widest, the 120 cm format with its glass"), Catalog->GetWidestOuterWidthCm(), 122.0, 1e-9);
+	}
+	for (const FString& AssetName : AssetNamesOnDisk(TanksFolder))
+	{
+		TestTrue(FString::Printf(TEXT("%s/%s comes from tank_formats.json"), TanksFolder, *AssetName), ExpectedAssets.Contains(AssetName));
+	}
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaTankFormatValidationTest, "Aquaria.Content.TankFormatValidation", AquariaTest::Flags)
+
+bool FAquariaTankFormatValidationTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaContentTests;
+
+	// Transient formats around the imported filters: what a format must be.
+	UAquariaFilterModelDefinition* Canister = LoadContent<UAquariaFilterModelDefinition>(FilterFolder, TEXT("DA_Filter_CompactCanister"));
+	UAquariaFilterModelDefinition* Internal = LoadContent<UAquariaFilterModelDefinition>(FilterFolder, TEXT("DA_Filter_InternalCompact"));
+	if (!TestNotNull(TEXT("The canister is imported"), Canister) || !TestNotNull(TEXT("The internal filter is imported"), Internal))
+	{
+		return false;
+	}
+	auto MakeFormat = [Internal](const TCHAR* Id)
+	{
+		UAquariaTankFormatDefinition* Format = NewObject<UAquariaTankFormatDefinition>();
+		Format->FormatId = FName(Id);
+		Format->DisplayName = FText::FromString(TEXT("Test tank"));
+		Format->Description = FText::FromString(TEXT("A tank."));
+		Format->CareNotes = FText::FromString(TEXT("Look after it."));
+		Format->Geometry.InteriorWidthCm = 60.0;
+		Format->Geometry.InteriorDepthCm = 35.0;
+		Format->Geometry.InteriorHeightCm = 40.0;
+		Format->Geometry.WaterLevelCm = 37.0;
+		Format->Geometry.SubstrateDepthCm = 4.0;
+		Format->StarterFilter = Internal;
+		Format->PriceCoins = 100;
+		return Format;
+	};
+	auto ErrorsOf = [](const UAquariaTankFormatDefinition& Format)
+	{
+		TArray<FString> Errors;
+		Format.Validate(Errors);
+		return FString::Join(Errors, TEXT(" | "));
+	};
+	UAquariaTankFormatDefinition* Good = MakeFormat(TEXT("tank.test_60"));
+	TestEqual(TEXT("A complete format is valid"), ErrorsOf(*Good), FString());
+
+	UAquariaTankFormatDefinition* BadId = MakeFormat(TEXT("format.test"));
+	TestTrue(TEXT("An id without the tank. prefix is refused"), ErrorsOf(*BadId).Contains(TEXT("must start with \"tank.\"")));
+	UAquariaTankFormatDefinition* Untexted = MakeFormat(TEXT("tank.untexted"));
+	Untexted->DisplayName = FText::GetEmpty();
+	Untexted->CareNotes = FText::GetEmpty();
+	TestTrue(TEXT("A format must be named and its care written"), ErrorsOf(*Untexted).Contains(TEXT("DisplayName")) && ErrorsOf(*Untexted).Contains(TEXT("CareNotes")));
+	UAquariaTankFormatDefinition* NoFilter = MakeFormat(TEXT("tank.no_filter"));
+	NoFilter->StarterFilter = nullptr;
+	TestTrue(TEXT("A format without a starter filter is refused: every tank needs one"), ErrorsOf(*NoFilter).Contains(TEXT("StarterFilter must be set")));
+	UAquariaTankFormatDefinition* BadGeometry = MakeFormat(TEXT("tank.bad_geometry"));
+	BadGeometry->Geometry.WaterLevelCm = 80.0;
+	TestTrue(TEXT("A format's geometry is checked"), ErrorsOf(*BadGeometry).Contains(TEXT("Geometry: WaterLevelCm")));
+	UAquariaTankFormatDefinition* Shallow = MakeFormat(TEXT("tank.shallow"));
+	Shallow->Geometry.InteriorHeightCm = 22.0;
+	Shallow->Geometry.WaterLevelCm = 20.0;
+	TestTrue(TEXT("A starter filter that does not fit is refused"), ErrorsOf(*Shallow).Contains(TEXT("does not fit")));
+	UAquariaTankFormatDefinition* Undersized = MakeFormat(TEXT("tank.undersized"));
+	Undersized->Geometry.InteriorWidthCm = 120.0;
+	Undersized->Geometry.InteriorDepthCm = 45.0;
+	Undersized->Geometry.InteriorHeightCm = 50.0;
+	Undersized->Geometry.WaterLevelCm = 47.0;
+	Undersized->Geometry.SubstrateDepthCm = 5.0;
+	TestTrue(TEXT("A starter filter rated for less water than the format holds is refused"), ErrorsOf(*Undersized).Contains(TEXT("is rated for 120 L; the format holds 227 L")));
+	Undersized->StarterFilter = Canister;
+	TestEqual(TEXT("...and the canister, rated for 250 L, suits it"), ErrorsOf(*Undersized), FString());
+	UAquariaTankFormatDefinition* Overpriced = MakeFormat(TEXT("tank.overpriced"));
+	Overpriced->PriceCoins = -1;
+	TestTrue(TEXT("A negative price is refused"), ErrorsOf(*Overpriced).Contains(TEXT("PriceCoins")));
+
+	UAquariaTankFormatCatalog* Catalog = NewObject<UAquariaTankFormatCatalog>();
+	TArray<FString> Errors;
+	TestFalse(TEXT("An empty catalog is refused"), Catalog->Validate(Errors));
+	Catalog->Formats = { Good, Undersized };
+	Errors.Reset();
+	TestTrue(TEXT("A catalog of valid formats is valid"), Catalog->Validate(Errors));
+	TestTrue(TEXT("FindFormat finds a format by id"), Catalog->FindFormat(TEXT("tank.undersized")) == Undersized && Catalog->FindFormat(TEXT("tank.none")) == nullptr);
+	TestEqual(TEXT("The widest outer width is the 120 cm format's with its glass"), Catalog->GetWidestOuterWidthCm(), 122.0, 1e-9);
+	Catalog->Formats = { Good, nullptr, MakeFormat(TEXT("tank.test_60")) };
+	Errors.Reset();
+	Catalog->Validate(Errors);
+	const FString Joined = FString::Join(Errors, TEXT(" | "));
+	TestTrue(TEXT("A missing entry and an id listed twice are refused"), Joined.Contains(TEXT("format 1 is missing")) && Joined.Contains(TEXT("listed twice")));
+	TestEqual(TEXT("GetFormats skips the missing entry"), Catalog->GetFormats().Num(), 2);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaImportedObjectivesTest, "Aquaria.Content.ImportedObjectivesMatchJson", AquariaTest::Flags)
 
 bool FAquariaImportedObjectivesTest::RunTest(const FString& Parameters)
@@ -3178,15 +3360,29 @@ bool FAquariaStartupMapTankTest::RunTest(const FString& Parameters)
 	}
 
 	const FAquariaTankSetup& Setup = Tank.Setup;
-	const FJsonObject& Geometry = *Json.GetObjectField(TEXT("geometry"));
-	TestTrue(TEXT("Geometry matches tank_setup.json"),
-		Setup.Geometry.InteriorWidthCm == Geometry.GetNumberField(TEXT("interior_width_cm"))
-		&& Setup.Geometry.InteriorDepthCm == Geometry.GetNumberField(TEXT("interior_depth_cm"))
-		&& Setup.Geometry.InteriorHeightCm == Geometry.GetNumberField(TEXT("interior_height_cm"))
-		&& Setup.Geometry.WaterLevelCm == Geometry.GetNumberField(TEXT("water_level_cm"))
-		&& Setup.Geometry.SubstrateDepthCm == Geometry.GetNumberField(TEXT("substrate_depth_cm"))
-		&& Setup.Geometry.GlassThicknessCm == Geometry.GetNumberField(TEXT("glass_thickness_cm"))
-		&& Setup.Geometry.StandHeightCm == Geometry.GetNumberField(TEXT("stand_height_cm")));
+	// Its size is its format's (M23): tank_setup.json names a tank_formats.json format.
+	TestEqual(TEXT("tank_setup.json is schema 2 (it names its format)"), static_cast<int32>(Json.GetNumberField(TEXT("schema_version"))), 2);
+	TestFalse(TEXT("...and gives no geometry of its own"), Json.HasField(TEXT("geometry")));
+	if (const TSharedPtr<FJsonObject> FormatsFile = LoadDataFile(*this, TEXT("tank_formats.json")))
+	{
+		const FString FormatId = Json.GetStringField(TEXT("format"));
+		const FJsonObject* FormatJson = nullptr;
+		for (const TSharedPtr<FJsonValue>& Value : FormatsFile->GetArrayField(TEXT("formats")))
+		{
+			if (Value->AsObject()->GetStringField(TEXT("id")) == FormatId)
+			{
+				FormatJson = Value->AsObject().Get();
+			}
+		}
+		if (TestNotNull(FString::Printf(TEXT("tank_setup.json's format %s is in tank_formats.json"), *FormatId), FormatJson))
+		{
+			TestTrue(TEXT("Geometry matches the format in tank_formats.json"), SameGeometry(*FormatJson->GetObjectField(TEXT("geometry")), Setup.Geometry));
+			TestTrue(TEXT("The tank's format is the imported one"), Setup.TankFormat
+				&& Setup.TankFormat.Get() == LoadContent<UAquariaTankFormatDefinition>(TanksFolder, FormatJson->GetStringField(TEXT("asset_name"))));
+		}
+		TestTrue(TEXT("The tank's format catalog is the imported one (M23)"), Setup.TankFormatCatalog
+			&& Setup.TankFormatCatalog.Get() == LoadContent<UAquariaTankFormatCatalog>(TanksFolder, FormatsFile->GetStringField(TEXT("catalog_asset_name"))));
+	}
 	const FJsonObject& Water = *Json.GetObjectField(TEXT("water"));
 	TestTrue(TEXT("Water matches tank_setup.json"), Setup.TemperatureC == Water.GetNumberField(TEXT("temperature_c")) && Setup.Ph == Water.GetNumberField(TEXT("ph"))
 		&& Setup.KhDkh == Water.GetNumberField(TEXT("kh_dkh")));

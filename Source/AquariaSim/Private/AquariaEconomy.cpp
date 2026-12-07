@@ -14,6 +14,7 @@ namespace AquariaEconomyImpl
 		Day.TankId = TankId;
 		Day.Day = Tally.Day;
 		Day.SampledSeconds = FMath::Clamp(Tally.SampledSeconds, 0.0, AquariaUnits::SecondsPerDay);
+		Day.StockedSeconds = FMath::Clamp(Tally.StockedSeconds, 0.0, Day.SampledSeconds);
 		Day.WaterScore = Tally.GetWaterScore();
 		Day.FishScore = Tally.GetFishScore();
 		Day.Deaths = FMath::Clamp(Tally.Deaths, 0, AquariaEconomy::MaxDeathsPerDay);
@@ -81,8 +82,26 @@ double AquariaEconomy::GetCare(const FAquariaCareTally& Tally)
 
 double AquariaEconomy::GetIncome(const FAquariaCareTally& Tally, double Reputation)
 {
-	const double DayShare = FMath::IsFinite(Tally.SampledSeconds) ? FMath::Clamp(Tally.SampledSeconds / AquariaUnits::SecondsPerDay, 0.0, 1.0) : 0.0;
+	const double DayShare = FMath::IsFinite(Tally.StockedSeconds) ? FMath::Clamp(Tally.StockedSeconds / AquariaUnits::SecondsPerDay, 0.0, 1.0) : 0.0;
 	return DailyIncomeBase * GetCare(Tally) * DayShare * GetReputationFactor(Reputation);
+}
+
+bool AquariaEconomy::SharesReputation(const FAquariaTankState& Tank)
+{
+	return !Tank.Fish.IsEmpty() || Tank.Care.IsStocked();
+}
+
+double AquariaEconomy::GetReputationWeight(const TArray<FClosedDay>& Days, int32 OtherSharingTanks)
+{
+	double Largest = 0.0;
+	double Sum = FMath::Max(OtherSharingTanks, 0);
+	for (const FClosedDay& Closed : Days)
+	{
+		const double Share = FMath::IsFinite(Closed.Day.StockedSeconds) ? FMath::Clamp(Closed.Day.StockedSeconds / AquariaUnits::SecondsPerDay, 0.0, 1.0) : 0.0;
+		Largest = FMath::Max(Largest, Share);
+		Sum += Share;
+	}
+	return Sum > 0.0 ? FMath::Clamp(Largest / Sum, 0.0, 1.0) : 1.0;
 }
 
 void AquariaEconomy::TallyStep(FAquariaTankState& Tank, const FAquariaSimTuning& Tuning, const FAquariaWaterGuidance& Guidance, double DtSeconds,
@@ -111,8 +130,15 @@ void AquariaEconomy::TallyStep(FAquariaTankState& Tank, const FAquariaSimTuning&
 	const double Seconds = FMath::Clamp(FMath::Min(DtSeconds, AquariaUnits::DayEndSeconds(StartDay) - FMath::Max(StartSeconds, 0.0)), 0.0,
 		FMath::Max(AquariaUnits::SecondsPerDay - Tally.SampledSeconds, 0.0));
 	Tally.SampledSeconds += Seconds;
-	Tally.WaterScoreSeconds += GetWaterScore(Tank, Tuning, Guidance) * Seconds;
-	Tally.FishScoreSeconds += GetFishScore(Tank) * Seconds;
+	// Only time with living fish is scored (M23): an empty tank is not being kept for anyone. A day
+	// on which fish died stays scored to its end (the empty tank scores 0), so losing them all is
+	// not cheaper than keeping them badly.
+	if (!Tank.Fish.IsEmpty() || Deaths > 0 || Tally.Deaths > 0)
+	{
+		Tally.StockedSeconds += Seconds;
+		Tally.WaterScoreSeconds += GetWaterScore(Tank, Tuning, Guidance) * Seconds;
+		Tally.FishScoreSeconds += GetFishScore(Tank) * Seconds;
+	}
 	Tally.Deaths = static_cast<int32>(FMath::Min<int64>(static_cast<int64>(FMath::Max(Tally.Deaths, 0)) + FMath::Max(Deaths, 0), MaxDeathsPerDay));
 	// Past midnight the day is over: it is paid, and the new day's tally opens.
 	const int32 EndDay = AquariaUnits::DayNumber(Tank.SimTimeSeconds);
@@ -128,7 +154,7 @@ double AquariaEconomy::GetReputationChange(double Reputation, const FAquariaCare
 	// Reputation follows the care a day at a time: a partial day moves it by its share, and each
 	// tank's day by its weight (the tanks' days together make one day's move).
 	const double Weight = FMath::IsFinite(ReputationWeight) ? FMath::Clamp(ReputationWeight, 0.0, 1.0) : 1.0;
-	const double DayShare = Weight * (FMath::IsFinite(Day.SampledSeconds) ? FMath::Clamp(Day.SampledSeconds / AquariaUnits::SecondsPerDay, 0.0, 1.0) : 0.0);
+	const double DayShare = Weight * (FMath::IsFinite(Day.StockedSeconds) ? FMath::Clamp(Day.StockedSeconds / AquariaUnits::SecondsPerDay, 0.0, 1.0) : 0.0);
 	const double Care = FMath::IsFinite(Day.Care) ? FMath::Clamp(Day.Care, 0.0, 1.0) : 0.0;
 	const double From = FMath::IsFinite(Reputation) ? FMath::Clamp(Reputation, 0.0, MaxReputation) : StartingReputation;
 	return (Care * MaxReputation - From) * ReputationDailyRate * DayShare;
@@ -205,6 +231,7 @@ bool AquariaEconomy::Validate(const FAquariaEconomyState& Economy, TArray<FStrin
 	{
 		const FAquariaCareDay& Day = Economy.History[Index];
 		const bool bSound = Day.Day >= 1 && Day.Deaths >= 0 && IsWithin(Day.SampledSeconds, 0.0, AquariaUnits::SecondsPerDay)
+			&& IsWithin(Day.StockedSeconds, 0.0, Day.SampledSeconds)
 			&& IsWithin(Day.WaterScore, 0.0, 1.0) && IsWithin(Day.FishScore, 0.0, 1.0) && IsWithin(Day.Care, 0.0, 1.0)
 			&& IsWithin(Day.ReputationFactor, MinReputationFactor, MinReputationFactor + 1.0) && IsWithin(Day.Income, 0.0, MaxFunds)
 			&& Day.Deaths <= MaxDeathsPerDay;
@@ -283,10 +310,18 @@ bool AquariaEconomy::ValidateTally(const FAquariaCareTally& Tally, double SimTim
 	else
 	{
 		// A little rounding over the sampled time is allowed: the scores are at most 1 a second.
-		const double Limit = Tally.SampledSeconds * (1.0 + 1.0e-9) + 1.0e-9;
-		if (!IsWithin(Tally.WaterScoreSeconds, 0.0, Limit) || !IsWithin(Tally.FishScoreSeconds, 0.0, Limit))
+		const double StockedLimit = Tally.SampledSeconds * (1.0 + 1.0e-9) + 1.0e-9;
+		if (!IsWithin(Tally.StockedSeconds, 0.0, StockedLimit))
 		{
-			OutErrors.Add(FString::Printf(TEXT("%s: the care tally's score sums must be within 0..its sampled seconds."), *Where));
+			OutErrors.Add(FString::Printf(TEXT("%s: the care tally's StockedSeconds must be within 0..its sampled seconds (is %g)."), *Where, Tally.StockedSeconds));
+		}
+		else
+		{
+			const double Limit = Tally.StockedSeconds * (1.0 + 1.0e-9) + 1.0e-9;
+			if (!IsWithin(Tally.WaterScoreSeconds, 0.0, Limit) || !IsWithin(Tally.FishScoreSeconds, 0.0, Limit))
+			{
+				OutErrors.Add(FString::Printf(TEXT("%s: the care tally's score sums must be within 0..its stocked seconds."), *Where));
+			}
 		}
 	}
 	if (Tally.Deaths < 0 || Tally.Deaths > MaxDeathsPerDay)

@@ -53,6 +53,44 @@ EAquariaPurchaseResult FAquariaSimulation::Buy(const FAquariaCharge& Charge, TFu
 	return EAquariaPurchaseResult::Done;
 }
 
+EAquariaPurchaseResult FAquariaSimulation::BuyTank(const FAquariaCharge& Charge, FAquariaTankState&& NewTank)
+{
+	if (!AquariaEconomy::IsValidCharge(Charge))
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("BuyTank: '%s' has an invalid charge (%g coins, kind %d)."), *Charge.Label, Charge.Coins, static_cast<int32>(Charge.Kind));
+		return EAquariaPurchaseResult::Failed;
+	}
+	if (!NewTank.TankId.IsValid() || NewTank.TankId != Charge.TankId)
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("BuyTank: the charge is for tank %s but the new tank is %s."), *Charge.TankId.ToString(), *NewTank.TankId.ToString());
+		return EAquariaPurchaseResult::Failed;
+	}
+	if (Tanks.Contains(NewTank.TankId))
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("BuyTank: tank %s is already registered."), *NewTank.TankId.ToString());
+		return EAquariaPurchaseResult::Failed;
+	}
+	TArray<FString> Errors;
+	if (!AquariaStateValidation::ValidateTank(NewTank, Errors))
+	{
+		for (const FString& Error : Errors)
+		{
+			UE_LOG(LogAquariaSim, Warning, TEXT("BuyTank: %s"), *Error);
+		}
+		UE_LOG(LogAquariaSim, Warning, TEXT("BuyTank: the new tank %s is not a valid state; nothing was bought."), *NewTank.TankId.ToString());
+		return EAquariaPurchaseResult::Failed;
+	}
+	if (!AquariaEconomy::CanAfford(Economy, Charge.Coins))
+	{
+		return EAquariaPurchaseResult::CannotAfford;
+	}
+	const double SimSeconds = NewTank.SimTimeSeconds;
+	verify(AddTank(MoveTemp(NewTank)));
+	const bool bPaid = AquariaEconomy::Spend(Economy, Charge, SimSeconds);
+	ensureMsgf(bPaid, TEXT("BuyTank: the funds covered '%s' before it was added but not after."), *Charge.Label);
+	return EAquariaPurchaseResult::Done;
+}
+
 bool FAquariaSimulation::AddTank(FAquariaTankState&& Tank)
 {
 	if (!Tank.TankId.IsValid())
@@ -154,8 +192,6 @@ void FAquariaSimulation::RunSteps(int32 Steps)
 	{
 		LastReports.Add(Pair.Key);
 	}
-	// Each tank's day carries an equal share of the reputation's daily move (M17).
-	const double ReputationWeight = Tanks.Num() > 0 ? 1.0 / Tanks.Num() : 1.0;
 	TArray<AquariaEconomy::FClosedDay> Closed;
 	// Objectives are stepped in tank id order, so which tank completes a shared one is stable (M19).
 	const TArray<FGuid> Ids = GetTankIds();
@@ -179,7 +215,16 @@ void FAquariaSimulation::RunSteps(int32 Steps)
 		}
 		if (!Closed.IsEmpty())
 		{
-			AquariaEconomy::PayDays(Economy, Closed, ReputationWeight);
+			// The tanks' days share one day's move of the reputation, each by its stocked time (M23):
+			// a new tank cycling empty dilutes no one's care, and one stocked for minutes barely does.
+			// Tanks whose days close in other steps (clocks out of step) count as a whole day each.
+			int32 OtherSharing = 0;
+			for (const TPair<FGuid, FAquariaTankState>& Pair : Tanks)
+			{
+				const bool bClosedNow = Closed.ContainsByPredicate([&Pair](const AquariaEconomy::FClosedDay& Day) { return Day.Day.TankId == Pair.Key; });
+				OtherSharing += !bClosedNow && AquariaEconomy::SharesReputation(Pair.Value) ? 1 : 0;
+			}
+			AquariaEconomy::PayDays(Economy, Closed, AquariaEconomy::GetReputationWeight(Closed, OtherSharing));
 		}
 		// Objectives opened by a completion in this pass count from the next step, whatever the tanks' order.
 		const int32 CompletedBefore = Progression.Completed.Num();

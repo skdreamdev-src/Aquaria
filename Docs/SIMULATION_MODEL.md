@@ -288,6 +288,7 @@ In the game, Replace puts in fresh media with the tank catalog's current values 
   - A tank's setup installs its starting feeder (the slice's is switched off, its hopper full); a version 10 save takes the setup's feeder on load. Since M22 a tank without one can have one installed, and its feeder can be taken out (§7.15).
 - **ServiceEquipment** (M16) makes a worn or failed part as new (condition 1), through `FAquariaSimulation::ServiceTankEquipment`, which refuses an unknown tank with a warning; an unknown part, an air-driven filter (it has no pump: its air pump is serviced instead) and a light return false, changing nothing. A filter's flow and the air-driven filters' share of the air are worked out again at once. It touches nothing else: a filter keeps its media and bacteria, a heater its setting, a feeder its hopper and record. In the game, each card of a part that wears shows its condition, how long it has left at its present use and a service button ("Service pump", "Replace heater", "New diaphragm", "Clean drum"), offered below 99% (`AquariaWearView::AsNewCondition`); the HUD refuses a part that does not wear or is as new, and its feedback says what the service did. In the game a service is paid for at its model's service price (§7.11, M18). Swapping a part for another model (§6 above) also puts in a new one.
 - **InstallTankHeater / InstallTankLight / InstallTankAirPump / InstallTankFeeder / RemoveTankEquipment** (M22) add and remove parts, through `FAquariaSimulation`.
+- **BuyTank** (M23) registers a new aquarium's state and charges for it in one step, through `FAquariaSimulation::BuyTank`: the state must be valid and its id new, and the charge must name it; any refusal registers and charges nothing. `FAquariaTankSimulator::StartAt` first moves the new state to the room's game time (§7.16).
   - An install puts in a part of a model with the given id and settings: a heater's setpoint (kept on its dial), a light's timer, an air pump's mode, or a feeder's hours, portion (kept in its range) and switch, with its hopper full. Its energy meter and record start at zero.
   - It refuses, with a warning and changing nothing, an unknown tank, an invalid id, an id already used in the simulation, an unusable model (checked as a swap checks it, never clamped into use), and anything else the tank's validation refuses. The part is tried on a copy of the tank first.
   - The simulation does not limit how many of a kind a tank holds; the game installs one of a kind only into a tank that has none (§7.15).
@@ -560,14 +561,14 @@ The player has one wallet of coins and one reputation, shared by every tank (`FA
   - fish: the living fish's mean of health × (1 − 0.5 × stress) (`StressWeight`), or 0 with no living fish;
   - deaths: the fish that died in the step.
 
-  A step belongs to the day it started in, and only its part before midnight is tallied: a long step skips the days it passes over.
+  A step belongs to the day it started in, and only its part before midnight is tallied: a long step skips the days it passes over. A step is scored when it ends with living fish in the tank, or when a fish died in it or earlier that day (M23, `StockedSeconds`): a day with a death is scored to its end, so a tank whose fish all die is not let off for the rest of the day. An empty tank's other steps are not scored.
 - **A day's care** = the day's average water score × its average fish score × max(0, 1 − 0.25 × deaths) (`DeathPenaltyShare`). One death costs a quarter of the care, two halve it and four take it all.
-- **Income.** At midnight each tank's day is closed and paid (`PayDay`). It earns 60 coins (`DailyIncomeBase`) × care × the share of a day it was kept × the reputation's multiplier, rounded to whole coins:
+- **Income.** At midnight each tank's day is closed and paid (`PayDay`). It earns 60 coins (`DailyIncomeBase`) × care × the share of a day it held living fish (M23; its stocked time) × the reputation's multiplier, rounded to whole coins:
   - the first day's share is 0.625 (15 h);
   - the multiplier is 0.5 + reputation / 100 (`GetReputationFactor`): ×0.5 at 0, ×0.7 at the start (20) and ×1.5 at 100.
 
   The wallet holds at most 10⁹ coins (`MaxFunds`).
-- **Reputation** (0–100; a new game starts at 20 with 500 coins) closes 15% (`ReputationDailyRate`) of its gap to the day's care × 100 in a whole day. A partial day moves it by its share. Each of N tanks' days moves it by 1/N, so it follows the tanks' average care whatever their number. Days that close in the same step are paid together (`PayDays`): each at the reputation before any of them, which then moves once by all of them, so the order the tanks come in changes nothing.
+- **Reputation** (0–100; a new game starts at 20 with 500 coins) closes 15% (`ReputationDailyRate`) of its gap to the day's care × 100 in a whole day. A partial day moves it by its stocked share. Tanks share the move (M23, `GetReputationWeight`): the days that close together each move it by the longest stocked share among them over the sum of their shares, and a tank that shares the reputation (`SharesReputation`: it holds fish, or its day is scored) but closes its day in another step counts as a whole day. So N tanks stocked all day move it by 1/N each, following their average care whatever their number, and that average is weighted by stocked time: a tank stocked for a few minutes barely counts, and does not halve the move of one kept all day. An empty tank neither earns nor moves it. Days that close in the same step are paid together (`PayDays`): each at the reputation before any of them, which then moves once by all of them, so the order the tanks come in changes nothing.
 - **Records.** The last 14 finished days and the last 30 transactions are kept for the finance panel, and saved.
 
 Arithmetic, not a run, for a tank kept perfectly from the start:
@@ -580,7 +581,7 @@ Arithmetic, not a run, for a tank kept perfectly from the start:
 **Balancing note (M17).**
 - Every value is a placeholder: the daily base, the death penalty, the reputation's rate and the multiplier's range. M18's prices are set against them (§7.11); both are to be balanced in playtests.
 - The care is built from the water's band, not its exact readings. A tank in Caution all day earns half, which rewards fixing what the water panel names.
-- A tank with no fish earns nothing, and its care of 0 pulls the reputation down. With the 1/N weight, an empty tank lowers the average (to revisit when tanks are bought, M21).
+- A tank with no fish earns nothing. Since M23 it does not move the reputation either: an empty tank, such as a new one cycling, is not scored at all, so buying one costs only its price.
 - Income does not depend on how many fish a tank holds, their species or the aquascape. That is deliberate for now: objectives (M19) and content (M21) will reward those.
 
 ### 7.11 Spending (M18, placeholder prices)
@@ -752,6 +753,46 @@ The prices (placeholders, as for swaps):
 
 **Balancing note (M22).** Removing earns nothing: there are no running costs to save (energy is metered, not billed, §8), and a part taken out costs its full price to put back. It is for a player who wants another setup, such as no air pump by day for a planted tank's CO2, or hand feeding.
 
+### 7.16 Aquarium formats and buying aquariums (M23, placeholder prices)
+The room holds its own aquarium, placed in the map, and up to three more the player buys (`AquariaRoom::MaxBoughtTanks`, a placeholder for the room's size). Every aquarium runs its own fixed-step simulation on the shared game clock and keeps its own water, filter, equipment, fish and day's tally. The coins, reputation, objectives and unlocks are the player's, shared by all of them.
+
+**Formats are content.** `Data/tank_formats.json` (schema 1) defines each format the room sells. The import makes one data asset per format (`/Game/Aquaria/Data/Tanks/DA_Tank_*`) and a catalog (`DA_TankFormatCatalog`). A format has:
+- a stable id (`tank.*`), a name, a description and care notes;
+- its geometry: inside width, depth and height, water level, substrate, glass and stand;
+- the filter it comes with (`StarterFilter`). Validation requires one, rated for at least the format's water and fitting its geometry: an aquarium never arrives without filtration, or with too little;
+- its price and its unlock rule (§7.13).
+
+`Data/tank_setup.json` (now schema 2) names the startup aquarium's format instead of spelling out its geometry, so its size is the format's. Its setup also carries the catalog the room sells. The startup format need not be unlocked.
+
+| Format | Inside (cm) | Water | Filter it comes with | Price | Unlocks at |
+|---|---|---|---|---|---|
+| Nano 45 | 45 × 30 × 32 | 36 L | Compact internal (120 L) | 90 | the start |
+| Cube 60 | 60 × 35 × 40 | 69 L | Compact internal (120 L) | 160 | reputation 25 |
+| Classic 100 | 100 × 40 × 45 | 148 L | Compact canister (250 L) | 300 | reputation 35 |
+| Classic 120 (the startup aquarium) | 120 × 45 × 50 | 227 L | Compact canister (250 L) | 420 | reputation 50 |
+
+**Where they stand.** The room's own aquarium is place 0. Bought ones stand in places 1–3 along its width (`AquariaRoom::GetSlotTransform`): turned like it, their back glass in line with its back and their stands on the same floor. The places are the widest format's outer width plus 80 cm apart (`TankGapCm`; 202 cm with the catalog above), so any format fits any place. A purchase takes the lowest free place.
+
+**Buying.** The Tanks panel lists the room's aquariums and the formats it sells. A format cannot be bought while it is locked, while every place is taken, or while the funds fall short (checked in that order; the panel says which). A bought aquarium (`UAquariaRoomSubsystem::MakeBoughtSetup`) has:
+- its format's geometry and filter. The filter is new: its bacteria are unseeded, so the aquarium has to cycle before fish go in;
+- the room aquarium's source water (its pH and KH), at the room's mean temperature;
+- the room aquarium's catalogs, so the same species, items, media and equipment are offered;
+- no heater, light, air pump or feeder, no fish and no aquascape. The player installs parts (§7.15), plants and stocks it.
+
+Its state is built, then moved to the room's game time (`FAquariaTankSimulator::StartAt`): its clock, the install times of its parts and its day's tally start there. It is bought as one purchase named after the format, recorded against the new aquarium (`FAquariaSimulation::BuyTank`, which validates the state before charging). The camera turns to it, and the HUD says what comes next.
+
+**Earning.** An aquarium earns its own day's pay, but only for the time it holds living fish (§7.10). A new aquarium cycling, empty, neither earns nor moves the reputation.
+
+**Viewing.** One aquarium is in view at a time; the panels and actions are for it. Page Down and Page Up go to the next and previous aquarium in the room's order (its own first, then by place). The Tanks panel's View turns to one, and the tank chip names the one in view ("Cube 60 · 2 of 3"). Switching leaves construction mode, which works in one aquarium.
+
+**Saves (version 16).** A save lists the bought aquariums (`bought_tanks`: id, format, place) beside every aquarium's state.
+- A load first checks that this room can set them up: it has its own aquarium, sells every format named, and none has the id of an aquarium placed in the map. Otherwise nothing is loaded, and the reason is given.
+- The load then takes away the aquariums bought after the save, their state with them; their cost is undone with the save's funds. It sets up those the save holds that are missing, which take their saved state.
+- If the aquarium in view was taken away, the camera turns to the room's own.
+- A version 15 save loads with no bought aquariums.
+
+**Balancing note (M23).** The prices are placeholders. Daily pay is flat per aquarium (60 coins at full care, §7.10) and does not grow with size, so a small aquarium is the cheapest way to more income. A Nano 45 with a heater and a basic light costs about 155 coins before fish, and pays it back in a few well-kept days. Larger formats offer room for more and bigger fish, and steadier water, but no more pay. Scaling pay with stocking or volume is left for playtests.
+
 ## 8. Simplifications (intentional, gameplay-first)
 - The tank is well mixed, and there is no settling of particulates onto the substrate. Shed plant leaves are the exception: they settle as litter, which is not drawn, not cleanable yet (substrate vacuuming arrives with maintenance) and not removed by water changes.
 - Food is eaten instantly when offered: the simulation decides at the moment of feeding which fish eat how much. The visible pellets and the fish chasing them (M2) only show that outcome and never change the simulation.
@@ -790,6 +831,13 @@ The prices (placeholders, as for swaps):
     - A tank in the game holds one part of each kind, and always its one filter. The simulation would take more, but the layouts draw only the first of a kind.
     - A part goes in at once, with no wiring, placing or setup. It comes set to its model's defaults, which the player then changes on its card.
     - A removed part is gone with nothing refunded. There is no inventory: it cannot be kept, sold or moved to another tank. A feeder's hopper food goes with it.
+  - Buying aquariums (M23):
+    - An aquarium arrives at once, on its stand, filled and its filter running. Nothing is carried, filled or levelled.
+    - The room has three fixed places beside its own aquarium. They cannot be chosen, and nothing else stands in the room.
+    - A bought aquarium cannot be sold, moved or emptied, and the room's own cannot be replaced.
+    - Every aquarium is filled with the same source water and stands in the same room, at the same temperature.
+    - Pay is flat per aquarium and does not grow with its size or stocking (§7.16).
+    - Only the aquarium in view is acted on and drawn up close. The others run, and their drawing is unverified on screen (rendering needs a GPU machine).
 - Decomposition doesn't depend on oxygen.
 - Algae (M8) are two pools, a film and floating algae, with no species (no hair algae, diatoms or cyanobacteria). They depend on light, nitrogen and plant competition only: no temperature effect, no phosphate, no CO2. Film capacity scales with the water's volume, not the glass area. There is no UV clarifier, blackout or algae-eating fish yet (UV arrives with more equipment in Phase 4). Since M13 the light's timer is a player lever: algae grow only while the light is on. The film is drawn as a green tint on the side glass and back panel, and floating algae as a green water surface (quantized to 2%). The blockout tank has no front pane, so the view into the tank is never tinted. This is unverified on screen: rendering needs a GPU machine.
 
@@ -846,7 +894,7 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
   - M20: unlocks and the species encyclopedia, done (§7.13), with the limits listed in §8;
   - M21: buying and rehoming fish, done (§7.14), with the limits listed in §8;
   - M22: installing and removing equipment, done (§7.15), with the limits listed in §8;
-  - M23: tank sizes and formats, next.
+  - M23: aquarium formats and buying aquariums, done (§7.16), with the limits listed in §8. This completes Phase 5's planned milestones; more species, plants, equipment and formats can be added as data. Phase 6 (UI polish and accessibility, audio, visual effects, camera presets, profiling) and Phase 7 (settings, packaging, release checks) follow (`ROADMAP_AND_ACCEPTANCE.md`).
 - Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
 - Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
 
@@ -990,4 +1038,20 @@ Additional tests:
     - `Aquaria.World.InstallingEquipment`: removing and installing each kind from the HUD (paid, recorded, drawn, in the fish's way); the refusals, an unaffordable install among them; a locked model; save and load with a part removed and with one installed; beside a sponge filter, its pump's removal stopping it and a new pump, set to run all the time, starting it again.
   - Content: `Aquaria.Content.ImportedEquipmentMatchesJson` (the air pumps' default mode against the JSON).
   - Saves: no new state (version 15).
+- Aquarium formats and buying aquariums (M23):
+  - Simulation:
+    - `Aquaria.Sim.Economy.StockedTime`: only time with living fish is scored and paid; an empty tank neither earns nor moves the reputation, and the move is shared among stocked tanks only; a day whose fish all die is scored to its end; `GetReputationWeight` for one tank, tanks stocked all day, a tank stocked for minutes beside one kept all day, and tanks closing in other steps.
+    - `Aquaria.Sim.Economy.BuyTank`: `StartAt` refusing a time that is not one and moving a new tank's clock, parts and care day; `BuyTank` refusing a shortfall, a charge for another tank, a registered tank and an invalid state, all without paying; a purchase registered and recorded at the room's time; the new tank's first day holding only the hours since it was bought, unstocked and unpaid.
+  - Content:
+    - `Aquaria.Content.ImportedTankFormatsMatchJson`: the format assets and catalog against `Data/tank_formats.json`, and the startup setup's geometry, format and catalog against `Data/tank_setup.json` (schema 2).
+    - `Aquaria.Content.TankFormatValidation`: ids, texts, geometry, a missing, under-rated or ill-fitting filter, prices, unlock rules, the catalog, and a setup whose geometry differs from its format's.
+  - In the game:
+    - `Aquaria.Room.Layout`: the places' spacing and transforms.
+    - `Aquaria.World.Room.BuyingTanks`: the room's own aquarium and catalog; locked, unsold, unaffordable formats and a full room refused without paying; a bought aquarium's place, size, filter, water, temperature, unseeded bacteria, empty equipment, and time in step with the room.
+    - `Aquaria.World.Room.SaveAndLoad`: a load taking away an aquarium bought after the save, with its state and cost; a load setting a saved one up again in its place, with its state; the load notes telling of these once, without the per-tank notes; a save the room cannot set up refused, changing nothing (an unsold format, a placed tank's id, a bought tank in another place or of another format).
+    - `Aquaria.World.Room.BrokenFormatsAndOrphanedTanks`: a format with broken data warned of by the room's tank, which still runs, and neither offered, bought nor loaded; a tank the room spawns with no state bought or loaded for it not running, and building none.
+    - `Aquaria.UI.RoomView`: the Tanks panel's lists, sizes, contents, cycling advice, places, chip, summary, offers and notes.
+    - `Aquaria.UI.Hud.TanksPanel`: the tank chip and the toolbar's Tanks button, the panel's texts, View, and Buy's confirmation; an unaffordable format's disabled button.
+    - `Aquaria.World.Room.ViewingAndBuyingFromTheHud`: buying from the HUD (paid, in view, explained), a locked format refused, Page Down and Page Up cycling, View, construction mode left on switching, and the camera turning to the room's own aquarium when a load takes the one in view away.
+  - Saves: `Aquaria.Save.*` (version 16 saves the bought aquariums, refuses bad entries, and loads a version 15 save with none).
 - Algae (M8), `Aquaria.Sim.Algae.*`: growth needs light and nitrogen; plants compete; capacity, seed and die-off; nitrogen balance with algae growing, dying and scrubbed; scrubbing; floating algae pass the filter, are diluted by water changes and cloud the water; tuning validation. `Aquaria.Scenario.SliceTankAlgae` gives the figures above. In the game: `Aquaria.UI.Panels.AlgaeView` (the algae panel and the water panel's clarity cause), `Aquaria.UI.Hud.WidgetShowsStateAndRoutesActions` (its widget, chip and scrub action), `Aquaria.World.Plants` (algae drawn on load, scrubbing through the HUD) and `Aquaria.Save.*` (version 4 saves algae; version 3 saves load with clean glass).

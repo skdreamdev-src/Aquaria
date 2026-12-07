@@ -573,6 +573,54 @@ FAquariaTankState FAquariaTankSimulator::MakeTank(const FGuid& TankId, double Vo
 	return Tank;
 }
 
+bool FAquariaTankSimulator::StartAt(FAquariaTankState& Tank, double SimSeconds)
+{
+	if (!FMath::IsFinite(SimSeconds) || SimSeconds < 0.0 || !FMath::IsFinite(Tank.SimTimeSeconds))
+	{
+		UE_LOG(LogAquariaSim, Warning, TEXT("StartAt: %g is not a game time a tank can start at."), SimSeconds);
+		return false;
+	}
+	const double Shift = SimSeconds - Tank.SimTimeSeconds;
+	auto Move = [Shift](double& When) { When = FMath::Max(When + Shift, 0.0); };
+	Tank.SimTimeSeconds = SimSeconds;
+	for (FAquariaFilterState& Filter : Tank.Filters)
+	{
+		for (FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+		{
+			Move(Slot.InstalledAtSimSeconds);
+		}
+	}
+	for (FAquariaHeaterState& Heater : Tank.Heaters)
+	{
+		Move(Heater.InstalledAtSimSeconds);
+	}
+	for (FAquariaLightState& Light : Tank.Lights)
+	{
+		Move(Light.InstalledAtSimSeconds);
+	}
+	for (FAquariaAirPumpState& Pump : Tank.AirPumps)
+	{
+		Move(Pump.InstalledAtSimSeconds);
+	}
+	for (FAquariaFeederState& Feeder : Tank.Feeders)
+	{
+		Move(Feeder.InstalledAtSimSeconds);
+	}
+	for (FAquariaPlantState& Plant : Tank.Plants)
+	{
+		Move(Plant.PlantedAtSimSeconds);
+	}
+	for (FAquariaDeadFish& Body : Tank.DeadFish)
+	{
+		Move(Body.DiedAtSimSeconds);
+	}
+	// Its first day is the one it starts on; nothing of it has been tallied yet.
+	Tank.Care = FAquariaCareTally();
+	Tank.Care.Day = AquariaUnits::DayNumber(SimSeconds);
+	Tank.ObjectiveStreaks.Reset();
+	return true;
+}
+
 FAquariaFilterState& FAquariaTankSimulator::InstallFilter(FAquariaTankState& Tank, const FAquariaFilterModelSpec& Model, const FGuid& FilterId)
 {
 	FAquariaFilterState& Filter = Tank.Filters.AddDefaulted_GetRef();

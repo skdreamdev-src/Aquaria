@@ -91,6 +91,18 @@ public:
 	bool AssignTankIdFromData(const FGuid& NewTankId);
 #endif
 
+	/**
+	 * For a tank the room spawns at runtime (M23, UAquariaRoomSubsystem): gives it the id of the
+	 * tank it stands for (a bought tank, new or loaded), between SpawnActorDeferred and
+	 * FinishSpawning. Refused (returns false) once it has begun play, outside a game world, for an
+	 * invalid id, or for an id another tank in the world has. The tank's state must be in the
+	 * simulation when it begins play (bought or loaded): it does not run otherwise, rather than build
+	 * a fresh state out of step with the room's tanks or run under a temporary id. Its setup's warnings (a new tank has
+	 * no heater or light) are then logged at Log verbosity, not as warnings: they describe the empty
+	 * tank the player bought, not a content mistake; GetConfigurationWarnings still lists them.
+	 */
+	bool AssignSpawnedTankId(const FGuid& NewTankId);
+
 	/** The id the tank uses in the simulation this session: TankId, or a temporary id if another tank already used it. */
 	UFUNCTION(BlueprintPure, Category = "Tank")
 	FGuid GetActiveTankId() const { return ActiveTankId; }
@@ -684,6 +696,8 @@ private:
 
 	FGuid ActiveTankId;
 	bool bUsingSessionId = false;
+	/** Spawned by the room for a bought tank (AssignSpawnedTankId). */
+	bool bSpawnedByRoom = false;
 	FDelegateHandle TankFedHandle;
 	FDelegateHandle TankReplacedHandle;
 	FDelegateHandle ScapeChangedHandle;

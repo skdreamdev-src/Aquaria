@@ -92,6 +92,13 @@ public:
 	 */
 	bool ReleaseTank(const FGuid& TankId, const UObject* Owner, bool bRemoveState);
 
+	/**
+	 * Deletes the state of a registered tank no live object owns (M23: a bought tank the room takes
+	 * away whose actor never ran it). Returns false, changing nothing, for an unknown tank or one an
+	 * object owns. Broadcasts OnTankChanged when it deletes one.
+	 */
+	bool RemoveUnownedTank(const FGuid& TankId);
+
 	/** Current state of a tank, or null. Valid until a tank is added or removed. */
 	const FAquariaTankState* FindTank(const FGuid& TankId) const;
 
@@ -347,6 +354,13 @@ public:
 	 * the funds refreshes after the coins are gone.
 	 */
 	EAquariaPurchaseResult Buy(const FAquariaCharge& Charge, TFunctionRef<bool()> Action);
+
+	/**
+	 * Buys a new tank (M23, FAquariaSimulation::BuyTank): registers NewTank, with no owner yet (the
+	 * tank actor spawned for it acquires it), and takes Charge. Broadcasts OnTankChanged for the new
+	 * tank when bought.
+	 */
+	EAquariaPurchaseResult BuyTank(const FAquariaCharge& Charge, FAquariaTankState&& NewTank);
 
 	FAquariaOnTankFed OnTankFed;
 	FAquariaOnTankStepped OnTankStepped;

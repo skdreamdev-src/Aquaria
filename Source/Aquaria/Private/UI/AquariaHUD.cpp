@@ -16,6 +16,8 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "Fish/AquariaFishSchoolComponent.h"
+#include "Data/AquariaTankFormatDefinition.h"
+#include "Room/AquariaRoomSubsystem.h"
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/PlatformTime.h"
 #include "Save/AquariaSaveSubsystem.h"
@@ -31,6 +33,7 @@
 #include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaPriceView.h"
+#include "UI/AquariaRoomView.h"
 #include "UI/AquariaUIFormat.h"
 #include "UI/AquariaUnlockView.h"
 #include "UI/AquariaWearView.h"
@@ -130,6 +133,12 @@ UAquariaSimulationSubsystem* AAquariaHUD::GetSimulation() const
 	return World ? World->GetSubsystem<UAquariaSimulationSubsystem>() : nullptr;
 }
 
+UAquariaRoomSubsystem* AAquariaHUD::GetRoom() const
+{
+	const UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UAquariaRoomSubsystem>() : nullptr;
+}
+
 UAquariaConstructionComponent* AAquariaHUD::GetConstruction() const
 {
 	const AAquariaPlayerController* Controller = Cast<AAquariaPlayerController>(GetOwningPlayerController());
@@ -152,6 +161,10 @@ void AAquariaHUD::BeginPlay()
 		UIFedHandle = Simulation->OnTankFed.AddUObject(this, &AAquariaHUD::HandleUIFed);
 		UIClockHandle = Simulation->OnClockChanged.AddUObject(this, &AAquariaHUD::MarkUIDirty);
 		UIReplacedHandle = Simulation->OnTankReplaced.AddUObject(this, &AAquariaHUD::HandleUIReplaced);
+	}
+	if (UAquariaRoomSubsystem* Room = GetRoom())
+	{
+		RoomChangedHandle = Room->OnRoomChanged.AddUObject(this, &AAquariaHUD::MarkUIDirty);
 	}
 	if (UAquariaConstructionComponent* Construction = GetConstruction())
 	{
@@ -176,6 +189,11 @@ void AAquariaHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		Simulation->OnClockChanged.Remove(UIClockHandle);
 		Simulation->OnTankReplaced.Remove(UIReplacedHandle);
 	}
+	if (UAquariaRoomSubsystem* Room = GetRoom())
+	{
+		Room->OnRoomChanged.Remove(RoomChangedHandle);
+	}
+	RoomChangedHandle.Reset();
 	if (UAquariaConstructionComponent* Construction = BoundConstruction.Get())
 	{
 		Construction->OnChanged.Remove(ConstructionChangedHandle);
@@ -257,6 +275,14 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.RemoveEquipment = [WeakThis](const FGuid& EquipmentId)
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->RemoveEquipment(EquipmentId); }
+	};
+	Callbacks.ViewTank = [WeakThis](const FGuid& TankId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ViewTank(TankId); }
+	};
+	Callbacks.BuyTank = [WeakThis](FName FormatId)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->BuyTank(FormatId); }
 	};
 	Callbacks.CleanMedia = [WeakThis](const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method)
 	{
@@ -1029,6 +1055,7 @@ void AAquariaHUD::CyclePanel()
 	case EAquariaHudPanel::Algae:      OpenPanel(EAquariaHudPanel::Finance); break;
 	case EAquariaHudPanel::Finance:    OpenPanel(EAquariaHudPanel::Goals); break;
 	case EAquariaHudPanel::Goals:      OpenPanel(EAquariaHudPanel::Species); break;
+	case EAquariaHudPanel::Species:    OpenPanel(EAquariaHudPanel::Tanks); break;
 	default:                           OpenPanel(EAquariaHudPanel::None); break;
 	}
 }
@@ -1077,6 +1104,53 @@ bool AAquariaHUD::BuyFish(FName SpeciesId, int32 Count)
 	ShowFeedback(AquariaPriceView::WithPaid(FText::Format(LOCTEXT("BoughtFish", "Bought: {0} x {1}. More fish make more waste: watch the ammonia while the filter's bacteria catch up."),
 		Name, FText::AsNumber(Count)), Species ? static_cast<double>(Species->PriceCoins) * Count : 0.0));
 	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::BuyTank(FName FormatId)
+{
+	using namespace AquariaUIFormat;
+	UAquariaRoomSubsystem* Room = GetRoom();
+	if (!Room)
+	{
+		ShowFeedback(LOCTEXT("BuyTankNoRoom", "No aquarium was bought: there is no room to set one up in."));
+		return false;
+	}
+	FText Reason;
+	AAquariaTankActor* Tank = Room->BuyTank(FormatId, Reason);
+	if (!Tank)
+	{
+		ShowFeedback(Reason);
+		return false;
+	}
+	const UAquariaTankFormatDefinition* Format = Room->FindFormatOf(*Tank);
+	const FText Name = Format && !Format->DisplayName.IsEmpty() ? Format->DisplayName : NameFromId(FormatId);
+	if (AAquariaPlayerController* Controller = Cast<AAquariaPlayerController>(GetOwningPlayerController()))
+	{
+		Controller->FocusTank(Tank);
+	}
+	// Bought but not running (the log says why): it stays bought, so say so rather than that it runs.
+	const FText Message = Tank->IsRunningInSimulation()
+		? FText::Format(LOCTEXT("BoughtTank", "The {0} is set up beside the room's aquariums and in view: filled, its new filter running. Its bacteria take some days to grow before fish go in; meanwhile install a heater and a light from the Equipment panel."), Name)
+		: FText::Format(LOCTEXT("BoughtTankNotRunning", "The {0} was bought and stands beside the room's aquariums, but it does not run: the log says why."), Name);
+	ShowFeedback(AquariaPriceView::WithPaid(Message, Format ? Format->PriceCoins : 0));
+	RefreshNow();
+	return true;
+}
+
+bool AAquariaHUD::ViewTank(const FGuid& TankId)
+{
+	const UAquariaRoomSubsystem* Room = GetRoom();
+	const TArray<AAquariaTankActor*> Tanks = Room ? Room->GetTanks() : TArray<AAquariaTankActor*>();
+	// The panel names tanks by their stable ids (AquariaRoomView::Gather).
+	AAquariaTankActor* const* Found = TankId.IsValid() ? Tanks.FindByPredicate([&TankId](const AAquariaTankActor* Tank) { return Tank->GetTankId() == TankId; }) : nullptr;
+	AAquariaPlayerController* Controller = Cast<AAquariaPlayerController>(GetOwningPlayerController());
+	if (!Found || !Controller || !Controller->FocusTank(*Found))
+	{
+		ShowFeedback(LOCTEXT("ViewTankGone", "That aquarium is not in the room any more."));
+		RefreshNow();
+		return false;
+	}
 	return true;
 }
 
@@ -2410,6 +2484,10 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	SpeciesInput.Filter = SpeciesFilter;
 	SpeciesInput.SelectedSpeciesId = SelectedSpecies;
 	State.Encyclopedia = AquariaEncyclopediaView::Build(SpeciesInput);
+	if (const UAquariaRoomSubsystem* Room = GetRoom(); Room && Simulation)
+	{
+		State.Room = AquariaRoomView::Build(AquariaRoomView::Gather(*Room, *Simulation, Tank));
+	}
 	State.Construction = AquariaConstructionView::Build(AquariaConstructionView::MakeInput(GetConstruction()));
 	return State;
 }

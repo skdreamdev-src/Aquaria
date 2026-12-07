@@ -6,6 +6,27 @@
 #include "AquariaTankState.h"
 
 /**
+ * A tank the player bought for the room (M23): which format it is and where it stands. Its state
+ * is saved with the other tanks'; its geometry and setup come from the format and the room's own
+ * tank, so a load spawns it again from these.
+ */
+struct AQUARIA_API FAquariaBoughtTank
+{
+	FGuid TankId;
+
+	/** Its format's id (a tank format catalog's, "tank.cube_60"). */
+	FName FormatId;
+
+	/** Its place in the room, 1..AquariaRoom::MaxBoughtTanks (the room's own tank stands at 0). */
+	int32 Slot = 0;
+
+	bool operator==(const FAquariaBoughtTank& Other) const
+	{
+		return TankId == Other.TankId && FormatId == Other.FormatId && Slot == Other.Slot;
+	}
+};
+
+/**
  * Everything a save holds: the persistent state of every tank in a world, keyed by stable ids,
  * and the clock settings. Built from the simulation by UAquariaSimulationSubsystem::CaptureSaveData
  * and written as JSON by AquariaSaveCodec; see Docs/TECHNICAL_ARCHITECTURE.md section 11 (Save).
@@ -13,7 +34,8 @@
  * Not saved: presentation (fish positions, food in the water, the camera, the UI and its water
  * history) and diagnostics (the last step report). The tank's geometry, filter model and
  * aquascape catalog come from the map and its data assets, not from the save; the aquascape
- * itself is saved (version 2 on), and so are its plants' growth (version 3 on).
+ * itself is saved (version 2 on), and so are its plants' growth (version 3 on). A bought tank's
+ * (version 16 on) come from its format, named in BoughtTanks.
  */
 struct AQUARIA_API FAquariaSaveData
 {
@@ -46,6 +68,9 @@ struct AQUARIA_API FAquariaSaveData
 	/** The objectives the player completed (version 14 on, M19). */
 	FAquariaProgressionState Progression;
 
+	/** The tanks the player bought for the room, by slot (version 16 on, M23). Each one's state is in Tanks. */
+	TArray<FAquariaBoughtTank> BoughtTanks;
+
 	const FAquariaTankState* FindTank(const FGuid& TankId) const
 	{
 		return Tanks.FindByPredicate([&TankId](const FAquariaTankState& Tank) { return Tank.TankId == TankId; });
@@ -72,7 +97,10 @@ struct AQUARIA_API FAquariaLoadReport
 	TArray<FGuid> AddedTanks;
 	/** Tanks of this world the save does not hold: left as they were. */
 	TArray<FGuid> KeptTanks;
-	/** Things worth telling the player or the log. */
+	/**
+	 * Things worth telling the player or the log. The tanks added and kept are not repeated here:
+	 * UAquariaSaveSubsystem tells of those, once the room has set up or taken away its bought tanks (M23).
+	 */
 	TArray<FString> Notes;
 	/** Why nothing was loaded (empty when the load worked). */
 	TArray<FString> Errors;

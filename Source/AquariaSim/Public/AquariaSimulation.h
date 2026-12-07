@@ -67,6 +67,13 @@ struct AQUARIASIM_API FAquariaSimulation
 	 */
 	EAquariaPurchaseResult Buy(const FAquariaCharge& Charge, TFunctionRef<bool()> Action);
 
+	/**
+	 * Buys a new tank (M23): registers NewTank and takes Charge (at the new tank's game time) only
+	 * if the funds cover it. The charge must be for the new tank (Charge.TankId == NewTank.TankId),
+	 * which must not be registered yet and must be a valid state. Refused tanks change nothing.
+	 */
+	EAquariaPurchaseResult BuyTank(const FAquariaCharge& Charge, FAquariaTankState&& NewTank);
+
 	/** Registers a tank. Returns false, and changes nothing, if its id is invalid or already registered. */
 	bool AddTank(FAquariaTankState&& Tank);
 

@@ -13,7 +13,8 @@ class UInputMappingContext;
  *
  * Mouse: right button + drag orbits, middle button + drag pans, wheel zooms.
  * Keys: WASD pan, Q/E orbit, F feed, P or Space pause, 1-4 simulation speed, Tab panels,
- * H hide UI, F5 save, F9 load (press twice), R reset view, F3 debug overlay, B construction mode.
+ * H hide UI, F5 save, F9 load (press twice), R reset view, F3 debug overlay, B construction mode,
+ * Page Down / Page Up the next / previous aquarium of the room (M23).
  * In construction mode: [ and ] (or , and .) turn, - and = (or the keypad's) size, the arrow
  * keys nudge, M moves the selected item, Delete or Backspace removes it, G toggles snapping,
  * Ctrl+Z undoes, Ctrl+Y redoes, Esc cancels (in the editor's Play mode Esc stops play: use the
@@ -86,6 +87,14 @@ struct AQUARIA_API FAquariaInputSet
 	/** F9: load the last save (a second press confirms). */
 	UPROPERTY()
 	TObjectPtr<UInputAction> QuickLoad;
+
+	/** Page Down: view the room's next aquarium (M23). */
+	UPROPERTY()
+	TObjectPtr<UInputAction> NextTank;
+
+	/** Page Up: view the room's previous aquarium. */
+	UPROPERTY()
+	TObjectPtr<UInputAction> PreviousTank;
 
 	/** Keys 1-4, one action per entry of AAquariaPlayerController::TimeScalePresets. */
 	UPROPERTY()

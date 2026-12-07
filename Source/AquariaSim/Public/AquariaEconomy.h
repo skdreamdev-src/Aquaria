@@ -178,12 +178,30 @@ namespace AquariaEconomy
 	/** The day's care from its tally: water x fish, less DeathPenaltyShare a death, 0..1. */
 	AQUARIASIM_API double GetCare(const FAquariaCareTally& Tally);
 
-	/** What a tally would pay at Reputation: DailyIncomeBase x care x the day's sampled share x the factor (a closed day rounds it to whole coins). */
+	/** What a tally would pay at Reputation: DailyIncomeBase x care x the day's stocked share x the factor (a closed day rounds it to whole coins). */
 	AQUARIASIM_API double GetIncome(const FAquariaCareTally& Tally, double Reputation);
 
 	/**
+	 * Whether a tank takes a share of the reputation's daily move (M23): it holds living fish, or
+	 * its day being tallied is scored. The host shares the move among these tanks only.
+	 */
+	AQUARIASIM_API bool SharesReputation(const FAquariaTankState& Tank);
+
+	/**
+	 * The weight each reputation move of Days carries when they close together (M23): the largest
+	 * stocked share of a day among them over the sum of their shares, with OtherSharingTanks (tanks
+	 * that share the reputation but whose days close in other steps) counted as a whole day each.
+	 * One tank moves the reputation by its own share; tanks kept together move it by their average
+	 * care weighted by stocked time, so a tank stocked for minutes barely counts. 1 when no day was
+	 * stocked.
+	 */
+	AQUARIASIM_API double GetReputationWeight(const TArray<FClosedDay>& Days, int32 OtherSharingTanks);
+
+	/**
 	 * Tallies the step of DtSeconds that just ended (the tank's clock is at its end), scoring the
-	 * tank as it is now with Deaths fish dead in the step. A tally of another day is closed first
+	 * tank as it is now with Deaths fish dead in the step. The step is scored only if the tank
+	 * now holds living fish, or fish died in it or earlier that day (M23: StockedSeconds); its
+	 * deaths count either way. A tally of another day is closed first
 	 * (with what it holds), and the step's day is closed when the step ends past midnight: each
 	 * closed day is added to OutClosed, with its income worked out at Reputation (its reputation
 	 * change is PayDay's).
@@ -193,8 +211,9 @@ namespace AquariaEconomy
 
 	/**
 	 * How far a closed day moves a reputation of Reputation: toward its care x MaxReputation by
-	 * ReputationDailyRate x its sampled share of a day x ReputationWeight (0..1: the host gives each
-	 * of N tanks 1/N, so the reputation follows their average care whatever their number).
+	 * ReputationDailyRate x its stocked share of a day x ReputationWeight (0..1: the host gives each
+	 * of N tanks that share the reputation 1/N, so it follows their average care whatever their
+	 * number). A day without fish (M23) moves it not at all.
 	 */
 	AQUARIASIM_API double GetReputationChange(double Reputation, const FAquariaCareDay& Day, double ReputationWeight = 1.0);
 
@@ -235,7 +254,8 @@ namespace AquariaEconomy
 	 * Checks a loaded tally against its tank's game time SimTimeSeconds: its day from 1 and not
 	 * after the tank's (an earlier one is a stale tally, closed at the next step), its seconds no
 	 * more than its day holds (15 h for day 1) and, on the tank's own day, than has passed of it,
-	 * its sums within its seconds, its deaths within 0..MaxDeathsPerDay.
+	 * its stocked seconds within them and its sums within its stocked seconds, its deaths within
+	 * 0..MaxDeathsPerDay.
 	 */
 	AQUARIASIM_API bool ValidateTally(const FAquariaCareTally& Tally, double SimTimeSeconds, const FString& Where, TArray<FString>& OutErrors);
 }

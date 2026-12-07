@@ -19,6 +19,8 @@
 #include "UI/AquariaEquipmentView.h"
 #include "UI/AquariaFinanceView.h"
 #include "UI/AquariaObjectivesView.h"
+#include "Data/AquariaTankFormatDefinition.h"
+#include "UI/AquariaRoomView.h"
 #include "UI/AquariaWearView.h"
 #include "UI/SAquariaHud.h"
 #include "Widgets/Input/SButton.h"
@@ -126,6 +128,8 @@ namespace AquariaHudTests
 			Callbacks.RehomeFish = [this](const FGuid& FishId) { Calls.Add(TEXT("rehome ") + FishId.ToString()); };
 			Callbacks.InstallEquipment = [this](EAquariaEquipmentKind Kind, FName ModelId) { Calls.Add(FString::Printf(TEXT("install %d %s"), static_cast<int32>(Kind), *ModelId.ToString())); };
 			Callbacks.RemoveEquipment = [this](const FGuid& EquipmentId) { Calls.Add(TEXT("remove part ") + EquipmentId.ToString()); };
+			Callbacks.ViewTank = [this](const FGuid& TankId) { Calls.Add(TEXT("view tank ") + TankId.ToString()); };
+			Callbacks.BuyTank = [this](FName FormatId) { Calls.Add(TEXT("buy tank ") + FormatId.ToString()); };
 			return Callbacks;
 		}
 
@@ -1032,6 +1036,7 @@ bool FAquariaHudFinanceTest::RunTest(const FString& Parameters)
 	First.TankId = FGuid(1, 2, 3, 4);
 	First.Day = 1;
 	First.SampledSeconds = 15.0 * AquariaUnits::SecondsPerHour;
+	First.StockedSeconds = First.SampledSeconds;
 	First.WaterScore = 1.0;
 	First.FishScore = 0.85;
 	First.Care = 0.85;
@@ -1044,6 +1049,7 @@ bool FAquariaHudFinanceTest::RunTest(const FString& Parameters)
 	Tank.SimTimeSeconds = AquariaUnits::DayEndSeconds(1) + 6.0 * AquariaUnits::SecondsPerHour;
 	Tank.Care.Day = 2;
 	Tank.Care.SampledSeconds = 6.0 * AquariaUnits::SecondsPerHour;
+	Tank.Care.StockedSeconds = Tank.Care.SampledSeconds;
 	Tank.Care.WaterScoreSeconds = Tank.Care.SampledSeconds;
 	Tank.Care.FishScoreSeconds = 0.9 * Tank.Care.SampledSeconds;
 	FAquariaFinanceViewInput Input;
@@ -1444,6 +1450,98 @@ bool FAquariaHudEquipmentInstallTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...which arms the heater's instead of the light's"), Hud->IsArmed(RemoveHeater) && !Hud->IsArmed(Remove)
 		&& FindButton(Hud, TEXT("Remove the light")).IsValid() && FindButton(Hud, TEXT("Confirm: Remove the heater?")).IsValid());
 	TestEqual(TEXT("...so its confirmation takes out the heater"), Click(TEXT("Confirm: Remove the heater?")), TEXT("remove part ") + HeaterId.ToString());
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHudTanksTest, "Aquaria.UI.Hud.TanksPanel", AquariaTest::Flags)
+
+bool FAquariaHudTanksTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaHudTests;
+	auto MakeFormat = [](FName FormatId, const TCHAR* Name, int32 Price)
+	{
+		TStrongObjectPtr<UAquariaTankFormatDefinition> Format(NewObject<UAquariaTankFormatDefinition>(GetTransientPackage(), NAME_None, RF_Transient));
+		Format->FormatId = FormatId;
+		Format->DisplayName = FText::FromString(Name);
+		Format->Description = FText::FromString(TEXT("A tank for the test."));
+		Format->PriceCoins = Price;
+		return Format;
+	};
+	const TStrongObjectPtr<UAquariaTankFormatDefinition> Cube = MakeFormat(TEXT("tank.test_cube"), TEXT("Test cube"), 100);
+	const TStrongObjectPtr<UAquariaTankFormatDefinition> Grand = MakeFormat(TEXT("tank.test_grand"), TEXT("Test grand"), 900);
+
+	FAquariaTankState Own;
+	FAquariaTankState Bought;
+	FAquariaRoomViewInput Input;
+	Input.bHasRoom = true;
+	Input.FreeSlots = 2;
+	FAquariaRoomViewInput::FTank& OwnEntry = Input.Tanks.AddDefaulted_GetRef();
+	OwnEntry.TankId = FGuid(1, 0, 0, 1);
+	OwnEntry.Name = FText::FromString(TEXT("Placed"));
+	OwnEntry.State = &Own;
+	FAquariaRoomViewInput::FTank& BoughtEntry = Input.Tanks.AddDefaulted_GetRef();
+	BoughtEntry.TankId = FGuid(1, 0, 0, 2);
+	BoughtEntry.Format = Cube.Get();
+	BoughtEntry.Geometry = Cube->Geometry;
+	BoughtEntry.State = &Bought;
+	BoughtEntry.Slot = 1;
+	Input.ViewedTankId = OwnEntry.TankId;
+	Input.Offers.Add({ Cube.Get(), EAquariaTankOffer::Available, FText::GetEmpty() });
+	Input.Offers.Add({ Grand.Get(), EAquariaTankOffer::CannotAfford, FText::FromString(TEXT("Test grand costs 900 coins: you have 400 coins.")) });
+
+	FAquariaHudState State;
+	State.bHasTank = true;
+	State.Room = AquariaRoomView::Build(Input);
+	FRecorder Recorder;
+	const TSharedRef<SAquariaHud> Hud = SNew(SAquariaHud, Recorder.MakeCallbacks()).ConfirmDelaySeconds(0.0);
+	Hud->SetState(State);
+	auto Click = [&](const FString& Label)
+	{
+		const TSharedPtr<SButton> Button = FindButton(Hud, Label);
+		if (!Button.IsValid())
+		{
+			AddError(FString::Printf(TEXT("No button \"%s\" is shown."), *Label));
+			return FString();
+		}
+		Recorder.Calls.Reset();
+		Button->SimulateClick();
+		return Recorder.Calls.IsEmpty() ? FString() : Recorder.Calls.Last();
+	};
+	const FString OpenTanks = FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::Tanks));
+	TArray<FString> Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The strip shows the aquarium in view, of how many"), AnyContains(Texts, TEXT("Placed · 1 of 2")));
+	TestEqual(TEXT("...which opens the Tanks panel"), Click(TEXT("Placed · 1 of 2")), OpenTanks);
+	TestEqual(TEXT("So does the toolbar's Tanks button"), Click(TEXT("Tanks")), OpenTanks);
+	TestFalse(TEXT("The panel is closed"), AnyContains(Texts, TEXT("Buy an aquarium")));
+
+	State.Panel = EAquariaHudPanel::Tanks;
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The panel counts the aquariums and the space left"), AnyContains(Texts, TEXT("2 aquariums in the room; space for 2 more.")));
+	TestTrue(TEXT("...lists the room's, the one in view marked"), AnyContains(Texts, TEXT("Placed")) && AnyContains(Texts, TEXT("Test cube")) && AnyContains(Texts, TEXT("In view")));
+	TestTrue(TEXT("...each with what it holds and where it stands"), AnyContains(Texts, TEXT("Empty: no fish or plants yet.")) && AnyContains(Texts, TEXT("The room's own aquarium."))
+		&& AnyContains(Texts, TEXT("it stands in place 1")));
+	TestTrue(TEXT("...and the aquariums it sells, with their prices"), AnyContains(Texts, TEXT("Buy an aquarium")) && AnyContains(Texts, TEXT("Buy · 100 coins"))
+		&& AnyContains(Texts, TEXT("Buy · 900 coins")));
+	TestTrue(TEXT("...why one cannot be bought"), AnyContains(Texts, TEXT("Test grand costs 900 coins: you have 400 coins.")));
+	TestTrue(TEXT("...and what to know"), AnyContains(Texts, TEXT("Good to know")) && AnyContains(Texts, TEXT("has no bacteria yet")));
+	const TSharedPtr<SButton> Dear = FindButton(Hud, TEXT("Buy · 900 coins"));
+	TestTrue(TEXT("The one the funds do not cover cannot be clicked"), Dear.IsValid() && !Dear->IsEnabled());
+
+	TestEqual(TEXT("View turns the camera to the other aquarium"), Click(TEXT("View")), TEXT("view tank ") + BoughtEntry.TankId.ToString());
+	TestEqual(TEXT("Buying asks first: the first click only arms it"), Click(TEXT("Buy · 100 coins")), FString());
+	TestTrue(TEXT("...its button asking for confirmation"), Hud->IsArmed(FAquariaHudAction::MakeBuyTank(TEXT("tank.test_cube"))));
+	TestEqual(TEXT("...and the confirmation buys it"), Click(TEXT("Confirm: Buy · 100 coins?")), FString(TEXT("buy tank tank.test_cube")));
+
+	// One aquarium and none to buy: no choice, so no chip.
+	FAquariaRoomViewInput Lone = Input;
+	Lone.Tanks.SetNum(1);
+	Lone.Offers.Reset();
+	State.Room = AquariaRoomView::Build(Lone);
+	State.Panel = EAquariaHudPanel::None;
+	Hud->SetState(State);
+	TestFalse(TEXT("A room with one aquarium and none to sell shows no tank chip"), AnyContains(Hud->CollectTexts(), TEXT("Placed")));
 	return true;
 }
 

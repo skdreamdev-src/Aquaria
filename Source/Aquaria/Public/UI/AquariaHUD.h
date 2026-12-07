@@ -9,6 +9,7 @@
 
 class AAquariaTankActor;
 class UAquariaConstructionComponent;
+class UAquariaRoomSubsystem;
 class UAquariaSpeciesDefinition;
 class UAquariaSimulationSubsystem;
 class UGameViewportClient;
@@ -48,7 +49,7 @@ public:
 	/** Opens a detail panel (None closes it). */
 	void OpenPanel(EAquariaHudPanel Panel);
 
-	/** Opens the next panel: none, water, filtration, equipment, fish, plants, algae, finance, goals, species, none. */
+	/** Opens the next panel: none, water, filtration, equipment, fish, plants, algae, finance, goals, species, tanks, none. */
 	void CyclePanel();
 
 	EAquariaHudPanel GetPanel() const { return Panel; }
@@ -95,6 +96,15 @@ public:
 	 * with no refund, and says what follows. Returns false, saying why, if nothing was taken out.
 	 */
 	bool RemoveEquipment(const FGuid& EquipmentId);
+
+	/**
+	 * Buys an aquarium of format FormatId from the room (M23; UAquariaRoomSubsystem::BuyTank), turns
+	 * the camera to it and says what comes next. Returns false, saying why, if none was bought.
+	 */
+	bool BuyTank(FName FormatId);
+
+	/** Turns the camera to the room's aquarium TankId (M23). Returns false, saying why, if it is not in the room. */
+	bool ViewTank(const FGuid& TankId);
 
 	/** Cleans or replaces a medium of the viewed tank's filter (a fresh one is paid for, M18). Returns false if nothing was done. */
 	bool CleanMedia(const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
@@ -238,6 +248,7 @@ protected:
 
 private:
 	UAquariaSimulationSubsystem* GetSimulation() const;
+	UAquariaRoomSubsystem* GetRoom() const;
 	/** The owning player controller's construction mode, or null. */
 	UAquariaConstructionComponent* GetConstruction() const;
 	void HandleConstructionMessage(const FText& Message);
@@ -300,6 +311,7 @@ private:
 	FDelegateHandle UIFedHandle;
 	FDelegateHandle UIClockHandle;
 	FDelegateHandle UIReplacedHandle;
+	FDelegateHandle RoomChangedHandle;
 	TWeakObjectPtr<UAquariaConstructionComponent> BoundConstruction;
 	FDelegateHandle ConstructionChangedHandle;
 	FDelegateHandle ConstructionMessageHandle;

@@ -7,6 +7,7 @@
 #include "AquariaStateValidation.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Room/AquariaRoomLayout.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -171,6 +172,7 @@ namespace AquariaSaveCodecImpl
 		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
 		Json->SetNumberField(TEXT("day"), Tally.Day);
 		Json->SetNumberField(TEXT("sampled_seconds"), Tally.SampledSeconds);
+		Json->SetNumberField(TEXT("stocked_seconds"), Tally.StockedSeconds);
 		Json->SetNumberField(TEXT("water_score_seconds"), Tally.WaterScoreSeconds);
 		Json->SetNumberField(TEXT("fish_score_seconds"), Tally.FishScoreSeconds);
 		Json->SetNumberField(TEXT("deaths"), Tally.Deaths);
@@ -183,6 +185,7 @@ namespace AquariaSaveCodecImpl
 		Json->SetStringField(TEXT("tank_id"), IdText(Day.TankId));
 		Json->SetNumberField(TEXT("day"), Day.Day);
 		Json->SetNumberField(TEXT("sampled_seconds"), Day.SampledSeconds);
+		Json->SetNumberField(TEXT("stocked_seconds"), Day.StockedSeconds);
 		Json->SetNumberField(TEXT("water_score"), Day.WaterScore);
 		Json->SetNumberField(TEXT("fish_score"), Day.FishScore);
 		Json->SetNumberField(TEXT("deaths"), Day.Deaths);
@@ -993,6 +996,7 @@ namespace AquariaSaveCodecImpl
 		{
 			Tank.Care.Day = Care.Integer(TEXT("day"));
 			Tank.Care.SampledSeconds = Care.Number(TEXT("sampled_seconds"));
+			Tank.Care.StockedSeconds = Care.Number(TEXT("stocked_seconds"));
 			Tank.Care.WaterScoreSeconds = Care.Number(TEXT("water_score_seconds"));
 			Tank.Care.FishScoreSeconds = Care.Number(TEXT("fish_score_seconds"));
 			Tank.Care.Deaths = Care.Integer(TEXT("deaths"));
@@ -1026,6 +1030,42 @@ namespace AquariaSaveCodecImpl
 		Tank.PlantLitterNMgN = In.Number(TEXT("plant_litter_n_mg_n"));
 		Tank.AlgaeFilmMg = In.Number(TEXT("algae_film_mg"));
 		Tank.AlgaeFilmNMgN = In.Number(TEXT("algae_film_n_mg_n"));
+	}
+
+	/**
+	 * The bought tanks (version 16, M23): each a tank of the save (its state is saved with the others),
+	 * of a format, in a slot 1..AquariaRoom::MaxBoughtTanks, no tank or slot twice. Whether the room
+	 * sells the format is checked when the save loads (UAquariaRoomSubsystem::CheckLoad).
+	 */
+	void CheckBoughtTanks(const FAquariaSaveData& Data, TArray<FString>& OutErrors)
+	{
+		TSet<FGuid> Ids;
+		TSet<int32> Slots;
+		for (int32 Index = 0; Index < Data.BoughtTanks.Num(); ++Index)
+		{
+			const FAquariaBoughtTank& Record = Data.BoughtTanks[Index];
+			const FString Where = FString::Printf(TEXT("bought_tanks[%d]"), Index);
+			if (!Record.TankId.IsValid() || !Data.FindTank(Record.TankId))
+			{
+				OutErrors.Add(FString::Printf(TEXT("%s: tank %s is not one of the save's tanks."), *Where, *Record.TankId.ToString()));
+			}
+			if (Record.FormatId.IsNone())
+			{
+				OutErrors.Add(FString::Printf(TEXT("%s: the format must be named."), *Where));
+			}
+			if (Record.Slot < 1 || Record.Slot > AquariaRoom::MaxBoughtTanks)
+			{
+				OutErrors.Add(FString::Printf(TEXT("%s: the slot must be within 1..%d (is %d)."), *Where, AquariaRoom::MaxBoughtTanks, Record.Slot));
+			}
+			bool bIdTwice = false;
+			Ids.Add(Record.TankId, &bIdTwice);
+			bool bSlotTwice = false;
+			Slots.Add(Record.Slot, &bSlotTwice);
+			if (bIdTwice || bSlotTwice)
+			{
+				OutErrors.Add(FString::Printf(TEXT("%s: %s."), *Where, bIdTwice ? TEXT("the tank is listed twice") : TEXT("another bought tank stands in its slot")));
+			}
+		}
 	}
 
 	/** Every id in the save must be unique across all tanks, not only within one. */
@@ -1514,6 +1554,46 @@ FAquariaSaveMigrator FAquariaSaveMigrator::MakeDefault()
 		(*Progression)->SetNumberField(TEXT("peak_reputation"), Peak);
 		return true;
 	} });
+	Steps.Add({ 15, TEXT("stocked time and bought tanks (version 15 saves scored every hour of a tank's day, with or without fish, and had only the map's tanks): each tank's day so far, and each day in the history, counts as stocked throughout, as it was scored, and no tank was bought."),
+		[](FJsonObject& Root, TArray<FString>& OutErrors)
+	{
+		// The version 15 sums were taken over every sampled second, so counting all of it as stocked keeps the scores as they were.
+		auto Stock = [](FJsonObject& Object)
+		{
+			double Sampled = 0.0;
+			Object.TryGetNumberField(TEXT("sampled_seconds"), Sampled);
+			Object.SetNumberField(TEXT("stocked_seconds"), Sampled);
+		};
+		const TArray<TSharedPtr<FJsonValue>>* Tanks = nullptr;
+		if (!Root.TryGetArrayField(TEXT("tanks"), Tanks))
+		{
+			OutErrors.Add(TEXT("tanks: is missing or not a list."));
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Tank : *Tanks)
+		{
+			const TSharedPtr<FJsonObject>* Care = nullptr;
+			if (Tank.IsValid() && Tank->Type == EJson::Object && Tank->AsObject()->TryGetObjectField(TEXT("care"), Care) && Care->IsValid())
+			{
+				Stock(**Care);
+			}
+		}
+		// No tank had been bought: version 15 had only the map's tanks.
+		Root.SetArrayField(TEXT("bought_tanks"), TArray<TSharedPtr<FJsonValue>>());
+		const TSharedPtr<FJsonObject>* Economy = nullptr;
+		const TArray<TSharedPtr<FJsonValue>>* History = nullptr;
+		if (Root.TryGetObjectField(TEXT("economy"), Economy) && Economy->IsValid() && (*Economy)->TryGetArrayField(TEXT("history"), History))
+		{
+			for (const TSharedPtr<FJsonValue>& Day : *History)
+			{
+				if (Day.IsValid() && Day->Type == EJson::Object)
+				{
+					Stock(*Day->AsObject());
+				}
+			}
+		}
+		return true;
+	} });
 	return FAquariaSaveMigrator(AquariaSave::CurrentSchemaVersion, MoveTemp(Steps));
 }
 
@@ -1613,6 +1693,16 @@ TSharedRef<FJsonObject> AquariaSaveCodec::ToJson(const FAquariaSaveData& Data)
 	Root->SetArrayField(TEXT("tanks"), MoveTemp(Tanks));
 	Root->SetObjectField(TEXT("economy"), WriteEconomy(Data.Economy));
 	Root->SetObjectField(TEXT("progression"), WriteProgression(Data.Progression));
+	TArray<TSharedPtr<FJsonValue>> Bought;
+	for (const FAquariaBoughtTank& Record : Data.BoughtTanks)
+	{
+		TSharedRef<FJsonObject> Item = MakeShared<FJsonObject>();
+		Item->SetStringField(TEXT("tank_id"), IdText(Record.TankId));
+		Item->SetStringField(TEXT("format"), Record.FormatId.ToString());
+		Item->SetNumberField(TEXT("slot"), Record.Slot);
+		Bought.Add(ObjectValue(Item));
+	}
+	Root->SetArrayField(TEXT("bought_tanks"), MoveTemp(Bought));
 	return Root;
 }
 
@@ -1689,6 +1779,7 @@ bool AquariaSaveCodec::FromJson(const FJsonObject& Root, FAquariaSaveData& OutDa
 			Day.TankId = Item.Id(TEXT("tank_id"));
 			Day.Day = Item.Integer(TEXT("day"));
 			Day.SampledSeconds = Item.Number(TEXT("sampled_seconds"));
+			Day.StockedSeconds = Item.Number(TEXT("stocked_seconds"));
 			Day.WaterScore = Item.Number(TEXT("water_score"));
 			Day.FishScore = Item.Number(TEXT("fish_score"));
 			Day.Deaths = Item.Integer(TEXT("deaths"));
@@ -1729,6 +1820,13 @@ bool AquariaSaveCodec::FromJson(const FJsonObject& Root, FAquariaSaveData& OutDa
 		});
 		OutData.Progression.PeakReputation = Progression.Number(TEXT("peak_reputation"));
 	});
+	In.Each(TEXT("bought_tanks"), [&OutData](const FReader& Item)
+	{
+		FAquariaBoughtTank& Record = OutData.BoughtTanks.AddDefaulted_GetRef();
+		Record.TankId = Item.Id(TEXT("tank_id"));
+		Record.FormatId = Item.Name(TEXT("format"));
+		Record.Slot = Item.Integer(TEXT("slot"));
+	});
 
 	if (OutErrors.Num() == ErrorsBefore)
 	{
@@ -1745,6 +1843,7 @@ bool AquariaSaveCodec::FromJson(const FJsonObject& Root, FAquariaSaveData& OutDa
 			}
 		}
 		CheckIdsUniqueAcrossTanks(OutData.Tanks, OutErrors);
+		CheckBoughtTanks(OutData, OutErrors);
 	}
 	return OutErrors.Num() == ErrorsBefore;
 }

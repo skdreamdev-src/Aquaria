@@ -7,6 +7,7 @@
 #include "Data/AquariaObjectiveDefinition.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
+#include "Data/AquariaTankFormatDefinition.h"
 #include "Tank/AquariaTankSetup.h"
 #include "UI/AquariaUIFormat.h"
 
@@ -147,6 +148,13 @@ TArray<FAquariaUnlockable> AquariaUnlockView::Gather(const FAquariaTankSetup& Se
 			{
 				Add(Each->ItemId, Each->DisplayName, Each->Unlock);
 			}
+		}
+	}
+	if (const UAquariaTankFormatCatalog* Formats = Setup.TankFormatCatalog)
+	{
+		for (const UAquariaTankFormatDefinition* Each : Formats->GetFormats())
+		{
+			Add(Each->FormatId, Each->DisplayName, Each->Unlock);
 		}
 	}
 	return Offers;

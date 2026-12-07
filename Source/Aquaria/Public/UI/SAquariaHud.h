@@ -14,6 +14,7 @@
 #include "UI/AquariaFishView.h"
 #include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaPlantView.h"
+#include "UI/AquariaRoomView.h"
 #include "UI/AquariaWaterView.h"
 
 class SBox;
@@ -34,7 +35,9 @@ enum class EAquariaHudPanel : uint8
 	/** The objectives: what is open, how far each has come, and what is done (M19). */
 	Goals,
 	/** The species encyclopedia: care facts, what unlocks each, and how each would suit this aquarium (M20). */
-	Species
+	Species,
+	/** The room's aquariums: viewing each, and buying more to set up beside them (M23). */
+	Tanks
 };
 
 /** Everything the HUD widget shows. Built by AAquariaHUD from simulation state on events. */
@@ -72,6 +75,8 @@ struct AQUARIA_API FAquariaHudState
 	FAquariaObjectivesView Objectives;
 	/** The species encyclopedia (the Species panel). */
 	FAquariaEncyclopediaView Encyclopedia;
+	/** The room's aquariums and the ones it sells (the tank chip and the Tanks panel, M23). */
+	FAquariaRoomView Room;
 	/** Construction mode's panels (bActive false outside it). */
 	FAquariaConstructionView Construction;
 
@@ -166,7 +171,11 @@ struct AQUARIA_API FAquariaHudAction
 		/** Buy and install a part of model DefinitionId, of kind EquipmentKind, in the aquarium in view, which has none of that kind (M22). */
 		InstallEquipment,
 		/** Take part EquipmentId (a heater, light, air pump or feeder) out of the aquarium in view (M22). */
-		RemoveEquipment
+		RemoveEquipment,
+		/** Turn the camera to the room's aquarium TankId (M23). */
+		ViewTank,
+		/** Buy an aquarium of format DefinitionId and set it up in the room (M23). */
+		BuyTank
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -203,6 +212,8 @@ struct AQUARIA_API FAquariaHudAction
 	int32 Count = 0;
 	/** The kind of part to install (InstallEquipment). */
 	EAquariaEquipmentKind EquipmentKind = EAquariaEquipmentKind::Filter;
+	/** The aquarium to view (ViewTank). */
+	FGuid TankId;
 	/** Destructive: the first request only asks for confirmation. */
 	bool bNeedsConfirmation = false;
 
@@ -251,6 +262,9 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeInstallEquipment(EAquariaEquipmentKind Kind, FName ModelId);
 	/** Taking a part out cannot be undone and refunds nothing, so it asks for confirmation. */
 	static FAquariaHudAction MakeRemoveEquipment(const FGuid& EquipmentId);
+	static FAquariaHudAction MakeViewTank(const FGuid& TankId);
+	/** An aquarium is the dearest purchase and is not refunded, so buying one asks for confirmation. */
+	static FAquariaHudAction MakeBuyTank(FName FormatId);
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -298,16 +312,18 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(const FGuid& /*FishId*/)> RehomeFish;
 	TFunction<void(EAquariaEquipmentKind, FName /*ModelId*/)> InstallEquipment;
 	TFunction<void(const FGuid& /*EquipmentId*/)> RemoveEquipment;
+	TFunction<void(const FGuid& /*TankId*/)> ViewTank;
+	TFunction<void(FName /*FormatId*/)> BuyTank;
 };
 
 /**
  * The game's UI over the aquarium, in Slate (no assets needed, so it builds and tests headless):
- *  - a compact status strip (top left): water, filter, fish and plant chips, and an algae chip
+ *  - a compact status strip (top left): the aquarium in view (M23), water, filter, fish and plant chips, and an algae chip
  *    and an equipment chip while they need attention, each opening its panel, then the clock and
  *    the tank light, and the coins chip (funds and reputation, opening the finance panel);
  *  - a toolbar (bottom): panels, construction, feeding, pause, speed, save, load and hide-UI;
  *  - one detail panel at a time on the right (water quality, filtration, equipment, fish, plants,
- *    algae, finance, goals or species), closed by default so the aquarium stays dominant;
+ *    algae, finance, goals, species or tanks), closed by default so the aquarium stays dominant;
  *  - in construction mode: the aquascape items on the left, the item in hand or selected on the
  *    right (unless a detail panel is open) and the construction toolbar in place of the toolbar;
  *  - a feedback line for the result of the last action.
@@ -392,6 +408,7 @@ private:
 	TSharedRef<SWidget> BuildFinancePanel();
 	TSharedRef<SWidget> BuildGoalsPanel();
 	TSharedRef<SWidget> BuildSpeciesPanel();
+	TSharedRef<SWidget> BuildTanksPanel();
 	TSharedRef<SWidget> BuildConstructionToolbar();
 	TSharedRef<SWidget> BuildItemPanel();
 	TSharedRef<SWidget> BuildPropertiesPanel();

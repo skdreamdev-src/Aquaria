@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "notes": "The tank formats the room sells (M23), in the order the Tanks panel lists them, and the format of the startup tank (tank_setup.json's format). Lengths in cm, tank-local frame as in tank_setup.json: X = depth, Y = width, Z = up; water_level_cm is measured from the inside floor, so the water above the substrate is water_level_cm - substrate_depth_cm. starter_filter is the filter a bought tank comes with (a filter_models.json id): new, its bacteria unseeded, so the tank must cycle before fish go in; it must fit the format and be rated for its water. A bought tank comes with no heater, light, air pump or feeder (the Equipment panel sells them), no fish and no aquascape. price_coins is what the tank costs with its filter; unlock is when the room offers it. Every tank earns the same daily pay whatever its size: prices and pay are balancing placeholders. Applied by Scripts/Editor/ImportContent.py.",
+  "catalog_asset_name": "DA_TankFormatCatalog",
+  "formats": [
+    {
+      "id": "tank.nano_45",
+      "asset_name": "DA_Tank_Nano45",
+      "display_name": "Nano 45",
+      "data_status": "placeholder",
+      "description": "A small rimless tank of about 36 litres for a desk or a shelf: a few small fish, shrimp-sized plants and a single stone or root.",
+      "care_notes": "Small water changes fast: its temperature follows the room, its waste builds up quickly and one dead fish fouls it within a day. Stock it lightly, feed sparingly and test the water often.",
+      "geometry": {
+        "interior_width_cm": 45.0,
+        "interior_depth_cm": 30.0,
+        "interior_height_cm": 32.0,
+        "water_level_cm": 30.0,
+        "substrate_depth_cm": 3.0,
+        "glass_thickness_cm": 0.6,
+        "stand_height_cm": 75.0
+      },
+      "starter_filter": "filter.internal_compact",
+      "price_coins": 90,
+      "unlock": { "min_reputation": 0, "objectives": [] }
+    },
+    {
+      "id": "tank.cube_60",
+      "asset_name": "DA_Tank_Cube60",
+      "display_name": "Cube 60",
+      "data_status": "placeholder",
+      "description": "A compact tank of about 70 litres, deep enough for a planted hillside behind a small school of fish.",
+      "care_notes": "Room for a school of small fish and a few bottom dwellers. Its water is steadier than a nano's, but it still warms and cools with the room without a heater.",
+      "geometry": {
+        "interior_width_cm": 60.0,
+        "interior_depth_cm": 35.0,
+        "interior_height_cm": 40.0,
+        "water_level_cm": 37.0,
+        "substrate_depth_cm": 4.0,
+        "glass_thickness_cm": 0.8,
+        "stand_height_cm": 75.0
+      },
+      "starter_filter": "filter.internal_compact",
+      "price_coins": 160,
+      "unlock": { "min_reputation": 25, "objectives": [] }
+    },
+    {
+      "id": "tank.classic_100",
+      "asset_name": "DA_Tank_Classic100",
+      "display_name": "Classic 100",
+      "data_status": "placeholder",
+      "description": "A one-metre community tank of about 150 litres, with its canister filter in the stand below.",
+      "care_notes": "Large enough for a mixed community and a full aquascape. More water dilutes mistakes, so its chemistry moves slowly: still test it weekly, and change a quarter of the water when nitrate climbs.",
+      "geometry": {
+        "interior_width_cm": 100.0,
+        "interior_depth_cm": 40.0,
+        "interior_height_cm": 45.0,
+        "water_level_cm": 42.0,
+        "substrate_depth_cm": 5.0,
+        "glass_thickness_cm": 1.0,
+        "stand_height_cm": 80.0
+      },
+      "starter_filter": "filter.compact_canister",
+      "price_coins": 300,
+      "unlock": { "min_reputation": 35, "objectives": [] }
+    },
+    {
+      "id": "tank.classic_120",
+      "asset_name": "DA_Tank_Classic120",
+      "display_name": "Classic 120",
+      "data_status": "placeholder",
+      "description": "A 120 cm show tank of about 230 litres, with its canister filter in the stand below: the size of the first aquarium.",
+      "care_notes": "The steadiest water of the room: room for larger fish, a big school and a deep aquascape. Its canister is rated for it with little to spare, so keep its sponge clean.",
+      "geometry": {
+        "interior_width_cm": 120.0,
+        "interior_depth_cm": 45.0,
+        "interior_height_cm": 50.0,
+        "water_level_cm": 47.0,
+        "substrate_depth_cm": 5.0,
+        "glass_thickness_cm": 1.0,
+        "stand_height_cm": 80.0
+      },
+      "starter_filter": "filter.compact_canister",
+      "price_coins": 420,
+      "unlock": { "min_reputation": 50, "objectives": [] }
+    }
+  ]
+}

@@ -2549,6 +2549,8 @@ bool FAquariaHudPanelsTest::RunTest(const FString& Parameters)
 	Controller->CyclePanel();
 	TestTrue(TEXT("...then species (M20)"), Hud->GetPanel() == EAquariaHudPanel::Species);
 	Controller->CyclePanel();
+	TestTrue(TEXT("...then tanks (M23)"), Hud->GetPanel() == EAquariaHudPanel::Tanks);
+	Controller->CyclePanel();
 	TestTrue(TEXT("...then none"), Hud->GetPanel() == EAquariaHudPanel::None);
 	Controller->ToggleUI();
 	TestTrue(TEXT("H hides the UI"), Hud->IsUIHidden() && Hud->GetHudState().bHidden);

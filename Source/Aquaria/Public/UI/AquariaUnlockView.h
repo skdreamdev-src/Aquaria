@@ -48,7 +48,8 @@ namespace AquariaUnlockView
 	/**
 	 * Every offer of a tank's setup that asks for something (free ones are left out), each once:
 	 * the species catalog's species, then the equipment catalog's filters, heaters, lights, air pumps
-	 * and feeders, the media catalog's media and the aquascape catalog's items.
+	 * and feeders, the media catalog's media, the aquascape catalog's items and the tank format
+	 * catalog's formats (M23).
 	 */
 	AQUARIA_API TArray<FAquariaUnlockable> Gather(const FAquariaTankSetup& Setup);
 

@@ -53,6 +53,20 @@ public:
 	/** The tank the camera looks at, or null. */
 	AAquariaTankActor* GetFocusedTank() const;
 
+	/**
+	 * Turns the camera to Tank (M23: the room's aquariums), leaving construction mode first if it
+	 * runs in another tank, and refreshes the UI, which shows the tank in view. Returns false if
+	 * there is no camera or Tank is not valid.
+	 */
+	bool FocusTank(AAquariaTankActor* Tank);
+
+	/**
+	 * Views the room's next aquarium (Direction > 0, Page Down) or its previous one (Page Up), in
+	 * the room's order (its own, then the bought ones by place), wrapping around. Returns false if
+	 * the room has fewer than two.
+	 */
+	bool CycleTank(int32 Direction);
+
 	/** Feeds the focused tank one portion. Returns false if there is no running tank. */
 	bool FeedFocusedTank();
 
@@ -105,9 +119,14 @@ public:
 protected:
 	virtual void SetupInputComponent() override;
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
 	UAquariaSimulationSubsystem* GetSimulationSubsystem() const;
+	/** A load can take the tank in view away (M23): the camera then turns to the room's own. */
+	void HandleRoomChanged();
+	void HandleNextTank();
+	void HandlePreviousTank();
 
 	void HandleOrbitDrag(const FInputActionValue& Value);
 	void HandlePanDrag(const FInputActionValue& Value);
@@ -135,4 +154,6 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Construction")
 	TObjectPtr<UAquariaConstructionComponent> Construction;
+
+	FDelegateHandle RoomChangedHandle;
 };

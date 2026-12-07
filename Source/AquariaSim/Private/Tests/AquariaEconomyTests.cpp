@@ -18,12 +18,13 @@ namespace AquariaEconomyTest
 	/** Game time at which the first day ends: the game starts at 09:00, so 15 h in. */
 	inline constexpr double FirstMidnight = 15.0 * Hour;
 
-	/** A tally of a whole day with these average scores. */
+	/** A tally of a whole day with these average scores, with fish throughout. */
 	FAquariaCareTally MakeTally(double Water, double Fish, int32 Deaths = 0, double Seconds = Day, int32 DayNumber = 1)
 	{
 		FAquariaCareTally Tally;
 		Tally.Day = DayNumber;
 		Tally.SampledSeconds = Seconds;
+		Tally.StockedSeconds = Seconds;
 		Tally.WaterScoreSeconds = Water * Seconds;
 		Tally.FishScoreSeconds = Fish * Seconds;
 		Tally.Deaths = Deaths;
@@ -37,6 +38,7 @@ namespace AquariaEconomyTest
 		Result.TankId = FGuid::NewGuid();
 		Result.Day = DayNumber;
 		Result.SampledSeconds = Seconds;
+		Result.StockedSeconds = Seconds;
 		Result.WaterScore = 1.0;
 		Result.FishScore = Care;
 		Result.Care = Care;
@@ -396,6 +398,19 @@ bool FAquariaEconomyValidationTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("More than 15 h on day 1"), Valid(MakeTally(1.0, 1.0, 0, Day, 1), Noon3));
 	TestFalse(TEXT("More than a day sampled"), Valid(MakeTally(1.0, 1.0, 0, Day + 1.0, 2), Noon3));
 	TestFalse(TEXT("Scores over 1 a second"), Valid(MakeTally(1.5, 1.0, 0, 100.0, 3), Noon3));
+	{
+		FAquariaCareTally Overstocked = MakeTally(1.0, 1.0, 0, 2.0 * Hour, 3);
+		Overstocked.StockedSeconds = 3.0 * Hour;
+		TestFalse(TEXT("More stocked time than sampled (M23)"), Valid(Overstocked, Noon3));
+		FAquariaCareTally Unstocked = MakeTally(1.0, 1.0, 0, 2.0 * Hour, 3);
+		Unstocked.StockedSeconds = Hour;
+		TestFalse(TEXT("Scores summed over more than the stocked time"), Valid(Unstocked, Noon3));
+		FAquariaCareTally Empty = MakeTally(0.0, 0.0, 0, 2.0 * Hour, 3);
+		Empty.StockedSeconds = 0.0;
+		Errors.Reset();
+		TestTrue(TEXT("A day so far without fish is valid"), Valid(Empty, Noon3) && Errors.IsEmpty());
+	}
+	Refuses(TEXT("A day with more stocked time than it had"), [](FAquariaEconomyState& E) { E.History[0].StockedSeconds = E.History[0].SampledSeconds + 1.0; });
 	TestFalse(TEXT("Negative deaths"), Valid(MakeTally(1.0, 1.0, -1, Day, 2), Noon3));
 	TestFalse(TEXT("Deaths past the bound"), Valid(MakeTally(1.0, 1.0, AquariaEconomy::MaxDeathsPerDay + 1, Day, 2), Noon3));
 	TestFalse(TEXT("Broken seconds"), Valid(MakeTally(1.0, 1.0, 0, NaN, 2), Noon3));
@@ -447,14 +462,13 @@ bool FAquariaEconomyHostTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The empty tank (no fish) earned nothing"), EmptyDay->Income, 0.0, 0.0);
 	TestEqual(TEXT("The funds hold the income"), Simulation.Economy.Funds, AquariaEconomy::StartingFunds + KeptDay->Income, 1e-9);
 	TestEqual(TEXT("Both days are recorded as transactions"), Simulation.Economy.Transactions.Num(), 2);
-	// Both days are paid together: each at the reputation before either, which each moves by half a
-	// day's move from where it stood.
-	double ExpectedReputation = AquariaEconomy::StartingReputation;
-	for (const FAquariaCareDay& Closed : Simulation.Economy.History)
-	{
-		ExpectedReputation += (Closed.Care * 100.0 - AquariaEconomy::StartingReputation) * 0.15 * 0.625 * 0.5;
-	}
-	TestEqual(TEXT("The reputation follows the tanks' average care"), Simulation.Economy.Reputation, ExpectedReputation, 1e-9);
+	// Both days are paid together, each at the reputation before either. The empty tank held no fish
+	// all day, so it was not scored and takes no share of the move (M23): the kept tank's day moves
+	// the reputation by a whole day's move (of the 15 h it had) from where it stood.
+	TestTrue(TEXT("The kept tank's day had fish throughout"), KeptDay->StockedSeconds == KeptDay->SampledSeconds && KeptDay->StockedSeconds > 0.0);
+	TestTrue(TEXT("The empty tank's day had none, and was not scored"), EmptyDay->StockedSeconds == 0.0 && EmptyDay->Care == 0.0 && EmptyDay->WaterScore == 0.0);
+	const double ExpectedReputation = AquariaEconomy::StartingReputation + (KeptDay->Care * 100.0 - AquariaEconomy::StartingReputation) * 0.15 * 0.625;
+	TestEqual(TEXT("The reputation follows the stocked tank's care alone"), Simulation.Economy.Reputation, ExpectedReputation, 1e-9);
 	TestTrue(TEXT("Both days were paid at the starting reputation, whichever tank came first"),
 		KeptDay->ReputationFactor == 0.7 && EmptyDay->ReputationFactor == 0.7);
 	TestEqual(TEXT("The kept tank's pay is its care at that reputation"), KeptDay->Income, FMath::RoundHalfFromZero(60.0 * KeptDay->Care * 0.625 * 0.7), 0.0);
@@ -626,6 +640,213 @@ bool FAquariaEconomyBuyTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("A free action is done with no coins"), Simulation.Buy(Free, [&Runs]() { ++Runs; return true; }) == EAquariaPurchaseResult::Done);
 	TestEqual(TEXT("...and runs"), Runs, 3);
 	TestTrue(TEXT("...and records nothing"), Simulation.Economy.Transactions.Num() == 1 && Simulation.Economy.Funds == 0.0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEconomyStockedTimeTest, "Aquaria.Sim.Economy.StockedTime", AquariaSimTest::Flags)
+
+bool FAquariaEconomyStockedTimeTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaEconomyTest;
+	// A new tank cycling empty (M23): its hours are sampled, not scored.
+	FAquariaTankState Tank = MakeTankWithFilter();
+	SetMaturity(Tank, 1.0, 1.0);
+	TArray<FAquariaCareDay> Closed;
+	Tally(Tank, 6.0 * Hour, Closed); // 09:00 to 15:00
+	TestEqual(TEXT("An empty tank's hours are sampled"), Tank.Care.SampledSeconds, 6.0 * Hour, 1e-9);
+	TestTrue(TEXT("...but not scored"), Tank.Care.StockedSeconds == 0.0 && Tank.Care.WaterScoreSeconds == 0.0 && Tank.Care.FishScoreSeconds == 0.0 && !Tank.Care.IsStocked());
+	TestFalse(TEXT("...so it takes no share of the reputation"), AquariaEconomy::SharesReputation(Tank));
+	TestEqual(TEXT("...and would pay nothing"), AquariaEconomy::GetIncome(Tank.Care, 50.0), 0.0, 0.0);
+
+	// Stocked at 15:00: the rest of the day is scored.
+	AddFishSchool(Tank, 4, 1.0, 0.5);
+	TestTrue(TEXT("A tank with fish shares the reputation"), AquariaEconomy::SharesReputation(Tank));
+	Tally(Tank, 3.0 * Hour, Closed); // to 18:00
+	TestEqual(TEXT("The hours with fish are scored"), Tank.Care.StockedSeconds, 3.0 * Hour, 1e-9);
+	TestEqual(TEXT("...and the water's score is theirs alone (Good water, the filter mature)"), Tank.Care.GetWaterScore(), 1.0, 1e-9);
+	Tally(Tank, 6.0 * Hour, Closed); // to midnight, which closes day 1
+	if (TestEqual(TEXT("The day closes at midnight"), Closed.Num(), 1))
+	{
+		const FAquariaCareDay& Closed1 = Closed[0];
+		TestEqual(TEXT("...sampled from 09:00"), Closed1.SampledSeconds, FirstMidnight, 1e-6);
+		TestEqual(TEXT("...stocked from 15:00"), Closed1.StockedSeconds, 9.0 * Hour, 1e-6);
+		TestTrue(TEXT("...scored as kept"), Closed1.Care > 0.0);
+		TestEqual(TEXT("...paid for the stocked share of the day"), Closed1.Income,
+			FMath::RoundHalfFromZero(60.0 * Closed1.Care * (9.0 / 24.0) * AquariaEconomy::GetReputationFactor(AquariaEconomy::StartingReputation)), 0.0);
+		TestEqual(TEXT("...and moving the reputation by that share"), AquariaEconomy::GetReputationChange(20.0, Closed1), (Closed1.Care * 100.0 - 20.0) * 0.15 * (9.0 / 24.0), 1e-9);
+	}
+	FAquariaCareDay Unstocked = MakeDay(2, 0.0, 0.0);
+	Unstocked.StockedSeconds = 0.0;
+	TestEqual(TEXT("A day without fish leaves the reputation alone"), AquariaEconomy::GetReputationChange(60.0, Unstocked), 0.0, 0.0);
+
+	// The fish gone during a day: the tank shares the reputation until that day closes, and not after.
+	Closed.Reset();
+	Tally(Tank, Hour, Closed);
+	Tank.Fish.Reset();
+	TestTrue(TEXT("A tank emptied during a day it held fish still shares that day"), AquariaEconomy::SharesReputation(Tank));
+	Tally(Tank, 2.0 * Hour, Closed);
+	TestEqual(TEXT("...its empty hours unscored"), Tank.Care.StockedSeconds, Hour, 1e-9);
+	Tally(Tank, Day, Closed);
+	TestTrue(TEXT("Once that day closes, it shares no more"), Closed.Num() == 1 && !AquariaEconomy::SharesReputation(Tank));
+
+	// The fish all dead during a day (now 03:00 on day 3): that day is scored to its end, at 0, and the next is not.
+	Closed.Reset();
+	AddFishSchool(Tank, 4, 1.0, 0.5);
+	Tally(Tank, Hour, Closed); // to 04:00, kept
+	Tank.Fish.Reset();
+	Tally(Tank, Hour, Closed, 4); // all four die by 05:00
+	TestEqual(TEXT("The step the fish die in is scored"), Tank.Care.StockedSeconds, 2.0 * Hour, 1e-9);
+	Tally(Tank, Hour, Closed);
+	TestTrue(TEXT("...and so is the empty tank's time after it that day"), FMath::IsNearlyEqual(Tank.Care.StockedSeconds, 3.0 * Hour, 1e-9) && AquariaEconomy::SharesReputation(Tank));
+	Tally(Tank, 18.0 * Hour, Closed); // to midnight
+	if (TestEqual(TEXT("The day closes"), Closed.Num(), 1))
+	{
+		TestEqual(TEXT("...scored from 03:00, when the fish went in, to midnight"), Closed[0].StockedSeconds, 21.0 * Hour, 1e-6);
+		TestEqual(TEXT("...at no care: losing every fish is not cheaper than keeping them badly"), Closed[0].Care, 0.0, 0.0);
+		TestEqual(TEXT("...so the reputation falls by most of a day's move"), AquariaEconomy::GetReputationChange(60.0, Closed[0]), -60.0 * 0.15 * (21.0 / 24.0), 1e-9);
+	}
+	Tally(Tank, Hour, Closed);
+	TestTrue(TEXT("The next day, still empty, is not scored"), !Tank.Care.IsStocked() && !AquariaEconomy::SharesReputation(Tank));
+
+	// The days closing together share one day's move by their stocked time.
+	auto ClosedDay = [](double StockedHours)
+	{
+		AquariaEconomy::FClosedDay Closing;
+		Closing.Day.StockedSeconds = StockedHours * Hour;
+		return Closing;
+	};
+	TestEqual(TEXT("One tank moves the reputation by its own share"), AquariaEconomy::GetReputationWeight({ ClosedDay(15.0) }, 0), 1.0, 1e-12);
+	TestEqual(TEXT("Two kept all day share it equally"), AquariaEconomy::GetReputationWeight({ ClosedDay(24.0), ClosedDay(24.0) }, 0), 0.5, 1e-12);
+	TestEqual(TEXT("...as do two with the same first day"), AquariaEconomy::GetReputationWeight({ ClosedDay(15.0), ClosedDay(15.0) }, 0), 0.5, 1e-12);
+	TestEqual(TEXT("A tank stocked for two minutes barely counts"), AquariaEconomy::GetReputationWeight({ ClosedDay(24.0), ClosedDay(2.0 / 60.0) }, 0), 24.0 / (24.0 + 2.0 / 60.0), 1e-12);
+	TestEqual(TEXT("...one kept half the day counts by half"), AquariaEconomy::GetReputationWeight({ ClosedDay(24.0), ClosedDay(12.0) }, 0), 24.0 / 36.0, 1e-12);
+	TestEqual(TEXT("An empty tank's day counts for nothing"), AquariaEconomy::GetReputationWeight({ ClosedDay(24.0), ClosedDay(0.0) }, 0), 1.0, 1e-12);
+	TestEqual(TEXT("A stocked tank whose day closes in another step counts as a whole day"), AquariaEconomy::GetReputationWeight({ ClosedDay(24.0) }, 1), 0.5, 1e-12);
+	TestEqual(TEXT("No stocked day: nothing to share"), AquariaEconomy::GetReputationWeight({ ClosedDay(0.0) }, 0), 1.0, 0.0);
+
+	// The host: a stocked tank and an empty one; then both stocked.
+	FAquariaSimulation Simulation;
+	FAquariaTankState Kept = MakeTankWithFilter();
+	SetMaturity(Kept, 1.0, 1.0);
+	AddFishSchool(Kept, 4, 1.0, 0.5);
+	FAquariaTankState Second = Kept;
+	Second.TankId = FGuid::NewGuid();
+	for (FAquariaFishState& Fish : Second.Fish)
+	{
+		Fish.FishId = FGuid::NewGuid();
+	}
+	for (FAquariaFilterState& Filter : Second.Filters)
+	{
+		Filter.FilterId = FGuid::NewGuid();
+		for (FAquariaMediaSlotState& Slot : Filter.MediaSlots)
+		{
+			Slot.SlotId = FGuid::NewGuid();
+		}
+	}
+	for (FAquariaLightState& Light : Second.Lights)
+	{
+		Light.LightId = FGuid::NewGuid();
+	}
+	Simulation.AddTank(MoveTemp(Kept));
+	Simulation.AddTank(MoveTemp(Second));
+	const int32 StepsToMidnight = FMath::RoundToInt32(FirstMidnight / Simulation.Clock.StepSeconds);
+	Simulation.RunSteps(StepsToMidnight);
+	if (TestEqual(TEXT("Two stocked tanks close a day each"), Simulation.Economy.History.Num(), 2))
+	{
+		double Expected = AquariaEconomy::StartingReputation;
+		for (const FAquariaCareDay& Paid : Simulation.Economy.History)
+		{
+			Expected += (Paid.Care * 100.0 - AquariaEconomy::StartingReputation) * 0.15 * 0.625 * 0.5;
+		}
+		TestEqual(TEXT("...each moving the reputation by half a day's move"), Simulation.Economy.Reputation, Expected, 1e-9);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEconomyBuyTankTest, "Aquaria.Sim.Economy.BuyTank", AquariaSimTest::Flags)
+
+bool FAquariaEconomyBuyTankTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaEconomyTest;
+	AddExpectedMessagePlain(TEXT("StartAt:"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+	AddExpectedMessagePlain(TEXT("BuyTank: the charge is for tank"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("is already registered."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("is not a valid state; nothing was bought."), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("BuyTank:"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 0);
+
+	// The room's tank has run into its second day: 26 h from 09:00 is 11:00 on day 2.
+	FAquariaSimulation Simulation;
+	FAquariaTankState Room = MakeTankWithFilter();
+	const FGuid RoomId = Room.TankId;
+	TestTrue(TEXT("The room's tank is added"), Simulation.AddTank(MoveTemp(Room)));
+	Simulation.RunSteps(FMath::RoundToInt32(26.0 * Hour / StepSeconds));
+	const double Now = Simulation.FindTank(RoomId)->SimTimeSeconds;
+	TestEqual(TEXT("The room's tank is at 26 h"), Now, 26.0 * Hour, 1e-6);
+
+	// A tank built from scratch starts at the room's time, with everything it holds.
+	FAquariaTankState New = MakeTankWithFilter();
+	TestFalse(TEXT("A negative time is refused"), FAquariaTankSimulator::StartAt(New, -1.0));
+	TestFalse(TEXT("...as is one that is not finite"), FAquariaTankSimulator::StartAt(New, std::numeric_limits<double>::quiet_NaN()));
+	TestEqual(TEXT("...changing nothing"), New.SimTimeSeconds, 0.0, 0.0);
+	TestTrue(TEXT("StartAt moves the tank to the room's time"), FAquariaTankSimulator::StartAt(New, Now));
+	TestEqual(TEXT("...its clock"), New.SimTimeSeconds, Now, 0.0);
+	TestTrue(TEXT("...its media, installed then"), !New.Filters.IsEmpty() && !New.Filters[0].MediaSlots.IsEmpty()
+		&& New.Filters[0].MediaSlots.ContainsByPredicate([Now](const FAquariaMediaSlotState& Slot) { return Slot.InstalledAtSimSeconds == Now; }));
+	TestTrue(TEXT("...its light, installed then"), New.Lights.Num() == 1 && New.Lights[0].InstalledAtSimSeconds == Now);
+	TestEqual(TEXT("...and its care tally opened on day 2"), New.Care.Day, 2);
+	TestTrue(TEXT("...with nothing tallied"), New.Care.SampledSeconds == 0.0 && New.Care.StockedSeconds == 0.0);
+	TArray<FString> Errors;
+	TestTrue(TEXT("...a valid state"), AquariaStateValidation::ValidateTank(New, Errors));
+	const FGuid NewId = New.TankId;
+
+	FAquariaCharge Charge;
+	Charge.Coins = 150.0;
+	Charge.Kind = EAquariaTransactionKind::Purchase;
+	Charge.Label = TEXT("Cube 60");
+	Charge.TankId = NewId;
+	Simulation.Economy.Funds = 100.0;
+	// The room tank's first midnight (15 h) paid its day, which is recorded too.
+	const int32 Recorded = Simulation.Economy.Transactions.Num();
+	TestTrue(TEXT("A tank the funds do not cover is refused"), Simulation.BuyTank(Charge, CopyTemp(New)) == EAquariaPurchaseResult::CannotAfford);
+	TestFalse(TEXT("...and not registered"), Simulation.ContainsTank(NewId));
+	FAquariaCharge Mismatched = Charge;
+	Mismatched.TankId = FGuid::NewGuid();
+	Simulation.Economy.Funds = 200.0;
+	TestTrue(TEXT("A charge for another tank is refused"), Simulation.BuyTank(Mismatched, CopyTemp(New)) == EAquariaPurchaseResult::Failed);
+	FAquariaCharge ForRoom = Charge;
+	ForRoom.TankId = RoomId;
+	FAquariaTankState Again = *Simulation.FindTank(RoomId);
+	TestTrue(TEXT("A tank already registered cannot be bought again"), Simulation.BuyTank(ForRoom, MoveTemp(Again)) == EAquariaPurchaseResult::Failed);
+	FAquariaTankState Broken = New;
+	Broken.Water.VolumeL = -1.0;
+	TestTrue(TEXT("An invalid state is refused"), Simulation.BuyTank(Charge, MoveTemp(Broken)) == EAquariaPurchaseResult::Failed);
+	TestTrue(TEXT("...all without paying"), Simulation.Economy.Funds == 200.0 && Simulation.Economy.Transactions.Num() == Recorded && Simulation.GetTankCount() == 1);
+
+	TestTrue(TEXT("An affordable tank is bought"), Simulation.BuyTank(Charge, MoveTemp(New)) == EAquariaPurchaseResult::Done);
+	TestTrue(TEXT("...registered"), Simulation.ContainsTank(NewId) && Simulation.GetTankCount() == 2);
+	TestEqual(TEXT("...and paid"), Simulation.Economy.Funds, 50.0, 0.0);
+	if (TestEqual(TEXT("...with its record"), Simulation.Economy.Transactions.Num(), Recorded + 1))
+	{
+		const FAquariaTransaction& Paid = Simulation.Economy.Transactions.Last();
+		TestTrue(TEXT("...for the new tank, at the room's time, on day 2"), Paid.TankId == NewId && Paid.SimSeconds == Now && Paid.Day == 2 && Paid.Label == TEXT("Cube 60"));
+	}
+
+	// Both run in step; the new tank's first day holds only the hours since it was bought, unstocked.
+	Simulation.RunSteps(FMath::RoundToInt32(13.0 * Hour / StepSeconds) + 1);
+	const FAquariaTankState* RoomAfter = Simulation.FindTank(RoomId);
+	const FAquariaTankState* NewAfter = Simulation.FindTank(NewId);
+	if (TestTrue(TEXT("Both tanks run"), RoomAfter && NewAfter))
+	{
+		TestEqual(TEXT("...in step"), NewAfter->SimTimeSeconds, RoomAfter->SimTimeSeconds, 1e-6);
+		const FAquariaCareDay* First = Simulation.Economy.History.FindByPredicate([NewId](const FAquariaCareDay& Closed) { return Closed.TankId == NewId; });
+		if (TestNotNull(TEXT("The new tank's first day closed at midnight"), First))
+		{
+			TestEqual(TEXT("...day 2"), First->Day, 2);
+			TestEqual(TEXT("...holding the 13 h from its purchase to midnight"), First->SampledSeconds, 13.0 * Hour, 1e-6);
+			TestEqual(TEXT("...none of them stocked, so it earned nothing"), First->StockedSeconds, 0.0, 0.0);
+			TestEqual(TEXT("...and was paid nothing"), First->Income, 0.0, 0.0);
+		}
+	}
 	return true;
 }
 

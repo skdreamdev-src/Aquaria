@@ -2,6 +2,7 @@
 
 #include "Aquaria.h"
 #include "Engine/World.h"
+#include "Room/AquariaRoomSubsystem.h"
 #include "Save/AquariaSaveCodec.h"
 #include "Save/AquariaSaveStorage.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
@@ -40,7 +41,12 @@ bool UAquariaSaveSubsystem::SaveGame(const FString& Slot, FAquariaSaveResult& Ou
 		return false;
 	}
 
-	const FAquariaSaveData Data = Simulation->CaptureSaveData();
+	FAquariaSaveData Data = Simulation->CaptureSaveData();
+	// The tanks bought for the room (M23): a load spawns them again from their formats.
+	if (const UAquariaRoomSubsystem* Room = GetWorld() ? GetWorld()->GetSubsystem<UAquariaRoomSubsystem>() : nullptr)
+	{
+		Data.BoughtTanks = Room->GetBoughtTanks();
+	}
 	if (Data.Tanks.IsEmpty())
 	{
 		// An empty save would push the last real save into the backup, and a second one would
@@ -181,12 +187,47 @@ bool UAquariaSaveSubsystem::LoadGame(const FString& Slot, FAquariaLoadResult& Ou
 		OutResult.Notes.Add(FString::Printf(TEXT("The save was made in %s; this is %s. Tanks are matched by their ids."), *Data.MapName, *MapName));
 	}
 
+	// The room must be able to set up the save's bought tanks (M23) before anything changes.
+	UAquariaRoomSubsystem* Room = World ? World->GetSubsystem<UAquariaRoomSubsystem>() : nullptr;
+	if (Room && !Room->CheckLoad(Data, OutResult.Errors))
+	{
+		OutResult.Errors.Insert(TEXT("The save's room cannot be set up here, so nothing was loaded:"), 0);
+		UE_LOG(LogAquaria, Warning, TEXT("Load of slot %s refused:\n  %s"), *Slot, *FString::Join(OutResult.Errors, TEXT("\n  ")));
+		return false;
+	}
+	if (!Room && !Data.BoughtTanks.IsEmpty())
+	{
+		OutResult.Errors.Add(TEXT("The save holds tanks bought for the room, and this world has no room to set them up in."));
+		return false;
+	}
+
 	if (!Simulation->ApplySaveData(Data, OutResult.Report))
 	{
 		OutResult.Errors.Append(OutResult.Report.Errors);
 		return false;
 	}
 	OutResult.Notes.Append(OutResult.Report.Notes);
+	// Then the room holds the save's tanks: those bought after it go, its own come back.
+	if (Room)
+	{
+		Room->ApplyLoad(Data, OutResult.Notes);
+	}
+	// The other tanks the save and the world do not share. The room's notes tell of its bought
+	// tanks: one it set up is not waiting for a tank, and one it took away kept nothing.
+	for (const FGuid& TankId : OutResult.Report.AddedTanks)
+	{
+		if (!Room || !Room->FindBoughtTank(TankId))
+		{
+			OutResult.Notes.Add(FString::Printf(TEXT("Tank %s from the save has no tank in this world; its state is kept, and simulated, for when one uses it."), *TankId.ToString()));
+		}
+	}
+	for (const FGuid& TankId : OutResult.Report.KeptTanks)
+	{
+		if (Simulation->FindTank(TankId))
+		{
+			OutResult.Notes.Add(FString::Printf(TEXT("Tank %s is not in the save; it keeps its current state."), *TankId.ToString()));
+		}
+	}
 	OutResult.bLoaded = true;
 	SessionSlots.Add(Slot);
 	OutResult.Summary = AquariaSaveCodec::Summarize(Data, Slot, OutResult.bFromBackup, LatestState);

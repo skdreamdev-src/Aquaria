@@ -2648,6 +2648,7 @@ bool FAquariaFinanceViewTest::RunTest(const FString& Parameters)
 	First.TankId = TankId;
 	First.Day = 1;
 	First.SampledSeconds = 15.0 * AquariaUnits::SecondsPerHour;
+	First.StockedSeconds = First.SampledSeconds;
 	First.WaterScore = 1.0;
 	First.FishScore = 0.85;
 	First.Care = 0.85;
@@ -2656,6 +2657,7 @@ bool FAquariaFinanceViewTest::RunTest(const FString& Parameters)
 	Second.TankId = OtherTankId;
 	Second.Day = 2;
 	Second.SampledSeconds = AquariaUnits::SecondsPerDay;
+	Second.StockedSeconds = Second.SampledSeconds;
 	Second.WaterScore = 0.6;
 	Second.FishScore = 1.0;
 	Second.Deaths = 2;
@@ -2673,6 +2675,7 @@ bool FAquariaFinanceViewTest::RunTest(const FString& Parameters)
 	{
 		Tank.Care.Day = 3;
 		Tank.Care.SampledSeconds = Seconds;
+		Tank.Care.StockedSeconds = Seconds;
 		Tank.Care.WaterScoreSeconds = Water * Seconds;
 		Tank.Care.FishScoreSeconds = Fish * Seconds;
 		Tank.Care.Deaths = Deaths;
@@ -2749,6 +2752,7 @@ bool FAquariaFinanceViewTest::RunTest(const FString& Parameters)
 	FAquariaCareTally Other;
 	Other.Day = 3;
 	Other.SampledSeconds = 12.0 * AquariaUnits::SecondsPerHour;
+	Other.StockedSeconds = Other.SampledSeconds;
 	Tank.Fish.Add(FAquariaFishState());
 	SetTally(1.0, 0.9, 0);
 	Input.Tallies = { &Tank.Care, &Other };
@@ -2757,6 +2761,40 @@ bool FAquariaFinanceViewTest::RunTest(const FString& Parameters)
 	Economy.Reputation = 50.0;
 	View = Build(Input);
 	TestTrue(TEXT("...so a well-kept tank in view does not hide a neglected one"), View.ReputationDetail.ToString().Contains(TEXT("below it, so it falls at midnight")));
+	// A tank with no fish all day (M23) is not scored, and says so.
+	{
+		const TArray<FAquariaFishState> KeptFish = Tank.Fish;
+		Tank.Fish.Reset();
+		FAquariaCareTally Empty;
+		Empty.Day = 3;
+		Empty.SampledSeconds = 12.0 * AquariaUnits::SecondsPerHour;
+		Tank.Care = Empty;
+		Input.Tallies.Reset();
+		View = Build(Input);
+		TestEqual(TEXT("An empty tank's care: no fish"), View.CareValue.ToString(), FString(TEXT("No fish")));
+		TestEqual(TEXT("...not scored"), View.Summary.ToString(), FString(TEXT("Not scored today: no fish")));
+		TestTrue(FString::Printf(TEXT("...earning nothing, the reputation left alone (%s)"), *View.Earned.ToString()), View.Earned.ToString().Contains(TEXT("a new tank can cycle empty at no cost")));
+		TestEqual(TEXT("...with no band"), View.Band, EAquariaWaterBand::Unknown);
+		// Beside a stocked tank, only the stocked one's care is weighed.
+		Input.Tallies = { &Tank.Care, &Other };
+		View = Build(Input);
+		TestTrue(FString::Printf(TEXT("An empty tank does not dilute another's care (%s)"), *View.ReputationDetail.ToString()), View.ReputationDetail.ToString().Contains(TEXT("Today's care (0%)")));
+		// A day without fish in the record.
+		FAquariaCareDay NoFish = First;
+		NoFish.Day = 3;
+		NoFish.StockedSeconds = 0.0;
+		NoFish.Care = 0.0;
+		NoFish.Income = 0.0;
+		AquariaEconomy::PayDay(Economy, NoFish, 3.0 * AquariaUnits::SecondsPerDay);
+		Input.Tallies.Reset();
+		View = Build(Input);
+		TestTrue(FString::Printf(TEXT("A day without fish is listed as not scored (%s)"), View.Days.IsEmpty() ? TEXT("none") : *View.Days[0].Detail.ToString()),
+			!View.Days.IsEmpty() && View.Days[0].Care.ToString() == TEXT("No fish") && View.Days[0].Detail.ToString() == TEXT("Not scored: the tank held no fish.") && View.Days[0].Band == EAquariaWaterBand::Unknown);
+		Economy.History.Pop();
+		Economy.Transactions.Pop();
+		Tank.Fish = KeptFish;
+		SetTally(1.0, 0.9, 0);
+	}
 	Economy.Reputation = 32.6;
 	Input.Tallies.Reset();
 

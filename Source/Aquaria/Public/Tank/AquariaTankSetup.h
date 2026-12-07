@@ -19,6 +19,8 @@ class UAquariaScapeCatalog;
 class UAquariaScapeItemDefinition;
 class UAquariaSpeciesCatalog;
 class UAquariaSpeciesDefinition;
+class UAquariaTankFormatCatalog;
+class UAquariaTankFormatDefinition;
 
 /** How many fish of one species the tank starts with. */
 USTRUCT(BlueprintType)
@@ -204,6 +206,20 @@ struct AQUARIA_API FAquariaTankSetup
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Aquascape")
 	TArray<FAquariaScapePlacement> Scape;
+
+	/**
+	 * The format this tank is (M23): Geometry is its geometry (Scripts/Editor/ImportContent.py
+	 * copies it). Null for a tank of no catalogued format.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Room")
+	TObjectPtr<UAquariaTankFormatDefinition> TankFormat;
+
+	/**
+	 * The tank formats the room sells beside this tank (M23): the startup tank's catalog is the
+	 * Tanks panel's. Null: the room sells none.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Setup|Room")
+	TObjectPtr<UAquariaTankFormatCatalog> TankFormatCatalog;
 };
 
 namespace AquariaTankSetup

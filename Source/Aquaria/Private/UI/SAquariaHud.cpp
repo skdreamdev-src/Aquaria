@@ -337,7 +337,7 @@ FString FAquariaHudAction::GetKey() const
 	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f|%s|%.6f|%.6f|%d|%d|%.6f|%.6f|%s|%d|%d"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
 		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction, *DefinitionId.ToString(), static_cast<int32>(Command),
 		*ItemId.ToString(), *HeaterId.ToString(), SetpointC, *EquipmentId.ToString(), OnHour, OffHour, static_cast<int32>(AirMode), FeedingIndex, DeltaHours, PortionMg,
-		*SpeciesFilter.GetKey(), Count, static_cast<int32>(EquipmentKind));
+		*SpeciesFilter.GetKey(), Count, static_cast<int32>(EquipmentKind)) + TEXT("|") + TankId.ToString();
 }
 
 FAquariaHudAction FAquariaHudAction::MakeSetLightTimer(const FGuid& InLightId, double InOnHour, double InOffHour)
@@ -495,6 +495,23 @@ FAquariaHudAction FAquariaHudAction::MakeRemoveEquipment(const FGuid& InEquipmen
 	FAquariaHudAction Action;
 	Action.Kind = EKind::RemoveEquipment;
 	Action.EquipmentId = InEquipmentId;
+	Action.bNeedsConfirmation = true;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeViewTank(const FGuid& InTankId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ViewTank;
+	Action.TankId = InTankId;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeBuyTank(FName InFormatId)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::BuyTank;
+	Action.DefinitionId = InFormatId;
 	Action.bNeedsConfirmation = true;
 	return Action;
 }
@@ -1047,6 +1064,12 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 	case EKind::RemoveEquipment:
 		if (Callbacks.RemoveEquipment) { Callbacks.RemoveEquipment(Action.EquipmentId); }
 		break;
+	case EKind::ViewTank:
+		if (Callbacks.ViewTank) { Callbacks.ViewTank(Action.TankId); }
+		break;
+	case EKind::BuyTank:
+		if (Callbacks.BuyTank) { Callbacks.BuyTank(Action.DefinitionId); }
+		break;
 	}
 	if (Action.bNeedsConfirmation)
 	{
@@ -1101,6 +1124,28 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 			]
 		];
 	};
+
+	// The aquarium in view (M23), once the room offers a choice: information, so no band.
+	if (!State.Room.Chip.IsEmpty())
+	{
+		const bool bOpen = State.Panel == EAquariaHudPanel::Tanks;
+		NoteKey(FString::Printf(TEXT("tanks h%d %s"), bOpen ? 1 : 0, *State.Room.ChipTooltip.ToString()));
+		Strip->AddSlot()
+		[
+			SNew(SButton)
+			.IsFocusable(false)
+			.ButtonStyle(&Button(bOpen))
+			.ToolTipText(State.Room.ChipTooltip)
+			.OnClicked_Lambda([this, bOpen]()
+			{
+				HandleAction(FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Tanks));
+				return FReply::Handled();
+			})
+			[
+				MakeText(State.Room.Chip, 10, Text, true, false)
+			]
+		];
+	}
 
 	if (!State.bHasTank)
 	{
@@ -1242,6 +1287,8 @@ TSharedRef<SWidget> SAquariaHud::BuildToolbar()
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Goals ? EAquariaHudPanel::None : EAquariaHudPanel::Goals), State.Panel == EAquariaHudPanel::Goals));
 	Add(BuildActionButton(LOCTEXT("SpeciesButton", "Species"), LOCTEXT("SpeciesButtonTip", "The species encyclopedia: care facts, what unlocks each, and how each would suit this aquarium."),
 		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Species ? EAquariaHudPanel::None : EAquariaHudPanel::Species), State.Panel == EAquariaHudPanel::Species));
+	Add(BuildActionButton(LOCTEXT("TanksButton", "Tanks"), LOCTEXT("TanksButtonTip", "The room's aquariums: view each (Page Up and Page Down), and buy more to set up beside them."),
+		FAquariaHudAction::MakeOpenPanel(State.Panel == EAquariaHudPanel::Tanks ? EAquariaHudPanel::None : EAquariaHudPanel::Tanks), State.Panel == EAquariaHudPanel::Tanks));
 	Add(BuildActionButton(LOCTEXT("BuildButton", "Build"), LOCTEXT("BuildButtonTip", "Construction mode (B): place, move, turn and size rocks, driftwood and plants."),
 		FAquariaHudAction::MakeToggleBuild()), 16.0f);
 
@@ -1338,6 +1385,10 @@ TSharedRef<SWidget> SAquariaHud::BuildPanel()
 	case EAquariaHudPanel::Species:
 		Title = LOCTEXT("SpeciesTitle", "Species");
 		Body = BuildSpeciesPanel();
+		break;
+	case EAquariaHudPanel::Tanks:
+		Title = LOCTEXT("TanksTitle", "Tanks");
+		Body = BuildTanksPanel();
 		break;
 	case EAquariaHudPanel::Fish:
 	default:
@@ -2571,6 +2622,95 @@ TSharedRef<SWidget> SAquariaHud::BuildSpeciesPanel()
 	}
 
 	Add(MakeSectionTitle(LOCTEXT("SpeciesNotesTitle", "Good to know")), 6.0f);
+	for (const FText& Note : View.Notes)
+	{
+		Add(MakeText(Note, 9, DimText), 3.0f);
+	}
+	return Box;
+}
+
+TSharedRef<SWidget> SAquariaHud::BuildTanksPanel()
+{
+	using namespace AquariaHudStyle;
+	const FAquariaRoomView& View = State.Room;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+
+	Add(MakeText(View.Summary, 10, View.bHasRoom ? Text : DimText), 0.0f);
+	if (!View.bHasRoom)
+	{
+		return Box;
+	}
+
+	Add(MakeSectionTitle(LOCTEXT("TanksRoomTitle", "In the room")), 4.0f);
+	for (const FAquariaRoomTankView& Tank : View.Tanks)
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		TSharedRef<SHorizontalBox> Header = SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Tank.Name, 10, Text, true, false)];
+		if (Tank.bViewed)
+		{
+			Header->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+			[
+				MakeText(LOCTEXT("TankInView", "In view"), 9, Accent, true, false)
+			];
+		}
+		else
+		{
+			Header->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+			[
+				BuildActionButton(LOCTEXT("ViewTankButton", "View"), FText::Format(LOCTEXT("ViewTankTip", "Turn the camera to the {0}; the panels then show it."), Tank.Name),
+					FAquariaHudAction::MakeViewTank(Tank.TankId))
+			];
+		}
+		CardBox->AddSlot().AutoHeight()[Header];
+		CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))[MakeText(Tank.Size, 9, DimText, false, false)];
+		CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[MakeText(Tank.Contents, 9)];
+		if (!Tank.Cycling.IsEmpty())
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[MakeText(Tank.Cycling, 9, Advice)];
+		}
+		CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[MakeText(Tank.Place, 9, DimText)];
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f, 8.0f))[CardBox], 4.0f);
+	}
+
+	if (!View.Formats.IsEmpty())
+	{
+		Add(MakeSectionTitle(LOCTEXT("TanksShopTitle", "Buy an aquarium")), 6.0f);
+	}
+	for (const FAquariaRoomFormatView& Format : View.Formats)
+	{
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		CardBox->AddSlot().AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[MakeText(Format.Name, 10, Format.bCanBuy ? Text : DimText, true, false)]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+			[
+				BuildActionButton(Format.BuyLabel, Format.BuyTooltip, FAquariaHudAction::MakeBuyTank(Format.FormatId), false, Format.bCanBuy)
+			]
+		];
+		CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f, 0.0f, 0.0f))[MakeText(Format.Size, 9, DimText, false, false)];
+		if (!Format.Reason.IsEmpty())
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[MakeText(Format.Reason, 9, Advice)];
+		}
+		CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[MakeText(Format.Description, 9)];
+		if (!Format.Filter.IsEmpty())
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[MakeText(Format.Filter, 9, DimText)];
+		}
+		if (!Format.CareNotes.IsEmpty())
+		{
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f, 0.0f, 0.0f))[MakeText(Format.CareNotes, 9, DimText)];
+		}
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f, 8.0f))[CardBox], 4.0f);
+	}
+
+	Add(MakeSectionTitle(LOCTEXT("TanksNotesTitle", "Good to know")), 6.0f);
 	for (const FText& Note : View.Notes)
 	{
 		Add(MakeText(Note, 9, DimText), 3.0f);

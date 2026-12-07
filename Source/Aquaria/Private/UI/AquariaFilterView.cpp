@@ -21,8 +21,7 @@ namespace AquariaFilterViewImpl
 	constexpr double CloggingLoad = 0.5;
 	constexpr double FullLoad = 0.8;
 
-	/** Bacterial maturity below which media count as still establishing. */
-	constexpr double EstablishedMaturity = 0.5;
+	constexpr double EstablishedMaturity = AquariaFilterView::EstablishedMaturity;
 
 	/** Share of nominal flow below which flow counts as reduced (Caution), and as very low (Danger). */
 	constexpr double ReducedFlow = 0.5;
