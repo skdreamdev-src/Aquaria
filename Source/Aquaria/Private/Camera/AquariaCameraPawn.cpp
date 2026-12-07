@@ -41,6 +41,7 @@ FAquariaOrbitCameraSettings AAquariaCameraPawn::MakeOrbitSettings() const
 	Settings.HorizontalFovDeg = HorizontalFovDeg;
 	Settings.DefaultPitchDeg = DefaultPitchDeg;
 	Settings.SmoothingPerSec = SmoothingPerSec;
+	Settings.bInstant = bReducedMotion;
 	return Settings;
 }
 
@@ -97,6 +98,12 @@ void AAquariaCameraPawn::Tick(float DeltaSeconds)
 	// Real time, so the camera stays smooth while the simulation is paused or sped up.
 	OrbitCamera.Tick(DeltaSeconds);
 	ApplyCurrentState();
+}
+
+void AAquariaCameraPawn::SetReducedMotion(bool bInReducedMotion)
+{
+	bReducedMotion = bInReducedMotion;
+	OrbitCamera.SetInstant(bReducedMotion);
 }
 
 void AAquariaCameraPawn::FocusOnTank(AAquariaTankActor* Tank)

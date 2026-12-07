@@ -34,6 +34,8 @@
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaPriceView.h"
 #include "UI/AquariaRoomView.h"
+#include "Settings/AquariaSettingsSubsystem.h"
+#include "UI/AquariaSettingsView.h"
 #include "UI/AquariaUIFormat.h"
 #include "UI/AquariaUnlockView.h"
 #include "UI/AquariaWearView.h"
@@ -166,6 +168,13 @@ void AAquariaHUD::BeginPlay()
 	{
 		RoomChangedHandle = Room->OnRoomChanged.AddUObject(this, &AAquariaHUD::MarkUIDirty);
 	}
+	// The player's settings (M24): the message time now, the rest as the HUD is built.
+	if (UAquariaSettingsSubsystem* Settings = GetSettingsSubsystem())
+	{
+		BoundSettings = Settings;
+		SettingsChangedHandle = Settings->OnSettingsChanged.AddUObject(this, &AAquariaHUD::HandleSettingsChanged);
+		FeedbackSeconds = static_cast<float>(Settings->GetSettings().MessageSeconds);
+	}
 	if (UAquariaConstructionComponent* Construction = GetConstruction())
 	{
 		BoundConstruction = Construction;
@@ -194,6 +203,12 @@ void AAquariaHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		Room->OnRoomChanged.Remove(RoomChangedHandle);
 	}
 	RoomChangedHandle.Reset();
+	if (UAquariaSettingsSubsystem* Settings = BoundSettings.Get())
+	{
+		Settings->OnSettingsChanged.Remove(SettingsChangedHandle);
+	}
+	BoundSettings.Reset();
+	SettingsChangedHandle.Reset();
 	if (UAquariaConstructionComponent* Construction = BoundConstruction.Get())
 	{
 		Construction->OnChanged.Remove(ConstructionChangedHandle);
@@ -279,6 +294,14 @@ void AAquariaHUD::CreateHudWidget()
 	Callbacks.ViewTank = [WeakThis](const FGuid& TankId)
 	{
 		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ViewTank(TankId); }
+	};
+	Callbacks.ChangeSetting = [WeakThis](EAquariaSetting Setting, int32 Direction)
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ChangeSetting(Setting, Direction); }
+	};
+	Callbacks.ResetSettings = [WeakThis]()
+	{
+		if (AAquariaHUD* Hud = WeakThis.Get()) { Hud->ResetSettings(); }
 	};
 	Callbacks.BuyTank = [WeakThis](FName FormatId)
 	{
@@ -450,6 +473,7 @@ void AAquariaHUD::HandleRefreshTimer()
 	if (!Feedback.IsEmpty() && FPlatformTime::Seconds() - FeedbackShownAtSeconds > FeedbackSeconds)
 	{
 		Feedback = FText::GetEmpty();
+		ShownProblems.Reset();
 		bFeedbackWhenHidden = false;
 		bUIDirty = true;
 	}
@@ -489,21 +513,25 @@ void AAquariaHUD::HandleUIStepped(const FGuid& TankId, const FAquariaStepReport&
 	// The least pressing is said first, so what needs the player stands: a day's pay (the finance
 	// panel keeps it), a goal done (the Goals panel keeps it), what they unlocked (said with either;
 	// the Species panel and the swaps keep it), then feedings, wear, and a death last.
+	// The player's message settings (M24) leave out what the panels keep. Problems (a death, a failed
+	// part, a missed feeding) are always said, in any tank of the room, and a report waits while one
+	// is on screen (ShowReport, ShowProblem).
+	const FAquariaSettings Settings = GetSettings();
 	const int32 FeedbackBefore = FeedbackCount;
-	if (!Report.CareDays.IsEmpty())
+	if (!Report.CareDays.IsEmpty() && Settings.bDayReports)
 	{
 		ShowCareDays(TankId, Report);
 	}
-	if (!Report.CompletedObjectives.IsEmpty())
+	if (!Report.CompletedObjectives.IsEmpty() && Settings.bGoalMessages)
 	{
 		ShowCompletedObjectives(Report);
 	}
 	// Unlocks are the player's, judged against the tank in view's offers: said in that tank's call,
-	// after its own day message, not before it in another tank's.
+	// after its own day message, not before it in another tank's. Noted even when not said.
 	const AAquariaTankActor* Viewed = GetViewedTank();
 	if (Viewed && Viewed->GetActiveTankId() == TankId)
 	{
-		NoteUnlocks(true, FeedbackCount != FeedbackBefore);
+		NoteUnlocks(Settings.bGoalMessages, FeedbackCount != FeedbackBefore);
 	}
 	if (!Report.FeederFeedings.IsEmpty())
 	{
@@ -522,11 +550,12 @@ void AAquariaHUD::HandleUIStepped(const FGuid& TankId, const FAquariaStepReport&
 
 void AAquariaHUD::ShowFeederFeedings(const FGuid& TankId, const FAquariaStepReport& Report)
 {
-	const AAquariaTankActor* Tank = GetViewedTank();
-	if (!Tank || Tank->GetActiveTankId() != TankId || Report.FeederFeedings.IsEmpty())
+	const AAquariaTankActor* Tank = FindRunningTank(TankId);
+	if (!Tank || Report.FeederFeedings.IsEmpty())
 	{
 		return;
 	}
+	const bool bInView = Tank == GetViewedTank();
 	using AquariaEquipmentView::FoodText;
 	// A missed feeding matters more than one given: say the last missed, else the last given.
 	const FAquariaFeederFeeding* Shown = nullptr;
@@ -543,42 +572,56 @@ void AAquariaHUD::ShowFeederFeedings(const FGuid& TankId, const FAquariaStepRepo
 	{
 		Shown = &Report.FeederFeedings.Last();
 	}
+	// A feeding given is said only for the tank in view, and only if the player wants it (M24); a
+	// missed one always, in any tank.
+	if (!Shown->bMissed && (!bInView || !GetSettings().bFeedingReports))
+	{
+		return;
+	}
 	const FAquariaTankState* State = Tank->GetSimulationState();
 	const FAquariaFeederState* Feeder = State ? State->FindFeeder(Shown->FeederId) : nullptr;
 	const FText Name = Feeder ? AquariaEquipmentViewImplHud::FeederName(*Tank, Feeder->ModelId) : LOCTEXT("TheFeeder", "The automatic feeder");
 	const FText Time = AquariaPlantView::HourText(Shown->Hour);
+	auto Problem = [this, Tank, bInView](const FText& Message) { ShowProblem(bInView ? Message : InOtherTank(*Tank, Message)); };
 	if (Shown->bMissed && Shown->bJammed)
 	{
-		ShowFeedback(Missed == 1
+		Problem(Missed == 1
 			? FText::Format(LOCTEXT("FeederMissedJammed", "{0} missed its {1} feeding: its drum is jammed. Clean it on the equipment panel, or feed by hand."), Name, Time)
 			: FText::Format(LOCTEXT("FeederMissedManyJammed", "{0} missed {1} feedings: its drum is jammed. Clean it on the equipment panel, or feed by hand."), Name, Missed));
 		return;
 	}
 	if (Shown->bMissed)
 	{
-		ShowFeedback(Missed == 1
+		Problem(Missed == 1
 			? FText::Format(LOCTEXT("FeederMissed", "{0} missed its {1} feeding: its hopper is empty. Refill it on the equipment panel, or feed by hand."), Name, Time)
 			: FText::Format(LOCTEXT("FeederMissedMany", "{0} missed {1} feedings: its hopper is empty. Refill it on the equipment panel, or feed by hand."), Name, Missed));
 		return;
 	}
 	const FAquariaFeedResult& Result = Shown->Result;
-	ShowFeedback(FText::Format(LOCTEXT("FeederFed", "{0} fed {1} at {2}: {3} eaten, {4} left over."),
+	ShowReport(FText::Format(LOCTEXT("FeederFed", "{0} fed {1} at {2}: {3} eaten, {4} left over."),
 		Name, FoodText(Result.FoodMg), Time, FoodText(Result.EatenMg), FoodText(Result.UneatenMg)));
 }
 
 void AAquariaHUD::ShowWearEvents(const FGuid& TankId, const FAquariaStepReport& Report)
 {
-	const AAquariaTankActor* Tank = GetViewedTank();
-	const FAquariaTankState* State = Tank && Tank->GetActiveTankId() == TankId ? Tank->GetSimulationState() : nullptr;
+	const AAquariaTankActor* Tank = FindRunningTank(TankId);
+	const FAquariaTankState* State = Tank ? Tank->GetSimulationState() : nullptr;
 	if (!State || Report.WearEvents.IsEmpty())
 	{
 		return;
 	}
+	const bool bInView = Tank == GetViewedTank();
 	// A failure matters more than a part to service soon: say the last failure, else the last.
 	const FAquariaWearEvent* Shown = nullptr;
 	for (const FAquariaWearEvent& Event : Report.WearEvents)
 	{
 		Shown = Event.bFailed || !Shown || !Shown->bFailed ? &Event : Shown;
+	}
+	// A part wearing out is said only for the tank in view, and only if the player wants it (M24);
+	// one that failed always, in any tank.
+	if (!Shown->bFailed && (!bInView || !GetSettings().bWearWarnings))
+	{
+		return;
 	}
 	EAquariaEquipmentKind Kind = Shown->Kind;
 	FText Name;
@@ -614,7 +657,12 @@ void AAquariaHUD::ShowWearEvents(const FGuid& TankId, const FAquariaStepReport& 
 	default:
 		return;
 	}
-	ShowFeedback(Message);
+	if (Shown->bFailed)
+	{
+		ShowProblem(bInView ? Message : InOtherTank(*Tank, Message));
+		return;
+	}
+	ShowReport(Message);
 }
 
 bool AAquariaHUD::ServiceEquipment(const FGuid& EquipmentId)
@@ -705,8 +753,8 @@ bool AAquariaHUD::ServiceEquipment(const FGuid& EquipmentId)
 
 void AAquariaHUD::ShowDeaths(const FGuid& TankId, const FAquariaStepReport& Report)
 {
-	const AAquariaTankActor* Tank = GetViewedTank();
-	if (!Tank || Tank->GetActiveTankId() != TankId)
+	const AAquariaTankActor* Tank = FindRunningTank(TankId);
+	if (!Tank || Report.Deaths.IsEmpty())
 	{
 		return;
 	}
@@ -734,7 +782,7 @@ void AAquariaHUD::ShowDeaths(const FGuid& TankId, const FAquariaStepReport& Repo
 				FText::AsNumber(Report.Deaths.Num()), AquariaFishView::CauseOfDeath(First.Cause))
 			: FText::Format(LOCTEXT("FishDiedMany", "{0} fish died. Take them out (fish panel) before they rot into ammonia; the fish panel says what killed each."),
 				FText::AsNumber(Report.Deaths.Num()));
-	ShowFeedback(Message);
+	ShowProblem(Tank == GetViewedTank() ? Message : InOtherTank(*Tank, Message));
 }
 
 void AAquariaHUD::ShowCareDays(const FGuid& TankId, const FAquariaStepReport& Report)
@@ -749,7 +797,7 @@ void AAquariaHUD::ShowCareDays(const FGuid& TankId, const FAquariaStepReport& Re
 	// Only the last day closed in the step is said (a catch-up can close more than one).
 	const FAquariaCareDay& Day = Report.CareDays.Last();
 	const FAquariaEconomyState& Economy = Simulation->GetEconomy();
-	ShowFeedback(FText::Format(LOCTEXT("DayPaid", "Day {0} is over: the tank earned {1} for {2} care. Reputation {3} ({4}). Finance panel for details."),
+	ShowReport(FText::Format(LOCTEXT("DayPaid", "Day {0} is over: the tank earned {1} for {2} care. Reputation {3} ({4}). Finance panel for details."),
 		FText::AsNumber(Day.Day), AquariaFinanceView::Coins(Day.Income), Percent(Day.Care),
 		FText::AsNumber(FMath::FloorToInt32(FMath::Clamp(Economy.Reputation, 0.0, AquariaEconomy::MaxReputation))),
 		AquariaFinanceView::ReputationWord(Economy.Reputation)));
@@ -772,7 +820,7 @@ void AAquariaHUD::NoteUnlocks(bool bAnnounce, bool bAppend)
 		const FText Said = AquariaUnlockView::Announcement(AquariaUnlockView::GetNewlyUnlocked(Offers, UnlockedOffers, Now));
 		if (!Said.IsEmpty())
 		{
-			ShowFeedback(bAppend && !Feedback.IsEmpty() ? FText::Format(LOCTEXT("FeedbackThenUnlocks", "{0}\n{1}"), Feedback, Said) : Said);
+			ShowReport(bAppend && !Feedback.IsEmpty() ? FText::Format(LOCTEXT("FeedbackThenUnlocks", "{0}\n{1}"), Feedback, Said) : Said);
 		}
 	}
 	UnlockedOffers = MoveTemp(Now);
@@ -791,7 +839,7 @@ void AAquariaHUD::ShowCompletedObjectives(const FAquariaStepReport& Report)
 	if (Report.CompletedObjectives.Num() == 1)
 	{
 		const FAquariaObjectiveCompletion& Done = Report.CompletedObjectives[0];
-		ShowFeedback(AquariaObjectivesView::Completed(NameOf(Done.ObjectiveId), 1, Done.RewardCoins, Done.RewardReputation));
+		ShowReport(AquariaObjectivesView::Completed(NameOf(Done.ObjectiveId), 1, Done.RewardCoins, Done.RewardReputation));
 		return;
 	}
 	// Several at once (a catch-up, or one opening another): one message for all.
@@ -804,7 +852,7 @@ void AAquariaHUD::ShowCompletedObjectives(const FAquariaStepReport& Report)
 		Coins += Done.RewardCoins;
 		Reputation += Done.RewardReputation;
 	}
-	ShowFeedback(AquariaObjectivesView::Completed(FText::Join(FText::FromString(TEXT(", ")), Names), Names.Num(), Coins, Reputation));
+	ShowReport(AquariaObjectivesView::Completed(FText::Join(FText::FromString(TEXT(", ")), Names), Names.Num(), Coins, Reputation));
 }
 
 int32 AAquariaHUD::RemoveDeadFish()
@@ -1027,8 +1075,66 @@ bool AAquariaHUD::RequestLoadByKey()
 	return false;
 }
 
+void AAquariaHUD::ShowReport(const FText& Text)
+{
+	if (IsProblemShowing())
+	{
+		return;
+	}
+	ShowFeedback(Text);
+}
+
+void AAquariaHUD::ShowProblem(const FText& Text)
+{
+	TArray<FText> Problems = IsProblemShowing() ? ShownProblems : TArray<FText>();
+	Problems.Add(Text);
+	if (Problems.Num() > MaxProblemLines)
+	{
+		Problems.RemoveAt(0, Problems.Num() - MaxProblemLines);
+	}
+	ShowFeedback(FText::Join(FText::FromString(TEXT("\n")), Problems));
+	ShownProblems = MoveTemp(Problems);
+}
+
+bool AAquariaHUD::IsProblemShowing() const
+{
+	return !ShownProblems.IsEmpty() && !Feedback.IsEmpty() && FPlatformTime::Seconds() - FeedbackShownAtSeconds <= FeedbackSeconds;
+}
+
+const AAquariaTankActor* AAquariaHUD::FindRunningTank(const FGuid& TankId) const
+{
+	const AAquariaTankActor* Viewed = GetViewedTank();
+	if (Viewed && Viewed->GetActiveTankId() == TankId)
+	{
+		return Viewed;
+	}
+	if (const UAquariaRoomSubsystem* Room = GetRoom())
+	{
+		for (const AAquariaTankActor* Tank : Room->GetTanks())
+		{
+			if (Tank && Tank->GetActiveTankId() == TankId)
+			{
+				return Tank;
+			}
+		}
+	}
+	return nullptr;
+}
+
+FText AAquariaHUD::InOtherTank(const AAquariaTankActor& Tank, const FText& Message) const
+{
+	const UAquariaRoomSubsystem* Room = GetRoom();
+	const UAquariaTankFormatDefinition* Format = Room ? Room->FindFormatOf(Tank) : nullptr;
+	const FText Name = Format && !Format->DisplayName.IsEmpty() ? Format->DisplayName : FText::FromString(Tank.GetActorNameOrLabel());
+	const FAquariaBoughtTank* Bought = Room ? Room->FindBoughtTank(Tank.GetTankId()) : nullptr;
+	return Bought && Bought->Slot > 0
+		? FText::Format(LOCTEXT("InOtherTankPlace", "In {0}, place {1} (not in view): {2}"), Name, FText::AsNumber(Bought->Slot), Message)
+		: FText::Format(LOCTEXT("InOtherTank", "In {0} (not in view): {1}"), Name, Message);
+}
+
 void AAquariaHUD::ShowFeedback(const FText& Text, bool bEvenWhenUIHidden)
 {
+	ShownProblems.Reset();
 	Feedback = Text;
 	++FeedbackCount;
 	bFeedbackWhenHidden = bEvenWhenUIHidden;
@@ -1058,6 +1164,17 @@ void AAquariaHUD::CyclePanel()
 	case EAquariaHudPanel::Species:    OpenPanel(EAquariaHudPanel::Tanks); break;
 	default:                           OpenPanel(EAquariaHudPanel::None); break;
 	}
+}
+
+void AAquariaHUD::ToggleSettingsPanel()
+{
+	if (Panel == EAquariaHudPanel::Settings && !bUIHidden)
+	{
+		OpenPanel(EAquariaHudPanel::None);
+		return;
+	}
+	bUIHidden = false;
+	OpenPanel(EAquariaHudPanel::Settings);
 }
 
 void AAquariaHUD::SetUIHidden(bool bHide)
@@ -1134,6 +1251,51 @@ bool AAquariaHUD::BuyTank(FName FormatId)
 		? FText::Format(LOCTEXT("BoughtTank", "The {0} is set up beside the room's aquariums and in view: filled, its new filter running. Its bacteria take some days to grow before fish go in; meanwhile install a heater and a light from the Equipment panel."), Name)
 		: FText::Format(LOCTEXT("BoughtTankNotRunning", "The {0} was bought and stands beside the room's aquariums, but it does not run: the log says why."), Name);
 	ShowFeedback(AquariaPriceView::WithPaid(Message, Format ? Format->PriceCoins : 0));
+	RefreshNow();
+	return true;
+}
+
+UAquariaSettingsSubsystem* AAquariaHUD::GetSettingsSubsystem() const
+{
+	return UAquariaSettingsSubsystem::Find(this);
+}
+
+FAquariaSettings AAquariaHUD::GetSettings() const
+{
+	const UAquariaSettingsSubsystem* Settings = GetSettingsSubsystem();
+	return Settings ? Settings->GetSettings() : FAquariaSettings();
+}
+
+void AAquariaHUD::HandleSettingsChanged(const FAquariaSettings& Settings)
+{
+	FeedbackSeconds = static_cast<float>(Settings.MessageSeconds);
+	RefreshNow();
+}
+
+bool AAquariaHUD::ChangeSetting(EAquariaSetting Setting, int32 Direction)
+{
+	UAquariaSettingsSubsystem* Settings = GetSettingsSubsystem();
+	if (!Settings)
+	{
+		ShowFeedback(LOCTEXT("SettingsUnavailable", "Settings cannot be changed here: this world has no game instance to keep them."));
+		RefreshNow();
+		return false;
+	}
+	// The panel shows the new value; the change itself rebuilds the HUD (HandleSettingsChanged).
+	return Settings->StepSetting(Setting, Direction);
+}
+
+bool AAquariaHUD::ResetSettings()
+{
+	UAquariaSettingsSubsystem* Settings = GetSettingsSubsystem();
+	if (!Settings || !Settings->ResetToDefaults())
+	{
+		ShowFeedback(Settings ? LOCTEXT("SettingsAlreadyDefault", "Every setting is already at its default.")
+			: LOCTEXT("SettingsResetUnavailable", "Settings cannot be changed here: this world has no game instance to keep them."));
+		RefreshNow();
+		return false;
+	}
+	ShowFeedback(LOCTEXT("SettingsReset", "Every setting is back to its default."));
 	RefreshNow();
 	return true;
 }
@@ -2255,6 +2417,12 @@ FAquariaHudState AAquariaHUD::BuildHudState() const
 	State.Feedback = Feedback;
 	State.bFeedbackWhenHidden = bFeedbackWhenHidden;
 	State.ControlsHint = FText::FromString(AquariaDebugText::GetControlsHelp());
+	// The player's settings (M24): how the HUD is drawn, and the Settings panel.
+	const UAquariaSettingsSubsystem* SettingsSubsystem = GetSettingsSubsystem();
+	const FAquariaSettings Settings = GetSettings();
+	State.Display = AquariaHudTheme::MakeDisplay(Settings);
+	State.Settings = AquariaSettingsView::Build(Settings, SettingsSubsystem ? SettingsSubsystem->GetLoadNotes() : TArray<FString>(),
+		SettingsSubsystem != nullptr, SettingsSubsystem && SettingsSubsystem->DidLastWriteFail());
 	for (const double Preset : AAquariaPlayerController::TimeScalePresets)
 	{
 		State.SpeedLabels.Add(FText::FromString(AquariaDebugText::FormatTimeScale(Preset).Replace(TEXT("game "), TEXT(""))));

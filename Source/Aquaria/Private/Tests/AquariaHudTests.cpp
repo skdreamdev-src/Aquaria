@@ -21,9 +21,11 @@
 #include "UI/AquariaObjectivesView.h"
 #include "Data/AquariaTankFormatDefinition.h"
 #include "UI/AquariaRoomView.h"
+#include "UI/AquariaSettingsView.h"
 #include "UI/AquariaWearView.h"
 #include "UI/SAquariaHud.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Layout/SBorder.h"
 
 namespace AquariaHudTests
 {
@@ -70,6 +72,100 @@ namespace AquariaHudTests
 			}
 		}
 		return nullptr;
+	}
+
+	/** Every button shown whose label is exactly Label, in the order they are laid out. */
+	void FindButtons(const TSharedRef<SWidget>& Widget, const FString& Label, TArray<TSharedRef<SButton>>& Out)
+	{
+		if (Widget->GetType() == FName(TEXT("SButton")))
+		{
+			TArray<FString> Labels;
+			CollectLabels(Widget, Labels);
+			if (Labels.Contains(Label))
+			{
+				Out.Add(StaticCastSharedRef<SButton>(Widget));
+			}
+			return;
+		}
+		if (FChildren* Children = Widget->GetChildren())
+		{
+			for (int32 Index = 0; Index < Children->Num(); ++Index)
+			{
+				FindButtons(Children->GetChildAt(Index), Label, Out);
+			}
+		}
+	}
+
+	/** The first text shown that is exactly Label, or null. */
+	TSharedPtr<STextBlock> FindText(const TSharedRef<SWidget>& Widget, const FString& Label)
+	{
+		if (Widget->GetType() == FName(TEXT("STextBlock")))
+		{
+			const TSharedRef<STextBlock> Block = StaticCastSharedRef<STextBlock>(Widget);
+			return Block->GetText().ToString() == Label ? Block.ToSharedPtr() : nullptr;
+		}
+		if (FChildren* Children = Widget->GetChildren())
+		{
+			for (int32 Index = 0; Index < Children->Num(); ++Index)
+			{
+				if (TSharedPtr<STextBlock> Found = FindText(Children->GetChildAt(Index), Label))
+				{
+					return Found;
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	/** The first text in Widget, or null. */
+	TSharedPtr<STextBlock> FirstText(const TSharedRef<SWidget>& Widget)
+	{
+		if (Widget->GetType() == FName(TEXT("STextBlock")))
+		{
+			return StaticCastSharedRef<STextBlock>(Widget).ToSharedPtr();
+		}
+		if (FChildren* Children = Widget->GetChildren())
+		{
+			for (int32 Index = 0; Index < Children->Num(); ++Index)
+			{
+				if (TSharedPtr<STextBlock> Found = FirstText(Children->GetChildAt(Index)))
+				{
+					return Found;
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	/** The text of a widget's tooltip, or null. */
+	TSharedPtr<STextBlock> TipText(const TSharedPtr<SWidget>& Widget)
+	{
+		const TSharedPtr<IToolTip> Tip = Widget.IsValid() ? Widget->GetToolTip() : nullptr;
+		return Tip.IsValid() ? FirstText(Tip->AsWidget()) : nullptr;
+	}
+
+	/** Whether a border shown is drawn with a brush of this colour. */
+	bool AnyBorderTinted(const TSharedRef<SWidget>& Widget, const FLinearColor& Color)
+	{
+		if (Widget->GetType() == FName(TEXT("SBorder")))
+		{
+			const FSlateBrush* Brush = StaticCastSharedRef<SBorder>(Widget)->GetBorderImage();
+			if (Brush && Brush->TintColor.GetSpecifiedColor().Equals(Color))
+			{
+				return true;
+			}
+		}
+		if (FChildren* Children = Widget->GetChildren())
+		{
+			for (int32 Index = 0; Index < Children->Num(); ++Index)
+			{
+				if (AnyBorderTinted(Children->GetChildAt(Index), Color))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/** Everything the requests asked for, in order. */
@@ -130,6 +226,8 @@ namespace AquariaHudTests
 			Callbacks.RemoveEquipment = [this](const FGuid& EquipmentId) { Calls.Add(TEXT("remove part ") + EquipmentId.ToString()); };
 			Callbacks.ViewTank = [this](const FGuid& TankId) { Calls.Add(TEXT("view tank ") + TankId.ToString()); };
 			Callbacks.BuyTank = [this](FName FormatId) { Calls.Add(TEXT("buy tank ") + FormatId.ToString()); };
+			Callbacks.ChangeSetting = [this](EAquariaSetting Setting, int32 Direction) { Calls.Add(FString::Printf(TEXT("setting %d %d"), static_cast<int32>(Setting), Direction)); };
+			Callbacks.ResetSettings = [this]() { Calls.Add(TEXT("reset settings")); };
 			return Callbacks;
 		}
 
@@ -1542,6 +1640,155 @@ bool FAquariaHudTanksTest::RunTest(const FString& Parameters)
 	State.Panel = EAquariaHudPanel::None;
 	Hud->SetState(State);
 	TestFalse(TEXT("A room with one aquarium and none to sell shows no tank chip"), AnyContains(Hud->CollectTexts(), TEXT("Placed")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHudSettingsTest, "Aquaria.UI.Hud.SettingsPanel", AquariaTest::Flags)
+
+bool FAquariaHudSettingsTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaHudTests;
+	FAquariaHudState State;
+	State.bHasTank = true;
+	State.Settings = AquariaSettingsView::Build(FAquariaSettings(), {});
+	FRecorder Recorder;
+	const TSharedRef<SAquariaHud> Hud = SNew(SAquariaHud, Recorder.MakeCallbacks()).ConfirmDelaySeconds(0.0);
+	Hud->SetState(State);
+	auto ClickButton = [&](const TSharedPtr<SButton>& Button, const FString& Label)
+	{
+		if (!Button.IsValid())
+		{
+			AddError(FString::Printf(TEXT("No button \"%s\" is shown."), *Label));
+			return FString();
+		}
+		Recorder.Calls.Reset();
+		Button->SimulateClick();
+		return Recorder.Calls.IsEmpty() ? FString() : Recorder.Calls.Last();
+	};
+	auto Click = [&](const FString& Label) { return ClickButton(FindButton(Hud, Label), Label); };
+	auto Nth = [&](const FString& Label, int32 Index)
+	{
+		TArray<TSharedRef<SButton>> Buttons;
+		FindButtons(Hud, Label, Buttons);
+		return Buttons.IsValidIndex(Index) ? Buttons[Index].ToSharedPtr() : TSharedPtr<SButton>();
+	};
+	auto Count = [&](const FString& Label)
+	{
+		TArray<TSharedRef<SButton>> Buttons;
+		FindButtons(Hud, Label, Buttons);
+		return Buttons.Num();
+	};
+	auto Setting = [](EAquariaSetting Which, int32 Direction) { return FString::Printf(TEXT("setting %d %d"), static_cast<int32>(Which), Direction); };
+	const FString OpenSettings = FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::Settings));
+
+	TestEqual(TEXT("The strip's Settings button opens the panel"), Click(TEXT("Settings")), OpenSettings);
+	TestFalse(TEXT("The panel is closed"), AnyContains(Hud->CollectTexts(), TEXT("Interface size")));
+	TestEqual(TEXT("The standard display is at full size"), Hud->GetUiScale(), 1.0f);
+
+	State.Panel = EAquariaHudPanel::Settings;
+	Hud->SetState(State);
+	TArray<FString> Texts = Hud->CollectTexts();
+	TestTrue(TEXT("The panel shows its sections"), AnyContains(Texts, TEXT("Display")) && AnyContains(Texts, TEXT("Camera")) && AnyContains(Texts, TEXT("Messages")));
+	TestTrue(TEXT("...each setting and its value"), AnyContains(Texts, TEXT("Interface size")) && AnyContains(Texts, TEXT("100%")) && AnyContains(Texts, TEXT("Normal"))
+		&& AnyContains(Texts, TEXT("Reduced motion")) && AnyContains(Texts, TEXT("8 s")) && AnyContains(Texts, TEXT("Wear warnings")));
+	TestTrue(TEXT("...and what to know"), AnyContains(Texts, TEXT("Good to know")) && AnyContains(Texts, TEXT("apart from saved games")));
+	TestTrue(TEXT("Each setting says what it changes, not only in its tooltip"), AnyContains(Texts, TEXT("The size of the whole interface")) && AnyContains(Texts, TEXT("goes straight where it is sent")));
+	{
+		const TSharedPtr<STextBlock> Tip = TipText(FindButton(Hud, TEXT("Settings")));
+		TestTrue(TEXT("Tooltips are in the HUD's colours and size"), Tip.IsValid() && Tip->GetText().ToString().StartsWith(TEXT("Settings (O)"))
+			&& Tip->GetFont().Size == 9 && Tip->GetColorAndOpacity().GetSpecifiedColor().Equals(AquariaHudTheme::Standard().Text));
+	}
+	TestEqual(TEXT("The Settings button closes it again"), Click(TEXT("Settings")), FString::Printf(TEXT("panel %d"), static_cast<int32>(EAquariaHudPanel::None)));
+
+	// Values have - and + in the panel's order: interface size, text size, camera speed, message time.
+	TestEqual(TEXT("Four values have a + button"), Count(TEXT("+")), 4);
+	TestEqual(TEXT("...and a - button"), Count(TEXT("-")), 4);
+	TestEqual(TEXT("+ grows the interface"), ClickButton(Nth(TEXT("+"), 0), TEXT("+")), Setting(EAquariaSetting::UiScale, 1));
+	TestEqual(TEXT("- shrinks the text"), ClickButton(Nth(TEXT("-"), 1), TEXT("-")), Setting(EAquariaSetting::TextSize, -1));
+	TestEqual(TEXT("+ speeds up the camera"), ClickButton(Nth(TEXT("+"), 2), TEXT("+")), Setting(EAquariaSetting::CameraSpeed, 1));
+	TestEqual(TEXT("- shortens the messages"), ClickButton(Nth(TEXT("-"), 3), TEXT("-")), Setting(EAquariaSetting::MessageSeconds, -1));
+	// Switches show their state: high contrast, invert, reduced motion off; the four messages on.
+	TestEqual(TEXT("Three switches are off"), Count(TEXT("Off")), 3);
+	TestEqual(TEXT("...four on"), Count(TEXT("On")), 4);
+	TestEqual(TEXT("Off turns high contrast on"), ClickButton(Nth(TEXT("Off"), 0), TEXT("Off")), Setting(EAquariaSetting::HighContrast, 1));
+	TestEqual(TEXT("Off turns reduced motion on"), ClickButton(Nth(TEXT("Off"), 2), TEXT("Off")), Setting(EAquariaSetting::ReducedMotion, 1));
+	TestEqual(TEXT("On turns the wear warnings off"), ClickButton(Nth(TEXT("On"), 3), TEXT("On")), Setting(EAquariaSetting::WearWarnings, 1));
+	const TSharedPtr<SButton> Reset = FindButton(Hud, TEXT("Reset to defaults"));
+	TestTrue(TEXT("At the defaults Reset cannot be clicked"), Reset.IsValid() && !Reset->IsEnabled());
+
+	// Settings at an end, and changed from the defaults.
+	FAquariaSettings Changed;
+	Changed.UiScale = AquariaSettings::MaxUiScale;
+	Changed.bReducedMotion = true;
+	State.Settings = AquariaSettingsView::Build(Changed, {});
+	Hud->SetState(State);
+	TestTrue(TEXT("At 150% the interface cannot grow"), AnyContains(Hud->CollectTexts(), TEXT("150%")) && Nth(TEXT("+"), 0).IsValid() && !Nth(TEXT("+"), 0)->IsEnabled()
+		&& Nth(TEXT("-"), 0)->IsEnabled());
+	TestEqual(TEXT("Reduced motion shows On"), Count(TEXT("On")), 5);
+	TestTrue(TEXT("Reset can be clicked"), FindButton(Hud, TEXT("Reset to defaults")).IsValid() && FindButton(Hud, TEXT("Reset to defaults"))->IsEnabled());
+	TestEqual(TEXT("Reset asks first: the first click only arms it"), Click(TEXT("Reset to defaults")), FString());
+	TestTrue(TEXT("...its button asking for confirmation"), Hud->IsArmed(FAquariaHudAction::MakeResetSettings()));
+	TestEqual(TEXT("...and the confirmation resets"), Click(TEXT("Confirm: Reset to defaults?")), FString(TEXT("reset settings")));
+
+	State.Settings = AquariaSettingsView::Build(Changed, { TEXT("ui_scale 7 is outside 0.8..1.5: 1.5 is used.") }, true, true);
+	Hud->SetState(State);
+	Texts = Hud->CollectTexts();
+	TestTrue(TEXT("Problems with the file are shown"), AnyContains(Texts, TEXT("The settings file: ui_scale 7")) && AnyContains(Texts, TEXT("could not be written")));
+
+	// The display: interface scale, text size and palette.
+	const TSharedPtr<STextBlock> LabelBefore = FindText(Hud, TEXT("Interface size"));
+	const float NormalSize = LabelBefore.IsValid() ? LabelBefore->GetFont().Size : 0.0f;
+	TestTrue(TEXT("The label has a font size"), NormalSize > 0.0f);
+	TestTrue(TEXT("...in the standard colour"), LabelBefore.IsValid() && LabelBefore->GetColorAndOpacity().GetSpecifiedColor().Equals(AquariaHudTheme::Standard().Text));
+	TestTrue(TEXT("The panel is drawn in the standard colour"), AnyBorderTinted(Hud, AquariaHudTheme::Standard().Surface));
+	State.Display.UiScale = 1.3;
+	State.Display.TextScale = AquariaSettings::GetTextScale(EAquariaTextSize::Larger);
+	State.Display.bHighContrast = true;
+	Hud->SetState(State);
+	TestEqual(TEXT("The interface takes the scale"), Hud->GetUiScale(), 1.3f, 1e-6f);
+	const TSharedPtr<STextBlock> LabelAfter = FindText(Hud, TEXT("Interface size"));
+	TestTrue(FString::Printf(TEXT("Larger text is 30%% larger (%.2f, was %.2f)"), LabelAfter.IsValid() ? LabelAfter->GetFont().Size : 0.0f, NormalSize),
+		LabelAfter.IsValid() && FMath::IsNearlyEqual(LabelAfter->GetFont().Size, NormalSize * 1.3f, 0.51f));
+	TestTrue(TEXT("High contrast writes it in its own colour"), LabelAfter.IsValid() && LabelAfter->GetColorAndOpacity().GetSpecifiedColor().Equals(AquariaHudTheme::HighContrast().Text));
+	TestTrue(TEXT("...on its opaque panel"), AnyBorderTinted(Hud, AquariaHudTheme::HighContrast().Surface) && !AnyBorderTinted(Hud, AquariaHudTheme::Standard().Surface));
+	{
+		// A tooltip opens in a window of its own, outside the HUD's scale: it takes both sizes itself.
+		const TSharedPtr<STextBlock> Tip = TipText(Nth(TEXT("+"), 0));
+		TestTrue(FString::Printf(TEXT("A tooltip takes the text size and the interface size (%.0f pt)"), Tip.IsValid() ? Tip->GetFont().Size : 0.0f),
+			Tip.IsValid() && Tip->GetFont().Size == FMath::RoundToInt32(9.0f * 1.3f * 1.3f) && Tip->GetColorAndOpacity().GetSpecifiedColor().Equals(AquariaHudTheme::HighContrast().Text));
+	}
+
+	// Laid out on a 1920 x 1080 screen at the largest sizes, nothing runs off it or under the panel.
+	State.Display.UiScale = AquariaSettings::MaxUiScale;
+	State.Display.TextScale = AquariaSettings::GetTextScale(EAquariaTextSize::Larger);
+	Hud->SetState(State);
+	TestEqual(TEXT("Before its first layout the HUD knows no width"), Hud->GetLogicalWidth(), 0.0f);
+	Hud->SlatePrepass(1.0f);
+	const float OneLine = static_cast<float>(Hud->GetToolbarSize().X);
+	Hud->Tick(FGeometry::MakeRoot(FVector2D(1920.0, 1080.0), FSlateLayoutTransform()), 0.0, 1.0f / 60.0f);
+	Hud->SlatePrepass(1.0f);
+	const float Width = Hud->GetLogicalWidth();
+	TestEqual(TEXT("At 150% the screen is 1280 units wide"), Width, 1280.0f, 0.01f);
+	const FVector2D ToolbarSize = Hud->GetToolbarSize();
+	const FVector2D StatusSize = Hud->GetStatusSize();
+	const FVector2D PanelSize = Hud->GetPanelSize();
+	AddInfo(FString::Printf(TEXT("At 150%% and Larger text on 1920 px: toolbar %.0f x %.0f (%.0f on one line), strip %.0f x %.0f, panel %.0f wide, of %.0f."),
+		ToolbarSize.X, ToolbarSize.Y, OneLine, StatusSize.X, StatusSize.Y, PanelSize.X, Width));
+	TestTrue(TEXT("The toolbar is measured"), ToolbarSize.X > 200.0 && ToolbarSize.Y > 20.0);
+	TestTrue(TEXT("The toolbar fits between the margins, wrapping if it must"), ToolbarSize.X + 2.0 * 16.0 <= Width + 0.5);
+	TestTrue(TEXT("The strip stays clear of the open panel"), PanelSize.X > 0.0 && StatusSize.X + PanelSize.X + 3.0 * 16.0 <= Width + 0.5);
+	// With the panel closed, the strip's Settings button is the only "Settings" shown.
+	State.Panel = EAquariaHudPanel::None;
+	Hud->SetState(State);
+	const TSharedPtr<STextBlock> StripLabel = FindText(Hud, TEXT("Settings"));
+	TestTrue(TEXT("The whole HUD follows, not only the panel"), StripLabel.IsValid() && StripLabel->GetColorAndOpacity().GetSpecifiedColor().Equals(AquariaHudTheme::HighContrast().Text));
+
+	State.Panel = EAquariaHudPanel::Settings;
+	State.Display = FAquariaHudDisplay();
+	Hud->SetState(State);
+	const TSharedPtr<STextBlock> LabelBack = FindText(Hud, TEXT("Interface size"));
+	TestTrue(TEXT("Back to the standard display, everything is as before"), Hud->GetUiScale() == 1.0f && LabelBack.IsValid() && LabelBack->GetFont().Size == NormalSize
+		&& LabelBack->GetColorAndOpacity().GetSpecifiedColor().Equals(AquariaHudTheme::Standard().Text) && AnyBorderTinted(Hud, AquariaHudTheme::Standard().Surface));
 	return true;
 }
 

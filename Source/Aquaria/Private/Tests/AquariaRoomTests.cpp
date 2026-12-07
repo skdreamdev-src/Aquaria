@@ -627,6 +627,25 @@ bool FAquariaRoomTanksPanelTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("...but not to one that is not there"), Hud->ViewTank(FGuid::NewGuid()));
 	TestTrue(TEXT("...saying so"), Hud->GetHudState().Feedback.ToString().Contains(TEXT("not in the room")));
 
+	// A problem in an aquarium not in view is said all the same, naming the aquarium (M24).
+	TestTrue(TEXT("The new aquarium is viewed"), Controller->FocusTank(Small));
+	{
+		FAquariaSaveData Brink = Simulation->CaptureSaveData();
+		FAquariaTankState* OwnState = Brink.Tanks.FindByPredicate([OwnId](const FAquariaTankState& Tank) { return Tank.TankId == OwnId; });
+		FAquariaLoadReport BrinkReport;
+		if (TestTrue(TEXT("The room's own aquarium has fish"), OwnState && !OwnState->Fish.IsEmpty()))
+		{
+			OwnState->Fish[0].Health = 1e-4;
+			OwnState->Fish[0].Stress = 1.0;
+			TestTrue(TEXT("...one of them at the brink"), Simulation->ApplySaveData(Brink, BrinkReport));
+			Simulation->RunSteps(2);
+			Hud->RefreshNow();
+			const FString Elsewhere = Hud->GetHudState().Feedback.ToString();
+			TestTrue(FString::Printf(TEXT("Its death is said, naming the aquarium (%s)"), *Elsewhere), Elsewhere.StartsWith(TEXT("In Test large (not in view): A fish died")));
+			TestTrue(TEXT("...while the one in view stays in view"), Controller->GetFocusedTank() == Small);
+		}
+	}
+
 	// Construction mode works in one aquarium: switching leaves it.
 	TestTrue(TEXT("The new aquarium is viewed"), Controller->FocusTank(Small));
 	TestTrue(TEXT("...and can be aquascaped"), Controller->ToggleConstruction() && Controller->GetConstruction()->GetTank() == Small);

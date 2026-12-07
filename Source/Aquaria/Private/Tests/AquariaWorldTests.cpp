@@ -37,6 +37,7 @@
 #include "Save/AquariaSaveStorage.h"
 #include "Save/AquariaSaveSubsystem.h"
 #include "Scape/AquariaConstructionComponent.h"
+#include "Settings/AquariaSettingsSubsystem.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -5976,6 +5977,204 @@ bool FAquariaInstallingEquipmentWorldTest::RunTest(const FString& Parameters)
 	TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Feedback()), Feedback().Contains(TEXT("Test heater 100 W costs 40 coins: you have 10 coins.")));
 	TestTrue(TEXT("...and nothing changes"), TankState()->Heaters.IsEmpty() && Simulation->GetEconomy().Funds == 10.0 && Drawn(Tank->GetHeaterPartsMesh()) == 0
 		&& Simulation->GetEconomy().Transactions.Last().Label == TEXT("Test spend"));
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSettingsWorldTest, "Aquaria.World.Settings", AquariaTest::Flags)
+
+bool FAquariaSettingsWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	UAquariaSettingsSubsystem* Settings = UAquariaSettingsSubsystem::Find(World.Get());
+	if (!Simulation || !TestNotNull(TEXT("The game instance keeps the settings"), Settings))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FContent Content;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	AAquariaPlayerController* Controller = World.Get()->SpawnActor<AAquariaPlayerController>();
+	AAquariaCameraPawn* Pawn = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (!Tank || !TestNotNull(TEXT("The player controller spawns"), Controller) || !TestNotNull(TEXT("The camera pawn spawns"), Pawn))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->ClientSetHUD(AAquariaHUD::StaticClass());
+	AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD());
+	if (!TestNotNull(TEXT("The controller gets the Aquaria HUD"), Hud))
+	{
+		World.End(*this);
+		return false;
+	}
+	Controller->Possess(Pawn);
+	Pawn->FocusOnTank(Tank);
+	auto Feedback = [&]() { Hud->RefreshNow(); return Hud->GetHudState().Feedback.ToString(); };
+
+	TestEqual(TEXT("Messages stay the default 8 s"), Hud->FeedbackSeconds, 8.0f);
+	TestTrue(TEXT("The camera runs at its normal speed, gliding"), Controller->GetCameraSpeedScale() == 1.0 && !Pawn->IsReducedMotion() && !Controller->bInvertOrbitPitch);
+	Hud->RefreshNow();
+	TestTrue(TEXT("The HUD shows the settings"), Hud->GetHudState().Settings.Sections.Num() == 3 && !Hud->GetHudState().Settings.bCanReset);
+
+	// The settings key.
+	Controller->InitInputSystem();
+	const UEnhancedInputComponent* Input = Cast<UEnhancedInputComponent>(Controller->InputComponent);
+	const FAquariaInputSet& Keys = Controller->GetInputSet();
+	struct FTriggeredInstance : FInputActionInstance
+	{
+		FTriggeredInstance(const UInputAction* InAction, const FVector& InValue)
+			: FInputActionInstance(InAction)
+		{
+			Value = FInputActionValue(InAction->ValueType, InValue);
+			TriggerEvent = ETriggerEvent::Triggered;
+		}
+	};
+	auto Fire = [Input](const UInputAction* Action, const FVector& Value = FVector::ZeroVector)
+	{
+		int32 Fired = 0;
+		if (!Input || !Action)
+		{
+			return Fired;
+		}
+		const FTriggeredInstance Instance(Action, Value);
+		for (const TUniquePtr<FEnhancedInputActionEventBinding>& Binding : Input->GetActionEventBindings())
+		{
+			if (Binding->GetAction() == Action && Binding->GetTriggerEvent() == ETriggerEvent::Triggered)
+			{
+				Binding->Execute(Instance);
+				++Fired;
+			}
+		}
+		return Fired;
+	};
+	if (!TestNotNull(TEXT("The controller binds its actions"), Input) || !TestTrue(TEXT("...all of them"), Keys.IsComplete()))
+	{
+		World.End(*this);
+		return false;
+	}
+	Hud->SetUIHidden(true);
+	TestTrue(TEXT("O opens the settings, showing a hidden UI"), Fire(Keys.ToggleSettings) == 1 && Hud->GetPanel() == EAquariaHudPanel::Settings && !Hud->IsUIHidden());
+	TestTrue(TEXT("O again closes them"), Fire(Keys.ToggleSettings) == 1 && Hud->GetPanel() == EAquariaHudPanel::None);
+	Hud->OpenPanel(EAquariaHudPanel::Settings);
+	Hud->CyclePanel();
+	TestEqual(TEXT("Tab from the settings closes the panel (they are not in the cycle)"), Hud->GetPanel(), EAquariaHudPanel::None);
+
+	// Message time.
+	TestTrue(TEXT("A longer message time is set"), Hud->ChangeSetting(EAquariaSetting::MessageSeconds, 1));
+	TestEqual(TEXT("...and the HUD's messages follow"), Hud->FeedbackSeconds, 12.0f);
+	TestTrue(TEXT("...shown in the panel"), Hud->GetHudState().Settings.bCanReset);
+
+	// Camera speed: drags and the wheel scale with it.
+	const FAquariaOrbitCamera& Orbit = Pawn->GetOrbitCamera();
+	Pawn->ResetView();
+	FAquariaOrbitCameraState Before = Orbit.GetGoal();
+	Fire(Keys.OrbitDrag, FVector(10.0, 0.0, 0.0));
+	const double NormalYaw = FMath::FindDeltaAngleDegrees(Before.YawDeg, Orbit.GetGoal().YawDeg);
+	TestEqual(TEXT("At normal speed a 10 px drag turns the view 10 x OrbitDegreesPerPixel"), NormalYaw, 10.0 * Controller->OrbitDegreesPerPixel, 1e-9);
+	TestTrue(TEXT("The camera is sped up"), Hud->ChangeSetting(EAquariaSetting::CameraSpeed, 1) && Hud->ChangeSetting(EAquariaSetting::CameraSpeed, 1));
+	TestEqual(TEXT("...to 150%"), Controller->GetCameraSpeedScale(), 1.5, 1e-9);
+	Pawn->ResetView();
+	Before = Orbit.GetGoal();
+	Fire(Keys.OrbitDrag, FVector(10.0, 0.0, 0.0));
+	TestEqual(TEXT("...so the same drag turns it half as far again"), FMath::FindDeltaAngleDegrees(Before.YawDeg, Orbit.GetGoal().YawDeg), 1.5 * NormalYaw, 1e-9);
+	Pawn->ResetView();
+	Before = Orbit.GetGoal();
+	Fire(Keys.Zoom, FVector(-1.0, 0.0, 0.0));
+	TestEqual(TEXT("...and a wheel notch zooms 1.5 steps"), Orbit.GetGoal().ArmCm / Before.ArmCm,
+		FMath::Pow(Orbit.GetSettings().ZoomStepFactor, -1.5 * Controller->ZoomStepsPerNotch), 1e-9);
+	Pawn->ResetView();
+	Before = Orbit.GetGoal();
+	Fire(Keys.PanDrag, FVector(20.0, 0.0, 0.0));
+	const double PanMoved = (Orbit.GetGoal().Focus - Before.Focus).Size();
+	const double ExpectedPan = 20.0 / Pawn->GetViewportWidthPixels() * 2.0 * Before.ArmCm * FMath::Tan(FMath::DegreesToRadians(0.5 * Orbit.GetSettings().HorizontalFovDeg));
+	TestEqual(TEXT("...while a middle-button drag still follows the mouse"), PanMoved, ExpectedPan, 1e-6);
+
+	// Inverted tilt.
+	Pawn->ResetView();
+	Before = Orbit.GetGoal();
+	Fire(Keys.OrbitDrag, FVector(0.0, 5.0, 0.0));
+	const double NormalPitch = Orbit.GetGoal().PitchDeg - Before.PitchDeg;
+	TestTrue(TEXT("Up and down are inverted"), Hud->ChangeSetting(EAquariaSetting::InvertCameraY, 1) && Controller->bInvertOrbitPitch);
+	Pawn->ResetView();
+	Before = Orbit.GetGoal();
+	Fire(Keys.OrbitDrag, FVector(0.0, 5.0, 0.0));
+	TestTrue(FString::Printf(TEXT("...so the same drag tilts the other way (%.3f, was %.3f)"), Orbit.GetGoal().PitchDeg - Before.PitchDeg, NormalPitch),
+		NormalPitch != 0.0 && FMath::IsNearlyEqual(Orbit.GetGoal().PitchDeg - Before.PitchDeg, -NormalPitch, 1e-9));
+
+	// Reduced motion: the view jumps instead of gliding.
+	Pawn->ResetView();
+	Pawn->Orbit(20.0, 0.0);
+	Pawn->Tick(1.0f / 60.0f);
+	TestTrue(TEXT("Normally the view glides towards a turn"), FMath::Abs(FMath::FindDeltaAngleDegrees(Orbit.GetCurrent().YawDeg, Orbit.GetGoal().YawDeg)) > 1.0);
+	TestTrue(TEXT("Reduced motion is turned on"), Hud->ChangeSetting(EAquariaSetting::ReducedMotion, 1) && Pawn->IsReducedMotion() && Controller->IsReducedMotion());
+	Pawn->Orbit(20.0, 0.0);
+	Pawn->Tick(1.0f / 60.0f);
+	TestTrue(TEXT("...and the view is where it was sent after one frame"), FMath::IsNearlyEqual(FMath::FindDeltaAngleDegrees(Orbit.GetCurrent().YawDeg, Orbit.GetGoal().YawDeg), 0.0, 1e-6)
+		&& FMath::IsNearlyEqual(Orbit.GetCurrent().ArmCm, Orbit.GetGoal().ArmCm, 1e-6));
+	Pawn->FocusOnTank(Tank);
+	TestTrue(TEXT("...also after the camera turns to a tank"), Orbit.GetSettings().bInstant);
+	AAquariaCameraPawn* Other = World.Get()->SpawnActor<AAquariaCameraPawn>(FVector(0.0, -300.0, 150.0), FRotator::ZeroRotator);
+	if (TestNotNull(TEXT("Another camera spawns"), Other))
+	{
+		Controller->Possess(Other);
+		TestTrue(TEXT("...and a camera taken over gets it too"), Other->IsReducedMotion());
+		Controller->Possess(Pawn);
+	}
+
+	// A problem stays on screen: a report the player did not ask for waits until it has been seen.
+	Hud->FeedbackSeconds = 3600.0f; // real seconds: long enough for any machine running the test
+	const double StepSeconds = Simulation->GetClock().StepSeconds;
+	const int32 StepsToMidnight = FMath::RoundToInt32(AquariaUnits::DayEndSeconds(1) / StepSeconds);
+	{
+		FAquariaSaveData Brink = Simulation->CaptureSaveData();
+		FAquariaLoadReport BrinkReport;
+		if (TestTrue(TEXT("The tank has fish"), Brink.Tanks.Num() == 1 && !Brink.Tanks[0].Fish.IsEmpty()))
+		{
+			Brink.Tanks[0].Fish[0].Health = 1e-4;
+			Brink.Tanks[0].Fish[0].Stress = 1.0;
+			TestTrue(TEXT("...one of them at the brink"), Simulation->ApplySaveData(Brink, BrinkReport));
+		}
+	}
+	Simulation->RunSteps(2);
+	TestTrue(FString::Printf(TEXT("The fish's death is said (%s)"), *Feedback()), Feedback().Contains(TEXT("A fish died")));
+	Simulation->RunSteps(StepsToMidnight - 2);
+	TestEqual(TEXT("The day is paid at midnight"), Simulation->GetEconomy().History.Num(), 1);
+	TestTrue(FString::Printf(TEXT("...but the death stays on screen, not replaced by the day's pay (%s)"), *Feedback()),
+		Feedback().Contains(TEXT("A fish died")) && !Feedback().Contains(TEXT("Day 1 is over")));
+	TestTrue(TEXT("Taking the dead fish out is said at once"), Hud->RemoveDeadFish() == 1 && Feedback().Contains(TEXT("Took out 1 dead fish")));
+
+	// A day report the player turned off: the day is still paid and kept, but not said.
+	TestTrue(TEXT("Day reports are turned off"), Hud->ChangeSetting(EAquariaSetting::DayReports, 1) && !Hud->GetSettings().bDayReports);
+	Simulation->RunSteps(FMath::RoundToInt32(AquariaUnits::DayEndSeconds(2) / StepSeconds) - StepsToMidnight);
+	TestEqual(TEXT("The next day is paid"), Simulation->GetEconomy().History.Num(), 2);
+	TestFalse(FString::Printf(TEXT("...without a message (%s)"), *Feedback()), Feedback().Contains(TEXT("Day 2 is over")));
+	Hud->OpenPanel(EAquariaHudPanel::Finance);
+	TestEqual(TEXT("...and the Finance panel keeps it"), Hud->GetHudState().Finance.Days.Num(), 2);
+
+	// High contrast and sizes reach the HUD's display.
+	TestTrue(TEXT("High contrast is turned on"), Hud->ChangeSetting(EAquariaSetting::HighContrast, 1) && Hud->ChangeSetting(EAquariaSetting::TextSize, 1)
+		&& Hud->ChangeSetting(EAquariaSetting::UiScale, 1));
+	Hud->RefreshNow();
+	const FAquariaHudDisplay& Display = Hud->GetHudState().Display;
+	TestTrue(TEXT("...and the HUD draws with it, larger"), Display.bHighContrast && Display.TextScale == AquariaSettings::GetTextScale(EAquariaTextSize::Large)
+		&& FMath::IsNearlyEqual(Display.UiScale, 1.1, 1e-9));
+
+	// Reset brings everything back.
+	TestTrue(TEXT("Reset puts every setting back"), Hud->ResetSettings() && Settings->GetSettings() == FAquariaSettings());
+	TestEqual(TEXT("...and says so"), Feedback(), FString(TEXT("Every setting is back to its default.")));
+	TestTrue(TEXT("...the camera too"), Controller->GetCameraSpeedScale() == 1.0 && !Controller->bInvertOrbitPitch && !Pawn->IsReducedMotion() && !Orbit.GetSettings().bInstant);
+	TestTrue(TEXT("...and the messages"), Hud->FeedbackSeconds == 8.0f && !Hud->GetHudState().Display.bHighContrast);
+	TestFalse(TEXT("A second reset has nothing to do"), Hud->ResetSettings());
+	TestEqual(TEXT("...and says so"), Feedback(), FString(TEXT("Every setting is already at its default.")));
+	TestFalse(TEXT("A setting that cannot step further does not change"), Hud->ChangeSetting(EAquariaSetting::TextSize, 1) && Hud->ChangeSetting(EAquariaSetting::TextSize, 1)
+		&& Hud->ChangeSetting(EAquariaSetting::TextSize, 1));
 	World.End(*this);
 	return true;
 }

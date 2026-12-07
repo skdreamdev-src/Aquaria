@@ -1,0 +1,328 @@
+#include "Settings/AquariaSettings.h"
+
+#include "Dom/JsonObject.h"
+#include "Policies/PrettyJsonPrintPolicy.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+
+#define LOCTEXT_NAMESPACE "AquariaSettings"
+
+namespace AquariaSettingsImpl
+{
+	/** A message's time steps through these, seconds. */
+	constexpr double MessagePresets[] = { 4.0, 6.0, 8.0, 12.0, 20.0, 30.0 };
+	constexpr double Tolerance = 1e-6;
+
+	const TCHAR* TextSizeKey(EAquariaTextSize Size)
+	{
+		switch (Size)
+		{
+		case EAquariaTextSize::Small:  return TEXT("small");
+		case EAquariaTextSize::Large:  return TEXT("large");
+		case EAquariaTextSize::Larger: return TEXT("larger");
+		default:                       return TEXT("normal");
+		}
+	}
+
+	bool ParseTextSize(const FString& Key, EAquariaTextSize& Out)
+	{
+		for (const EAquariaTextSize Size : { EAquariaTextSize::Small, EAquariaTextSize::Normal, EAquariaTextSize::Large, EAquariaTextSize::Larger })
+		{
+			if (Key.Equals(TextSizeKey(Size), ESearchCase::CaseSensitive))
+			{
+				Out = Size;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** The next point of the grid Min, Min + Step, ... Max from Value in Direction (Value itself at an end). */
+	double StepOnGrid(double Value, double Min, double Max, double Step, int32 Direction)
+	{
+		const double Index = (Value - Min) / Step;
+		const double Next = Direction > 0 ? FMath::FloorToDouble(Index + Tolerance) + 1.0 : FMath::CeilToDouble(Index - Tolerance) - 1.0;
+		return FMath::Clamp(Min + Next * Step, Min, Max);
+	}
+
+	double StepMessageSeconds(double Value, int32 Direction)
+	{
+		if (Direction > 0)
+		{
+			for (const double Preset : MessagePresets)
+			{
+				if (Preset > Value + Tolerance)
+				{
+					return Preset;
+				}
+			}
+			return Value;
+		}
+		for (int32 Index = UE_ARRAY_COUNT(MessagePresets) - 1; Index >= 0; --Index)
+		{
+			if (MessagePresets[Index] < Value - Tolerance)
+			{
+				return MessagePresets[Index];
+			}
+		}
+		return Value;
+	}
+
+	bool* FindSwitch(FAquariaSettings& Settings, EAquariaSetting Setting)
+	{
+		switch (Setting)
+		{
+		case EAquariaSetting::HighContrast:   return &Settings.bHighContrast;
+		case EAquariaSetting::InvertCameraY:  return &Settings.bInvertCameraY;
+		case EAquariaSetting::ReducedMotion:  return &Settings.bReducedMotion;
+		case EAquariaSetting::DayReports:     return &Settings.bDayReports;
+		case EAquariaSetting::GoalMessages:   return &Settings.bGoalMessages;
+		case EAquariaSetting::FeedingReports: return &Settings.bFeedingReports;
+		case EAquariaSetting::WearWarnings:   return &Settings.bWearWarnings;
+		default:                              return nullptr;
+		}
+	}
+
+	/** Clamps a value into Min..Max, or gives it Default when it is not a number; notes a change. */
+	void SanitizeValue(double& Value, double Min, double Max, double Default, const TCHAR* Name, TArray<FString>* OutNotes)
+	{
+		const double Was = Value;
+		Value = FMath::IsFinite(Value) ? FMath::Clamp(Value, Min, Max) : Default;
+		if (OutNotes && !(Value == Was))
+		{
+			OutNotes->Add(FMath::IsFinite(Was)
+				? FString::Printf(TEXT("%s %g is outside %g..%g: %g is used."), Name, Was, Min, Max, Value)
+				: FString::Printf(TEXT("%s is not a number: %g is used."), Name, Value));
+		}
+	}
+
+	// The file's keys.
+	const TCHAR* const KeyVersion = TEXT("version");
+	const TCHAR* const KeyUiScale = TEXT("ui_scale");
+	const TCHAR* const KeyTextSize = TEXT("text_size");
+	const TCHAR* const KeyHighContrast = TEXT("high_contrast");
+	const TCHAR* const KeyCameraSpeed = TEXT("camera_speed");
+	const TCHAR* const KeyInvertCameraY = TEXT("invert_camera_y");
+	const TCHAR* const KeyReducedMotion = TEXT("reduced_motion");
+	const TCHAR* const KeyMessageSeconds = TEXT("message_seconds");
+	const TCHAR* const KeyDayReports = TEXT("day_reports");
+	const TCHAR* const KeyGoalMessages = TEXT("goal_messages");
+	const TCHAR* const KeyFeedingReports = TEXT("feeding_reports");
+	const TCHAR* const KeyWearWarnings = TEXT("wear_warnings");
+
+	void ReadNumber(const FJsonObject& Root, const TCHAR* Key, double& Out, TArray<FString>& OutNotes)
+	{
+		const TSharedPtr<FJsonValue> Value = Root.TryGetField(Key);
+		if (!Value.IsValid())
+		{
+			OutNotes.Add(FString::Printf(TEXT("%s is missing: its default is used."), Key));
+		}
+		else if (Value->Type != EJson::Number)
+		{
+			OutNotes.Add(FString::Printf(TEXT("%s is not a number: its default is used."), Key));
+		}
+		else
+		{
+			Out = Value->AsNumber();
+		}
+	}
+
+	void ReadBool(const FJsonObject& Root, const TCHAR* Key, bool& Out, TArray<FString>& OutNotes)
+	{
+		const TSharedPtr<FJsonValue> Value = Root.TryGetField(Key);
+		if (!Value.IsValid())
+		{
+			OutNotes.Add(FString::Printf(TEXT("%s is missing: its default is used."), Key));
+		}
+		else if (Value->Type != EJson::Boolean)
+		{
+			OutNotes.Add(FString::Printf(TEXT("%s is not true or false: its default is used."), Key));
+		}
+		else
+		{
+			Out = Value->AsBool();
+		}
+	}
+}
+
+bool FAquariaSettings::operator==(const FAquariaSettings& Other) const
+{
+	return UiScale == Other.UiScale && TextSize == Other.TextSize && bHighContrast == Other.bHighContrast
+		&& CameraSpeed == Other.CameraSpeed && bInvertCameraY == Other.bInvertCameraY && bReducedMotion == Other.bReducedMotion
+		&& MessageSeconds == Other.MessageSeconds && bDayReports == Other.bDayReports && bGoalMessages == Other.bGoalMessages
+		&& bFeedingReports == Other.bFeedingReports && bWearWarnings == Other.bWearWarnings;
+}
+
+double AquariaSettings::GetTextScale(EAquariaTextSize Size)
+{
+	switch (Size)
+	{
+	case EAquariaTextSize::Small:  return 0.9;
+	case EAquariaTextSize::Large:  return 1.15;
+	case EAquariaTextSize::Larger: return 1.3;
+	default:                       return 1.0;
+	}
+}
+
+FText AquariaSettings::GetTextSizeName(EAquariaTextSize Size)
+{
+	switch (Size)
+	{
+	case EAquariaTextSize::Small:  return LOCTEXT("TextSmall", "Small");
+	case EAquariaTextSize::Large:  return LOCTEXT("TextLarge", "Large");
+	case EAquariaTextSize::Larger: return LOCTEXT("TextLarger", "Larger");
+	default:                       return LOCTEXT("TextNormal", "Normal");
+	}
+}
+
+bool AquariaSettings::IsSwitch(EAquariaSetting Setting)
+{
+	FAquariaSettings Probe;
+	return AquariaSettingsImpl::FindSwitch(Probe, Setting) != nullptr;
+}
+
+bool AquariaSettings::IsOn(const FAquariaSettings& Settings, EAquariaSetting Setting)
+{
+	FAquariaSettings Copy = Settings;
+	const bool* Switch = AquariaSettingsImpl::FindSwitch(Copy, Setting);
+	return Switch && *Switch;
+}
+
+void AquariaSettings::Sanitize(FAquariaSettings& Settings, TArray<FString>* OutNotes)
+{
+	using namespace AquariaSettingsImpl;
+	const FAquariaSettings Defaults;
+	SanitizeValue(Settings.UiScale, MinUiScale, MaxUiScale, Defaults.UiScale, KeyUiScale, OutNotes);
+	SanitizeValue(Settings.CameraSpeed, MinCameraSpeed, MaxCameraSpeed, Defaults.CameraSpeed, KeyCameraSpeed, OutNotes);
+	SanitizeValue(Settings.MessageSeconds, MinMessageSeconds, MaxMessageSeconds, Defaults.MessageSeconds, KeyMessageSeconds, OutNotes);
+	if (static_cast<uint8>(Settings.TextSize) > static_cast<uint8>(EAquariaTextSize::Larger))
+	{
+		Settings.TextSize = Defaults.TextSize;
+		if (OutNotes)
+		{
+			OutNotes->Add(TEXT("text_size is not a text size: normal is used."));
+		}
+	}
+}
+
+bool AquariaSettings::CanStep(const FAquariaSettings& Settings, EAquariaSetting Setting, int32 Direction)
+{
+	FAquariaSettings Copy = Settings;
+	return Step(Copy, Setting, Direction);
+}
+
+bool AquariaSettings::Step(FAquariaSettings& Settings, EAquariaSetting Setting, int32 Direction)
+{
+	using namespace AquariaSettingsImpl;
+	if (Direction == 0)
+	{
+		return false;
+	}
+	if (bool* Switch = FindSwitch(Settings, Setting))
+	{
+		*Switch = !*Switch;
+		return true;
+	}
+	FAquariaSettings Before = Settings;
+	Sanitize(Settings);
+	switch (Setting)
+	{
+	case EAquariaSetting::UiScale:
+		Settings.UiScale = StepOnGrid(Settings.UiScale, MinUiScale, MaxUiScale, UiScaleStep, Direction);
+		break;
+	case EAquariaSetting::CameraSpeed:
+		Settings.CameraSpeed = StepOnGrid(Settings.CameraSpeed, MinCameraSpeed, MaxCameraSpeed, CameraSpeedStep, Direction);
+		break;
+	case EAquariaSetting::MessageSeconds:
+		Settings.MessageSeconds = StepMessageSeconds(Settings.MessageSeconds, Direction);
+		break;
+	case EAquariaSetting::TextSize:
+	{
+		const int32 Next = FMath::Clamp(static_cast<int32>(Settings.TextSize) + (Direction > 0 ? 1 : -1), 0, static_cast<int32>(EAquariaTextSize::Larger));
+		Settings.TextSize = static_cast<EAquariaTextSize>(Next);
+		break;
+	}
+	default:
+		break;
+	}
+	if (Settings == Before)
+	{
+		return false;
+	}
+	return true;
+}
+
+FString AquariaSettings::ToJson(const FAquariaSettings& Settings)
+{
+	using namespace AquariaSettingsImpl;
+	const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+	Root->SetNumberField(KeyVersion, SchemaVersion);
+	Root->SetNumberField(KeyUiScale, Settings.UiScale);
+	Root->SetStringField(KeyTextSize, TextSizeKey(Settings.TextSize));
+	Root->SetBoolField(KeyHighContrast, Settings.bHighContrast);
+	Root->SetNumberField(KeyCameraSpeed, Settings.CameraSpeed);
+	Root->SetBoolField(KeyInvertCameraY, Settings.bInvertCameraY);
+	Root->SetBoolField(KeyReducedMotion, Settings.bReducedMotion);
+	Root->SetNumberField(KeyMessageSeconds, Settings.MessageSeconds);
+	Root->SetBoolField(KeyDayReports, Settings.bDayReports);
+	Root->SetBoolField(KeyGoalMessages, Settings.bGoalMessages);
+	Root->SetBoolField(KeyFeedingReports, Settings.bFeedingReports);
+	Root->SetBoolField(KeyWearWarnings, Settings.bWearWarnings);
+	FString Json;
+	const TSharedRef<TJsonWriter<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>::Create(&Json);
+	FJsonSerializer::Serialize(Root, Writer);
+	return Json;
+}
+
+bool AquariaSettings::FromJson(const FString& Json, FAquariaSettings& Out, TArray<FString>& OutNotes)
+{
+	using namespace AquariaSettingsImpl;
+	Out = FAquariaSettings();
+	TSharedPtr<FJsonObject> Root;
+	const TSharedRef<TJsonReader<TCHAR>> Reader = TJsonReaderFactory<TCHAR>::Create(Json);
+	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+	{
+		OutNotes.Add(TEXT("The settings file is not JSON: the default settings are used."));
+		return false;
+	}
+	// A number, not a string that reads as one (TryGetNumberField would take "1"), like every value.
+	const TSharedPtr<FJsonValue> VersionValue = Root->TryGetField(KeyVersion);
+	const double Version = VersionValue.IsValid() && VersionValue->Type == EJson::Number ? VersionValue->AsNumber() : 0.0;
+	if (!FMath::IsFinite(Version) || Version != FMath::RoundToDouble(Version) || Version < 1.0)
+	{
+		OutNotes.Add(TEXT("The settings file has no version: the default settings are used."));
+		return false;
+	}
+	if (Version > SchemaVersion)
+	{
+		OutNotes.Add(FString::Printf(TEXT("The settings file is of version %d, from a later version of the game (this one reads %d): the default settings are used."),
+			static_cast<int32>(FMath::Min(Version, 1.0e9)), SchemaVersion));
+		return false;
+	}
+
+	ReadNumber(*Root, KeyUiScale, Out.UiScale, OutNotes);
+	FString TextSize;
+	if (!Root->HasField(KeyTextSize))
+	{
+		OutNotes.Add(FString::Printf(TEXT("%s is missing: its default is used."), KeyTextSize));
+	}
+	else if (!Root->TryGetStringField(KeyTextSize, TextSize) || !ParseTextSize(TextSize, Out.TextSize))
+	{
+		OutNotes.Add(FString::Printf(TEXT("%s is not small, normal, large or larger: normal is used."), KeyTextSize));
+		Out.TextSize = EAquariaTextSize::Normal;
+	}
+	ReadBool(*Root, KeyHighContrast, Out.bHighContrast, OutNotes);
+	ReadNumber(*Root, KeyCameraSpeed, Out.CameraSpeed, OutNotes);
+	ReadBool(*Root, KeyInvertCameraY, Out.bInvertCameraY, OutNotes);
+	ReadBool(*Root, KeyReducedMotion, Out.bReducedMotion, OutNotes);
+	ReadNumber(*Root, KeyMessageSeconds, Out.MessageSeconds, OutNotes);
+	ReadBool(*Root, KeyDayReports, Out.bDayReports, OutNotes);
+	ReadBool(*Root, KeyGoalMessages, Out.bGoalMessages, OutNotes);
+	ReadBool(*Root, KeyFeedingReports, Out.bFeedingReports, OutNotes);
+	ReadBool(*Root, KeyWearWarnings, Out.bWearWarnings, OutNotes);
+	Sanitize(Out, &OutNotes);
+	return true;
+}
+
+#undef LOCTEXT_NAMESPACE

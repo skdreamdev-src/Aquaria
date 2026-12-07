@@ -4,6 +4,134 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-06 — M24: Settings and accessibility (Phase 6)
+
+### Decisions
+- **Settings belong to the player, not to a game.** They live in a game instance subsystem and their own file, `Saved/Settings/settings.json`, apart from saved games. Loading a game does not change them, and they outlive worlds and loads.
+- **The file is versioned and forgiving.**
+  - Flat JSON with a `version` (1). A file that is not JSON, has no numeric version or comes from a later game is not used: the defaults are, with a warning, and the file is left alone until the player changes a setting.
+  - A value that is missing, of the wrong type or out of range takes its default or nearest valid value, with a note the Settings panel shows.
+  - Every change writes the whole file to a `.tmp` beside it, then moves it over the old one. Unreal's move is not atomic, so a `.tmp` left by a move that failed is read when `settings.json` is missing. A write that fails keeps the change for the session and says so.
+- **Tests never touch the player's settings.** While tests run, the subsystem neither reads nor writes the file (`GIsAutomationTesting`, checked at each read and write); a test points it at its own folder (`SetDirectoryOverride`).
+- **High contrast is a second palette, not a filter.**
+  - The standard look is unchanged.
+  - The high-contrast palette has opaque black panels, white text, brighter bands and accents, outlined buttons and cards, and solid band badges.
+  - Its text, labels, advice, titles and bands keep at least 7:1 against panels and cards, and button text at least 4.5:1 (WCAG relative luminance, tested).
+  - Bands still show a symbol and a word as well as a colour.
+- **Two sizes, and everything still fits.**
+  - The interface size (80–150%) scales the whole HUD through an `SDPIScaler`, hit testing included.
+  - The text size (small, normal, large, larger) scales the fonts, and the panels widen with it.
+  - Tooltips open outside the scaler, so they take both sizes and the palette themselves.
+  - The toolbars wrap at the screen's width, the status strip wraps short of an open panel, and the space kept clear for them follows their real size.
+- **The message switches silence only reports the player did not ask for.** These are the day's pay, goals and unlocks, feeder feedings and wear warnings. The panels keep everything either way.
+- **Problems come first.**
+  - A fish dying, a part failing and a missed feeding are always said, in any aquarium of the room. One not in view is named.
+  - A report waits while a problem is on screen, problems join rather than replace each other, and the player's own actions are answered at once.
+- **Camera speed scales what the camera does on its own.** That is orbiting (mouse and Q/E), key panning and zooming. A middle-button drag still follows the mouse. The setting's inverted tilt replaces the ini's `bInvertOrbitPitch`.
+- **Reduced motion means the camera jumps instead of gliding.** The HUD has no animations to reduce. Fish keep swimming: they are the game.
+- **The Settings panel is opened, not cycled.** O or the strip's Settings button opens it; Tab's cycle skips it, as the cycle is for the aquarium's panels.
+- **Not in M24:** keyboard focus for the panels' buttons (they are still reached by hotkeys and the mouse), key rebinding, gamepad, audio settings (with the audio milestone) and graphics settings (with profiling).
+
+### Completed
+- **`Aquaria`:**
+  - `FAquariaSettings` and `AquariaSettings` (ranges, `Sanitize`, `Step`, `CanStep`, `ToJson`, `FromJson`).
+  - `UAquariaSettingsSubsystem` (load, atomic write, `OnSettingsChanged`, reset, directory override).
+  - `AquariaHudTheme` (the two palettes, `MakeDisplay`, `ContrastRatio`).
+  - `AquariaSettingsView` (the panel's view).
+  - `SAquariaHud`:
+    - the active palette and text scale (`FScopedTheme`), the `SDPIScaler`, and a full rebuild on a display change;
+    - the Settings panel (each setting's description shown under it) with its Settings strip button, and the `ChangeSetting` and confirmed `ResetSettings` actions;
+    - themed, scaled tooltips (`MakeTip`), wrapping toolbars and strip, and the space kept clear following their size (`Tick` keeps the width).
+  - `AAquariaHUD`:
+    - `ChangeSetting`, `ResetSettings` and `ToggleSettingsPanel`;
+    - the message time and switches, and the display passed to the widget;
+    - the message priority (`ShowProblem`, `ShowReport`) and problems in aquariums not in view (`FindRunningTank`, `InOtherTank`).
+  - `AAquariaPlayerController`: `ApplySettings` (camera speed, inverted tilt, reduced motion, also on possess) and the O key (`FAquariaInputSet::ToggleSettings`).
+  - `FAquariaOrbitCameraSettings::bInstant`, `FAquariaOrbitCamera::SetInstant` and `AAquariaCameraPawn::SetReducedMotion`.
+  - The controls help lists O.
+- **6 new automation tests (272 in all):**
+
+  | Area | New tests |
+  |---|---|
+  | The settings model and file format (`Aquaria.Settings.Model`) | 1 |
+  | The subsystem: isolation, writing, reading back, broken, future and unwritable files (`Aquaria.Settings.Subsystem`) | 1 |
+  | The palettes' contrast (`Aquaria.UI.HudTheme`) | 1 |
+  | The panel's view and widget, the display's scale, text size and palette, tooltips, and the layout at 150% and Larger text on a 1920 px screen (`Aquaria.UI.SettingsView`, `Aquaria.UI.Hud.SettingsPanel`) | 2 |
+  | Settings in a running game: the O key, message time, camera speed through the real bindings, inverted tilt, reduced motion, a death that a day report does not replace, a silenced day report, the display and reset (`Aquaria.World.Settings`) | 1 |
+
+  `Aquaria.UI.InputBindings` now also checks the O key (50 mappings), and `Aquaria.World.Room.ViewingAndBuyingFromTheHud` a death in the aquarium not in view.
+- **Docs:**
+  - `TECHNICAL_ARCHITECTURE.md`: §11 *Settings and accessibility*, the camera and controller entries, and the data flow.
+  - `UI_UX_SPECIFICATION.md` §9: what is built.
+  - `SIMULATION_MODEL.md` §9: the plan.
+
+### Review
+An independent review read the M24 changes; it did not build or run anything. It found these sound:
+- **The active palette.**
+  - Every colour, font, brush and button style is read inside `Rebuild`'s `FScopedTheme`, and copied into the widgets by value.
+  - Brushes and styles are separate statics for each palette.
+  - No lambda or attribute reads the palette at paint time.
+- **Rebuilds.** A display change rebuilds all four parts. The `SDPIScaler` stays hit-test invisible, so clicks on the scene still reach the game.
+- **Delegates.** The HUD and the controller bind `OnSettingsChanged` with `AddUObject`, keep a weak pointer and unbind in `EndPlay`.
+- **The message switches.** They never filter a death, a failed part or a missed feeding, and unlocks are still noted while goal messages are off.
+- **The settings model.** `Sanitize` handles NaN, infinity, out-of-range values and an unknown text size. `FromJson` refuses a broken or future version, and a broken file is never written until the player changes a setting.
+- **The camera and the rules.** Camera speed scales the inputs the docs name; reduced motion survives `FocusOnTank`. Nothing new polls each frame, O conflicts with no other key, and the palette meets its 7:1 and 4.5:1 claims.
+
+Its findings:
+- **Medium, confirmed and fixed: the settings write was not atomic, and a failed write could lose the file.**
+  - Unreal's `Move` deletes the destination before moving. On a failure it retried ten times, 0.5 s apart, on the game thread, and the code then deleted the `.tmp` too. Antivirus or a sync tool holding the file would have frozen the game for about 5 s and left no settings file.
+  - The move no longer retries. The `.tmp` is kept when the old file is already gone, and a start that finds no `settings.json` reads the `.tmp` (`Aquaria.Settings.Subsystem`).
+  - The docs no longer call the move atomic. A move that fails mid-way could not be made to happen in a test; that path was checked by reading.
+- **Medium, confirmed and fixed: "always said" claimed more than the HUD did.**
+  - Problems were said only for the aquarium in view, so in a room of several, a death elsewhere went unsaid.
+  - The one feedback line could be overwritten: a wear warning in the same report replaced a missed feeding, and a day report moments later replaced a death.
+  - Messages now have a priority (`ShowProblem`, `ShowReport`, `ShowFeedback`). A problem in any aquarium of the room is said, and one not in view is named. A report waits while a problem is on screen, and problems join rather than replace each other (`Aquaria.World.Settings`, `Aquaria.World.Room.ViewingAndBuyingFromTheHud`).
+- **Medium, confirmed and fixed: tooltips ignored the display settings.**
+  - Slate draws tooltips in windows of their own, outside the HUD's scaler, in its own style. So the interface size, text size and high contrast never reached them, and they carried each setting's only description.
+  - Every HUD tooltip is now built in the palette at both sizes (`MakeTip`). The Settings panel also writes each setting's description under it (`Aquaria.UI.Hud.SettingsPanel`).
+- **Medium, plausible, measured and fixed: the layout overflowed at large sizes.**
+  - A test now lays the HUD out against a 1920 × 1080 screen without drawing it. At 150% with Larger text, the toolbar on one line is 1450 units wide, of the 1280 available, so its last buttons would have been off-screen.
+  - The toolbars now wrap at the screen's width, and the status strip wraps short of an open panel.
+  - The space kept clear for the toolbar, strip and feedback line follows their real size, and the Finance panel's date column scales with the text.
+  - Measured after the fix: the toolbar takes 1220 × 88 (two lines), and the strip and panel fit side by side (`Aquaria.UI.Hud.SettingsPanel`). The drawn result is not verified.
+- **Low-medium, confirmed and fixed: load notes went stale and repeated themselves.**
+  - After a change overwrote a broken file, the panel still said "the default settings are used".
+  - A note on the whole file read "The settings file: The settings file is not JSON…".
+  - A successful write now clears the notes, and the prefix is added only to notes on one value.
+- **Low, confirmed and fixed: `bInvertOrbitPitch` was a `Config` property that the setting silently overwrote.**
+  - It is no longer read from the ini.
+  - Reduced motion is now applied in `SetPawn`, which runs on clients as well, not `OnPossess`.
+- **Low, confirmed and fixed: test isolation was decided once, at `Initialize`.**
+  - A game instance made before the tests (a PIE session open when tests run from the editor) would have read and written the player's file.
+  - `UsesFile` now checks `GIsAutomationTesting` at each read and write.
+- **Low, confirmed and fixed:**
+  - The camera speed comment omitted key panning.
+  - The file accepted a 3 s message time that the panel cannot step to; the minimum is now 4 s, as in the panel.
+  - `ChangeSetting`'s comment said it always explains a refusal.
+  - The log entry was not written yet (this one).
+
+### Verification (executed on this machine)
+- **Builds:** the editor target built with no warnings or errors before and after the review fixes; the game target built with none after them.
+- **Bugs the new tests found before the review, fixed:**
+  - Values above 100% (an interface size of 110%, a camera speed of 125%) all read "100%", because the shared percent format stops at 100%.
+  - A settings file whose version was the string "1" was accepted.
+- **Full automation suite:**
+  - **Before the review fixes:** 272 of 272 passed, with no declared test missing. One test logged a warning: the editor's own connectivity check (`LogHttp`, a request to google.com) timed out. It is not the game's.
+  - **After the review fixes, on the final code:** **272 of 272 passed**, with nothing missing and no warnings.
+  - The fixes' tests were not re-run with the fixes undone. The toolbar's overflow before the fix was measured, not assumed: 1450 units on one line, of 1280.
+- **Import:** `ImportContent.py` ran twice on the final code. All 54 `.uasset` and `.umap` files hashed the same after each run, and the same as after M23: M24 changes no content.
+- **Not verified:** anything on screen, tooltips included, and the drawn result of the scales and the high-contrast palette (see Known issues). Also not verified: a move that fails after deleting the old file, and a PIE session open while tests run. Both paths were checked by reading.
+
+### Known issues and open items
+- **Nothing rendered has been verified.** This machine is reached over RDP and has an Intel UHD 630 with a deny-listed driver. The sizes and palettes are tested through the widgets' fonts, colours and measured layout, not on screen. A check by eye at 150% and Larger text, and in high contrast, is still needed.
+- **The panels' buttons cannot be reached with the keyboard** (no focus or Tab navigation); every action is on the mouse, and the main ones also on hotkeys. Planned next (M25), with camera presets.
+- **Not yet settings:** key rebinding, gamepad, audio (with the audio milestone) and graphics (with profiling).
+- **Reduced motion affects the camera only.** Fish keep swimming; there are no HUD animations to reduce.
+- **Pay is flat per aquarium,** and prices are placeholders, to balance in playtests.
+- **The repository path is 217 of Windows' 260 characters.** Moving it to a short path such as `D:\Dev\Aquaria` is still recommended.
+
+---
+
 ## 2026-12-06 — M23: Aquarium formats and buying aquariums (Phase 5)
 
 ### Decisions

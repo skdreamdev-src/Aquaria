@@ -8,7 +8,9 @@
 class AAquariaCameraPawn;
 class AAquariaTankActor;
 class UAquariaConstructionComponent;
+class UAquariaSettingsSubsystem;
 class UAquariaSimulationSubsystem;
+struct FAquariaSettings;
 struct FInputActionValue;
 
 /**
@@ -29,8 +31,11 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0.01", ClampMax = "2"))
 	double OrbitDegreesPerPixel = 0.2;
 
-	/** Inverts the vertical direction of mouse orbiting. */
-	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camera")
+	/**
+	 * Inverts the vertical direction of mouse orbiting. Set from the player's "Invert up and down"
+	 * setting (M24), so it is not read from the ini.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera")
 	bool bInvertOrbitPitch = false;
 
 	/** Orbit speed of the Q/E keys, degrees per second. */
@@ -44,6 +49,21 @@ public:
 	/** Zoom steps per mouse-wheel notch. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0.1", ClampMax = "5"))
 	double ZoomStepsPerNotch = 1.0;
+
+	/**
+	 * Applies the player's camera settings (M24): the camera speed scales orbiting (mouse and
+	 * Q/E), key panning and zooming (a middle-button drag still follows the mouse), the vertical
+	 * orbit follows "Invert up and down", and reduced motion makes the camera jump instead of
+	 * glide. Called at BeginPlay and whenever the settings change.
+	 */
+	void ApplySettings(const FAquariaSettings& Settings);
+
+	/** The player's camera speed, 1 = the speeds above. */
+	double GetCameraSpeedScale() const { return CameraSpeedScale; }
+	bool IsReducedMotion() const { return bReducedMotion; }
+
+	/** Opens or closes the Settings panel (O, M24). */
+	void ToggleSettings();
 
 	/** Simulation speeds for keys 1-4, game seconds per real second. */
 	static const double TimeScalePresets[FAquariaInputSet::NumTimeScalePresets];
@@ -120,6 +140,8 @@ protected:
 	virtual void SetupInputComponent() override;
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	/** Every pawn change, on server and client alike: the new camera takes the reduced motion setting. */
+	virtual void SetPawn(APawn* InPawn) override;
 
 private:
 	UAquariaSimulationSubsystem* GetSimulationSubsystem() const;
@@ -145,6 +167,7 @@ private:
 	void HandleTimeScalePreset(int32 Index);
 	void HandleToggleBuild();
 	void HandleBuildCommand(int32 Index);
+	void HandleToggleSettings();
 
 	/** Real seconds since the last frame, for key-held camera moves (independent of simulation speed). */
 	double GetRealDeltaSeconds() const;
@@ -156,4 +179,9 @@ private:
 	TObjectPtr<UAquariaConstructionComponent> Construction;
 
 	FDelegateHandle RoomChangedHandle;
+
+	double CameraSpeedScale = 1.0;
+	bool bReducedMotion = false;
+	TWeakObjectPtr<UAquariaSettingsSubsystem> BoundSettings;
+	FDelegateHandle SettingsChangedHandle;
 };

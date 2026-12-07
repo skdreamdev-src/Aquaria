@@ -64,6 +64,7 @@ The aquarium remains visible behind or beside this panel.
 - Compare equipment based on relevant specs, not arbitrary star scores alone.
 
 ## 9. Accessibility and usability
+*Status (M24): the Settings panel (O) has the interface size, text size, high contrast, camera speed, inverted tilt, reduced motion, message time and message switches; tooltips follow them, and each setting says what it changes. Problems (a death, a failed part, a missed feeding) are always said, in any aquarium, and other messages wait while one is on screen. Bands show a symbol and a word as well as a colour (M3); pause and speed are on the toolbar and keys 1-4. Keyboard navigation is by hotkeys: the panels' buttons cannot be reached by Tab yet. No alert flashes.*
 - UI scale setting.
 - Text size options.
 - High contrast option.

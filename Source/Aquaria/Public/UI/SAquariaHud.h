@@ -12,12 +12,15 @@
 #include "UI/AquariaFilterView.h"
 #include "UI/AquariaFinanceView.h"
 #include "UI/AquariaFishView.h"
+#include "UI/AquariaHudTheme.h"
 #include "UI/AquariaObjectivesView.h"
 #include "UI/AquariaPlantView.h"
 #include "UI/AquariaRoomView.h"
+#include "UI/AquariaSettingsView.h"
 #include "UI/AquariaWaterView.h"
 
 class SBox;
+class SDPIScaler;
 
 /** The detail panel shown at the side of the aquarium (one at a time). */
 enum class EAquariaHudPanel : uint8
@@ -37,7 +40,9 @@ enum class EAquariaHudPanel : uint8
 	/** The species encyclopedia: care facts, what unlocks each, and how each would suit this aquarium (M20). */
 	Species,
 	/** The room's aquariums: viewing each, and buying more to set up beside them (M23). */
-	Tanks
+	Tanks,
+	/** The player's settings: display, camera and messages (M24). Opened from the status strip or with O; not in the panel cycle. */
+	Settings
 };
 
 /** Everything the HUD widget shows. Built by AAquariaHUD from simulation state on events. */
@@ -79,6 +84,10 @@ struct AQUARIA_API FAquariaHudState
 	FAquariaRoomView Room;
 	/** Construction mode's panels (bActive false outside it). */
 	FAquariaConstructionView Construction;
+	/** How the widget is drawn: its scale, text size and palette (M24, from the player's settings). */
+	FAquariaHudDisplay Display;
+	/** The Settings panel (M24). */
+	FAquariaSettingsView Settings;
 
 	EAquariaHudPanel Panel = EAquariaHudPanel::None;
 	/** Showcase mode: every element hidden. */
@@ -175,7 +184,11 @@ struct AQUARIA_API FAquariaHudAction
 		/** Turn the camera to the room's aquarium TankId (M23). */
 		ViewTank,
 		/** Buy an aquarium of format DefinitionId and set it up in the room (M23). */
-		BuyTank
+		BuyTank,
+		/** Move setting Setting a step: Count > 0 up, < 0 down; a switch flips (M24). */
+		ChangeSetting,
+		/** Put every setting back to its default (M24). */
+		ResetSettings
 	};
 
 	EKind Kind = EKind::OpenPanel;
@@ -214,6 +227,8 @@ struct AQUARIA_API FAquariaHudAction
 	EAquariaEquipmentKind EquipmentKind = EAquariaEquipmentKind::Filter;
 	/** The aquarium to view (ViewTank). */
 	FGuid TankId;
+	/** The setting to change (ChangeSetting); Count gives the direction. */
+	EAquariaSetting Setting = EAquariaSetting::Count;
 	/** Destructive: the first request only asks for confirmation. */
 	bool bNeedsConfirmation = false;
 
@@ -265,6 +280,10 @@ struct AQUARIA_API FAquariaHudAction
 	static FAquariaHudAction MakeViewTank(const FGuid& TankId);
 	/** An aquarium is the dearest purchase and is not refunded, so buying one asks for confirmation. */
 	static FAquariaHudAction MakeBuyTank(FName FormatId);
+	/** Direction > 0 up, < 0 down; a switch flips for either. */
+	static FAquariaHudAction MakeChangeSetting(EAquariaSetting Setting, int32 Direction);
+	/** Resetting undoes every setting at once, so it asks for confirmation. */
+	static FAquariaHudAction MakeResetSettings();
 };
 
 /** What the HUD widget asks its owner to do. Unset functions are skipped. */
@@ -314,6 +333,8 @@ struct AQUARIA_API FAquariaHudCallbacks
 	TFunction<void(const FGuid& /*EquipmentId*/)> RemoveEquipment;
 	TFunction<void(const FGuid& /*TankId*/)> ViewTank;
 	TFunction<void(FName /*FormatId*/)> BuyTank;
+	TFunction<void(EAquariaSetting, int32 /*Direction*/)> ChangeSetting;
+	TFunction<void()> ResetSettings;
 };
 
 /**
@@ -365,6 +386,20 @@ public:
 	/** True while a rebuild waits for a mouse button held on the widget to be released (for tests). */
 	bool IsRebuildDeferred() const { return DeferredRebuildTimer.IsValid(); }
 
+	/** The scale the whole widget is drawn at (State.Display.UiScale, for tests). */
+	float GetUiScale() const;
+
+	/** The width the widget had at its last tick, in its own units inside the interface scale; 0 before the first. */
+	float GetLogicalWidth() const;
+
+	/** The toolbar's, status strip's and right panel's desired sizes at the last layout, inside the interface scale (for tests). */
+	FVector2D GetToolbarSize() const;
+	FVector2D GetStatusSize() const;
+	FVector2D GetPanelSize() const;
+
+	// SWidget: keeps the width the wrapping toolbar and strip are laid out against.
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+
 private:
 	/** ShownPanelId of the construction properties panel. */
 	static constexpr int32 PropertiesPanelId = 100;
@@ -409,10 +444,17 @@ private:
 	TSharedRef<SWidget> BuildGoalsPanel();
 	TSharedRef<SWidget> BuildSpeciesPanel();
 	TSharedRef<SWidget> BuildTanksPanel();
+	TSharedRef<SWidget> BuildSettingsPanel();
 	TSharedRef<SWidget> BuildConstructionToolbar();
 	TSharedRef<SWidget> BuildItemPanel();
 	TSharedRef<SWidget> BuildPropertiesPanel();
 	TSharedRef<SWidget> BuildActionButton(const FText& Label, const FText& Tooltip, const FAquariaHudAction& Action, bool bHighlighted = false, bool bEnabled = true);
+	/** The toolbar's height at the last layout (0 while hidden). */
+	float GetToolbarHeight() const;
+	/** The width the toolbar wraps at: the screen's, less margins (one line before the first tick). */
+	float GetToolbarWrapWidth() const;
+	/** The width the status strip wraps at: Wanted, or less to stay clear of an open panel. */
+	float GetStripWrapWidth(float Wanted) const;
 	/** A worn part's condition and its service button (M16), for the filter and equipment cards. */
 	TSharedRef<SWidget> BuildWearRow(const FAquariaWearView& Wear, const FGuid& EquipmentId);
 	EActiveTimerReturnType HandleArmExpiry(double InCurrentTime, float InDeltaTime);
@@ -425,6 +467,15 @@ private:
 	TSharedPtr<SBox> PanelSlot;
 	TSharedPtr<SBox> ItemsSlot;
 	TSharedPtr<SBox> FeedbackSlot;
+	/** Scales the whole widget (the interface size setting). */
+	TSharedPtr<SDPIScaler> Scaler;
+	float AppliedUiScale = 1.0f;
+	/** The widget's width at its last tick (0 before the first). */
+	float LastAllottedWidth = 0.0f;
+	/** The right panel's width, as the text size sets it. */
+	float PanelWidthNow = 400.0f;
+	/** The display the parts were last built with: a change rebuilds them all (fonts are not in their signatures). */
+	FAquariaHudDisplay BuiltDisplay;
 	TSharedPtr<class SScrollBox> PanelScroll;
 	TSharedPtr<class SScrollBox> ItemsScroll;
 	/** What the right panel shows: a detail panel (its EAquariaHudPanel value), the properties panel (PropertiesPanelId) or nothing (INDEX_NONE). */

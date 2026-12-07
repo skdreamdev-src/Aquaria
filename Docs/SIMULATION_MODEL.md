@@ -895,6 +895,7 @@ The water panel rates each reading Safe ("Good"), Caution or Danger. The thresho
   - M21: buying and rehoming fish, done (§7.14), with the limits listed in §8;
   - M22: installing and removing equipment, done (§7.15), with the limits listed in §8;
   - M23: aquarium formats and buying aquariums, done (§7.16), with the limits listed in §8. This completes Phase 5's planned milestones; more species, plants, equipment and formats can be added as data. Phase 6 (UI polish and accessibility, audio, visual effects, camera presets, profiling) and Phase 7 (settings, packaging, release checks) follow (`ROADMAP_AND_ACCEPTANCE.md`).
+  - M24 (Phase 6): the player's settings and accessibility, done. They change the presentation only (`TECHNICAL_ARCHITECTURE.md` §11, *Settings and accessibility*); the simulation and saves are unchanged.
 - Diseases, breeding, growth and ageing of fish: not planned before Phase 5's content work.
 - Save/load: done in M4 for all the state above (`TECHNICAL_ARCHITECTURE.md` §11, *Save and load*). Each system added later saves its own state and raises the save version with a migration.
 

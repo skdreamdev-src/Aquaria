@@ -1,0 +1,454 @@
+// M24 tests: the player's settings (their model, file and subsystem), the HUD's palettes and the
+// Settings panel's view. The panel widget is tested in AquariaHudTests
+// (Aquaria.UI.Hud.SettingsPanel), the settings in a running game in AquariaWorldTests
+// (Aquaria.World.Settings).
+
+#include "AquariaTestHelpers.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
+#include "Settings/AquariaSettings.h"
+#include "Settings/AquariaSettingsSubsystem.h"
+#include "UI/AquariaHudTheme.h"
+#include "UI/AquariaSettingsView.h"
+#include <limits>
+
+namespace AquariaSettingsTests
+{
+	bool AnyContains(const TArray<FString>& Notes, const TCHAR* Fragment)
+	{
+		return Notes.ContainsByPredicate([Fragment](const FString& Note) { return Note.Contains(Fragment); });
+	}
+
+	bool AnyContains(const TArray<FText>& Texts, const TCHAR* Fragment)
+	{
+		return Texts.ContainsByPredicate([Fragment](const FText& Text) { return Text.ToString().Contains(Fragment); });
+	}
+
+	/** Every setting moved off its default. */
+	FAquariaSettings MakeChanged()
+	{
+		FAquariaSettings Settings;
+		Settings.UiScale = 1.2;
+		Settings.TextSize = EAquariaTextSize::Larger;
+		Settings.bHighContrast = true;
+		Settings.CameraSpeed = 0.5;
+		Settings.bInvertCameraY = true;
+		Settings.bReducedMotion = true;
+		Settings.MessageSeconds = 20.0;
+		Settings.bDayReports = false;
+		Settings.bGoalMessages = false;
+		Settings.bFeedingReports = false;
+		Settings.bWearWarnings = false;
+		return Settings;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSettingsModelTest, "Aquaria.Settings.Model", AquariaTest::Flags)
+
+bool FAquariaSettingsModelTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSettingsTests;
+	const FAquariaSettings Defaults;
+	TestTrue(TEXT("By default the interface, text and camera are at their normal size and speed"), Defaults.UiScale == 1.0 && Defaults.TextSize == EAquariaTextSize::Normal
+		&& Defaults.CameraSpeed == 1.0 && AquariaSettings::GetTextScale(Defaults.TextSize) == 1.0);
+	TestTrue(TEXT("...without high contrast, inverted tilt or reduced motion"), !Defaults.bHighContrast && !Defaults.bInvertCameraY && !Defaults.bReducedMotion);
+	TestTrue(TEXT("...with messages for 8 s, every kind of them said"), Defaults.MessageSeconds == 8.0 && Defaults.bDayReports && Defaults.bGoalMessages
+		&& Defaults.bFeedingReports && Defaults.bWearWarnings);
+
+	// Switches flip; values step on their grid and stop at their ends.
+	int32 Switches = 0;
+	for (int32 Index = 0; Index < static_cast<int32>(EAquariaSetting::Count); ++Index)
+	{
+		const EAquariaSetting Setting = static_cast<EAquariaSetting>(Index);
+		if (!AquariaSettings::IsSwitch(Setting))
+		{
+			continue;
+		}
+		++Switches;
+		FAquariaSettings Flipped = Defaults;
+		const bool bWas = AquariaSettings::IsOn(Flipped, Setting);
+		TestTrue(FString::Printf(TEXT("Switch %d flips either way"), Index), AquariaSettings::Step(Flipped, Setting, -1) && AquariaSettings::IsOn(Flipped, Setting) != bWas
+			&& AquariaSettings::Step(Flipped, Setting, 1) && AquariaSettings::IsOn(Flipped, Setting) == bWas);
+	}
+	TestEqual(TEXT("Seven settings are switches"), Switches, 7);
+	TestFalse(TEXT("A value is not a switch"), AquariaSettings::IsSwitch(EAquariaSetting::UiScale) || AquariaSettings::IsSwitch(EAquariaSetting::MessageSeconds));
+	FAquariaSettings Settings;
+	TestFalse(TEXT("A step of 0 changes nothing"), AquariaSettings::Step(Settings, EAquariaSetting::HighContrast, 0) || AquariaSettings::Step(Settings, EAquariaSetting::UiScale, 0));
+	TestFalse(TEXT("Count is not a setting"), AquariaSettings::Step(Settings, EAquariaSetting::Count, 1));
+
+	auto WalkTo = [&Settings](EAquariaSetting Setting, int32 Direction)
+	{
+		int32 Steps = 0;
+		while (AquariaSettings::Step(Settings, Setting, Direction) && Steps < 100)
+		{
+			++Steps;
+		}
+		return Steps;
+	};
+	TestTrue(TEXT("The interface grows by 10%"), AquariaSettings::Step(Settings, EAquariaSetting::UiScale, 1) && FMath::IsNearlyEqual(Settings.UiScale, 1.1, 1e-9));
+	TestEqual(TEXT("...to 150% in four more steps"), WalkTo(EAquariaSetting::UiScale, 1), 4);
+	TestTrue(TEXT("...where it stops"), FMath::IsNearlyEqual(Settings.UiScale, AquariaSettings::MaxUiScale, 1e-9)
+		&& !AquariaSettings::CanStep(Settings, EAquariaSetting::UiScale, 1) && AquariaSettings::CanStep(Settings, EAquariaSetting::UiScale, -1));
+	TestEqual(TEXT("It shrinks to 80% in seven steps"), WalkTo(EAquariaSetting::UiScale, -1), 7);
+	TestTrue(TEXT("...where it stops"), FMath::IsNearlyEqual(Settings.UiScale, AquariaSettings::MinUiScale, 1e-9) && !AquariaSettings::CanStep(Settings, EAquariaSetting::UiScale, -1));
+	Settings.UiScale = 1.05;
+	FAquariaSettings Between = Settings;
+	TestTrue(TEXT("Between two steps, up goes to the next one"), AquariaSettings::Step(Between, EAquariaSetting::UiScale, 1) && FMath::IsNearlyEqual(Between.UiScale, 1.1, 1e-9));
+	Between = Settings;
+	TestTrue(TEXT("...and down to the one before"), AquariaSettings::Step(Between, EAquariaSetting::UiScale, -1) && FMath::IsNearlyEqual(Between.UiScale, 1.0, 1e-9));
+
+	TestTrue(TEXT("Text grows from normal to large"), AquariaSettings::Step(Settings, EAquariaSetting::TextSize, 1) && Settings.TextSize == EAquariaTextSize::Large);
+	TestTrue(TEXT("...to larger, its end"), AquariaSettings::Step(Settings, EAquariaSetting::TextSize, 1) && Settings.TextSize == EAquariaTextSize::Larger
+		&& !AquariaSettings::CanStep(Settings, EAquariaSetting::TextSize, 1));
+	TestEqual(TEXT("It shrinks to small in three steps"), WalkTo(EAquariaSetting::TextSize, -1), 3);
+	TestTrue(TEXT("...its end"), Settings.TextSize == EAquariaTextSize::Small && !AquariaSettings::CanStep(Settings, EAquariaSetting::TextSize, -1));
+	TestTrue(TEXT("Each text size is larger than the one before"), AquariaSettings::GetTextScale(EAquariaTextSize::Small) < 1.0
+		&& AquariaSettings::GetTextScale(EAquariaTextSize::Large) > 1.0 && AquariaSettings::GetTextScale(EAquariaTextSize::Larger) > AquariaSettings::GetTextScale(EAquariaTextSize::Large));
+	TestEqual(TEXT("...and has a name"), AquariaSettings::GetTextSizeName(EAquariaTextSize::Larger).ToString(), FString(TEXT("Larger")));
+
+	TestTrue(TEXT("The camera speeds up by a quarter"), AquariaSettings::Step(Settings, EAquariaSetting::CameraSpeed, 1) && FMath::IsNearlyEqual(Settings.CameraSpeed, 1.25, 1e-9));
+	WalkTo(EAquariaSetting::CameraSpeed, 1);
+	TestTrue(TEXT("...up to 300%"), FMath::IsNearlyEqual(Settings.CameraSpeed, AquariaSettings::MaxCameraSpeed, 1e-9));
+	WalkTo(EAquariaSetting::CameraSpeed, -1);
+	TestTrue(TEXT("...and down to 25%"), FMath::IsNearlyEqual(Settings.CameraSpeed, AquariaSettings::MinCameraSpeed, 1e-9));
+
+	TestTrue(TEXT("Messages stay longer: 8 s to 12 s"), AquariaSettings::Step(Settings, EAquariaSetting::MessageSeconds, 1) && Settings.MessageSeconds == 12.0);
+	TestEqual(TEXT("...then 20 s and 30 s, the end"), WalkTo(EAquariaSetting::MessageSeconds, 1), 2);
+	TestTrue(TEXT("...at 30 s"), Settings.MessageSeconds == 30.0);
+	TestEqual(TEXT("Down to 4 s in five steps"), WalkTo(EAquariaSetting::MessageSeconds, -1), 5);
+	TestTrue(TEXT("...at 4 s"), Settings.MessageSeconds == 4.0);
+	Settings.MessageSeconds = 5.0;
+	Between = Settings;
+	TestTrue(TEXT("A time between the presets goes up to the next one"), AquariaSettings::Step(Between, EAquariaSetting::MessageSeconds, 1) && Between.MessageSeconds == 6.0);
+	Between = Settings;
+	TestTrue(TEXT("...and down to the one before"), AquariaSettings::Step(Between, EAquariaSetting::MessageSeconds, -1) && Between.MessageSeconds == 4.0);
+
+	// Out-of-range values are brought back, and say so.
+	FAquariaSettings Wild;
+	Wild.UiScale = 9.0;
+	Wild.CameraSpeed = std::numeric_limits<double>::quiet_NaN();
+	Wild.MessageSeconds = 1.0;
+	Wild.TextSize = static_cast<EAquariaTextSize>(9);
+	TArray<FString> Notes;
+	AquariaSettings::Sanitize(Wild, &Notes);
+	TestTrue(TEXT("A size too large becomes the largest"), Wild.UiScale == AquariaSettings::MaxUiScale && AnyContains(Notes, TEXT("ui_scale 9 is outside")));
+	TestTrue(TEXT("A speed that is not a number becomes the default"), Wild.CameraSpeed == Defaults.CameraSpeed && AnyContains(Notes, TEXT("camera_speed is not a number")));
+	TestTrue(TEXT("A time too short becomes the shortest"), Wild.MessageSeconds == AquariaSettings::MinMessageSeconds && AnyContains(Notes, TEXT("message_seconds 1 is outside")));
+	TestTrue(TEXT("An unknown text size becomes normal"), Wild.TextSize == EAquariaTextSize::Normal && AnyContains(Notes, TEXT("text_size is not a text size")));
+	TestEqual(TEXT("...one note each"), Notes.Num(), 4);
+	Notes.Reset();
+	FAquariaSettings Fine = MakeChanged();
+	AquariaSettings::Sanitize(Fine, &Notes);
+	TestTrue(TEXT("Valid settings are kept without a note"), Fine == MakeChanged() && Notes.IsEmpty());
+
+	// The file: every value comes back.
+	const FAquariaSettings Changed = MakeChanged();
+	const FString Json = AquariaSettings::ToJson(Changed);
+	TestTrue(TEXT("The file names its version and its values"), Json.Contains(TEXT("\"version\"")) && Json.Contains(TEXT("\"text_size\": \"larger\"")) && Json.Contains(TEXT("\"ui_scale\"")));
+	FAquariaSettings Read;
+	Notes.Reset();
+	TestTrue(TEXT("It reads back"), AquariaSettings::FromJson(Json, Read, Notes));
+	TestTrue(TEXT("...every setting as written"), Read == Changed);
+	TestTrue(TEXT("...without a note"), Notes.IsEmpty());
+	Notes.Reset();
+	TestTrue(TEXT("So do the defaults"), AquariaSettings::FromJson(AquariaSettings::ToJson(Defaults), Read, Notes) && Read == Defaults && Notes.IsEmpty());
+
+	auto ReadOnly = [&](const TCHAR* Text, FAquariaSettings& Out, TArray<FString>& OutNotes)
+	{
+		Out = Changed;
+		OutNotes.Reset();
+		return AquariaSettings::FromJson(Text, Out, OutNotes);
+	};
+	TestFalse(TEXT("A file that is not JSON is not used"), ReadOnly(TEXT("volume=11"), Read, Notes));
+	TestTrue(TEXT("...the defaults are, and it says why"), Read == Defaults && AnyContains(Notes, TEXT("is not JSON")));
+	TestFalse(TEXT("Nor is one without a version"), ReadOnly(TEXT("{ \"ui_scale\": 1.2 }"), Read, Notes));
+	TestTrue(TEXT("...which says so"), Read == Defaults && AnyContains(Notes, TEXT("has no version")));
+	TestFalse(TEXT("Nor one with a broken version"), ReadOnly(TEXT("{ \"version\": 1.5 }"), Read, Notes) || ReadOnly(TEXT("{ \"version\": \"1\" }"), Read, Notes)
+		|| ReadOnly(TEXT("{ \"version\": 0 }"), Read, Notes));
+	TestFalse(TEXT("Nor one from a later game"), ReadOnly(TEXT("{ \"version\": 2, \"ui_scale\": 1.2 }"), Read, Notes));
+	TestTrue(TEXT("...which says so"), Read == Defaults && AnyContains(Notes, TEXT("is of version 2, from a later version")));
+
+	TestTrue(TEXT("A file of this version missing values is used"), ReadOnly(TEXT("{ \"version\": 1, \"ui_scale\": 1.3, \"day_reports\": false }"), Read, Notes));
+	TestTrue(TEXT("...with what it has"), FMath::IsNearlyEqual(Read.UiScale, 1.3, 1e-9) && !Read.bDayReports);
+	TestTrue(TEXT("...and the defaults for the rest"), Read.TextSize == EAquariaTextSize::Normal && Read.MessageSeconds == 8.0 && Read.bGoalMessages && !Read.bHighContrast);
+	TestEqual(TEXT("...noting each one missing"), Notes.Num(), 9);
+	TestTrue(TEXT("...by name"), AnyContains(Notes, TEXT("text_size is missing")) && AnyContains(Notes, TEXT("wear_warnings is missing")));
+
+	TestTrue(TEXT("A file with wrong values is used"), ReadOnly(TEXT("{ \"version\": 1, \"ui_scale\": \"big\", \"text_size\": \"huge\", \"high_contrast\": 1, \"camera_speed\": 7,"
+		" \"invert_camera_y\": true, \"reduced_motion\": false, \"message_seconds\": 12, \"day_reports\": true, \"goal_messages\": true, \"feeding_reports\": \"no\", \"wear_warnings\": true }"), Read, Notes));
+	TestTrue(TEXT("...keeping the right ones"), Read.bInvertCameraY && Read.MessageSeconds == 12.0);
+	TestTrue(TEXT("...with defaults for the wrong ones"), Read.UiScale == 1.0 && Read.TextSize == EAquariaTextSize::Normal && !Read.bHighContrast && Read.bFeedingReports);
+	TestTrue(TEXT("...and the largest speed for one too fast"), Read.CameraSpeed == AquariaSettings::MaxCameraSpeed);
+	TestTrue(TEXT("...each noted"), Notes.Num() == 5 && AnyContains(Notes, TEXT("ui_scale is not a number")) && AnyContains(Notes, TEXT("text_size is not small, normal, large or larger"))
+		&& AnyContains(Notes, TEXT("high_contrast is not true or false")) && AnyContains(Notes, TEXT("camera_speed 7 is outside")) && AnyContains(Notes, TEXT("feeding_reports is not true or false")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSettingsSubsystemTest, "Aquaria.Settings.Subsystem", AquariaTest::Flags)
+
+bool FAquariaSettingsSubsystemTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSettingsTests;
+	AddExpectedMessagePlain(TEXT("is not JSON"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("from a later version of the game"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("Settings: could not write"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSettingsSubsystem* Subsystem = UAquariaSettingsSubsystem::Find(World.Get());
+	if (!TestNotNull(TEXT("The game instance keeps the settings"), Subsystem))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestTrue(TEXT("Find takes any object of the world"), UAquariaSettingsSubsystem::Find(World.Get()->GetWorldSettings()) == Subsystem);
+	TestNull(TEXT("...and gives nothing without one"), UAquariaSettingsSubsystem::Find(nullptr));
+	int32 Broadcasts = 0;
+	FAquariaSettings Broadcast;
+	// Removed before the world (and its game instance) goes.
+	const FDelegateHandle Handle = Subsystem->OnSettingsChanged.AddLambda([&](const FAquariaSettings& Settings) { ++Broadcasts; Broadcast = Settings; });
+
+	// Tests neither read nor write the player's file.
+	const FString PlayerFile = Subsystem->GetFilePath();
+	const FDateTime PlayerStamp = IFileManager::Get().GetTimeStamp(*PlayerFile);
+	TestFalse(TEXT("A test does not use the player's settings file"), Subsystem->UsesFile());
+	TestTrue(TEXT("...so it starts from the defaults"), Subsystem->GetSettings() == FAquariaSettings() && Subsystem->GetLoadNotes().IsEmpty());
+	TestTrue(TEXT("The player's file is in the project's Saved folder"), PlayerFile.EndsWith(TEXT("Saved/Settings/settings.json")));
+	TestTrue(TEXT("A step changes a setting"), Subsystem->StepSetting(EAquariaSetting::UiScale, 1) && FMath::IsNearlyEqual(Subsystem->GetSettings().UiScale, 1.1, 1e-9));
+	TestTrue(TEXT("...and says so"), Broadcasts == 1 && Broadcast == Subsystem->GetSettings());
+	TestTrue(TEXT("...without touching the player's file"), IFileManager::Get().GetTimeStamp(*PlayerFile) == PlayerStamp && !Subsystem->DidLastWriteFail());
+	TestFalse(TEXT("Setting the same settings changes nothing"), Subsystem->SetSettings(Subsystem->GetSettings()));
+	TestEqual(TEXT("...and says nothing"), Broadcasts, 1);
+	FAquariaSettings Wild = Subsystem->GetSettings();
+	Wild.UiScale = 40.0;
+	TestTrue(TEXT("Settings out of range are brought into it"), Subsystem->SetSettings(Wild) && Subsystem->GetSettings().UiScale == AquariaSettings::MaxUiScale);
+
+	// A folder of its own: written, and read back.
+	const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("SettingsTests"), FGuid::NewGuid().ToString());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	Broadcasts = 0;
+	Subsystem->SetDirectoryOverride(Directory);
+	TestTrue(TEXT("Another folder is read at once: without a file, the defaults"), Subsystem->UsesFile() && Subsystem->GetSettings() == FAquariaSettings() && Subsystem->GetLoadNotes().IsEmpty());
+	TestEqual(TEXT("...which is a change, said"), Broadcasts, 1);
+	TestFalse(TEXT("Nothing is written by reading"), IFileManager::Get().FileExists(*Subsystem->GetFilePath()));
+	TestTrue(TEXT("A change is written"), Subsystem->StepSetting(EAquariaSetting::HighContrast, 1) && IFileManager::Get().FileExists(*Subsystem->GetFilePath()));
+	TestFalse(TEXT("...in full, with no temporary file left"), IFileManager::Get().FileExists(*(Subsystem->GetFilePath() + TEXT(".tmp"))) || Subsystem->DidLastWriteFail());
+	TestTrue(TEXT("Another change too"), Subsystem->StepSetting(EAquariaSetting::MessageSeconds, 1) && Subsystem->StepSetting(EAquariaSetting::DayReports, 1));
+	FString Written;
+	FAquariaSettings FromFile;
+	TArray<FString> Notes;
+	TestTrue(TEXT("The file holds the settings"), FFileHelper::LoadFileToString(Written, *Subsystem->GetFilePath()) && AquariaSettings::FromJson(Written, FromFile, Notes)
+		&& FromFile == Subsystem->GetSettings() && FromFile.bHighContrast && FromFile.MessageSeconds == 12.0 && !FromFile.bDayReports);
+	const FAquariaSettings Kept = Subsystem->GetSettings();
+	Subsystem->SetDirectoryOverride(FString());
+	TestTrue(TEXT("Back to the test's own: the defaults"), !Subsystem->UsesFile() && Subsystem->GetSettings() == FAquariaSettings());
+	Broadcasts = 0;
+	Subsystem->SetDirectoryOverride(Directory);
+	TestTrue(TEXT("The written file is read back"), Subsystem->GetSettings() == Kept && Subsystem->GetLoadNotes().IsEmpty() && Broadcasts == 1);
+	Subsystem->SetDirectoryOverride(Directory);
+	TestEqual(TEXT("Reading the same file again changes nothing"), Broadcasts, 1);
+
+	TestTrue(TEXT("Reset puts every setting back"), Subsystem->ResetToDefaults() && Subsystem->GetSettings() == FAquariaSettings() && Broadcasts == 2);
+	TestTrue(TEXT("...in the file too"), FFileHelper::LoadFileToString(Written, *Subsystem->GetFilePath()) && AquariaSettings::FromJson(Written, FromFile, Notes) && FromFile == FAquariaSettings());
+	TestFalse(TEXT("A second reset has nothing to do"), Subsystem->ResetToDefaults());
+
+	// Files it cannot use: the defaults, the reason, and the file left as it is.
+	const FString Path = Subsystem->GetFilePath();
+	TestTrue(TEXT("A broken file is put in place"), FFileHelper::SaveStringToFile(TEXT("not settings"), *Path));
+	Subsystem->SetDirectoryOverride(Directory);
+	TestTrue(TEXT("A broken file gives the defaults"), Subsystem->GetSettings() == FAquariaSettings() && AnyContains(Subsystem->GetLoadNotes(), TEXT("is not JSON")));
+	TestTrue(TEXT("...and stays as it is"), FFileHelper::LoadFileToString(Written, *Path) && Written == TEXT("not settings"));
+	TestTrue(TEXT("A file from a later game is put in place"), FFileHelper::SaveStringToFile(TEXT("{ \"version\": 99, \"ui_scale\": 1.5 }"), *Path));
+	Subsystem->SetDirectoryOverride(Directory);
+	TestTrue(TEXT("It is not used either"), Subsystem->GetSettings() == FAquariaSettings() && AnyContains(Subsystem->GetLoadNotes(), TEXT("version 99")));
+	TestTrue(TEXT("...nor changed"), FFileHelper::LoadFileToString(Written, *Path) && Written.Contains(TEXT("99")));
+	TestTrue(TEXT("A file with one bad value is put in place"), FFileHelper::SaveStringToFile(TEXT("{ \"version\": 1, \"ui_scale\": 7 }"), *Path));
+	Subsystem->SetDirectoryOverride(Directory);
+	TestTrue(TEXT("It is used, the value brought into range"), Subsystem->GetSettings().UiScale == AquariaSettings::MaxUiScale && AnyContains(Subsystem->GetLoadNotes(), TEXT("ui_scale 7 is outside")));
+	TestTrue(TEXT("A change writes over it"), Subsystem->StepSetting(EAquariaSetting::UiScale, -1) && FFileHelper::LoadFileToString(Written, *Path)
+		&& AquariaSettings::FromJson(Written, FromFile, Notes) && FMath::IsNearlyEqual(FromFile.UiScale, 1.4, 1e-9));
+	TestTrue(TEXT("...after which what was wrong with the old file is no longer shown"), Subsystem->GetLoadNotes().IsEmpty());
+
+	// A write cut short after the move deleted the old file leaves only the .tmp: it is read instead.
+	FAquariaSettings Interrupted;
+	Interrupted.bHighContrast = true;
+	Interrupted.UiScale = 1.2;
+	const FString Temporary = Path + TEXT(".tmp");
+	TestTrue(TEXT("Only a .tmp is left"), IFileManager::Get().Delete(*Path) && FFileHelper::SaveStringToFile(AquariaSettings::ToJson(Interrupted), *Temporary));
+	Subsystem->SetDirectoryOverride(Directory);
+	TestTrue(TEXT("...and it is read in place of the file"), Subsystem->GetSettings() == Interrupted && Subsystem->GetLoadNotes().IsEmpty());
+	TestTrue(TEXT("The next change writes the file, taking the .tmp's place"), Subsystem->StepSetting(EAquariaSetting::DayReports, 1)
+		&& IFileManager::Get().FileExists(*Path) && !IFileManager::Get().FileExists(*Temporary));
+	TestTrue(TEXT("With both there, the file is read, not the .tmp"), FFileHelper::SaveStringToFile(AquariaSettings::ToJson(FAquariaSettings()), *Temporary));
+	Subsystem->SetDirectoryOverride(Directory);
+	TestTrue(TEXT("...so the settings are the file's"), Subsystem->GetSettings().bHighContrast && !Subsystem->GetSettings().bDayReports);
+
+	// A folder that cannot be written: the change applies for the session, and says so.
+	const FString Blocker = FPaths::Combine(Directory, TEXT("NotAFolder"));
+	TestTrue(TEXT("A file stands where the folder would be"), FFileHelper::SaveStringToFile(TEXT("x"), *Blocker));
+	Subsystem->SetDirectoryOverride(Blocker);
+	TestTrue(TEXT("A change that cannot be written still applies"), Subsystem->StepSetting(EAquariaSetting::ReducedMotion, 1) && Subsystem->GetSettings().bReducedMotion);
+	TestTrue(TEXT("...and the failure is known"), Subsystem->DidLastWriteFail());
+	const FAquariaSettingsView View = AquariaSettingsView::Build(Subsystem->GetSettings(), Subsystem->GetLoadNotes(), true, Subsystem->DidLastWriteFail());
+	TestTrue(TEXT("...and shown"), AnyContains(View.Problems, TEXT("could not be written")));
+	Subsystem->OnSettingsChanged.Remove(Handle);
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaHudThemeTest, "Aquaria.UI.HudTheme", AquariaTest::Flags)
+
+bool FAquariaHudThemeTest::RunTest(const FString& Parameters)
+{
+	using AquariaHudTheme::ContrastRatio;
+	TestEqual(TEXT("White on black is 21:1"), ContrastRatio(FLinearColor::White, FLinearColor::Black), 21.0, 1e-9);
+	TestEqual(TEXT("A colour on itself is 1:1"), ContrastRatio(FLinearColor(0.3f, 0.5f, 0.2f), FLinearColor(0.3f, 0.5f, 0.2f)), 1.0, 1e-9);
+	TestEqual(TEXT("Either order"), ContrastRatio(FLinearColor::Black, FLinearColor::White), 21.0, 1e-9);
+	TestTrue(TEXT("Half white over black is mid grey"), AquariaHudTheme::Over(FLinearColor(1.0f, 1.0f, 1.0f, 0.5f), FLinearColor::Black).Equals(FLinearColor(0.5f, 0.5f, 0.5f, 1.0f)));
+
+	const FAquariaHudPalette& High = AquariaHudTheme::HighContrast();
+	const FAquariaHudPalette& Standard = AquariaHudTheme::Standard();
+	TestTrue(TEXT("Get picks the palette"), &AquariaHudTheme::Get(true) == &High && &AquariaHudTheme::Get(false) == &Standard);
+	TestTrue(TEXT("The standard look is the one before M24"), Standard.Surface.Equals(FLinearColor(0.012f, 0.035f, 0.065f, 0.84f)) && !Standard.bHighContrast && !Standard.bSolidBadges
+		&& Standard.Outline.A == 0.0f);
+	TestTrue(TEXT("High contrast panels and cards are opaque, so the scene behind does not lower the contrast"), High.Surface.A == 1.0f && High.Card.A == 1.0f && High.bHighContrast);
+	TestTrue(TEXT("...and its buttons and cards are outlined"), High.Outline.A == 1.0f && High.bSolidBadges);
+
+	struct FNamed { const TCHAR* Name; FLinearColor Color; };
+	const FNamed Foregrounds[] = { { TEXT("text"), High.Text }, { TEXT("labels"), High.DimText }, { TEXT("advice"), High.Advice }, { TEXT("titles"), High.Accent },
+		{ TEXT("safe"), High.Safe }, { TEXT("caution"), High.Caution }, { TEXT("danger"), High.Danger }, { TEXT("unknown"), High.Unknown } };
+	const FNamed Backgrounds[] = { { TEXT("panel"), High.Surface }, { TEXT("card"), High.Card } };
+	for (const FNamed& Background : Backgrounds)
+	{
+		for (const FNamed& Foreground : Foregrounds)
+		{
+			const double Ratio = ContrastRatio(Foreground.Color, Background.Color);
+			TestTrue(FString::Printf(TEXT("High contrast %s on a %s is at least 7:1 (%.2f)"), Foreground.Name, Background.Name, Ratio), Ratio >= 7.0);
+		}
+	}
+	const FNamed Buttons[] = { { TEXT("normal"), High.ButtonNormal }, { TEXT("hovered"), High.ButtonHovered }, { TEXT("pressed"), High.ButtonPressed },
+		{ TEXT("active"), High.ButtonActive }, { TEXT("armed"), High.ButtonArmed } };
+	for (const FNamed& Button : Buttons)
+	{
+		const double Ratio = ContrastRatio(High.Text, Button.Color);
+		TestTrue(FString::Printf(TEXT("High contrast text on a %s button is at least 4.5:1 (%.2f)"), Button.Name, Ratio), Ratio >= 4.5);
+	}
+	TestTrue(TEXT("A disabled button's label still reads"), ContrastRatio(High.DimText, High.ButtonDisabled) >= 4.5);
+	for (const FNamed& Band : { FNamed{ TEXT("safe"), High.Safe }, FNamed{ TEXT("caution"), High.Caution }, FNamed{ TEXT("danger"), High.Danger }, FNamed{ TEXT("unknown"), High.Unknown } })
+	{
+		const double Ratio = ContrastRatio(High.BadgeText, Band.Color);
+		TestTrue(FString::Printf(TEXT("A solid %s badge's word is at least 7:1 (%.2f)"), Band.Name, Ratio), Ratio >= 7.0);
+	}
+
+	// The standard look over the darkest and a bright scene: its translucent panels keep text readable.
+	for (const FLinearColor& Scene : { FLinearColor::Black, FLinearColor(0.6f, 0.7f, 0.75f) })
+	{
+		const FLinearColor Panel = AquariaHudTheme::Over(Standard.Surface, Scene);
+		const double Ratio = ContrastRatio(Standard.Text, Panel);
+		TestTrue(FString::Printf(TEXT("Standard text on a panel over a scene of luminance %.2f is at least 4.5:1 (%.2f)"), AquariaHudTheme::RelativeLuminance(Scene), Ratio), Ratio >= 4.5);
+	}
+
+	FAquariaSettings Settings;
+	Settings.UiScale = 1.3;
+	Settings.TextSize = EAquariaTextSize::Large;
+	Settings.bHighContrast = true;
+	const FAquariaHudDisplay Display = AquariaHudTheme::MakeDisplay(Settings);
+	TestTrue(TEXT("The display follows the settings"), Display.UiScale == 1.3 && Display.TextScale == AquariaSettings::GetTextScale(EAquariaTextSize::Large) && Display.bHighContrast);
+	TestTrue(TEXT("...and the defaults give the standard display"), AquariaHudTheme::MakeDisplay(FAquariaSettings()) == FAquariaHudDisplay());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSettingsViewTest, "Aquaria.UI.SettingsView", AquariaTest::Flags)
+
+bool FAquariaSettingsViewTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSettingsTests;
+	const FAquariaSettingsView View = AquariaSettingsView::Build(FAquariaSettings(), {});
+	if (!TestEqual(TEXT("Three sections"), View.Sections.Num(), 3))
+	{
+		return false;
+	}
+	TestTrue(TEXT("...display, camera and messages"), View.Sections[0].Title.ToString() == TEXT("Display") && View.Sections[1].Title.ToString() == TEXT("Camera")
+		&& View.Sections[2].Title.ToString() == TEXT("Messages"));
+	TestTrue(TEXT("...of 3, 3 and 5 settings"), View.Sections[0].Rows.Num() == 3 && View.Sections[1].Rows.Num() == 3 && View.Sections[2].Rows.Num() == 5);
+	TSet<EAquariaSetting> Shown;
+	for (const FAquariaSettingsSectionView& Section : View.Sections)
+	{
+		for (const FAquariaSettingRowView& Row : Section.Rows)
+		{
+			Shown.Add(Row.Setting);
+			TestFalse(FString::Printf(TEXT("Setting %d has a label, a value and a tooltip"), static_cast<int32>(Row.Setting)), Row.Label.IsEmpty() || Row.Value.IsEmpty() || Row.Tooltip.IsEmpty());
+			TestEqual(FString::Printf(TEXT("Setting %d is shown as a switch exactly when it is one"), static_cast<int32>(Row.Setting)), Row.bSwitch, AquariaSettings::IsSwitch(Row.Setting));
+		}
+	}
+	TestEqual(TEXT("Every setting is shown once"), Shown.Num(), static_cast<int32>(EAquariaSetting::Count));
+
+	auto RowOf = [](const FAquariaSettingsView& In, EAquariaSetting Setting) -> const FAquariaSettingRowView*
+	{
+		for (const FAquariaSettingsSectionView& Section : In.Sections)
+		{
+			if (const FAquariaSettingRowView* Row = Section.Rows.FindByPredicate([Setting](const FAquariaSettingRowView& Candidate) { return Candidate.Setting == Setting; }))
+			{
+				return Row;
+			}
+		}
+		return nullptr;
+	};
+	const FAquariaSettingRowView* Size = RowOf(View, EAquariaSetting::UiScale);
+	const FAquariaSettingRowView* Text = RowOf(View, EAquariaSetting::TextSize);
+	const FAquariaSettingRowView* Contrast = RowOf(View, EAquariaSetting::HighContrast);
+	const FAquariaSettingRowView* Time = RowOf(View, EAquariaSetting::MessageSeconds);
+	const FAquariaSettingRowView* Days = RowOf(View, EAquariaSetting::DayReports);
+	if (!Size || !Text || !Contrast || !Time || !Days)
+	{
+		AddError(TEXT("A setting is missing."));
+		return false;
+	}
+	TestTrue(TEXT("Interface size: 100%, either way"), Size->Label.ToString() == TEXT("Interface size") && Size->Value.ToString() == TEXT("100%") && Size->bCanDecrease && Size->bCanIncrease);
+	TestEqual(TEXT("Text size: Normal"), Text->Value.ToString(), FString(TEXT("Normal")));
+	TestTrue(TEXT("High contrast: an Off switch"), Contrast->bSwitch && !Contrast->bOn && Contrast->Value.ToString() == TEXT("Off") && !Contrast->bCanDecrease && !Contrast->bCanIncrease);
+	TestTrue(TEXT("Day's pay: an On switch"), Days->bSwitch && Days->bOn && Days->Value.ToString() == TEXT("On"));
+	TestEqual(TEXT("Message time: 8 s"), Time->Value.ToString(), FString(TEXT("8 s")));
+	TestFalse(TEXT("At the defaults there is nothing to reset"), View.bCanReset);
+	TestEqual(TEXT("...and the button says why"), View.ResetTooltip.ToString(), FString(TEXT("Every setting is at its default.")));
+	TestTrue(TEXT("No problems"), View.Problems.IsEmpty());
+	TestTrue(TEXT("The notes say where settings are kept and what is always said"), AnyContains(View.Notes, TEXT("apart from saved games")) && AnyContains(View.Notes, TEXT("always said")));
+
+	FAquariaSettings Large;
+	Large.UiScale = AquariaSettings::MaxUiScale;
+	Large.CameraSpeed = 1.25;
+	Large.TextSize = EAquariaTextSize::Small;
+	Large.MessageSeconds = AquariaSettings::MaxMessageSeconds;
+	Large.bHighContrast = true;
+	const FAquariaSettingsView Changed = AquariaSettingsView::Build(Large, {});
+	TestTrue(TEXT("At its largest the interface size cannot grow"), RowOf(Changed, EAquariaSetting::UiScale)->Value.ToString() == TEXT("150%")
+		&& !RowOf(Changed, EAquariaSetting::UiScale)->bCanIncrease && RowOf(Changed, EAquariaSetting::UiScale)->bCanDecrease);
+	TestEqual(TEXT("A camera speed above 100% shows as it is"), RowOf(Changed, EAquariaSetting::CameraSpeed)->Value.ToString(), FString(TEXT("125%")));
+	TestTrue(TEXT("At its smallest the text cannot shrink"), RowOf(Changed, EAquariaSetting::TextSize)->Value.ToString() == TEXT("Small") && !RowOf(Changed, EAquariaSetting::TextSize)->bCanDecrease);
+	TestTrue(TEXT("At its longest the message time cannot grow"), RowOf(Changed, EAquariaSetting::MessageSeconds)->Value.ToString() == TEXT("30 s") && !RowOf(Changed, EAquariaSetting::MessageSeconds)->bCanIncrease);
+	TestTrue(TEXT("A switch that is on shows On"), RowOf(Changed, EAquariaSetting::HighContrast)->bOn && RowOf(Changed, EAquariaSetting::HighContrast)->Value.ToString() == TEXT("On"));
+	TestTrue(TEXT("Changed settings can be reset"), Changed.bCanReset && Changed.ResetTooltip.ToString().Contains(TEXT("back to its default")));
+
+	const FAquariaSettingsView Noted = AquariaSettingsView::Build(Large, { TEXT("ui_scale 7 is outside 0.8..1.5: 1.5 is used.") });
+	TestTrue(TEXT("What the file had wrong is shown"), Noted.Problems.Num() == 1 && Noted.Problems[0].ToString() == TEXT("The settings file: ui_scale 7 is outside 0.8..1.5: 1.5 is used."));
+	const FAquariaSettingsView Broken = AquariaSettingsView::Build(Large, { TEXT("The settings file is not JSON: the default settings are used.") });
+	TestTrue(TEXT("...a note on the whole file as it is, not named twice"), Broken.Problems.Num() == 1 && Broken.Problems[0].ToString() == TEXT("The settings file is not JSON: the default settings are used."));
+	TestTrue(TEXT("The notes say problems are said in every aquarium"), AnyContains(View.Notes, TEXT("in any aquarium of the room")));
+	const FAquariaSettingsView Unavailable = AquariaSettingsView::Build(Large, {}, false);
+	TestTrue(TEXT("Without a game instance the settings cannot be changed, and it says so"), !Unavailable.bCanReset && AnyContains(Unavailable.Problems, TEXT("cannot be changed here")));
+	const FAquariaSettingsView Unwritten = AquariaSettingsView::Build(Large, {}, true, true);
+	TestTrue(TEXT("A failed write is shown"), Unwritten.Problems.Num() == 1 && AnyContains(Unwritten.Problems, TEXT("they apply until the game closes")));
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS

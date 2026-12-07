@@ -130,7 +130,7 @@ void FAquariaOrbitCamera::Tick(double DeltaSeconds)
 	{
 		return;
 	}
-	const double Alpha = 1.0 - FMath::Exp(-FMath::Max(Settings.SmoothingPerSec, 0.0) * FMath::Min(DeltaSeconds, 1.0));
+	const double Alpha = Settings.bInstant ? 1.0 : 1.0 - FMath::Exp(-FMath::Max(Settings.SmoothingPerSec, 0.0) * FMath::Min(DeltaSeconds, 1.0));
 	Current.Focus = FMath::Lerp(Current.Focus, Goal.Focus, Alpha);
 	// With a yaw limit, blend the offsets from the front so the camera never swings round behind
 	// the tank (the shortest arc can cross the back when the limit is above 90 degrees).

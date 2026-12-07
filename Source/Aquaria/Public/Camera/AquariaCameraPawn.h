@@ -38,6 +38,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "1", ClampMax = "60"))
 	double SmoothingPerSec = 12.0;
 
+	/** Reduced motion (M24): the view jumps to where it is sent instead of gliding there. */
+	void SetReducedMotion(bool bInReducedMotion);
+	bool IsReducedMotion() const { return bReducedMotion; }
+
 	/** Frames Tank and snaps to its default view. Null clears the focus. */
 	void FocusOnTank(AAquariaTankActor* Tank);
 
@@ -106,5 +110,6 @@ private:
 
 	TWeakObjectPtr<AAquariaTankActor> FocusedTank;
 	FAquariaOrbitCamera OrbitCamera;
+	bool bReducedMotion = false;
 	FDelegateHandle ViewportResizedHandle;
 };

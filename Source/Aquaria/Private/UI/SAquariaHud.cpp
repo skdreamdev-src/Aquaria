@@ -7,10 +7,12 @@
 #include "Rendering/DrawElements.h"
 #include "Styling/CoreStyle.h"
 #include "Styling/SlateTypes.h"
+#include "UI/AquariaHudTheme.h"
 #include "UI/AquariaUIFormat.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SDPIScaler.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/Layout/SWrapBox.h"
@@ -18,55 +20,149 @@
 #include "Widgets/SLeafWidget.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/SToolTip.h"
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "SAquariaHud"
 
 namespace AquariaHudStyle
 {
-	// Deep navy surfaces, restrained teal accents, warm colours only for alerts (UI spec section 1).
-	const FLinearColor Surface(0.012f, 0.035f, 0.065f, 0.84f);
-	const FLinearColor Card(0.035f, 0.075f, 0.115f, 0.92f);
-	const FLinearColor Accent(0.32f, 0.82f, 0.86f, 1.0f);
-	const FLinearColor Text(0.88f, 0.94f, 0.96f, 1.0f);
-	const FLinearColor DimText(0.6f, 0.71f, 0.77f, 1.0f);
-	const FLinearColor Advice(1.0f, 0.82f, 0.48f, 1.0f);
-	const FLinearColor ButtonNormal(0.05f, 0.12f, 0.17f, 0.92f);
-	const FLinearColor ButtonHovered(0.08f, 0.2f, 0.26f, 0.96f);
-	const FLinearColor ButtonPressed(0.05f, 0.3f, 0.34f, 1.0f);
-	const FLinearColor ButtonActive(0.07f, 0.34f, 0.4f, 0.96f);
-	const FLinearColor ButtonArmed(0.45f, 0.2f, 0.08f, 0.96f);
+	/**
+	 * The palette and text scale the HUD is being built with (M24). SAquariaHud::Rebuild sets them
+	 * from its state's display for the duration of the build (FScopedTheme), and every widget is
+	 * made then, so the colours and fonts below are captured as values when they are used.
+	 */
+	FAquariaHudPalette& ActivePalette()
+	{
+		static FAquariaHudPalette Palette = AquariaHudTheme::Standard();
+		return Palette;
+	}
+
+	float& ActiveTextScale()
+	{
+		static float Scale = 1.0f;
+		return Scale;
+	}
+
+	/** The interface size: the SDPIScaler applies it to the HUD, but tooltips open in windows of their own. */
+	float& ActiveUiScale()
+	{
+		static float Scale = 1.0f;
+		return Scale;
+	}
+
+	/** Makes a display's palette and text scale the active ones while it lives. */
+	struct FScopedTheme
+	{
+		explicit FScopedTheme(const FAquariaHudDisplay& Display)
+			: SavedPalette(ActivePalette()), SavedTextScale(ActiveTextScale()), SavedUiScale(ActiveUiScale())
+		{
+			ActivePalette() = AquariaHudTheme::Get(Display.bHighContrast);
+			ActiveTextScale() = static_cast<float>(FMath::IsFinite(Display.TextScale) ? FMath::Clamp(Display.TextScale, 0.5, 2.0) : 1.0);
+			ActiveUiScale() = static_cast<float>(FMath::IsFinite(Display.UiScale) ? FMath::Clamp(Display.UiScale, 0.5, 2.0) : 1.0);
+		}
+		~FScopedTheme()
+		{
+			ActivePalette() = SavedPalette;
+			ActiveTextScale() = SavedTextScale;
+			ActiveUiScale() = SavedUiScale;
+		}
+		FScopedTheme(const FScopedTheme&) = delete;
+		FScopedTheme& operator=(const FScopedTheme&) = delete;
+
+	private:
+		FAquariaHudPalette SavedPalette;
+		float SavedTextScale;
+		float SavedUiScale;
+	};
+
+	// The palette's colours by name, as the panels use them: they follow the active palette.
+	const FLinearColor& Surface = ActivePalette().Surface;
+	const FLinearColor& Card = ActivePalette().Card;
+	const FLinearColor& Accent = ActivePalette().Accent;
+	const FLinearColor& Text = ActivePalette().Text;
+	const FLinearColor& DimText = ActivePalette().DimText;
+	const FLinearColor& Advice = ActivePalette().Advice;
 
 	constexpr float PanelWidth = 400.0f;
 	constexpr float ItemPanelWidth = 260.0f;
+	constexpr float FeedbackWidth = 520.0f;
 	constexpr float Margin = 16.0f;
 
 	FLinearColor BandColor(EAquariaWaterBand Band)
 	{
+		const FAquariaHudPalette& Palette = ActivePalette();
 		switch (Band)
 		{
-		case EAquariaWaterBand::Safe:    return FLinearColor(0.42f, 0.86f, 0.62f);
-		case EAquariaWaterBand::Caution: return FLinearColor(1.0f, 0.76f, 0.32f);
-		case EAquariaWaterBand::Danger:  return FLinearColor(1.0f, 0.45f, 0.38f);
-		default:                         return FLinearColor(0.62f, 0.68f, 0.72f);
+		case EAquariaWaterBand::Safe:    return Palette.Safe;
+		case EAquariaWaterBand::Caution: return Palette.Caution;
+		case EAquariaWaterBand::Danger:  return Palette.Danger;
+		default:                         return Palette.Unknown;
 		}
 	}
 
+	/** The default font at Size points times the active text scale. */
 	FSlateFontInfo Font(int32 Size, bool bBold = false)
 	{
-		return FCoreStyle::GetDefaultFontStyle(bBold ? TEXT("Bold") : TEXT("Regular"), Size);
+		return FCoreStyle::GetDefaultFontStyle(bBold ? TEXT("Bold") : TEXT("Regular"), FMath::Max(1, FMath::RoundToInt32(Size * ActiveTextScale())));
+	}
+
+	/** A width that grows with the text. */
+	float Scaled(float Width)
+	{
+		return Width * ActiveTextScale();
+	}
+
+	FSlateRoundedBoxBrush MakeBox(const FAquariaHudPalette& Palette, const FLinearColor& Fill, float Radius, float OutlineWidth = 1.0f)
+	{
+		return Palette.Outline.A > 0.0f ? FSlateRoundedBoxBrush(Fill, Radius, Palette.Outline, OutlineWidth) : FSlateRoundedBoxBrush(Fill, Radius);
 	}
 
 	const FSlateBrush* PanelBrush()
 	{
-		static const FSlateRoundedBoxBrush Brush(Surface, 8.0f);
-		return &Brush;
+		static const FSlateRoundedBoxBrush Standard = MakeBox(AquariaHudTheme::Standard(), AquariaHudTheme::Standard().Surface, 8.0f);
+		static const FSlateRoundedBoxBrush High = MakeBox(AquariaHudTheme::HighContrast(), AquariaHudTheme::HighContrast().Surface, 8.0f);
+		return ActivePalette().bHighContrast ? &High : &Standard;
 	}
 
 	const FSlateBrush* CardBrush()
 	{
-		static const FSlateRoundedBoxBrush Brush(Card, 6.0f);
-		return &Brush;
+		static const FSlateRoundedBoxBrush Standard = MakeBox(AquariaHudTheme::Standard(), AquariaHudTheme::Standard().Card, 6.0f);
+		static const FSlateRoundedBoxBrush High = MakeBox(AquariaHudTheme::HighContrast(), AquariaHudTheme::HighContrast().Card, 6.0f);
+		return ActivePalette().bHighContrast ? &High : &Standard;
+	}
+
+	/** A tooltip's background: the panel's colour, opaque (a tooltip window has nothing behind it to blend with). */
+	const FSlateBrush* TipBrush()
+	{
+		auto Opaque = [](FLinearColor Color) { Color.A = 1.0f; return Color; };
+		static const FSlateRoundedBoxBrush Standard = MakeBox(AquariaHudTheme::Standard(), Opaque(AquariaHudTheme::Standard().Surface), 4.0f);
+		static const FSlateRoundedBoxBrush High = MakeBox(AquariaHudTheme::HighContrast(), Opaque(AquariaHudTheme::HighContrast().Surface), 4.0f);
+		return ActivePalette().bHighContrast ? &High : &Standard;
+	}
+
+	/**
+	 * A tooltip in the HUD's palette and text size (M24). Slate opens tooltips in a window of their
+	 * own, outside the HUD's SDPIScaler, so the interface size is applied to its font here. Null
+	 * for an empty text (no tooltip).
+	 */
+	TSharedPtr<IToolTip> MakeTip(const FText& Tip)
+	{
+		if (Tip.IsEmpty())
+		{
+			return nullptr;
+		}
+		const float Scale = ActiveTextScale() * ActiveUiScale();
+		return SNew(SToolTip)
+			.BorderImage(TipBrush())
+			.TextMargin(FMargin(8.0f * ActiveUiScale()))
+			[
+				SNew(STextBlock)
+				.Text(Tip)
+				.Font(FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), FMath::Max(1, FMath::RoundToInt32(9.0f * Scale))))
+				.ColorAndOpacity(ActivePalette().Text)
+				.WrapTextAt(360.0f * Scale)
+			];
 	}
 
 	/** White, tinted per use with BorderBackgroundColor. */
@@ -82,24 +178,45 @@ namespace AquariaHudStyle
 		return &Brush;
 	}
 
-	FButtonStyle MakeButtonStyle(const FLinearColor& Normal)
+	/** A button's style; in high contrast its outline marks the choice made (accent) or armed (advice). */
+	FButtonStyle MakeButtonStyle(const FAquariaHudPalette& Palette, const FLinearColor& Normal, const FLinearColor& NormalOutline)
 	{
+		const bool bOutlined = Palette.Outline.A > 0.0f;
+		auto Box = [bOutlined](const FLinearColor& Fill, const FLinearColor& Outline, float Width)
+		{
+			return bOutlined ? FSlateRoundedBoxBrush(Fill, 5.0f, Outline, Width) : FSlateRoundedBoxBrush(Fill, 5.0f);
+		};
+		const float NormalWidth = NormalOutline == Palette.Outline ? 1.0f : 2.0f;
 		FButtonStyle Style;
-		Style.SetNormal(FSlateRoundedBoxBrush(Normal, 5.0f));
-		Style.SetHovered(FSlateRoundedBoxBrush(ButtonHovered, 5.0f));
-		Style.SetPressed(FSlateRoundedBoxBrush(ButtonPressed, 5.0f));
-		Style.SetDisabled(FSlateRoundedBoxBrush(FLinearColor(0.04f, 0.06f, 0.08f, 0.6f), 5.0f));
+		Style.SetNormal(Box(Normal, NormalOutline, NormalWidth));
+		Style.SetHovered(Box(Palette.ButtonHovered, Palette.Text, 2.0f));
+		Style.SetPressed(Box(Palette.ButtonPressed, Palette.Text, 2.0f));
+		Style.SetDisabled(Box(Palette.ButtonDisabled, Palette.Outline * 0.6f, 1.0f));
 		Style.SetNormalPadding(FMargin(10.0f, 5.0f));
 		Style.SetPressedPadding(FMargin(10.0f, 6.0f, 10.0f, 4.0f));
 		return Style;
 	}
 
+	struct FButtonStyles
+	{
+		FButtonStyle Normal;
+		FButtonStyle Active;
+		FButtonStyle Armed;
+
+		explicit FButtonStyles(const FAquariaHudPalette& Palette)
+			: Normal(MakeButtonStyle(Palette, Palette.ButtonNormal, Palette.Outline))
+			, Active(MakeButtonStyle(Palette, Palette.ButtonActive, Palette.Accent))
+			, Armed(MakeButtonStyle(Palette, Palette.ButtonArmed, Palette.Advice))
+		{
+		}
+	};
+
 	const FButtonStyle& Button(bool bHighlighted, bool bArmed = false)
 	{
-		static const FButtonStyle NormalStyle = MakeButtonStyle(ButtonNormal);
-		static const FButtonStyle ActiveStyle = MakeButtonStyle(ButtonActive);
-		static const FButtonStyle ArmedStyle = MakeButtonStyle(ButtonArmed);
-		return bArmed ? ArmedStyle : bHighlighted ? ActiveStyle : NormalStyle;
+		static const FButtonStyles Standard(AquariaHudTheme::Standard());
+		static const FButtonStyles High(AquariaHudTheme::HighContrast());
+		const FButtonStyles& Styles = ActivePalette().bHighContrast ? High : Standard;
+		return bArmed ? Styles.Armed : bHighlighted ? Styles.Active : Styles.Normal;
 	}
 
 	TSharedRef<STextBlock> MakeText(const FText& Content, int32 Size = 10, const FLinearColor& Color = Text, bool bBold = false, bool bWrap = true)
@@ -111,17 +228,21 @@ namespace AquariaHudStyle
 			.AutoWrapText(bWrap);
 	}
 
-	/** A band shown as symbol and word on a tinted background: never colour alone. */
+	/**
+	 * A band shown as symbol and word: never colour alone. Standard: on a background tinted with the
+	 * band's colour, in that colour. High contrast: on the band's colour, in black.
+	 */
 	TSharedRef<SWidget> MakeBadge(EAquariaWaterBand Band, const FText& Word)
 	{
+		const FAquariaHudPalette& Palette = ActivePalette();
 		const FLinearColor Color = BandColor(Band);
 		return SNew(SBorder)
 			.BorderImage(BadgeBrush())
-			.BorderBackgroundColor(FLinearColor(Color.R, Color.G, Color.B, 0.2f))
+			.BorderBackgroundColor(FLinearColor(Color.R, Color.G, Color.B, Palette.BadgeAlpha))
 			.Padding(FMargin(6.0f, 1.0f))
 			.VAlign(VAlign_Center)
 			[
-				MakeText(FText::Format(LOCTEXT("BadgeFormat", "{0} {1}"), AquariaUIFormat::BandSymbol(Band), Word), 9, Color, true, false)
+				MakeText(FText::Format(LOCTEXT("BadgeFormat", "{0} {1}"), AquariaUIFormat::BandSymbol(Band), Word), 9, Palette.bSolidBadges ? Palette.BadgeText : Color, true, false)
 			];
 	}
 
@@ -140,7 +261,7 @@ namespace AquariaHudStyle
 		TSharedRef<SHorizontalBox> Row = SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 8.0f, 0.0f))
 			[
-				SNew(SBox).WidthOverride(92.0f)[MakeText(Label, 9, DimText)]
+				SNew(SBox).WidthOverride(Scaled(92.0f))[MakeText(Label, 9, DimText)]
 			]
 			+ SHorizontalBox::Slot().FillWidth(1.0f)
 			[
@@ -337,7 +458,7 @@ FString FAquariaHudAction::GetKey() const
 	return FString::Printf(TEXT("%d|%d|%d|%s|%s|%s|%d|%.6f|%s|%d|%s|%s|%.6f|%s|%.6f|%.6f|%d|%d|%.6f|%.6f|%s|%d|%d"), static_cast<int32>(Kind), static_cast<int32>(Panel), Speed,
 		*FishId.ToString(), *FilterId.ToString(), *SlotId.ToString(), static_cast<int32>(Method), Fraction, *DefinitionId.ToString(), static_cast<int32>(Command),
 		*ItemId.ToString(), *HeaterId.ToString(), SetpointC, *EquipmentId.ToString(), OnHour, OffHour, static_cast<int32>(AirMode), FeedingIndex, DeltaHours, PortionMg,
-		*SpeciesFilter.GetKey(), Count, static_cast<int32>(EquipmentKind)) + TEXT("|") + TankId.ToString();
+		*SpeciesFilter.GetKey(), Count, static_cast<int32>(EquipmentKind)) + TEXT("|") + TankId.ToString() + TEXT("|") + FString::FromInt(static_cast<int32>(Setting));
 }
 
 FAquariaHudAction FAquariaHudAction::MakeSetLightTimer(const FGuid& InLightId, double InOnHour, double InOffHour)
@@ -516,6 +637,23 @@ FAquariaHudAction FAquariaHudAction::MakeBuyTank(FName InFormatId)
 	return Action;
 }
 
+FAquariaHudAction FAquariaHudAction::MakeChangeSetting(EAquariaSetting InSetting, int32 InDirection)
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ChangeSetting;
+	Action.Setting = InSetting;
+	Action.Count = InDirection;
+	return Action;
+}
+
+FAquariaHudAction FAquariaHudAction::MakeResetSettings()
+{
+	FAquariaHudAction Action;
+	Action.Kind = EKind::ResetSettings;
+	Action.bNeedsConfirmation = true;
+	return Action;
+}
+
 FAquariaHudAction FAquariaHudAction::MakeReplaceFeeder(const FGuid& InFeederId, FName InModelId)
 {
 	FAquariaHudAction Action;
@@ -669,6 +807,11 @@ void SAquariaHud::Construct(const FArguments& InArgs, FAquariaHudCallbacks InCal
 	SetVisibility(EVisibility::SelfHitTestInvisible);
 	ChildSlot
 	[
+		// The interface size setting scales everything (M24).
+		SAssignNew(Scaler, SDPIScaler)
+		.Visibility(EVisibility::SelfHitTestInvisible)
+		.DPIScale(1.0f)
+		[
 		SNew(SOverlay)
 		.Visibility(EVisibility::SelfHitTestInvisible)
 		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(Margin)
@@ -676,12 +819,21 @@ void SAquariaHud::Construct(const FArguments& InArgs, FAquariaHudCallbacks InCal
 			SAssignNew(StatusSlot, SBox).Visibility(EVisibility::SelfHitTestInvisible)
 		]
 		// Panels are as tall as their content, up to the space between the top and the toolbar (then they scroll).
-		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(FMargin(Margin, Margin, Margin, 72.0f))
+		// The space kept clear below and above follows the toolbar's and strip's real size (M24: they
+		// grow with the interface and text sizes, and the toolbar can wrap), never less than before.
+		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top)
+		.Padding(TAttribute<FMargin>::CreateLambda([this]() { return FMargin(Margin, Margin, Margin, FMath::Max(72.0f, Margin + GetToolbarHeight() + 8.0f)); }))
 		[
 			SAssignNew(PanelSlot, SBox).WidthOverride(PanelWidth).Visibility(EVisibility::Collapsed)
 		]
 		// Construction mode's items, below the status strip and above the feedback line.
-		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(FMargin(Margin, 64.0f, Margin, 150.0f))
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top)
+		.Padding(TAttribute<FMargin>::CreateLambda([this]()
+		{
+			const float Feedback = FeedbackSlot && FeedbackSlot->GetVisibility() != EVisibility::Collapsed ? FeedbackSlot->GetDesiredSize().Y + 8.0f : 0.0f;
+			const float Status = StatusSlot && StatusSlot->GetVisibility() != EVisibility::Collapsed ? StatusSlot->GetDesiredSize().Y : 0.0f;
+			return FMargin(Margin, FMath::Max(64.0f, Margin + Status + 8.0f), Margin, FMath::Max(150.0f, Margin + GetToolbarHeight() + 8.0f + Feedback));
+		}))
 		[
 			SAssignNew(ItemsSlot, SBox).WidthOverride(ItemPanelWidth).Visibility(EVisibility::Collapsed)
 		]
@@ -689,12 +841,76 @@ void SAquariaHud::Construct(const FArguments& InArgs, FAquariaHudCallbacks InCal
 		[
 			SAssignNew(ToolbarSlot, SBox).Visibility(EVisibility::SelfHitTestInvisible)
 		]
-		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(FMargin(Margin, Margin, Margin, 64.0f))
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom)
+		.Padding(TAttribute<FMargin>::CreateLambda([this]() { return FMargin(Margin, Margin, Margin, FMath::Max(64.0f, Margin + GetToolbarHeight() + 8.0f)); }))
 		[
-			SAssignNew(FeedbackSlot, SBox).MaxDesiredWidth(520.0f).Visibility(EVisibility::Collapsed)
+			SAssignNew(FeedbackSlot, SBox).MaxDesiredWidth(FeedbackWidth).Visibility(EVisibility::Collapsed)
+		]
 		]
 	];
 	Rebuild();
+}
+
+float SAquariaHud::GetUiScale() const
+{
+	return AppliedUiScale;
+}
+
+void SAquariaHud::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+	// Only the width is kept: the wrap widths read it at layout, so a resized window rewraps.
+	LastAllottedWidth = AllottedGeometry.GetLocalSize().X;
+}
+
+float SAquariaHud::GetLogicalWidth() const
+{
+	return LastAllottedWidth > 0.0f ? LastAllottedWidth / FMath::Max(AppliedUiScale, 0.01f) : 0.0f;
+}
+
+FVector2D SAquariaHud::GetToolbarSize() const
+{
+	return ToolbarSlot ? ToolbarSlot->GetDesiredSize() : FVector2D::ZeroVector;
+}
+
+FVector2D SAquariaHud::GetStatusSize() const
+{
+	return StatusSlot ? StatusSlot->GetDesiredSize() : FVector2D::ZeroVector;
+}
+
+FVector2D SAquariaHud::GetPanelSize() const
+{
+	return PanelSlot && PanelSlot->GetVisibility() != EVisibility::Collapsed ? PanelSlot->GetDesiredSize() : FVector2D::ZeroVector;
+}
+
+float SAquariaHud::GetToolbarHeight() const
+{
+	return ToolbarSlot && ToolbarSlot->GetVisibility() != EVisibility::Collapsed ? ToolbarSlot->GetDesiredSize().Y : 0.0f;
+}
+
+float SAquariaHud::GetToolbarWrapWidth() const
+{
+	// Before the first layout (and in headless tests) one line, as the bar was before M24. The bar's
+	// border pads it by 8 on each side.
+	const float Width = GetLogicalWidth();
+	return Width > 0.0f ? FMath::Max(200.0f, Width - 2.0f * AquariaHudStyle::Margin - 16.0f) : 100000.0f;
+}
+
+float SAquariaHud::GetStripWrapWidth(float Wanted) const
+{
+	const float Width = GetLogicalWidth();
+	if (Width <= 0.0f)
+	{
+		return Wanted;
+	}
+	// The strip wraps short of an open panel, so the panel never covers its last chips.
+	float Room = Width - 2.0f * AquariaHudStyle::Margin;
+	if (PanelSlot && PanelSlot->GetVisibility() != EVisibility::Collapsed)
+	{
+		// Its set width, not its desired size, which the layout computes after the strip's.
+		Room -= PanelWidthNow + AquariaHudStyle::Margin;
+	}
+	return FMath::Clamp(Room, FMath::Min(Wanted, 200.0f), Wanted);
 }
 
 void SAquariaHud::SetState(const FAquariaHudState& InState)
@@ -785,6 +1001,27 @@ void SAquariaHud::Rebuild()
 	{
 		return;
 	}
+	// Every widget is made with the display's palette and text size (M24).
+	const AquariaHudStyle::FScopedTheme Theme(State.Display);
+	if (State.Display != BuiltDisplay)
+	{
+		// Fonts and brushes are not in the parts' signatures: build every part again.
+		BuiltDisplay = State.Display;
+		StatusSignature = FPartSignature();
+		ToolbarSignature = FPartSignature();
+		PanelSignature = FPartSignature();
+		ItemsSignature = FPartSignature();
+	}
+	if (Scaler)
+	{
+		const double UiScale = State.Display.UiScale;
+		AppliedUiScale = static_cast<float>(FMath::IsFinite(UiScale) ? FMath::Clamp(UiScale, 0.5, 2.0) : 1.0);
+		Scaler->SetDPIScale(AppliedUiScale);
+	}
+	PanelWidthNow = AquariaHudStyle::Scaled(AquariaHudStyle::PanelWidth);
+	PanelSlot->SetWidthOverride(PanelWidthNow);
+	ItemsSlot->SetWidthOverride(AquariaHudStyle::Scaled(AquariaHudStyle::ItemPanelWidth));
+	FeedbackSlot->SetMaxDesiredWidth(AquariaHudStyle::Scaled(AquariaHudStyle::FeedbackWidth));
 	const EVisibility Shown = State.bHidden ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
 	StatusSlot->SetVisibility(Shown);
 	ToolbarSlot->SetVisibility(Shown);
@@ -896,7 +1133,7 @@ TSharedRef<SWidget> SAquariaHud::BuildActionButton(const FText& Label, const FTe
 		.IsFocusable(false)
 		.IsEnabled(bEnabled)
 		.ButtonStyle(&Button(bHighlighted, bArmed))
-		.ToolTipText(Tip)
+		.ToolTip(AquariaHudStyle::MakeTip(Tip))
 		.OnClicked_Lambda([this, Action]()
 		{
 			HandleAction(Action);
@@ -1070,6 +1307,12 @@ bool SAquariaHud::HandleAction(const FAquariaHudAction& Action)
 	case EKind::BuyTank:
 		if (Callbacks.BuyTank) { Callbacks.BuyTank(Action.DefinitionId); }
 		break;
+	case EKind::ChangeSetting:
+		if (Callbacks.ChangeSetting) { Callbacks.ChangeSetting(Action.Setting, Action.Count); }
+		break;
+	case EKind::ResetSettings:
+		if (Callbacks.ResetSettings) { Callbacks.ResetSettings(); }
+		break;
 	}
 	if (Action.bNeedsConfirmation)
 	{
@@ -1102,7 +1345,9 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 {
 	using namespace AquariaHudStyle;
 	using namespace AquariaUIFormat;
-	TSharedRef<SWrapBox> Strip = SNew(SWrapBox).UseAllottedSize(false).PreferredSize(880.0f).InnerSlotPadding(FVector2D(6.0f, 6.0f));
+	TSharedRef<SWrapBox> Strip = SNew(SWrapBox).UseAllottedSize(false)
+		.PreferredSize_Lambda([this, Wanted = Scaled(880.0f)]() { return GetStripWrapWidth(Wanted); })
+		.InnerSlotPadding(FVector2D(6.0f, 6.0f));
 
 	auto AddChip = [this, &Strip](const FText& Label, EAquariaWaterBand Band, EAquariaHudPanel Panel, const FText& Tooltip)
 	{
@@ -1113,7 +1358,7 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 			SNew(SButton)
 			.IsFocusable(false)
 			.ButtonStyle(&Button(State.Panel == Panel))
-			.ToolTipText(Tooltip)
+			.ToolTip(AquariaHudStyle::MakeTip(Tooltip))
 			.OnClicked_Lambda([this, Panel]()
 			{
 				HandleAction(FAquariaHudAction::MakeOpenPanel(State.Panel == Panel ? EAquariaHudPanel::None : Panel));
@@ -1135,7 +1380,7 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 			SNew(SButton)
 			.IsFocusable(false)
 			.ButtonStyle(&Button(bOpen))
-			.ToolTipText(State.Room.ChipTooltip)
+			.ToolTip(AquariaHudStyle::MakeTip(State.Room.ChipTooltip))
 			.OnClicked_Lambda([this, bOpen]()
 			{
 				HandleAction(FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Tanks));
@@ -1198,7 +1443,7 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 		Strip->AddSlot()
 		[
 			SNew(SBorder).BorderImage(CardBrush()).OnMouseButtonDown_Static(&BlockClick).Padding(FMargin(10.0f, 5.0f))
-			.ToolTipText(LOCTEXT("LightChipTip", "The tank light runs on a daily timer. Plants grow only while it is on."))
+			.ToolTip(AquariaHudStyle::MakeTip(LOCTEXT("LightChipTip", "The tank light runs on a daily timer. Plants grow only while it is on.")))
 			[
 				MakeText(State.Plants.Light, 10, State.Plants.bLightOn ? Text : DimText, false, false)
 			]
@@ -1214,7 +1459,7 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 			SNew(SButton)
 			.IsFocusable(false)
 			.ButtonStyle(&Button(bOpen))
-			.ToolTipText(State.Finance.ChipTooltip)
+			.ToolTip(AquariaHudStyle::MakeTip(State.Finance.ChipTooltip))
 			.OnClicked_Lambda([this, bOpen]()
 			{
 				HandleAction(FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Finance));
@@ -1235,7 +1480,7 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 			SNew(SButton)
 			.IsFocusable(false)
 			.ButtonStyle(&Button(bOpen))
-			.ToolTipText(State.Objectives.ChipTooltip)
+			.ToolTip(AquariaHudStyle::MakeTip(State.Objectives.ChipTooltip))
 			.OnClicked_Lambda([this, bOpen]()
 			{
 				HandleAction(FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Goals));
@@ -1243,6 +1488,26 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 			})
 			[
 				MakeText(State.Objectives.Chip, 10, Text, true, false)
+			]
+		];
+	}
+	// The player's settings (M24), at the end of the top bar (UI spec section 2).
+	{
+		const bool bOpen = State.Panel == EAquariaHudPanel::Settings;
+		NoteKey(FString::Printf(TEXT("settings h%d"), bOpen ? 1 : 0));
+		Strip->AddSlot()
+		[
+			SNew(SButton)
+			.IsFocusable(false)
+			.ButtonStyle(&Button(bOpen))
+			.ToolTip(AquariaHudStyle::MakeTip(LOCTEXT("SettingsChipTip", "Settings (O): the interface's size, text and contrast, the camera, and the messages.")))
+			.OnClicked_Lambda([this, bOpen]()
+			{
+				HandleAction(FAquariaHudAction::MakeOpenPanel(bOpen ? EAquariaHudPanel::None : EAquariaHudPanel::Settings));
+				return FReply::Handled();
+			})
+			[
+				MakeText(LOCTEXT("SettingsChip", "Settings"), 10, Text, true, false)
 			]
 		];
 	}
@@ -1263,10 +1528,16 @@ TSharedRef<SWidget> SAquariaHud::BuildStatusStrip()
 TSharedRef<SWidget> SAquariaHud::BuildToolbar()
 {
 	using namespace AquariaHudStyle;
-	TSharedRef<SHorizontalBox> Bar = SNew(SHorizontalBox);
+	// A wrap box (M24): at a large interface or text size the bar breaks onto a second line rather
+	// than running off the screen.
+	TSharedRef<SWrapBox> Bar = SNew(SWrapBox)
+		.UseAllottedSize(false)
+		.PreferredSize_Lambda([this]() { return GetToolbarWrapWidth(); })
+		.HAlign(HAlign_Center)
+		.InnerSlotPadding(FVector2D(0.0f, 4.0f));
 	auto Add = [&Bar](const TSharedRef<SWidget>& Widget, float LeftGap = 4.0f)
 	{
-		Bar->AddSlot().AutoWidth().Padding(FMargin(LeftGap, 0.0f, 0.0f, 0.0f))[Widget];
+		Bar->AddSlot().Padding(FMargin(LeftGap, 0.0f, 0.0f, 0.0f))[Widget];
 	};
 
 	Add(BuildActionButton(LOCTEXT("WaterButton", "Water"), LOCTEXT("WaterButtonTip", "Water quality: readings, trends and what to do (Tab cycles panels)."),
@@ -1322,7 +1593,7 @@ TSharedRef<SWidget> SAquariaHud::BuildToolbar()
 	Hide.Kind = FAquariaHudAction::EKind::HideUI;
 	Add(BuildActionButton(LOCTEXT("HideButton", "Hide UI"), LOCTEXT("HideButtonTip", "Hide every panel to enjoy the aquarium (H shows them again)."), Hide), 16.0f);
 	NoteKey(TEXT("keys ") + State.ControlsHint.ToString());
-	Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(8.0f, 5.0f)).ToolTipText(State.ControlsHint)
+	Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(8.0f, 5.0f)).ToolTip(AquariaHudStyle::MakeTip(State.ControlsHint))
 		[
 			MakeText(LOCTEXT("KeysChip", "Keys"), 10, DimText, false, false)
 		]);
@@ -1389,6 +1660,10 @@ TSharedRef<SWidget> SAquariaHud::BuildPanel()
 	case EAquariaHudPanel::Tanks:
 		Title = LOCTEXT("TanksTitle", "Tanks");
 		Body = BuildTanksPanel();
+		break;
+	case EAquariaHudPanel::Settings:
+		Title = LOCTEXT("SettingsTitle", "Settings");
+		Body = BuildSettingsPanel();
 		break;
 	case EAquariaHudPanel::Fish:
 	default:
@@ -1464,7 +1739,7 @@ TSharedRef<SWidget> SAquariaHud::BuildWaterPanel()
 	{
 		const FText Tooltip = FText::Format(LOCTEXT("ReadingTooltip", "{0}\n{1}\n{2}"), P.Help, P.Target, P.Explanation);
 		NoteKey(TEXT("reading ") + Tooltip.ToString());
-		Add(SNew(SBox).ToolTipText(Tooltip).Padding(FMargin(0.0f, 4.0f, 0.0f, 0.0f))
+		Add(SNew(SBox).ToolTip(AquariaHudStyle::MakeTip(Tooltip)).Padding(FMargin(0.0f, 4.0f, 0.0f, 0.0f))
 			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().FillWidth(0.42f).VAlign(VAlign_Center)[MakeText(P.Label, 10, Text, true, false)]
@@ -2107,7 +2382,7 @@ TSharedRef<SWidget> SAquariaHud::BuildFishPanel()
 		Add(SNew(SButton)
 			.IsFocusable(false)
 			.ButtonStyle(&Button(bSelected))
-			.ToolTipText(LOCTEXT("SelectFishTip", "Show this fish's needs."))
+			.ToolTip(AquariaHudStyle::MakeTip(LOCTEXT("SelectFishTip", "Show this fish's needs.")))
 			.OnClicked_Lambda([this, Select]()
 			{
 				HandleAction(Select);
@@ -2347,7 +2622,7 @@ TSharedRef<SWidget> SAquariaHud::BuildFinancePanel()
 		for (const FAquariaFinanceTransactionView& Transaction : View.Transactions)
 		{
 			Add(SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 8.0f, 0.0f))[SNew(SBox).WidthOverride(92.0f)[MakeText(Transaction.When, 9, DimText, false, false)]]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 8.0f, 0.0f))[SNew(SBox).WidthOverride(Scaled(92.0f))[MakeText(Transaction.When, 9, DimText, false, false)]]
 				+ SHorizontalBox::Slot().FillWidth(1.0f)[MakeText(Transaction.Label, 9)]
 				+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))[MakeText(Transaction.Amount, 9, Text, true, false)], 2.0f);
 		}
@@ -2550,7 +2825,7 @@ TSharedRef<SWidget> SAquariaHud::BuildSpeciesPanel()
 		Add(SNew(SButton)
 			.IsFocusable(false)
 			.ButtonStyle(&Button(Entry.bSelected))
-			.ToolTipText(Entry.bSelected ? LOCTEXT("SpeciesHideTip", "Hide this species' facts.") : LOCTEXT("SpeciesShowTip", "Show this species' care facts and how it would suit this aquarium."))
+			.ToolTip(AquariaHudStyle::MakeTip(Entry.bSelected ? LOCTEXT("SpeciesHideTip", "Hide this species' facts.") : LOCTEXT("SpeciesShowTip", "Show this species' care facts and how it would suit this aquarium.")))
 			.OnClicked_Lambda([this, Select]()
 			{
 				HandleAction(Select);
@@ -2718,14 +2993,91 @@ TSharedRef<SWidget> SAquariaHud::BuildTanksPanel()
 	return Box;
 }
 
+TSharedRef<SWidget> SAquariaHud::BuildSettingsPanel()
+{
+	using namespace AquariaHudStyle;
+	const FAquariaSettingsView& View = State.Settings;
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+	auto Add = [&Box](const TSharedRef<SWidget>& Widget, float Top = 2.0f)
+	{
+		Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, Top, 0.0f, 0.0f))[Widget];
+	};
+
+	for (const FText& Problem : View.Problems)
+	{
+		Add(MakeText(Problem, 9, Advice), 2.0f);
+	}
+	for (const FAquariaSettingsSectionView& Section : View.Sections)
+	{
+		Add(MakeSectionTitle(Section.Title), 4.0f);
+		TSharedRef<SVerticalBox> CardBox = SNew(SVerticalBox);
+		for (const FAquariaSettingRowView& Row : Section.Rows)
+		{
+			TSharedRef<SHorizontalBox> Line = SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+				[
+					// What it changes is shown under it, not only in a tooltip (M24).
+					SNew(SVerticalBox).ToolTip(AquariaHudStyle::MakeTip(Row.Tooltip))
+					+ SVerticalBox::Slot().AutoHeight()[MakeText(Row.Label, 10, Text, false, true)]
+					+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 1.0f, 0.0f, 0.0f))[MakeText(Row.Tooltip, 9, DimText)]
+				];
+			if (Row.bSwitch)
+			{
+				// One button that shows the state and flips it; highlighted while on.
+				Line->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+				[
+					BuildActionButton(Row.Value, Row.Tooltip, FAquariaHudAction::MakeChangeSetting(Row.Setting, 1), Row.bOn)
+				];
+			}
+			else
+			{
+				Line->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+				[
+					BuildActionButton(LOCTEXT("SettingDown", "-"), FText::Format(LOCTEXT("SettingDownTip", "Less: {0}"), Row.Tooltip),
+						FAquariaHudAction::MakeChangeSetting(Row.Setting, -1), false, Row.bCanDecrease)
+				];
+				Line->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 6.0f, 0.0f))
+				[
+					SNew(SBox).MinDesiredWidth(Scaled(52.0f)).HAlign(HAlign_Center)[MakeText(Row.Value, 10, Text, true, false)]
+				];
+				Line->AddSlot().AutoWidth().VAlign(VAlign_Center)
+				[
+					BuildActionButton(LOCTEXT("SettingUp", "+"), FText::Format(LOCTEXT("SettingUpTip", "More: {0}"), Row.Tooltip),
+						FAquariaHudAction::MakeChangeSetting(Row.Setting, 1), false, Row.bCanIncrease)
+				];
+			}
+			CardBox->AddSlot().AutoHeight().Padding(FMargin(0.0f, 3.0f))[Line];
+		}
+		Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(10.0f, 6.0f))[CardBox], 2.0f);
+	}
+	Add(SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().FillWidth(1.0f)
+		+ SHorizontalBox::Slot().AutoWidth()
+		[
+			BuildActionButton(LOCTEXT("ResetSettings", "Reset to defaults"), View.ResetTooltip, FAquariaHudAction::MakeResetSettings(), false, View.bCanReset)
+		], 8.0f);
+	Add(MakeSectionTitle(LOCTEXT("SettingsNotesTitle", "Good to know")), 6.0f);
+	for (const FText& Note : View.Notes)
+	{
+		Add(MakeText(Note, 9, DimText), 3.0f);
+	}
+	return Box;
+}
+
 TSharedRef<SWidget> SAquariaHud::BuildConstructionToolbar()
 {
 	using namespace AquariaHudStyle;
 	const FAquariaConstructionView& View = State.Construction;
-	TSharedRef<SHorizontalBox> Bar = SNew(SHorizontalBox);
+	// A wrap box (M24): at a large interface or text size the bar breaks onto a second line rather
+	// than running off the screen.
+	TSharedRef<SWrapBox> Bar = SNew(SWrapBox)
+		.UseAllottedSize(false)
+		.PreferredSize_Lambda([this]() { return GetToolbarWrapWidth(); })
+		.HAlign(HAlign_Center)
+		.InnerSlotPadding(FVector2D(0.0f, 4.0f));
 	auto Add = [&Bar](const TSharedRef<SWidget>& Widget, float LeftGap = 4.0f)
 	{
-		Bar->AddSlot().AutoWidth().Padding(FMargin(LeftGap, 0.0f, 0.0f, 0.0f))[Widget];
+		Bar->AddSlot().Padding(FMargin(LeftGap, 0.0f, 0.0f, 0.0f))[Widget];
 	};
 	auto Command = [](EAquariaBuildCommand Which) { return FAquariaHudAction::MakeBuildCommand(Which); };
 
@@ -2751,7 +3103,7 @@ TSharedRef<SWidget> SAquariaHud::BuildConstructionToolbar()
 	Add(BuildActionButton(LOCTEXT("CancelButton", "Cancel"), LOCTEXT("CancelTip", "Esc: puts away the item in hand; with nothing in hand, clears the selection; then leaves construction mode."),
 		Command(EAquariaBuildCommand::Cancel)));
 	NoteKey(TEXT("keys ") + View.KeysHint.ToString());
-	Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(8.0f, 5.0f)).ToolTipText(View.KeysHint)
+	Add(SNew(SBorder).BorderImage(CardBrush()).Padding(FMargin(8.0f, 5.0f)).ToolTip(AquariaHudStyle::MakeTip(View.KeysHint))
 		[
 			MakeText(LOCTEXT("KeysChip", "Keys"), 10, DimText, false, false)
 		], 16.0f);
@@ -2793,7 +3145,7 @@ TSharedRef<SWidget> SAquariaHud::BuildItemPanel()
 				.IsFocusable(false)
 				.IsEnabled(bCardEnabled)
 				.ButtonStyle(&Button(Item.bInHand))
-				.ToolTipText(Tip)
+				.ToolTip(AquariaHudStyle::MakeTip(Tip))
 				.OnClicked_Lambda([this, Action]()
 				{
 					HandleAction(Action);

@@ -10,6 +10,7 @@
 class AAquariaTankActor;
 class UAquariaConstructionComponent;
 class UAquariaRoomSubsystem;
+class UAquariaSettingsSubsystem;
 class UAquariaSpeciesDefinition;
 class UAquariaSimulationSubsystem;
 class UGameViewportClient;
@@ -42,7 +43,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "UI", meta = (ClampMin = "0.05", ClampMax = "2"))
 	float RefreshIntervalSeconds = 0.25f;
 
-	/** Real seconds the result of an action stays on screen. */
+	/** Real seconds the result of an action stays on screen; the player's message time setting replaces it (M24). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "UI", meta = (ClampMin = "1", ClampMax = "60"))
 	float FeedbackSeconds = 8.0f;
 
@@ -51,6 +52,9 @@ public:
 
 	/** Opens the next panel: none, water, filtration, equipment, fish, plants, algae, finance, goals, species, tanks, none. */
 	void CyclePanel();
+
+	/** The settings key (O, M24): opens the Settings panel, showing a hidden UI, or closes it when it is open. */
+	void ToggleSettingsPanel();
 
 	EAquariaHudPanel GetPanel() const { return Panel; }
 
@@ -105,6 +109,19 @@ public:
 
 	/** Turns the camera to the room's aquarium TankId (M23). Returns false, saying why, if it is not in the room. */
 	bool ViewTank(const FGuid& TankId);
+
+	/**
+	 * Moves one of the player's settings a step (M24; UAquariaSettingsSubsystem::StepSetting). The
+	 * HUD and the camera follow at once. Returns false if nothing changed (at the end of its range;
+	 * without a settings subsystem it also says why).
+	 */
+	bool ChangeSetting(EAquariaSetting Setting, int32 Direction);
+
+	/** Puts every setting back to its default (M24). Returns false if they already were. */
+	bool ResetSettings();
+
+	/** The player's settings: the settings subsystem's, or the defaults without one. */
+	FAquariaSettings GetSettings() const;
 
 	/** Cleans or replaces a medium of the viewed tank's filter (a fresh one is paid for, M18). Returns false if nothing was done. */
 	bool CleanMedia(const FGuid& FilterId, const FGuid& SlotId, EAquariaMediaCleaning Method);
@@ -224,8 +241,11 @@ public:
 	 */
 	bool RequestLoadByKey();
 
-	/** Shows the result of an action for FeedbackSeconds; with bEvenWhenUIHidden also in showcase mode. */
+	/** Shows the result of an action for FeedbackSeconds; with bEvenWhenUIHidden also in showcase mode. It replaces any message. */
 	void ShowFeedback(const FText& Text, bool bEvenWhenUIHidden = false);
+
+	/** How many problems the feedback line shows at once (the latest ones). */
+	static constexpr int32 MaxProblemLines = 3;
 
 	/** Rebuilds the UI state now and shows it (the timer does this when something changed). */
 	void RefreshNow();
@@ -249,6 +269,9 @@ protected:
 private:
 	UAquariaSimulationSubsystem* GetSimulation() const;
 	UAquariaRoomSubsystem* GetRoom() const;
+	UAquariaSettingsSubsystem* GetSettingsSubsystem() const;
+	/** Takes the settings that are not drawn (the message time), and rebuilds the HUD with them. */
+	void HandleSettingsChanged(const FAquariaSettings& Settings);
 	/** The owning player controller's construction mode, or null. */
 	UAquariaConstructionComponent* GetConstruction() const;
 	void HandleConstructionMessage(const FText& Message);
@@ -261,15 +284,31 @@ private:
 	void HandleUIChanged(const FGuid& TankId);
 	void HandleUIFed(const FGuid& TankId, const FAquariaFeedResult& Result);
 	void HandleUIReplaced(const FGuid& TankId);
-	/** Says what the viewed tank's feeders did in a batch of steps (the last feeding, a missed one first). */
+	/**
+	 * A report the player did not ask for (M24): a day's pay, a goal, unlocks, a feeding, wear. It
+	 * waits while a problem is on screen (the panels keep it), and replaces anything else.
+	 */
+	void ShowReport(const FText& Text);
+	/**
+	 * A problem (M24): a death, a part that failed, a missed feeding, in any aquarium of the room.
+	 * Never left out: it joins a problem still on screen, the latest MaxProblemLines shown.
+	 */
+	void ShowProblem(const FText& Text);
+	/** Whether the feedback line shows a problem, shown less than FeedbackSeconds ago. */
+	bool IsProblemShowing() const;
+	/** The tank actor running TankId: the one in view, or another of the room's; null if none. */
+	const AAquariaTankActor* FindRunningTank(const FGuid& TankId) const;
+	/** Message, about Tank when it is not in view: says which aquarium of the room it is. */
+	FText InOtherTank(const AAquariaTankActor& Tank, const FText& Message) const;
+	/** Says what a tank's feeders did in a batch of steps (the last feeding, a missed one first): a missed one in any tank, a given one only in view. */
 	void ShowFeederFeedings(const FGuid& TankId, const FAquariaStepReport& Report);
 	/** The viewed running tank and its feeder FeederId; false, saying so with NotFound, if it is not there. */
 	bool FindViewedFeeder(const FGuid& FeederId, const FText& NotFound, AAquariaTankActor*& OutTank, const FAquariaFeederState*& OutFeeder);
 	/** Gives a feeder of the viewed tank these feeding hours and says Done; false, saying why, if refused. */
 	bool ApplyFeedingHours(const FGuid& FeederId, const TArray<double>& Hours, const FText& Done);
-	/** Says what wore out, or soon will, in the viewed tank during a batch of steps (the most serious, a failure first). */
+	/** Says what wore out, or soon will, in a tank during a batch of steps (the most serious, a failure first): a failure in any tank, wear only in view. */
 	void ShowWearEvents(const FGuid& TankId, const FAquariaStepReport& Report);
-	/** Says which fish of the viewed tank died in a batch of steps, and what to do. */
+	/** Says which fish of a tank (in view or not) died in a batch of steps, and what to do. */
 	void ShowDeaths(const FGuid& TankId, const FAquariaStepReport& Report);
 	/** Says what the day that just ended paid (M17), for the tank in view. */
 	void ShowCareDays(const FGuid& TankId, const FAquariaStepReport& Report);
@@ -303,6 +342,8 @@ private:
 	int32 FeedbackCount = 0;
 	bool bFeedbackWhenHidden = false;
 	double FeedbackShownAtSeconds = 0.0;
+	/** The problems the feedback line shows, oldest first; empty when it shows something else. */
+	TArray<FText> ShownProblems;
 	bool bUIDirty = true;
 	TMap<FGuid, FAquariaWaterHistory> WaterHistories;
 	FTimerHandle RefreshTimer;
@@ -312,6 +353,8 @@ private:
 	FDelegateHandle UIClockHandle;
 	FDelegateHandle UIReplacedHandle;
 	FDelegateHandle RoomChangedHandle;
+	TWeakObjectPtr<UAquariaSettingsSubsystem> BoundSettings;
+	FDelegateHandle SettingsChangedHandle;
 	TWeakObjectPtr<UAquariaConstructionComponent> BoundConstruction;
 	FDelegateHandle ConstructionChangedHandle;
 	FDelegateHandle ConstructionMessageHandle;

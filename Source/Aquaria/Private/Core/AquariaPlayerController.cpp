@@ -9,6 +9,7 @@
 #include "InputActionValue.h"
 #include "Room/AquariaRoomSubsystem.h"
 #include "Scape/AquariaConstructionComponent.h"
+#include "Settings/AquariaSettingsSubsystem.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
 #include "Tank/AquariaTankActor.h"
 #include "Fish/AquariaFishSchoolComponent.h"
@@ -53,6 +54,7 @@ void AAquariaPlayerController::SetupInputComponent()
 	Input->BindAction(InputSet.QuickLoad, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleQuickLoad);
 	Input->BindAction(InputSet.NextTank, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleNextTank);
 	Input->BindAction(InputSet.PreviousTank, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandlePreviousTank);
+	Input->BindAction(InputSet.ToggleSettings, ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleToggleSettings);
 	for (int32 Index = 0; Index < InputSet.TimeScalePresets.Num(); ++Index)
 	{
 		Input->BindAction(InputSet.TimeScalePresets[Index], ETriggerEvent::Triggered, this, &AAquariaPlayerController::HandleTimeScalePreset, Index);
@@ -73,6 +75,13 @@ void AAquariaPlayerController::BeginPlay()
 	if (UAquariaRoomSubsystem* Room = GetWorld()->GetSubsystem<UAquariaRoomSubsystem>())
 	{
 		RoomChangedHandle = Room->OnRoomChanged.AddUObject(this, &AAquariaPlayerController::HandleRoomChanged);
+	}
+	// The player's settings outlive the world (they belong to the game instance); the camera follows them.
+	if (UAquariaSettingsSubsystem* Settings = UAquariaSettingsSubsystem::Find(this))
+	{
+		BoundSettings = Settings;
+		SettingsChangedHandle = Settings->OnSettingsChanged.AddUObject(this, &AAquariaPlayerController::ApplySettings);
+		ApplySettings(Settings->GetSettings());
 	}
 
 	if (!IsLocalController())
@@ -101,7 +110,41 @@ void AAquariaPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		Room->OnRoomChanged.Remove(RoomChangedHandle);
 	}
 	RoomChangedHandle.Reset();
+	if (UAquariaSettingsSubsystem* Settings = BoundSettings.Get())
+	{
+		Settings->OnSettingsChanged.Remove(SettingsChangedHandle);
+	}
+	BoundSettings.Reset();
+	SettingsChangedHandle.Reset();
 	Super::EndPlay(EndPlayReason);
+}
+
+void AAquariaPlayerController::SetPawn(APawn* InPawn)
+{
+	Super::SetPawn(InPawn);
+	if (AAquariaCameraPawn* CameraPawn = GetCameraPawn())
+	{
+		CameraPawn->SetReducedMotion(bReducedMotion);
+	}
+}
+
+void AAquariaPlayerController::ApplySettings(const FAquariaSettings& Settings)
+{
+	CameraSpeedScale = Settings.CameraSpeed;
+	bInvertOrbitPitch = Settings.bInvertCameraY;
+	bReducedMotion = Settings.bReducedMotion;
+	if (AAquariaCameraPawn* CameraPawn = GetCameraPawn())
+	{
+		CameraPawn->SetReducedMotion(bReducedMotion);
+	}
+}
+
+void AAquariaPlayerController::ToggleSettings()
+{
+	if (AAquariaHUD* Hud = Cast<AAquariaHUD>(GetHUD()))
+	{
+		Hud->ToggleSettingsPanel();
+	}
 }
 
 AAquariaCameraPawn* AAquariaPlayerController::GetCameraPawn() const
@@ -317,7 +360,8 @@ void AAquariaPlayerController::HandleOrbitDrag(const FInputActionValue& Value)
 	{
 		const FVector2D Delta = Value.Get<FVector2D>();
 		const double PitchSign = bInvertOrbitPitch ? -1.0 : 1.0;
-		CameraPawn->Orbit(Delta.X * OrbitDegreesPerPixel, PitchSign * Delta.Y * OrbitDegreesPerPixel);
+		const double DegreesPerPixel = OrbitDegreesPerPixel * CameraSpeedScale;
+		CameraPawn->Orbit(Delta.X * DegreesPerPixel, PitchSign * Delta.Y * DegreesPerPixel);
 	}
 }
 
@@ -333,7 +377,7 @@ void AAquariaPlayerController::HandleZoom(const FInputActionValue& Value)
 {
 	if (AAquariaCameraPawn* CameraPawn = GetCameraPawn())
 	{
-		CameraPawn->Zoom(Value.Get<float>() * ZoomStepsPerNotch);
+		CameraPawn->Zoom(Value.Get<float>() * ZoomStepsPerNotch * CameraSpeedScale);
 	}
 }
 
@@ -342,7 +386,7 @@ void AAquariaPlayerController::HandlePanKeys(const FInputActionValue& Value)
 	if (AAquariaCameraPawn* CameraPawn = GetCameraPawn())
 	{
 		const FVector2D Direction = Value.Get<FVector2D>().GetClampedToMaxSize(1.0);
-		const double Step = KeyPanViewWidthsPerSec * GetRealDeltaSeconds();
+		const double Step = KeyPanViewWidthsPerSec * CameraSpeedScale * GetRealDeltaSeconds();
 		CameraPawn->PanByViewFraction(Direction.X * Step, Direction.Y * Step);
 	}
 }
@@ -351,7 +395,7 @@ void AAquariaPlayerController::HandleOrbitKeys(const FInputActionValue& Value)
 {
 	if (AAquariaCameraPawn* CameraPawn = GetCameraPawn())
 	{
-		CameraPawn->Orbit(Value.Get<float>() * KeyOrbitDegreesPerSec * GetRealDeltaSeconds(), 0.0);
+		CameraPawn->Orbit(Value.Get<float>() * KeyOrbitDegreesPerSec * CameraSpeedScale * GetRealDeltaSeconds(), 0.0);
 	}
 }
 
@@ -414,6 +458,11 @@ void AAquariaPlayerController::HandleTimeScalePreset(int32 Index)
 void AAquariaPlayerController::HandleToggleBuild()
 {
 	ToggleConstruction();
+}
+
+void AAquariaPlayerController::HandleToggleSettings()
+{
+	ToggleSettings();
 }
 
 void AAquariaPlayerController::HandleBuildCommand(int32 Index)

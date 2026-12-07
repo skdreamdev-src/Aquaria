@@ -26,6 +26,8 @@ struct AQUARIA_API FAquariaOrbitCameraSettings
 	double FloorMarginCm = 20.0;
 	/** How fast the view follows input: higher is snappier (per second). */
 	double SmoothingPerSec = 12.0;
+	/** Reduced motion (M24): the view goes straight to the goal on the next tick instead of gliding. */
+	bool bInstant = false;
 	/** Each zoom step scales the arm length by this factor. */
 	double ZoomStepFactor = 0.9;
 };
@@ -96,8 +98,11 @@ public:
 	/** Positive steps move closer. */
 	void Zoom(double Steps);
 
-	/** Moves the current state towards the goal (frame-rate independent). */
+	/** Moves the current state towards the goal (frame-rate independent); straight to it when the settings say bInstant. */
 	void Tick(double DeltaSeconds);
+
+	/** Turns smoothing off (reduced motion) or back on, keeping the view where it is. */
+	void SetInstant(bool bInInstant) { Settings.bInstant = bInInstant; }
 
 	const FAquariaOrbitCameraState& GetCurrent() const { return Current; }
 	const FAquariaOrbitCameraState& GetGoal() const { return Goal; }

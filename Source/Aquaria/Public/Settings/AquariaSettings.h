@@ -1,0 +1,119 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+/** How large the interface's text is (M24, UI_UX_SPECIFICATION section 9). */
+enum class EAquariaTextSize : uint8
+{
+	Small,
+	Normal,
+	Large,
+	Larger
+};
+
+/** One of the player's settings, as the Settings panel's buttons name it. */
+enum class EAquariaSetting : uint8
+{
+	UiScale,
+	TextSize,
+	HighContrast,
+	CameraSpeed,
+	InvertCameraY,
+	ReducedMotion,
+	MessageSeconds,
+	DayReports,
+	GoalMessages,
+	FeedingReports,
+	WearWarnings,
+	Count
+};
+
+/**
+ * The player's settings (M24): the interface's size, text and contrast, the camera's speed and
+ * motion, and which messages the game shows unasked. They belong to the player on this computer,
+ * not to a game, so they are kept apart from saved games (UAquariaSettingsSubsystem).
+ */
+struct AQUARIA_API FAquariaSettings
+{
+	/** The size of the whole interface, AquariaSettings::MinUiScale..MaxUiScale. */
+	double UiScale = 1.0;
+	EAquariaTextSize TextSize = EAquariaTextSize::Normal;
+	/** Opaque panels, white text, brighter colours and outlined buttons. */
+	bool bHighContrast = false;
+	/** How fast the camera orbits (mouse and Q/E), pans with the keys and zooms, MinCameraSpeed..MaxCameraSpeed. A middle-button drag follows the mouse. */
+	double CameraSpeed = 1.0;
+	/** Dragging the mouse up turns the view down, and down, up. */
+	bool bInvertCameraY = false;
+	/** The camera goes straight where it is sent instead of easing there. */
+	bool bReducedMotion = false;
+	/** How long a message stays on screen, seconds, MinMessageSeconds..MaxMessageSeconds (the panel steps through 4, 6, 8, 12, 20 and 30). */
+	double MessageSeconds = 8.0;
+	// The messages the game shows unasked, each still kept in its panel. Problems are always shown:
+	// a fish dying, a part failing, a feeding missed.
+
+	/** The day's pay at midnight (the Finance panel keeps it). */
+	bool bDayReports = true;
+	/** A goal reached, and what it unlocked (the Goals and Species panels keep them). */
+	bool bGoalMessages = true;
+	/** An automatic feeder's feeding given. */
+	bool bFeedingReports = true;
+	/** A part wearing out, before it fails. */
+	bool bWearWarnings = true;
+
+	bool operator==(const FAquariaSettings& Other) const;
+	bool operator!=(const FAquariaSettings& Other) const { return !(*this == Other); }
+};
+
+/** The settings' ranges and steps, their file format and their changes (M24). */
+namespace AquariaSettings
+{
+	/** The settings file's layout; a file of a later version is not read. */
+	inline constexpr int32 SchemaVersion = 1;
+
+	inline constexpr double MinUiScale = 0.8;
+	inline constexpr double MaxUiScale = 1.5;
+	inline constexpr double UiScaleStep = 0.1;
+	inline constexpr double MinCameraSpeed = 0.25;
+	inline constexpr double MaxCameraSpeed = 3.0;
+	inline constexpr double CameraSpeedStep = 0.25;
+	inline constexpr double MinMessageSeconds = 4.0;
+	inline constexpr double MaxMessageSeconds = 30.0;
+
+	/** The text scale of a size: 0.9, 1, 1.15 or 1.3. */
+	AQUARIA_API double GetTextScale(EAquariaTextSize Size);
+
+	/** "Small", "Normal", "Large", "Larger". */
+	AQUARIA_API FText GetTextSizeName(EAquariaTextSize Size);
+
+	/** Whether a setting is a switch (on or off) rather than a value stepped up and down. */
+	AQUARIA_API bool IsSwitch(EAquariaSetting Setting);
+
+	/** A switch's state (false for a setting that is not a switch). */
+	AQUARIA_API bool IsOn(const FAquariaSettings& Settings, EAquariaSetting Setting);
+
+	/**
+	 * Brings every value within its range; a value that is not a number, or a text size that is not
+	 * one, takes its default. Adds a note per value changed to OutNotes when given.
+	 */
+	AQUARIA_API void Sanitize(FAquariaSettings& Settings, TArray<FString>* OutNotes = nullptr);
+
+	/**
+	 * Moves a setting one step: Direction > 0 up, < 0 down (a value off the steps moves to the next
+	 * step that way); a switch flips for any Direction other than 0. Returns false, changing
+	 * nothing, when it is already at that end.
+	 */
+	AQUARIA_API bool Step(FAquariaSettings& Settings, EAquariaSetting Setting, int32 Direction);
+
+	/** Whether Step would change the setting. */
+	AQUARIA_API bool CanStep(const FAquariaSettings& Settings, EAquariaSetting Setting, int32 Direction);
+
+	/** The settings file's text (JSON, version SchemaVersion). */
+	AQUARIA_API FString ToJson(const FAquariaSettings& Settings);
+
+	/**
+	 * Reads a settings file. A value that is missing or of the wrong type takes its default, and one
+	 * out of range is brought within it, each with a note. Returns false, with Out at the defaults
+	 * and a note saying why, for text that is not a settings file or is of a later version.
+	 */
+	AQUARIA_API bool FromJson(const FString& Json, FAquariaSettings& Out, TArray<FString>& OutNotes);
+}
