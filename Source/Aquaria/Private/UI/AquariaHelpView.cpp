@@ -257,7 +257,7 @@ FString AquariaHelp::FindGuide(const FString& RootDir, const FString& ProjectDir
 	return FString();
 }
 
-FAquariaHelpView AquariaHelpView::Build(const FString& GuidePath)
+FAquariaHelpView AquariaHelpView::Build(const FString& GuidePath, const FString& Version)
 {
 	FAquariaHelpView View;
 	View.bAvailable = true;
@@ -318,6 +318,7 @@ FAquariaHelpView AquariaHelpView::Build(const FString& GuidePath)
 		LOCTEXT("NoteSimplified", "The water's chemistry and the fish's needs are simplified for play; the readings follow real aquarium test kits."),
 		LOCTEXT("NotePlaceholders", "Prices, rewards and targets are early values and will change."),
 	};
+	View.Version = FText::FromString(Version);
 	return View;
 }
 

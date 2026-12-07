@@ -4,6 +4,68 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-07 — M36: Release preparation (Phase 7)
+
+### Decisions
+- **One place for the version: `Config/DefaultGame.ini`.** `ProjectVersion` is now 0.9.0: a release candidate, since prices, pay and art are still placeholders and 60 FPS on a discrete GPU is unmeasured. `Source/Aquaria.Target.cs` reads it into the build's `BuildVersion` and turns on `bSetResourceVersions`. The executables' FileVersion and ProductVersion text is then 0.9.0 in every configuration, not only Shipping. The game logs it and the Help panel ends with it.
+- **The executables no longer say "Epic Games, Inc.".** Before M36:
+  - the game executable named Epic as its company, with the engine's "Fill out your copyright notice" text;
+  - the starter `Aquaria.exe` (the engine's precompiled `BootstrapPackagedGame`, which UAT copies) called itself BootstrapPackagedGame, version `++UE5+Release-5.8-CL-58210709`.
+
+  `CompanyName` and `CopyrightNotice` are set: "AQUARIA" and "Copyright 2026 AQUARIA", placeholders until the owner's name is decided (one place, checked by `ReleaseCheck.ps1`). `Package.ps1` gives the starter the game executable's version resource after UAT, since UAT sets only its icon.
+- **An icon of its own.** `Build/Windows/Application.ico`: a fish in a rounded tile of aquarium water, with a leaf, sand and bubbles. It is drawn by `Scripts/Art/MakeIcon.py` in code, so it is original and can be redrawn, at 16–256 px (BMP up to 128, PNG at 256, as Windows recommends).
+- **The Visual C++ runtime ships with the game** (`-prereqs`): without it, the game cannot start on a PC that lacks the runtime. UAT stages `vc_redist.x64.exe` for the starter to run.
+- **A release is checked, not assembled by hand.**
+  - `Package.ps1` records the commit it packaged.
+  - `ReleaseCheck.ps1` refuses packages not made from the commit checked out, checks what both carry, and smoke-tests both.
+  - Only then does it archive the Shipping package with its SHA-256.
+  - `RELEASE_CHECKLIST.md` now begins with the whole procedure, in order.
+- **Not done:** an installer, a code signature and a store build. Each needs a decision of the owner's (a signing certificate, a storefront). The archive is unpacked anywhere and started with `Aquaria.exe`.
+
+### Completed
+- **Identity:** `Config/DefaultGame.ini` (version, company, copyright, display title); `Source/Aquaria.Target.cs`; `Build/Windows/Application.ico` and `Scripts/Art/MakeIcon.py`.
+- **In the game:** the version in the log (`[AQUARIA] Version: AQUARIA 0.9.0 (Development)`) and at the end of the Help panel.
+- **Scripts:**
+  - `Scripts/ReleaseTools.ps1` (new: the identity, the commit, and the executables' Win32 resources);
+  - `Package.ps1` (`-prereqs`, the starter's version, the identity and icon checks, `package.json`);
+  - `Scripts/ReleaseCheck.ps1` (new).
+- **Docs:** `RELEASE_CHECKLIST.md` (*Release procedure*, *The executables*), `TECHNICAL_ARCHITECTURE.md` (packaging), `RISK_REGISTER.md` (a game that will not start), `CLAUDE.md` (the release commands).
+- **Tests:** `Aquaria.Foundation.ProjectIdentity` (the name, a major.minor.patch version, a company and copyright that are not the engine's, and an icon with 16, 24, 32, 48 and 256 px images); the version in `Aquaria.UI.Help.View`, `Aquaria.UI.Hud.HelpPanel` and `Aquaria.World.Settings`.
+
+### Review
+One review agent read the change and the engine's build and packaging sources. It also ran `CopyVersion` on a scratch copy of a packaged starter: one version resource is left, and the starter's own data (the game it runs, its arguments) is unchanged. It found these problems, all confirmed and fixed:
+- **The smoke test could end `ReleaseCheck.ps1` with no report.** Windows PowerShell turns a child's stderr into error records under `*>`. With `$ErrorActionPreference = 'Stop'`, the first one (a game already running, say) stopped the script before any result was written. The call now runs under `Continue`.
+- **An old `package.json` could outlive a failed package.** `-Clean` removes only the `Windows` folder. `Package.ps1` now deletes the record before UAT starts and writes it again only on success.
+- **Untracked files did not count as changes.** A new file not yet added to git, such as the icon itself, could be built into a package recorded as "clean" at a commit without it. They count now (ignored ones, such as `Saved`, do not).
+- **Smaller ones:**
+  - A missing game executable skipped `Package.ps1`'s identity check without saying so.
+  - The fields were compared ignoring case.
+  - A missing icon or an unreadable executable ended the scripts without a result.
+  - A `-Shipping` path with `..` gave wrong names inside the archive.
+- **Wording.** The starter does not simply run the runtime's installer: its binary shows it says what is missing and asks first, then runs `vc_redist.x64.exe /passive /norestart`, which needs elevation. The docs and the clean-PC check say so now.
+- **Noted, not changed:**
+  - The numeric file version stays the engine's 5.8.3.0, set by `Default.rc2`.
+  - A Shipping starter's OriginalFilename names the game's executable.
+  - The starter keeps a security directory entry from the engine's stripped signature; this is UAT's, not new. It must be cleared before Authenticode signing, as `RELEASE_CHECKLIST.md` says.
+  - `BuildVersion` does not reach `FApp::GetBuildVersion`, because the engine's `BuildSettings` is precompiled, and nothing in `Source/` reads it.
+
+### Verification
+- `Scripts/Build.ps1` (editor and game targets): succeeded, no warnings.
+  - The game executable built in Development carries AQUARIA, 0.9.0, the company and the copyright: before M36 it said Epic Games, Inc. and 5.8.3.
+  - UBT accepted `BuildVersion` and `bSetResourceVersions` on the game target, with the installed engine's shared build environment.
+- `Scripts/RunTests.ps1`, the full suite: 316 of 316 (the review's fixes changed only scripts and docs).
+- `ReleaseCheck.ps1 -SkipSmokeTest -AllowUncommitted` on the M35 packages failed where they lack M36: no `package.json`, the engine's identity on both executables, no icon images, no runtime installer, and a Shipping package from before M35 without the guide. That shows the checks catch what they should.
+- Packaging both configurations from this commit, and the release procedure on them: the next entry.
+
+### Known issues
+- **The company and copyright are placeholders** until the owner's name is decided (`DefaultGame.ini`).
+- **No installer or code signature.** Windows SmartScreen may warn when a downloaded `Aquaria.exe` is first started.
+- **The clean-PC start is not checked:** that the starter installs the runtime on a PC without it is a `RELEASE_CHECKLIST.md` check still to make (Windows Sandbox will do).
+- **The executables' numeric file version** (Details shows it only as "File version") stays the engine's 5.8.3.0; the version text is 0.9.0.
+- **Open items from before:** as in M35.
+
+---
+
 ## 2026-12-07 — M35: Help and the player guide (Phase 7)
 
 ### Decisions

@@ -183,6 +183,8 @@ bool FAquariaHelpViewTest::RunTest(const FString& Parameters)
 	View = AquariaHelpView::Build(TEXT("C:/Games/Aquaria/PLAYER_GUIDE.txt"));
 	TestTrue(TEXT("A guide: its path is given"), View.GuidePath == TEXT("C:/Games/Aquaria/PLAYER_GUIDE.txt") && View.GuideNote.ToString().Contains(TEXT("C:/Games/Aquaria/PLAYER_GUIDE.txt")));
 	TestFalse(TEXT("Notes close the panel"), View.Notes.IsEmpty());
+	TestTrue(TEXT("No version given: none shown"), View.Version.IsEmpty());
+	TestEqual(TEXT("The version given is shown as given (M36)"), AquariaHelpView::Build(FString(), TEXT("AQUARIA 1.2.3")).Version.ToString(), FString(TEXT("AQUARIA 1.2.3")));
 
 	// Finding the guide: beside a package first, else in the project's Docs.
 	const FString Dir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("HelpTests"), FGuid::NewGuid().ToString());

@@ -6,6 +6,7 @@
 // saving and loading the world (M4). Content comes from transient definitions.
 
 #include "AquariaTestHelpers.h"
+#include "GeneralProjectSettings.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -6100,6 +6101,8 @@ bool FAquariaSettingsWorldTest::RunTest(const FString& Parameters)
 	TestTrue(FString::Printf(TEXT("...and the player guide, from Docs in the editor (%s)"), *Hud->GetHelpView().GuidePath),
 		Hud->GetHelpView().GuidePath.EndsWith(TEXT("Docs/PLAYER_GUIDE.md")) && FPaths::FileExists(Hud->GetHelpView().GuidePath));
 	TestTrue(TEXT("The HUD's hint names F1"), Hud->GetHudState().ControlsHint.ToString().Contains(TEXT("F1 help")));
+	TestEqual(TEXT("The help ends with the version in DefaultGame.ini (M36)"), Hud->GetHelpView().Version.ToString(),
+		TEXT("AQUARIA ") + GetDefault<UGeneralProjectSettings>()->ProjectVersion);
 	Fire(Keys.ToggleSettings);
 	TestEqual(TEXT("O from the help opens the settings"), Hud->GetPanel(), EAquariaHudPanel::Settings);
 	TestTrue(TEXT("F1 again opens the help"), Fire(Keys.ToggleHelp) == 1 && Hud->GetPanel() == EAquariaHudPanel::Help);

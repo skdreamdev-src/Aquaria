@@ -3361,6 +3361,10 @@ TSharedRef<SWidget> SAquariaHud::BuildHelpPanel()
 	{
 		Add(MakeText(Note, 9, DimText), 4.0f);
 	}
+	if (!View.Version.IsEmpty())
+	{
+		Add(MakeText(View.Version, 9, DimText), 8.0f);
+	}
 	return Box;
 }
 

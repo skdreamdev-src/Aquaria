@@ -17,11 +17,22 @@
     It copies Docs\PLAYER_GUIDE.md beside the game as <Out>\Windows\PLAYER_GUIDE.txt (M35), where
     the game's Help panel (F1) finds it and opens it in the player's text editor.
 
+    The package includes the Visual C++ runtime's installer (-prereqs, M36): the starter runs it on
+    a PC without the runtime. UAT gives the starter (<Out>\Windows\Aquaria.exe) the project's icon
+    (Build\Windows\Application.ico) but the engine's version information; the script gives it the
+    game executable's, which the build makes from Config\DefaultGame.ini (ProjectName,
+    ProjectVersion, CompanyName, CopyrightNotice).
+
     Then it checks the package: UAT's exit code, the game's executable, that the content the game
     loads by path rather than by reference is in it (the effect materials in /Game/Aquaria/Effects,
     which Config\DefaultGame.ini cooks always), that the player guide is beside the game, the same
-    file as Docs\PLAYER_GUIDE.md, and that a Shipping package holds no .pdb. It exits 1 if any
-    check fails.
+    file as Docs\PLAYER_GUIDE.md, that both executables carry the project's name, version, company,
+    copyright and every image of its icon, that the runtime's installer is in it, and that a
+    Shipping package holds no .pdb. It exits 1 if any check fails.
+
+    It records what it packaged in <Out>\package.json: the version, the configuration, the commit
+    it was built from and whether the working tree had uncommitted changes or untracked files. Scripts\ReleaseCheck.ps1
+    reads it.
 
     A Development package keeps the log, the console and the capture run
     (Scripts\Capture.ps1 -Exe <Out>\Windows\Aquaria.exe), and keeps its saves and settings in
@@ -46,6 +57,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Common.ps1')
+. (Join-Path $PSScriptRoot 'ReleaseTools.ps1')
 
 $engine = Resolve-AquariaEngine $EngineDir
 $project = Get-AquariaProjectFile
@@ -77,11 +89,21 @@ if (Test-Path -LiteralPath $package) {
     }
 }
 $symbols = Join-Path $Out 'Symbols'
+# What is packaged (M36): the commit UAT builds from, recorded beside the package as package.json.
+$identity = Get-AquariaIdentity -Root $root
+$source = Get-AquariaCommit -Root $root
+$startedAt = Get-Date
+# An earlier package's record must not outlive it: it is written again only if this one succeeds.
+$recordPath = Join-Path $Out 'package.json'
+Remove-Item -LiteralPath $recordPath -Force -ErrorAction SilentlyContinue
 
 $uat = Join-Path $engine 'Engine\Build\BatchFiles\RunUAT.bat'
 $uatArgs = @(
     'BuildCookRun', "-project=$project", '-noP4', '-platform=Win64', "-clientconfig=$Configuration",
-    '-build', '-cook', '-stage', '-pak', '-archive', "-archivedirectory=$Out", '-unattended', '-utf8output'
+    '-build', '-cook', '-stage', '-pak', '-archive', "-archivedirectory=$Out", '-unattended', '-utf8output',
+    # The Visual C++ runtime's installer (M36). On a PC without the runtime, the starter offers to
+    # install it, then runs it (it asks for administrator rights).
+    '-prereqs'
 )
 if ($Configuration -eq 'Shipping') {
     $uatArgs += '-nodebuginfo'
@@ -150,6 +172,30 @@ if ($uatExit -eq 0 -and (Test-Path -LiteralPath $package)) {
         }
     }
 }
+# The executables' identity (M36). UAT gives the starter (Aquaria.exe) the project's icon but keeps
+# the engine's version information on it: it gets the game executable's, which the build made from
+# Config\DefaultGame.ini. Then both must carry the project's name, version, company, copyright and icon.
+$starter = Join-Path $package 'Aquaria.exe'
+$gameExe = Get-AquariaGameExe -Package $package -Configuration $Configuration
+$icon = Join-Path $root 'Build\Windows\Application.ico'
+if ($uatExit -eq 0 -and (Test-Path -LiteralPath $starter) -and (Test-Path -LiteralPath $gameExe)) {
+    try {
+        [AquariaResources]::CopyVersion($gameExe, $starter)
+    }
+    catch {
+        $problems += "the starter's version information could not be set: $($_.Exception.Message)"
+    }
+    foreach ($exe in @($starter, $gameExe)) {
+        $problems += @(Test-AquariaExe -Path $exe -Identity $identity -Icon $icon)
+    }
+}
+elseif ($uatExit -eq 0) {
+    $problems += "the executables' identity was not checked: no $(if (-not (Test-Path -LiteralPath $starter)) { $starter } else { $gameExe })"
+}
+$redist = Join-Path $package 'Engine\Extras\Redist\en-us\vc_redist.x64.exe'
+if ($uatExit -eq 0 -and -not (Test-Path -LiteralPath $redist)) {
+    $problems += "no Visual C++ runtime installer at $redist (-prereqs)"
+}
 if ($Configuration -eq 'Shipping' -and $uatExit -eq 0) {
     $debugFiles = @(Get-ChildItem -LiteralPath $package -Recurse -File -Filter '*.pdb' -ErrorAction SilentlyContinue)
     if ($debugFiles.Count -gt 0) {
@@ -174,5 +220,18 @@ if ($problems.Count -gt 0) {
 $ownSaved = Join-Path $package 'Aquaria\Saved'
 $size = (Get-ChildItem -LiteralPath $package -Recurse -File | Where-Object { -not $_.FullName.StartsWith($ownSaved + '\', [System.StringComparison]::OrdinalIgnoreCase) } | Measure-Object -Property Length -Sum).Sum / 1MB
 $kept = if ($Configuration -eq 'Shipping') { "; its symbols are in $symbols" } else { '' }
-Write-Host ("OK: {0} package in {1} ({2:N0} MB); the effect materials and the player guide are in it{3}." -f $Configuration, $package, $size, $kept)
+$record = [ordered]@{
+    schema = 1
+    project = $identity.ProjectName
+    version = $identity.ProjectVersion
+    configuration = $Configuration
+    commit = $source.Commit
+    uncommitted_changes = $source.Dirty
+    packaged_at = $startedAt.ToString('o')
+    package = $package
+    size_mb = [math]::Round($size, 1)
+}
+$record | ConvertTo-Json | Set-Content -LiteralPath $recordPath -Encoding UTF8
+$from = if ($source.Commit) { $source.Commit.Substring(0, 7) + $(if ($source.Dirty) { ' with uncommitted changes' } else { '' }) } else { "an unknown commit ($($source.Error))" }
+Write-Host ("OK: {0} {1} {2} package in {3} ({4:N0} MB), from {5}; the effect materials, the player guide and the runtime installer are in it, and both executables carry the version and icon{6}. Recorded in {7}." -f $identity.ProjectName, $identity.ProjectVersion, $Configuration, $package, $size, $from, $kept, $recordPath)
 exit 0

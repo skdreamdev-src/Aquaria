@@ -1861,7 +1861,7 @@ bool FAquariaHudHelpTest::RunTest(const FString& Parameters)
 	const FString GuidePath = TEXT("C:/Games/Aquaria/PLAYER_GUIDE.txt");
 	FAquariaHudState State;
 	State.bHasTank = true;
-	State.Help = AquariaHelpView::Build(GuidePath);
+	State.Help = AquariaHelpView::Build(GuidePath, TEXT("AQUARIA 1.2.3"));
 	FRecorder Recorder;
 	const TSharedRef<SAquariaHud> Hud = SNew(SAquariaHud, Recorder.MakeCallbacks()).ConfirmDelaySeconds(0.0);
 	Hud->SetState(State);
@@ -1896,6 +1896,7 @@ bool FAquariaHudHelpTest::RunTest(const FString& Parameters)
 		&& AnyContains(Texts, TEXT("F1")) && AnyContains(Texts, TEXT("This help")));
 	TestTrue(TEXT("...the words the game uses"), AnyContains(Texts, TEXT("Words the game uses")) && AnyContains(Texts, *AquariaHelp::GetGlossary()[0].Term.ToString()));
 	TestTrue(TEXT("...and where the player guide is"), AnyContains(Texts, *(TEXT("The player guide says more: ") + GuidePath)));
+	TestTrue(TEXT("...ending with the game's version (M36)"), AnyContains(Texts, TEXT("AQUARIA 1.2.3")));
 	{
 		const TSharedPtr<SButton> Open = FindButton(Hud, TEXT("Open the guide"));
 		TestTrue(TEXT("With the guide found, it can be opened"), Open.IsValid() && Open->IsEnabled());

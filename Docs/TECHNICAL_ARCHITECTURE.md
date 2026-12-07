@@ -126,7 +126,7 @@ Implemented in M4: see §11, *Save and load*.
 - Avoid per-frame full-world scans.
 - Use Unreal Insights and built-in profiling tools before optimization.
 
-## 11. Implemented structure (as of M35)
+## 11. Implemented structure (as of M36)
 Sections 1–10 are the original proposal. This section records what exists.
 
 ### Modules
@@ -516,6 +516,19 @@ Sections 1–10 are the original proposal. This section records what exists.
   - UAT archives over a folder without removing what it holds, so the script refuses a `Windows` folder that is not empty. `-Clean` deletes it first, and only if it holds an AQUARIA package (a Development package's saves go with it).
   - A Shipping package is staged without debug files (`-nodebuginfo`); the script copies the executable's symbols to `<Out>/Symbols`, beside the package, for reading its crash reports.
   - It copies `Docs/PLAYER_GUIDE.md` beside the game as `Windows/PLAYER_GUIDE.txt` (M35), where the Help panel finds it.
+  - *The executables' identity (M36).*
+    - `Config/DefaultGame.ini` holds the project's name, version (`ProjectVersion`, 0.9.0), company and copyright. UBT writes the name, company and copyright into the game executable's version resource itself.
+    - `Source/Aquaria.Target.cs` reads `ProjectVersion` (`ConfigCache.ReadHierarchy`) into the target's `BuildVersion` and sets `bSetResourceVersions`, so the resource's FileVersion and ProductVersion text is the version in every configuration. Its numeric FILEVERSION stays the engine's (5.8.3.0): the engine's `Default.rc2` sets it.
+    - The icon is `Build/Windows/Application.ico` (UBT for the game executable, UAT for the starter), drawn by `Scripts/Art/MakeIcon.py`: BMP images from 16 to 128 px and PNG at 256.
+    - UAT makes the starter (`Windows/Aquaria.exe`) from the engine's precompiled `BootstrapPackagedGame`. It sets the starter's icon and the path of the game it runs, but leaves the engine's version information. `Package.ps1` replaces that with the game executable's version resource (`Scripts/ReleaseTools.ps1`, `AquariaResources.CopyVersion`: Win32 `UpdateResource`), then checks both executables' fields and that every image of the icon is among their `RT_ICON` resources.
+    - The game logs `[AQUARIA] Version: AQUARIA <version> (<configuration>)` and the Help panel ends with it; `Aquaria.Foundation.ProjectIdentity` checks the settings and the icon file.
+  - `-prereqs` stages the Visual C++ runtime's installer (`Engine/Extras/Redist/en-us/vc_redist.x64.exe`, and the Arm64 one) On a PC without the runtime, the starter says what is missing, offers to install it, then runs the installer (`/passive /norestart`, with elevation). Starting the game's own executable skips this.
+  - It records what it packaged in `<Out>/package.json`: the version, the configuration, the commit (taken before UAT starts) and whether the working tree had untracked files or uncommitted changes.
+- `Scripts/ReleaseCheck.ps1` (M36) checks the Development and Shipping packages a release is made from, and runs `SmokeTest.ps1` on each.
+  - Each must be made from the commit checked out, with no uncommitted changes, at the version set (`package.json`).
+  - Each must have both executables' identity and icon, the player guide, the runtime's installer and the effect materials. Shipping must hold no `.pdb`, with its symbols kept beside it.
+  - The Development game's log must give the version and find the guide beside it.
+  - `-Zip` archives the Shipping package as `Saved/Release/AQUARIA-<version>-Windows.zip` (one `AQUARIA-<version>` folder inside) with its SHA-256, and only when every check passed. `Docs/RELEASE_CHECKLIST.md` orders the whole release.
   - It fails unless UAT exits 0, the game exists, the package holds the effect materials and the player guide (the same file as `Docs/PLAYER_GUIDE.md`), and a Shipping package holds no `.pdb`. The effect materials are loaded by path, so only `DirectoriesToAlwaysCook` cooks them. UE 5.8 cooks into its Zen store, not loose files, so the check reads the staged `Manifest_UFSFiles_Win64.txt`. The size it reports leaves out what a Development game has written into its own `Saved` folder.
 - Where a packaged game keeps its saves and settings: a Development package beside itself (`Windows/Aquaria/Saved`); a Shipping one in `%LOCALAPPDATA%\Aquaria\Saved` (the engine counts a Shipping desktop game as installed). A Shipping game writes no log and has no console or capture run.
 - `Scripts/SmokeTest.ps1 -Exe <package>/Aquaria.exe` is the check for a package with no capture run, above all a Shipping one. It refuses to start while a game from the same package runs. It starts the starter offscreen at 1280 × 720 and fails if the game, the starter's child process, is not running after `-Seconds` (it never quits by itself). It stops the game (offscreen there is no window to ask to close), fails on a crash report written meanwhile, and lists what the run wrote into the Saved folder. Whatever happens, Ctrl+C included, it stops what it started and nothing else; it deletes nothing.

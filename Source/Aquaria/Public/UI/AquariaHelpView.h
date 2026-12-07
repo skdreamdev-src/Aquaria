@@ -100,6 +100,8 @@ struct AQUARIA_API FAquariaHelpView
 	FText GuideTooltip;
 	/** Closing words: simplifications, the saves. */
 	TArray<FText> Notes;
+	/** The game and its version, "AQUARIA 0.9.0" (M36); empty when not given. */
+	FText Version;
 };
 
 namespace AquariaHelp
@@ -131,6 +133,9 @@ namespace AquariaHelp
 
 namespace AquariaHelpView
 {
-	/** The Help panel's content; GuidePath from AquariaHelp::FindGuide (empty when none). */
-	AQUARIA_API FAquariaHelpView Build(const FString& GuidePath);
+	/**
+	 * The Help panel's content; GuidePath from AquariaHelp::FindGuide (empty when none), Version
+	 * the game and its version as the panel ends with it ("AQUARIA 0.9.0"; empty for none).
+	 */
+	AQUARIA_API FAquariaHelpView Build(const FString& GuidePath, const FString& Version = FString());
 }

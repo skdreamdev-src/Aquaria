@@ -1,6 +1,46 @@
 # AQUARIA release checklist
 
-Checks to make before a release, beyond the automated tests (`Scripts\RunTests.ps1`) and scripts. Each says what it checks and how. Record each result, with the machine, in `DEVELOPMENT_LOG.md`.
+How to make a release, and the checks to make by hand beyond the automated tests and scripts. Each check says what it checks and how. Record each result, with the machine, in `DEVELOPMENT_LOG.md`.
+
+## Release procedure (M36)
+
+Run every command from the repository root, as `powershell -ExecutionPolicy Bypass -File Scripts\<script>.ps1 …`. Never run two of them at once, and do not build or run the editor while one runs.
+
+1. **Decide what is released.**
+   - Set the version in `Config\DefaultGame.ini` (`ProjectVersion`, major.minor.patch). The executables, the Help panel and the log take it from there.
+   - Check `CompanyName` and `CopyrightNotice` there. They are placeholders ("AQUARIA", "Copyright 2026 AQUARIA") until the owner's name is decided.
+   - Read `Docs\PLAYER_GUIDE.md` against the game as it is now.
+   - Commit everything. A release is made from a commit, with no uncommitted changes and no untracked files.
+2. **The automated tests.** `RunTests.ps1`: every test passes.
+3. **The Development package.** `Package.ps1 -Configuration Development -Clean`. Then, on it:
+   - `DisplayCheck.ps1 -Exe Saved\Packaged\Development\Windows\Aquaria.exe`;
+   - `AutoSaveCheck.ps1 -Exe Saved\Packaged\Development\Windows\Aquaria.exe`;
+   - `Soak.ps1 -Minutes 60`.
+4. **The Shipping package.** `Package.ps1 -Configuration Shipping -Clean`.
+5. **The release check.** `ReleaseCheck.ps1 -Zip`. It checks both packages:
+   - they were made from the commit checked out, with no uncommitted changes, at the version set;
+   - both executables carry the name, version, company, copyright and icon;
+   - the player guide, the Visual C++ runtime's installer and the effect materials are in them;
+   - Shipping holds no debug symbols, which are kept beside it;
+   - each runs for 60 s.
+
+   Then it archives the Shipping package as `Saved\Release\AQUARIA-<version>-Windows.zip`, with its SHA-256 in a `.sha256` file beside it. It refuses to make the archive if anything failed.
+6. **On a screen.** Make the checks below with that Shipping package, unpacked from the archive into a folder of its own, and with the Development package where they say so.
+7. **On a clean PC.** On a Windows 10 or 11 PC (or Windows Sandbox) where the game has never run and the Visual C++ runtime is not installed, unpack the archive and start `Aquaria.exe`. Expect the starter to say the runtime is missing and offer to install it. Accept: expect the runtime's installer (it asks for administrator rights), then the game. Starting the game's own executable (`Aquaria\Binaries\Win64\…`) skips this offer: players start `Aquaria.exe`.
+8. **Record** the version, the commit, the archive's SHA-256, each check's result and the machines in `DEVELOPMENT_LOG.md`, and tag the commit (`git tag v<version>`).
+
+What a release does not have yet: an installer (the archive is unpacked anywhere, and the player starts `Aquaria.exe`), a code signature (Windows SmartScreen may warn on the first start), and measured performance on a discrete GPU. Before signing the starter, clear the security directory entry left from the engine's stripped signature (UAT's resource patch keeps it).
+
+## The executables (M36)
+
+`ReleaseCheck.ps1` checks the version information and the icon's images. These checks look at them as a player sees them.
+
+1. **Explorer.** In the unpacked Shipping folder, `Aquaria.exe` shows the AQUARIA icon (a fish in a tile of aquarium water), sharp in each of Explorer's views (Details, Medium icons, Extra large icons).
+2. **Properties.** Right-click `Aquaria.exe` → Properties → Details. Expect the file description and product name AQUARIA, the product version `<version>` and the copyright from `DefaultGame.ini`.
+3. **The taskbar and the window.** Start the game. Expect the AQUARIA icon on the taskbar and in Alt+Tab, and the window's title AQUARIA.
+4. **The version in the game.** Press F1 and scroll to the end. Expect "AQUARIA <version>".
+
+Record each check's result.
 
 ## Window mode and resolution (M31)
 

@@ -22,6 +22,8 @@
 #include "Data/AquariaTankFormatDefinition.h"
 #include "Room/AquariaRoomSubsystem.h"
 #include "Framework/Application/SlateApplication.h"
+#include "GeneralProjectSettings.h"
+#include "Misc/App.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/Paths.h"
@@ -197,7 +199,11 @@ void AAquariaHUD::BeginPlay()
 		ConstructionMessageHandle = Construction->OnMessage.AddUObject(this, &AAquariaHUD::HandleConstructionMessage);
 	}
 	// The Help panel (M35): its content, and where the player guide is (beside a package's game, or Docs/).
-	HelpView = AquariaHelpView::Build(AquariaHelp::FindGuide(FPaths::RootDir(), FPaths::ProjectDir()));
+	// The version (M36) is Config/DefaultGame.ini's, as the executable's version resource carries it.
+	const UGeneralProjectSettings* Project = GetDefault<UGeneralProjectSettings>();
+	const FString VersionLine = FString::Printf(TEXT("%s %s"), *Project->ProjectName, *Project->ProjectVersion);
+	UE_LOG(LogAquaria, Log, TEXT("[AQUARIA] Version: %s (%s)"), *VersionLine, LexToString(FApp::GetBuildConfiguration()));
+	HelpView = AquariaHelpView::Build(AquariaHelp::FindGuide(FPaths::RootDir(), FPaths::ProjectDir()), VersionLine);
 	UE_LOG(LogAquaria, Log, TEXT("[AQUARIA] Help: the player guide is %s"),
 		HelpView.GuidePath.IsEmpty() ? TEXT("not found") : *HelpView.GuidePath);
 	StartUiSound();
@@ -1596,7 +1602,7 @@ bool AAquariaHUD::OpenGuide()
 
 void AAquariaHUD::SetGuideForTest(const FString& Path, TFunction<bool(const FString&)> Opener)
 {
-	HelpView = AquariaHelpView::Build(Path);
+	HelpView = AquariaHelpView::Build(Path, HelpView.Version.ToString());
 	GuideOpenerForTest = MoveTemp(Opener);
 	MarkUIDirty();
 }
