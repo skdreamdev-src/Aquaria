@@ -4,6 +4,38 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-08 — M42: The sand's sides and the stand's cabinet
+
+The two lighting faults M40 left as known issues are fixed: the sand's faces seen through the glass read as a dark band, and the tank's light reached into the stand's open cabinet.
+
+### Decisions
+- **The sand's sides glow with the tank's light.** The faces seen through the glass face away from both of the tank's lights, as they would in a real tank, but there light carried down through the sand behind the glass shows them; this renderer does not work that out. `M_AquariaSubstrate` adds an emission on its sides only, in the sand's own colour, brightest at the top of the box and fading to 35% at its bottom. Its strength is `SideGlow`, which the tank sets to 20 × the light level with the backdrop's glow, so it is dark at night. 20 was chosen on screen: the front face reads 98 of 255 at its top edge and 75 lower down, about half of the lit top (174), where it read 17.
+- **The stand is on a lighting channel no light uses.** The fill light casts no shadows, and at Low nothing does, so the tank's lights reached the open cabinet through the floor. On channel 1 the stand takes no direct light at all; the stand is black at Epic already, as the substrate's shadow left it. The equipment in the cabinet still takes the fill light. Keeping the fill light inside the tank would need every part inside the tank on a second channel, a wider change left undone.
+- **Nothing persistent changes.** The save version stays 16 and the settings version 4.
+
+### Completed work
+- **`BuildEffects.py`:** the substrate's side glow (`SideGlow`, `SAND_SIDE_GLOW_BOTTOM_SHARE`); its check requires the glow and the parameter.
+- **C++:** `AAquariaTankActor::SandSideGlowPerLevel`, set in `UpdateLightAndAirLook`; the stand's lighting channels.
+- **Tests**
+  - `Aquaria.Art.SettingMaterials`: `SideGlow` is 0 by default, and the emission is made from the sand's colour and `SideGlow`, by the face's normal and its height.
+  - `Aquaria.World.TankSetting`: the sand's sides are dark at 09:00 and glow 20 × the level at 10:10; the stand shares no channel with the tank's light or the fill light, and the sand shares theirs.
+- **Docs:** `TECHNICAL_ARCHITECTURE.md` (the sand, the fill light), `ART_AND_ASSET_PIPELINE.md` §9 (the sand; known issues), `RELEASE_CHECKLIST.md` check 11.
+
+### Verification
+- **Build:** the editor target builds with no warnings.
+- **Materials:** `BuildEffects.py` rebuilt `M_AquariaSubstrate` (230 pixel shader instructions, from 174) and, run again, left it unchanged.
+- **Tests:** the full suite, 326 of 326.
+- **Captures** (Intel UHD 630, 1920 × 1080, editor; `Saved/Capture/m42-*`):
+  - The sand's front face at Epic, mean of a strip across it: 18 → 98 at its top edge, 15 → 75 lower down. The sides seen from the left and right views read as sand.
+  - Under the tank, front view: at Low a mean of 7.3 → 2.2 (the cabinet's dim brown band is gone); at Epic 1.0 → 0.3.
+  - Frame rate, one aquarium: Low 69.9 → 70.3 FPS, Epic 13.0 → 13.2: no measurable cost.
+
+### Known issues
+- The fill light still reaches what stands just behind the back glass and the equipment in the cabinet.
+- The glow is a stand-in: it follows the light's level, not where the light falls, so a shaded patch of sand behind the glass glows as much as a lit one.
+
+---
+
 ## 2026-12-08 — M41: The equipment's art
 
 The first post-1.0 step: the equipment's bodies are modelled, as the aquascape and the fish were in M37–M39. Until now every filter, heater, light, pump and feeder was drawn as the engine's cylinders, coloured by their looks (M40).

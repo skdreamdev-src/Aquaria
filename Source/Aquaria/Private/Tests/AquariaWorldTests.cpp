@@ -7392,8 +7392,8 @@ bool FAquariaTankSettingWorldTest::RunTest(const FString& Parameters)
 		World.End(*this);
 		return false;
 	}
-	TestTrue(TEXT("At 09:00 the tank is dark: the fill light is off, the backdrop does not glow and the bubbles show faintly"),
-		Tank->GetDrawnLightLevel() == 0.0 && !Fill->IsVisible() && Scalar(Backdrop, TEXT("Glow")) == 0.0f
+	TestTrue(TEXT("At 09:00 the tank is dark: the fill light is off, the backdrop and the sand's sides do not glow and the bubbles show faintly"),
+		Tank->GetDrawnLightLevel() == 0.0 && !Fill->IsVisible() && Scalar(Backdrop, TEXT("Glow")) == 0.0f && Scalar(Sand, TEXT("SideGlow")) == 0.0f
 		&& FMath::IsNearlyEqual(Scalar(Bubbles, TEXT("Brightness")), AAquariaTankActor::BubbleBrightnessInDark));
 	TestTrue(TEXT("The fill light casts no shadows and leaves the glass alone"), !Fill->CastShadows && !Fill->bAffectTranslucentLighting);
 	const FVector FillAt = Fill->GetRelativeLocation();
@@ -7415,8 +7415,26 @@ bool FAquariaTankSettingWorldTest::RunTest(const FString& Parameters)
 	TestTrue(FString::Printf(TEXT("At 10:10 the light is on (level %.2f)"), Level), Level > 0.0 && Main && Main->IsVisible());
 	TestTrue(FString::Printf(TEXT("...and the fill light, %.0f%% as bright, in its colour"), 100.0f * AAquariaTankActor::TankFillShare),
 		Fill->IsVisible() && Main && FMath::IsNearlyEqual(Fill->Intensity, AAquariaTankActor::TankFillShare * Main->Intensity, 1e-3f) && Fill->GetLightColor() == Main->GetLightColor());
+	// The stand takes none of the tank's light (M42): it would reach into the open cabinet through the
+	// tank's floor, as the fill light casts no shadows and at Low nothing does.
+	auto SharesChannel = [](const FLightingChannels& A, const FLightingChannels& B)
+	{
+		return (A.bChannel0 && B.bChannel0) || (A.bChannel1 && B.bChannel1) || (A.bChannel2 && B.bChannel2);
+	};
+	const UInstancedStaticMeshComponent* Stand = nullptr;
+	TInlineComponentArray<UInstancedStaticMeshComponent*> Instanced(Tank);
+	for (const UInstancedStaticMeshComponent* Component : Instanced)
+	{
+		Stand = Component->GetFName() == FName(TEXT("Stand")) ? Component : Stand;
+	}
+	TestTrue(TEXT("The stand is on none of the tank's lights' channels, so its cabinet is not lit through the floor"),
+		Stand && Main && Stand->GetInstanceCount() > 0 && !SharesChannel(Stand->LightingChannels, Main->LightingChannels) && !SharesChannel(Stand->LightingChannels, Fill->LightingChannels));
+	TestTrue(TEXT("...while the sand is on theirs"),
+		Main && Tank->GetSubstrateMesh() && SharesChannel(Tank->GetSubstrateMesh()->LightingChannels, Main->LightingChannels) && SharesChannel(Tank->GetSubstrateMesh()->LightingChannels, Fill->LightingChannels));
 	TestTrue(FString::Printf(TEXT("...the backdrop glows (%.0f per level)"), AAquariaTankActor::BackdropGlowPerLevel),
 		FMath::IsNearlyEqual(Scalar(Backdrop, TEXT("Glow")), static_cast<float>(AAquariaTankActor::BackdropGlowPerLevel * Level), 1e-3f));
+	TestTrue(FString::Printf(TEXT("...the sand's sides glow (%.0f per level)"), AAquariaTankActor::SandSideGlowPerLevel),
+		FMath::IsNearlyEqual(Scalar(Sand, TEXT("SideGlow")), static_cast<float>(AAquariaTankActor::SandSideGlowPerLevel * Level), 1e-3f));
 	TestTrue(TEXT("...and the bubbles catch the light"),
 		FMath::IsNearlyEqual(Scalar(Bubbles, TEXT("Brightness")), static_cast<float>(AAquariaTankActor::BubbleBrightnessInDark + AAquariaTankActor::BubbleBrightnessPerLevel * Level), 1e-3f));
 

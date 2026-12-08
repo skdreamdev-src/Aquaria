@@ -39,6 +39,8 @@
     Albedo (texture)  the tile's colours, sRGB, roughness in alpha
     Normal (texture)  its normals, linear, 0.5 + 0.5 x the normal
     TileCm (scalar)   how wide a tile is on the sand (AquariaSand::TileCm)
+    SideGlow (scalar) how brightly its sides glow with the tank's light (M42: the light carried down
+                      through the sand behind the glass; 0 in the dark)
 - /Game/Aquaria/Effects/M_AquariaBackdrop (M40): the backdrop on the back glass, lit and opaque, in
   its colour, glowing while the tank's light is on (the light caught in it): brightest just above
   the sand, fading upward and toward its sides, so the fish stand out against a soft gradient rather
@@ -96,6 +98,8 @@ CAUSTICS_LEVEL_FROM = 0.35
 CAUSTICS_LEVEL_GAIN = 2.0
 # AquariaSand::TileCm, the substrate's TileCm parameter's default (the tank sets it).
 SAND_TILE_CM = 20.0
+# The sand's sides glow (M42) brightest at the top of the box, fading to this share at its bottom.
+SAND_SIDE_GLOW_BOTTOM_SHARE = 0.35
 # A linear engine texture holding a flat normal (0.5, 0.5, 1), the Normal parameter's default.
 FLAT_NORMAL_TEXTURE = "/Engine/EngineMaterials/DefaultNormal_Uncompressed.DefaultNormal_Uncompressed"
 # AquariaEquipmentLook::CustomDataCount: R, G, B, roughness, metallic.
@@ -172,7 +176,7 @@ def graph_version(name):
     constants = {
         CAUSTICS_NAME: [CAUSTICS_LEVEL_FROM, CAUSTICS_LEVEL_GAIN, sorted(SCALARS), sorted(VECTORS), sorted(TEXTURES), ways, DEFAULT_TEXTURES],
         GLASS_NAME: [sorted(GLASS_SCALARS), sorted(GLASS_VECTORS)],
-        SUBSTRATE_NAME: [SAND_TILE_CM, FLAT_NORMAL_TEXTURE],
+        SUBSTRATE_NAME: [SAND_TILE_CM, FLAT_NORMAL_TEXTURE, SAND_SIDE_GLOW_BOTTOM_SHARE],
         BACKDROP_NAME: [BACKDROP_TOP_SHARE, BACKDROP_SIDE_FADE],
         BUBBLE_NAME: [BUBBLE_CORE, BUBBLE_RIM_EXPONENT, BUBBLE_HIGHLIGHT_EXPONENT],
         EQUIPMENT_NAME: [EQUIPMENT_CUSTOM_DATA, SRGB_DECODE_EXPONENT],
@@ -204,7 +208,9 @@ def substrate_problems(material):
         material, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_DEFAULT_LIT, False)
     if material.get_editor_property("tangent_space_normal"):
         problems.append("its normal is in tangent space (it writes a world-space one)")
-    return problems + missing_parameters(material, {"TileCm"}, set(), {"Albedo", "Normal"})
+    if MEL.get_material_property_input_node(material, unreal.MaterialProperty.MP_EMISSIVE_COLOR) is None:
+        problems.append("its sides do not glow (nothing on Emissive Color)")
+    return problems + missing_parameters(material, {"TileCm", "SideGlow"}, set(), {"Albedo", "Normal"})
 
 
 def backdrop_problems(material):
@@ -480,6 +486,38 @@ def build_substrate_graph(material):
     connect(uv, "", colors, "UVs")
     connect_property(colors, "RGB", unreal.MaterialProperty.MP_BASE_COLOR)
     connect_property(colors, "A", unreal.MaterialProperty.MP_ROUGHNESS)
+
+    # Its sides glow with the tank's light (M42): the light carried down through the sand behind
+    # the glass, which this renderer does not work out. The faces seen through the glass face away
+    # from both of the tank's lights, so they read as a dark band. The glow is in the sand's own
+    # colour, brightest at the top of the box and fading to SAND_SIDE_GLOW_BOTTOM_SHARE at its
+    # bottom (local position: the unit cube's -50..50). The top, lit directly, does not glow.
+    # SideGlow is 0 in the dark.
+    local = expression(material, unreal.MaterialExpressionLocalPosition, -650, 1000)
+    height = expression(material, unreal.MaterialExpressionComponentMask, -500, 1000, r=False, g=False, b=True, a=False)
+    connect(local, "", height, "")
+    scaled_height = expression(material, unreal.MaterialExpressionMultiply, -350, 1000, const_b=0.01)
+    connect(height, "", scaled_height, "A")
+    raised = expression(material, unreal.MaterialExpressionAdd, -200, 1000, const_b=0.5)
+    connect(scaled_height, "", raised, "A")
+    up = expression(material, unreal.MaterialExpressionSaturate, -50, 1000)
+    connect(raised, "", up, "")
+    depth_fade = expression(material, unreal.MaterialExpressionLinearInterpolate, 100, 1000,
+                            const_a=SAND_SIDE_GLOW_BOTTOM_SHARE, const_b=1.0)
+    connect(up, "", depth_fade, "Alpha")
+    sides = expression(material, unreal.MaterialExpressionSubtract, -650, 850, const_a=1.0)
+    connect(top, "", sides, "B")
+    shape = expression(material, unreal.MaterialExpressionMultiply, 250, 900)
+    connect(sides, "", shape, "A")
+    connect(depth_fade, "", shape, "B")
+    side_glow = expression(material, unreal.MaterialExpressionScalarParameter, 250, 750, parameter_name="SideGlow", default_value=0.0)
+    strength = expression(material, unreal.MaterialExpressionMultiply, 400, 850)
+    connect(shape, "", strength, "A")
+    connect(side_glow, "", strength, "B")
+    glow = expression(material, unreal.MaterialExpressionMultiply, 550, 700)
+    connect(colors, "RGB", glow, "A")
+    connect(strength, "", glow, "B")
+    connect_property(glow, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
     # The sand's normal, from the tile's (0.5 + 0.5 n) along the face's two axes and its normal.
     flat = unreal.load_asset(FLAT_NORMAL_TEXTURE)

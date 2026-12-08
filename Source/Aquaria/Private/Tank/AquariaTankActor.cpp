@@ -79,6 +79,7 @@ namespace AquariaTankActorImpl
 	const TCHAR* const SandNormalsParameter = TEXT("Normal");
 	const TCHAR* const SandTileParameter = TEXT("TileCm");
 	const TCHAR* const GlowParameter = TEXT("Glow");
+	const TCHAR* const SandSideGlowParameter = TEXT("SideGlow");
 	/** The backdrop's glow colour (M40): its clean colour, dimmed by an algae film in front of it. */
 	const TCHAR* const GlowColorParameter = TEXT("GlowColor");
 	const TCHAR* const BrightnessParameter = TEXT("Brightness");
@@ -556,6 +557,7 @@ const float AAquariaTankActor::TankFillShare = 0.5f;
 const float AAquariaTankActor::BackdropGlowPerLevel = 120.0f;
 const float AAquariaTankActor::BubbleBrightnessInDark = 0.3f;
 const float AAquariaTankActor::BubbleBrightnessPerLevel = 3.0f;
+const float AAquariaTankActor::SandSideGlowPerLevel = 20.0f;
 
 AAquariaTankActor::AAquariaTankActor()
 {
@@ -589,6 +591,11 @@ AAquariaTankActor::AAquariaTankActor()
 	SubstrateMesh = CreateMesh(this, TankRoot, TEXT("Substrate"), CubeMesh, ShapeMaterial);
 	BackPanelMesh = CreateMesh(this, TankRoot, TEXT("BackPanel"), CubeMesh, ShapeMaterial);
 	StandMesh = CreateInstancedMesh(this, TankRoot, TEXT("Stand"), CubeMesh, ShapeMaterial);
+	// The stand is on a lighting channel no light uses (M42), so the tank's lights do not reach into
+	// its open cabinet through the tank's floor: the fill light casts no shadows, and at Low nothing
+	// does. Unlit by them it is as dark as the substrate's shadow left it at Epic.
+	StandMesh->LightingChannels.bChannel0 = false;
+	StandMesh->LightingChannels.bChannel1 = true;
 	ScapeRoundedPreview = CreateInstancedMesh(this, TankRoot, TEXT("ScapeRoundedPreview"), SphereMesh, ShapeMaterial);
 	ScapeBlockPreview = CreateInstancedMesh(this, TankRoot, TEXT("ScapeBlockPreview"), CubeMesh, ShapeMaterial);
 	ScapeCylinderPreview = CreateInstancedMesh(this, TankRoot, TEXT("ScapeCylinderPreview"), CylinderMesh, ShapeMaterial);
@@ -2655,9 +2662,10 @@ void AAquariaTankActor::UpdateLightAndAirLook(const FAquariaTankState& State, bo
 			TankFillLight->SetIntensity(static_cast<float>(TankFillShare * TankLightCandelasPerLevel * Level));
 			TankFillLight->SetVisibility(bLit);
 		}
-		// The backdrop glows and the bubbles catch the light as it is lit (M40).
+		// The backdrop glows and the bubbles catch the light as it is lit (M40), and the sand's sides (M42).
 		const double ShownLevel = bLit ? Level : 0.0;
 		UpdateScalar(BackPanelMesh, GlowParameter, static_cast<float>(BackdropGlowPerLevel * ShownLevel));
+		UpdateScalar(SubstrateMesh, SandSideGlowParameter, static_cast<float>(SandSideGlowPerLevel * ShownLevel));
 		UpdateScalar(BubblesMesh, BrightnessParameter, static_cast<float>(BubbleBrightnessInDark + BubbleBrightnessPerLevel * ShownLevel));
 	}
 	// The bubbles rise in the water's effects (M27), at the rate heard.

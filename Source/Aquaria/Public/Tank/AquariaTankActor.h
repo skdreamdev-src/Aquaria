@@ -460,6 +460,13 @@ public:
 	/** How brightly the bubbles catch the light: in the dark, and more per unit of light level (M40, M_AquariaBubble's Brightness). */
 	static const float BubbleBrightnessInDark;
 	static const float BubbleBrightnessPerLevel;
+	/**
+	 * How brightly the sand's sides glow per unit of light level (M42, M_AquariaSubstrate's
+	 * SideGlow): the light carried down through the sand behind the glass, which this renderer does
+	 * not work out. Without it the faces seen through the glass, turned away from both of the tank's
+	 * lights, read as a dark band under the aquarium.
+	 */
+	static const float SandSideGlowPerLevel;
 
 	/** The light level the tank is drawn with (FAquariaTankSimulator::GetLightLevel when last drawn). */
 	double GetDrawnLightLevel() const { return DrawnLightLevel; }

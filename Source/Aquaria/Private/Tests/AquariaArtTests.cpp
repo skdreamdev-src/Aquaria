@@ -41,7 +41,10 @@
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionPower.h"
+#include "Materials/MaterialExpressionLocalPosition.h"
+#include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "Materials/MaterialExpressionTransform.h"
+#include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Misc/FileHelper.h"
@@ -773,6 +776,45 @@ bool FAquariaSettingMaterialsTest::RunTest(const FString& Parameters)
 		float Tile = -1.0f;
 		TestTrue(FString::Printf(TEXT("...repeating it every AquariaSand::TileCm (%g cm; its default is %g)"), AquariaSand::TileCm, Tile),
 			Substrate->GetScalarParameterDefaultValue(FHashedMaterialParameterInfo(TEXT("TileCm")), Tile) && FMath::IsNearlyEqual(static_cast<double>(Tile), AquariaSand::TileCm));
+		float SideGlow = -1.0f;
+		TestTrue(TEXT("...its sides glowing by SideGlow (M42), 0 until the tank sets it"),
+			Substrate->GetScalarParameterDefaultValue(FHashedMaterialParameterInfo(TEXT("SideGlow")), SideGlow) && SideGlow == 0.0f);
+#if WITH_EDITORONLY_DATA
+		// The glow: the sand's own colour (Albedo) x SideGlow, shaped by the face's normal (none on
+		// the top, lit directly) and by its height in the box (local position).
+		TSet<FName> GlowFrom;
+		bool bByNormal = false;
+		bool bByHeight = false;
+		TArray<const UMaterialExpression*> Open;
+		const UMaterialExpression* Emissive = Substrate->GetEditorOnlyData() ? Substrate->GetEditorOnlyData()->EmissiveColor.Expression : nullptr;
+		if (Emissive)
+		{
+			Open.Add(Emissive);
+		}
+		for (int32 Visited = 0; !Open.IsEmpty() && Visited < 256; ++Visited)
+		{
+			UMaterialExpression* Expression = const_cast<UMaterialExpression*>(Open.Pop());
+			if (const UMaterialExpressionParameter* Parameter = Cast<UMaterialExpressionParameter>(Expression))
+			{
+				GlowFrom.Add(Parameter->ParameterName);
+			}
+			if (const UMaterialExpressionTextureSampleParameter* Texture = Cast<UMaterialExpressionTextureSampleParameter>(Expression))
+			{
+				GlowFrom.Add(Texture->ParameterName);
+			}
+			bByNormal |= Expression->IsA<UMaterialExpressionVertexNormalWS>();
+			bByHeight |= Expression->IsA<UMaterialExpressionLocalPosition>();
+			for (FExpressionInputIterator Input(Expression); Input; ++Input)
+			{
+				if (Input.Input->Expression)
+				{
+					Open.Add(Input.Input->Expression);
+				}
+			}
+		}
+		TestTrue(TEXT("...glowing (Emissive Color) in its own colour x SideGlow, by the face's normal and its height"),
+			Emissive && GlowFrom.Contains(TEXT("Albedo")) && GlowFrom.Contains(TEXT("SideGlow")) && bByNormal && bByHeight);
+#endif
 	}
 
 	if (const UMaterial* Backdrop = Load(TEXT("M_AquariaBackdrop")))
