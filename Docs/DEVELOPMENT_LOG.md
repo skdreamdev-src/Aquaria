@@ -4,6 +4,48 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-08 — Release of AQUARIA 1.0.0
+
+The first full release. The release procedure (`RELEASE_CHECKLIST.md`) was run on version 1.0.0, commit `678edae`, with no uncommitted changes or untracked files. Machine: as for 0.10.0 (Intel Core i7-8700, 64 GB, Intel UHD Graphics 630, DirectX 11, driver 26.20.100.7642, Windows 11 Pro 10.0.26200).
+
+The game is 0.10.0's, but for two things: the version, and the Android file server's plugin, now disabled (*Publishing on GitHub*, below).
+
+### Results, step by step
+1. **What is released:** version 1.0.0. The owner chose (2026-12-08) to keep the company and copyright "AQUARIA" and "Copyright 2026 AQUARIA".
+2. **The automated tests:** 325 of 325, on the release commit.
+3. **The Development package:** `Package.ps1 -Configuration Development -Clean`, 1,038 MB. On it:
+   - `DisplayCheck.ps1`: OK.
+   - `AutoSaveCheck.ps1`: OK, all five runs.
+   - `Soak.ps1 -Minutes 60` (`Saved/Soak/v1.0.0`): OK. Four aquariums, kept as a careful player would:
+     - 3,600 s, game days 0 to 899.9.
+     - Fish went from 20 to 50, and none died.
+     - 30 saves and loads, none with a problem. The largest save was 70.2 KB, saved in 42 ms or less and loaded in 8.4 ms or less.
+     - Committed memory 447.5 → 448.5 MB (second quarter to last). Objects alive: 35,784 in both. Handles 673 and threads 37 throughout.
+     - No warning, error or state problem.
+     - 56.9–60.0 FPS in the 240 samples. The slowest frame was 506 ms, at the save 960 s in (0.9.0 had one of 488 ms at a save; 0.10.0's slowest was 81 ms). The next slowest was 165 ms.
+     - The care given: 14,614 feedings, 498 water changes, 88 media rinsed, 8 replaced, 161 services, 6 pieces of equipment installed, 30 fish bought, and nothing refused or failed.
+4. **The Shipping package:** `Package.ps1 -Configuration Shipping -Clean`, 452 MB. Its symbols are in `Saved\Packaged\Shipping\Symbols`.
+5. **The release check:** `ReleaseCheck.ps1 -Zip`: all 34 checks passed, with no warning (`Saved\Release\Check-20261208-044918`).
+   - Both packages were made from `678edae` with no changes, at 1.0.0.
+   - Each package's identity, icon, guide, runtime's installer, effect materials and art were checked.
+   - Each package ran for 60 s.
+
+   The archive: `Saved\Release\AQUARIA-1.0.0-Windows.zip`, 314 MB, 29 entries, with no `.pdb`.
+   - SHA-256 `3E2945862807D5B6B3E48E6CE2A3EFC172D2E72B6B173109EA034BFA1F8BEBC4`, the same in the `.sha256` file.
+6. **On a screen:** reported done and passed by the owner (2026-12-08), on an earlier package: the 1.0.0 packages did not yet exist. 1.0.0 differs from 0.10.0 only in its version and the disabled plugin. The two checks that show the version (*The executables*, 2 and 4) would have shown that package's version, not 1.0.0.
+7. **On a clean PC:** reported done and passed by the owner (2026-12-08), as step 6.
+8. **Recorded** here. The commit is tagged `v1.0.0`.
+
+### Known issues
+- **Steps 6 and 7 were made by the owner, on an earlier package;** their results are as the owner reported them.
+- **No installer and no code signature:** Windows SmartScreen may warn on the first start.
+- **Prices and pay are placeholders.**
+- **60 FPS is unmeasured on a graphics card;** on this machine's integrated graphics only Low reaches it.
+- **A save can take a frame of half a second** at the fastest speed with four aquariums (the soak's 506 ms).
+- **The art's known issues:** as in M40.
+
+---
+
 ## 2026-12-08 — Publishing on GitHub
 
 The owner asked (2026-12-07) for the whole source, with the Claude Code sessions, to be published on GitHub as a public repository under the account skdreamdev-src. The repository is to be brought up to date every day, at each prompt, and even without one while a session is active. The owner chose to have every commit signed as skdreamdev-src, and to name the repository `Aquaria`.
