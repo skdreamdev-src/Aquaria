@@ -18,7 +18,9 @@ enum class EAquariaLightAirPart : uint8
 	/** The airline from the stone, over the rim, down to the pump. */
 	AirLine,
 	/** The air pump's body, on the stand's shelf. */
-	PumpBody
+	PumpBody,
+	/** One of the light's two arms: from under an end of the bar along the rim to the top of the side glass, on which the light rests. */
+	LightArm
 };
 
 /** One cylinder of a light's or an air pump's placeholder visual, between two points (tank-local cm). */
@@ -48,11 +50,18 @@ struct AQUARIA_API FAquariaLightLayout
 /**
  * Where a light bar lies (M13): across the top of the tank, centred, a little behind the middle so
  * it lights the planted back, along the tank's width. Out of the water, so nothing keeps clear of it.
+ * It rests on the side glass: an arm from each end of the bar runs along the rim to the middle of
+ * the glass's top edge, unless the bar reaches that far itself (its end brackets then stand on the
+ * glass: Scripts/Art/Blender/MakeEquipment.py, light_bar, draws a bracket under the bar's last 6%).
  */
 namespace AquariaLightLayout
 {
 	/** Radius of the drawn bar, cm. */
 	inline constexpr double BarRadiusCm = 1.5;
+	/** Radius of its arms, which lie on the rim, cm. */
+	inline constexpr double ArmRadiusCm = 0.4;
+	/** An arm starts this far in from the bar's end, inside the bracket under it, cm. */
+	inline constexpr double ArmUnderBarCm = 1.0;
 	/** The bar's centre stands this share of the half depth behind the tank's middle. */
 	inline constexpr double BackShare = 0.2;
 

@@ -1799,16 +1799,31 @@ bool FAquariaFishIndividualLookTest::RunTest(const FString& Parameters)
 	const FGuid Id(0x12345678u, 0x9abcdef0u, 0x0fedcba9u, 0x87654321u);
 	TestEqual(TEXT("The same id: the same size"), GetIndividualSizeShare(Id), GetIndividualSizeShare(FGuid(0x12345678u, 0x9abcdef0u, 0x0fedcba9u, 0x87654321u)));
 	TestEqual(TEXT("...and tone"), GetIndividualTone(Id), GetIndividualTone(FGuid(0x12345678u, 0x9abcdef0u, 0x0fedcba9u, 0x87654321u)));
+	// The draws are the two halves of the id's MurmurHash3 (x86, 32-bit, seed 0): here 0x3bc9bef7,
+	// so 48887 and 15305 of 65535. Fixed, whatever engine builds the game.
+	TestEqual(TEXT("The size is the low half of the id's MurmurHash3"), GetIndividualSizeShare(Id), 1.0 - (1.0 - IndividualSizeShareMin) * FMath::Square(48887.0 / 65535.0), 1e-12);
+	TestEqual(TEXT("...the tone its high half"), GetIndividualTone(Id), IndividualToneMin + (IndividualToneMax - IndividualToneMin) * (15305.0 / 65535.0), 1e-12);
+	TestTrue(TEXT("The tone stays near 1: a white fin barely clips"), IndividualToneMax <= 1.06 + 1e-12 && IndividualToneMin < 1.0);
 
 	constexpr int32 Count = 2000;
 	double SizeLow = 2.0, SizeHigh = -1.0, ToneLow = 2.0, ToneHigh = -1.0, SizeSum = 0.0, ToneSum = 0.0, Cross = 0.0, SizeSquares = 0.0, ToneSquares = 0.0;
 	int32 NearFull = 0;
 	TArray<double> Sizes;
 	TArray<double> Tones;
+	// Fixed ids, so the test gives the same answer every run: random ones (as FGuid::NewGuid makes,
+	// here from a seeded stream) and counting ones (as a seeded run might).
+	const FRandomStream Stream(0x41515541);
 	for (int32 Index = 0; Index < Count; ++Index)
 	{
-		// Ids as the game makes them (FGuid::NewGuid), and as a seeded run would (counting).
-		const FGuid Fish = Index % 2 == 0 ? FGuid::NewGuid() : FGuid(static_cast<uint32>(Index), 0u, 0u, 1u);
+		uint32 Words[4] = { static_cast<uint32>(Index), 0u, 0u, 1u };
+		if (Index % 2 == 0)
+		{
+			for (uint32& Word : Words)
+			{
+				Word = Stream.GetUnsignedInt();
+			}
+		}
+		const FGuid Fish(Words[0], Words[1], Words[2], Words[3]);
 		const double Size = GetIndividualSizeShare(Fish);
 		const double Tone = GetIndividualTone(Fish);
 		Sizes.Add(Size);
@@ -1824,7 +1839,8 @@ bool FAquariaFishIndividualLookTest::RunTest(const FString& Parameters)
 	TestTrue(FString::Printf(TEXT("Sizes lie within %.2f..1 (%.4f..%.4f): never bigger than the species"), IndividualSizeShareMin, SizeLow, SizeHigh),
 		SizeLow >= IndividualSizeShareMin && SizeHigh <= 1.0);
 	TestTrue(FString::Printf(TEXT("...and spread across it (%.4f..%.4f)"), SizeLow, SizeHigh), SizeLow < IndividualSizeShareMin + 0.01 && SizeHigh > 0.995);
-	TestTrue(FString::Printf(TEXT("Most fish are near their species' length (%d of %d at 97%% or more; at least half)"), NearFull, Count), NearFull >= Count / 2);
+	// Half are expected at 97% or more (1 - 0.12 v^2 >= 0.97 for v <= 0.5); 45% allows for the draw.
+	TestTrue(FString::Printf(TEXT("Most fish are near their species' length (%d of %d at 97%% or more; at least 45%%)"), NearFull, Count), NearFull >= Count * 45 / 100);
 	TestTrue(FString::Printf(TEXT("Tones lie within %.2f..%.2f (%.4f..%.4f)"), IndividualToneMin, IndividualToneMax, ToneLow, ToneHigh),
 		ToneLow >= IndividualToneMin && ToneHigh <= IndividualToneMax);
 	TestTrue(FString::Printf(TEXT("...spread across it (%.4f..%.4f)"), ToneLow, ToneHigh), ToneLow < IndividualToneMin + 0.01 && ToneHigh > IndividualToneMax - 0.01);

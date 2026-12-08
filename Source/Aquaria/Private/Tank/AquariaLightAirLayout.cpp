@@ -27,6 +27,18 @@ FAquariaLightLayout AquariaLightLayout::Compute(const FAquariaTankGeometry& Geom
 	Layout.LengthCm = 2.0 * HalfLength;
 	Layout.Emitter = FVector(X, 0.0, Geometry.InteriorHeightCm);
 	Layout.Parts.Add({ FVector(X, -HalfLength, Z), FVector(X, HalfLength, Z), BarRadiusCm, EAquariaLightAirPart::LightBar });
+	// The arms it rests on, where it ends short of the middle of the side glass's top: along the rim
+	// from under each end of the bar (inside its bracket) to there.
+	const double GlassY = 0.5 * Geometry.InteriorWidthCm + 0.5 * Geometry.GlassThicknessCm;
+	const double ArmZ = Geometry.InteriorHeightCm + ArmRadiusCm;
+	if (HalfLength > 0.0 && HalfLength < GlassY)
+	{
+		const double ArmStart = FMath::Max(HalfLength - ArmUnderBarCm, 0.0);
+		for (const double Side : { -1.0, 1.0 })
+		{
+			Layout.Parts.Add({ FVector(X, Side * ArmStart, ArmZ), FVector(X, Side * GlassY, ArmZ), ArmRadiusCm, EAquariaLightAirPart::LightArm });
+		}
+	}
 	return Layout;
 }
 

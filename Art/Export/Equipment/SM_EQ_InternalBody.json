@@ -2,12 +2,12 @@
   "name": "SM_EQ_InternalBody",
   "shape": "upright",
   "generator_version": 1,
-  "geometry_sha256": "9849f519919ad490182645e35073cdbddecd98f5257f72049f1a140f452653b6",
-  "vertices": 1562,
-  "triangles": 3120,
+  "geometry_sha256": "5bfb029ea5332270e7fb3f172f7663b1fddf9a927310da873d9ea89565883380",
+  "vertices": 1628,
+  "triangles": 3248,
   "item_bounds_cm": {
     "min": [
-      -35.0,
+      -49.95,
       -35.0,
       -50.0
     ],

@@ -94,6 +94,8 @@ FAquariaPartLook AquariaEquipmentLook::ForLightAir(EAquariaLightAirPart Part, co
 	{
 	case EAquariaLightAirPart::LightBar:
 		return Look(Body, BarRoughness, BarMetallic);
+	case EAquariaLightAirPart::LightArm:
+		return Look(ClampColor, ClampRoughness);  // dark plastic, as the feeder's clamp
 	case EAquariaLightAirPart::AirStone:
 		return Look(StoneColor, StoneRoughness);
 	case EAquariaLightAirPart::AirLine:

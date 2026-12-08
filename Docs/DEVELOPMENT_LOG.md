@@ -4,6 +4,78 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-08 — Review fixes for M41–M43
+
+A review of M41–M43 before release 1.1.0 found parts that did not meet what they rest on, a test that could fail by chance, a hash the engine could change, and errors in the docs. Each finding was checked against the code first. One was wrong: the equipment's vertex alpha is 1, as its comment says (`ROUGHNESS_MAX` encodes to 1).
+
+### Decisions
+- **Parts meet what they rest on, and the layouts stay.** A boxy body is narrower than its round cylinder, so M41's meshes stopped short where the layouts join parts at the cylinder's edge:
+  - the light bar stood 1 cm above the rim;
+  - the air pump's feet stood 0.8 cm above the shelf;
+  - the internal filter's outlet nozzle started 1 cm in front of its body;
+  - the hang-on-back's intake tube ended 1.2 cm above its lid, and the box hung 2.4 cm off the back glass.
+
+  Each mesh now has a small piece reaching to the cylinder's edge there: an outlet housing, a rail against the glass and an intake socket, end brackets, longer feet. Obstacles, fit checks and saves are unchanged.
+- **The pump's outlet moves** from its end to the middle of its back, where the layout brings the airline in.
+- **The light rests on the side glass.** In almost every light and tank pairing the bar is 5–10 cm shorter than the tank is wide, so brackets alone would stand over the water. Its layout now runs two thin arms along the rim, from under each end of the bar (1 cm in, inside the bracket) to the middle of the side glass's top. They are dark plastic, like the feeder's clamp. There are no arms where the bar reaches that far itself. They are out of the water, so nothing steers round them; the feeder's fit check measures them, as it measures all of the light's parts.
+- **A fish's draws no longer depend on the engine.** M43 hashed the id with the engine's `GetTypeHash`, which an engine version may change: every fish would then change size and tone. The hash is now MurmurHash3 (x86, 32-bit) of the id's four words, written out in the code. This changes every fish's size and tone from M43's. M43 was never released, and nothing is saved.
+- **The tone stays near 1:** 0.88–1.06, was 0.88–1.1, so a white fin barely clips at the albedo's 1.
+- **The size test no longer depends on chance.** `IndividualSizeAndTone` drew half its ids from `FGuid::NewGuid` and required at least half of all fish at 97% or more of full size, where the expected share is exactly half. Its ids are now fixed (a seeded stream and a count), and it requires 45%.
+
+### Completed work
+- **Blender:** `MakeEquipment.py` adds:
+  - the internal filter's outlet housing;
+  - the hang-on-back's rail and intake socket;
+  - the light bar's brackets;
+  - the pump's longer feet and its outlet on its back;
+  - a `peg` helper for small round pieces, and `superellipse` takes a centre across X.
+- **C++:**
+  - `EAquariaLightAirPart::LightArm`, `AquariaLightLayout::ArmRadiusCm` and `ArmUnderBarCm`, with the arms' look;
+  - `AquariaFishBodyPlan`: the MurmurHash3 draws, and `IndividualToneMax` set to 1.06.
+- **Tests**
+  - `Aquaria.Content.LightAndAirLayoutIsCompact`:
+    - the bar and its two arms, from under the bar's ends to the middle of the glass's top, lying on the rim and meeting the bar;
+    - no arms where the bar reaches the glass's middle or its outer face;
+    - arms where the bar ends on the glass's inner half, or is as long as the tank is wide inside.
+  - `Aquaria.World.TankSetting`: each part is drawn where its layout puts it (each instance's world transform is the part's cylinder transform in the cylinders' frame), and each art component holds the mesh made for it.
+  - `Aquaria.World.TankStandReachesTheFloor`: the editor's preview draws every part as a cylinder and makes no art mesh.
+  - `Aquaria.Fish.BodyPlan.IndividualSizeAndTone`:
+    - fixed ids;
+    - one id's size and tone pinned to its MurmurHash3, so a change of hash fails the test;
+    - 45% near full size;
+    - the tone's upper bound.
+  - World tests that counted the light's parts count three.
+- **Docs:**
+  - `ART_AND_ASSET_PIPELINE.md` §9:
+    - the contact pieces and the arms;
+    - the table: the laid parts' shape is "upright, laid", as their records say, and the changed meshes' counts;
+    - the descriptions, the tone, and the known issue about narrow bodies.
+  - `TECHNICAL_ARCHITECTURE.md`: the light's arms, the fish's hash and tone, and the missing-mesh warning.
+  - `RELEASE_CHECKLIST.md` check 11: nothing hangs in the air.
+- **Corrections to earlier entries:**
+  - M41's "one warning per mesh" is one per mesh and aquarium.
+  - M41's "a body is round in section, as wide as its cylinder" was true only of the round bodies: the boxy ones are narrower.
+  - M43's hash was the engine's `GetTypeHash`, not a CRC of our own.
+
+### Verification
+- **Build:** the editor target builds with no warnings.
+- **Blender:** `MakeEquipment.py` wrote the 4 changed meshes and left 8 unchanged. Each mesh is inside its cylinder and faces outward.
+- **Import:** `ImportArt.py` imported the 4 changed meshes. Their bounds show the reach:
+  - the pump's feet to 47.5 of the cylinder's 50, its outlet to 49;
+  - the hang-on-back's rail and the internal filter's housing to −50;
+  - the light's brackets to 50.
+- **Tests:** the full suite, 327 of 327, with the checks above.
+- **Capture** (Epic, one aquarium, air on, `Saved/Capture/20261208-061106-tanks1`):
+  - 13.0 FPS (M43: 13.1);
+  - the light bar's ends sit on dark brackets, and from the side the bar meets the rim frame at both ends.
+  - The starting aquarium has a canister filter, so the internal filter's housing and the hang-on-back's rail and socket were checked in Blender renders and by the bounds above, not in the game.
+
+### Known issues
+- The internal filter's back stands 1.5 cm off the back glass: its suction cups are not modelled.
+- The light's arms are plain cylinders.
+
+---
+
 ## 2026-12-08 — M43: Each fish a little different
 
 Every fish of a species was drawn alike, at its species' adult length. `CLAUDE.md` asks for individual fish identity; the simulation keeps each fish's id, health and stress, but nothing on screen told two neons apart but their swimming.

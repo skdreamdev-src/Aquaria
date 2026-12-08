@@ -146,9 +146,12 @@ namespace AquariaFishBodyPlan
 	 * species' length: the share is 1 - (1 - IndividualSizeShareMin) x v^2 for v uniform in 0..1.
 	 */
 	inline constexpr double IndividualSizeShareMin = 0.88;
-	/** The tone's range: a fish's colours multiplied by IndividualToneMin..IndividualToneMax (uniform). */
+	/**
+	 * The tone's range: a fish's colours multiplied by IndividualToneMin..IndividualToneMax (uniform).
+	 * Little above 1, so the brightest colours (a white fin) barely clip at the albedo's 1.
+	 */
 	inline constexpr double IndividualToneMin = 0.88;
-	inline constexpr double IndividualToneMax = 1.1;
+	inline constexpr double IndividualToneMax = 1.06;
 
 	/** A fish's size share, IndividualSizeShareMin..1, from its id (1 for an invalid id). */
 	AQUARIA_API double GetIndividualSizeShare(const FGuid& FishId);

@@ -2,13 +2,13 @@
   "name": "SM_EQ_HangOnBox",
   "shape": "upright",
   "generator_version": 1,
-  "geometry_sha256": "150a88af52408615faea65c39755219665ea16883c157c0ae7928ed4f6be37c9",
-  "vertices": 1242,
-  "triangles": 2480,
+  "geometry_sha256": "2a1e2b1c5299127620db76ca0023d387baa656906f08ee9588cab0bde484b040",
+  "vertices": 1329,
+  "triangles": 2636,
   "item_bounds_cm": {
     "min": [
-      -30.0,
-      -40.0,
+      -49.95,
+      -49.0,
       -50.0
     ],
     "max": [

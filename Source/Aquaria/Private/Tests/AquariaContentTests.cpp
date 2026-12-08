@@ -1463,10 +1463,10 @@ bool FAquariaLightAirLayoutTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("No model, no light and no air pump"), AquariaLightLayout::Compute(Geometry, nullptr).IsEmpty() && AquariaAirPumpLayout::Compute(Geometry, nullptr).IsEmpty());
 
 	// The light: one thin bar across the top of the tank, centred, a little behind the middle
-	// (0.2 of the half depth: X 4.5), out of the water.
+	// (0.2 of the half depth: X 4.5), out of the water, on two arms that rest on the side glass.
 	const UAquariaLightDefinition& Light = *Equipment.PlantedLight;
 	const FAquariaLightLayout LightLayout = AquariaLightLayout::Compute(Geometry, &Light);
-	if (!TestEqual(TEXT("A light is one bar"), LightLayout.Parts.Num(), 1))
+	if (!TestEqual(TEXT("A light is one bar and its two arms"), LightLayout.Parts.Num(), 3))
 	{
 		return false;
 	}
@@ -1477,6 +1477,32 @@ bool FAquariaLightAirLayoutTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("...on the rim, out of the water"), Bar.Start.Z - Bar.RadiusCm >= Geometry.InteriorHeightCm - 1e-9 && Bar.Start.Z - Bar.RadiusCm > Water.Max.Z);
 	TestTrue(TEXT("It is thin (3 cm across) and lights the tank from the rim"), FMath::IsNearlyEqual(2.0 * Bar.RadiusCm, 3.0, 1e-9)
 		&& FMath::IsNearlyEqual(LightLayout.Emitter.Z, Geometry.InteriorHeightCm, 1e-9) && FMath::IsNearlyEqual(LightLayout.LengthCm, Light.LengthCm, 1e-9));
+	// The 100 cm bar ends 10 cm short of the 120 cm tank's side glass (1 cm thick): an arm from under
+	// each end (1 cm in, inside its bracket) along the rim to the middle of the glass's top (Y 60.5),
+	// lying on it.
+	const double GlassY = 0.5 * Geometry.InteriorWidthCm + 0.5 * Geometry.GlassThicknessCm;
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		const FAquariaLightAirPart& Arm = LightLayout.Parts[1 + Side];
+		const double Sign = Side == 0 ? -1.0 : 1.0;
+		const double ArmZ = Geometry.InteriorHeightCm + Arm.RadiusCm;
+		TestTrue(FString::Printf(TEXT("Arm %d runs from the bar's end along the rim to the middle of the side glass's top, lying on it"), Side),
+			Arm.Kind == EAquariaLightAirPart::LightArm && Arm.Start.Equals(FVector(Bar.Start.X, Sign * (0.5 * Light.LengthCm - AquariaLightLayout::ArmUnderBarCm), ArmZ), 1e-9)
+			&& Arm.End.Equals(FVector(Bar.Start.X, Sign * GlassY, ArmZ), 1e-9) && FMath::IsNearlyEqual(GlassY, 60.5, 1e-9));
+		TestTrue(FString::Printf(TEXT("...thin, and meeting the bar (arm %d)"), Side), Arm.RadiusCm > 0.0 && Arm.RadiusCm < 0.5 * Bar.RadiusCm
+			&& ArmZ + Arm.RadiusCm > Bar.Start.Z - Bar.RadiusCm);
+	}
+	// A bar that reaches the middle of the side glass's top stands on the glass by its brackets.
+	auto PartsOnWidth = [&](double WidthCm)
+	{
+		FAquariaTankGeometry Other = Geometry;
+		Other.InteriorWidthCm = WidthCm;
+		return AquariaLightLayout::Compute(Other, &Light).Parts.Num();
+	};
+	TestEqual(TEXT("A bar ending over the middle of the side glass needs no arms"), PartsOnWidth(Light.LengthCm - Geometry.GlassThicknessCm), 1);
+	TestEqual(TEXT("...nor one ending at the glass's outer face"), PartsOnWidth(Light.LengthCm - 2.0 * Geometry.GlassThicknessCm), 1);
+	TestEqual(TEXT("...but one ending on the glass's inner half has them"), PartsOnWidth(Light.LengthCm - 0.5 * Geometry.GlassThicknessCm), 3);
+	TestEqual(TEXT("...as has one as long as the tank is wide inside"), PartsOnWidth(Light.LengthCm), 3);
 	TArray<FString> Errors;
 	TestTrue(TEXT("The slice light fits the slice tank (122 cm wide outside)"), AquariaLightLayout::CheckFits(Geometry, Light, Errors) && Errors.IsEmpty());
 	FAquariaTankGeometry Small = Geometry;

@@ -128,10 +128,11 @@ A step leaves what has not changed as it is, so running it again changes no file
 - Fins are single sheets, drawn from both sides. Eyes are small domes with a pupil and an iris ring.
 - A species with no mesh, or one whose mesh cannot be loaded, is drawn as the placeholder in its body and fin colours; the school says once which mesh did not load.
 - Reduced motion does not still the fish: they swim as before, and the bend is their swimming.
-- Each fish a little different (M43): drawn at 88–100% of its species' length (most near 100%) and a little lighter or darker (its colours × 0.88–1.1), both fixed by its id, so it keeps them through saves. `M_AquariaFish` multiplies the colour by the instance's custom data 4. A fish is never drawn bigger than its species: the swim's clearances are its species' adult ones.
+- Each fish a little different (M43): drawn at 88–100% of its species' length (most near 100%) and a little lighter or darker (its colours × 0.88–1.06; little above 1, so a white fin barely clips), both fixed by its id, so it keeps them through saves. `M_AquariaFish` multiplies the colour by the instance's custom data 4. A fish is never drawn bigger than its species: the swim's clearances are its species' adult ones.
 
 **The equipment (M41).** Twelve meshes, one for each part that has its own look (`Tank/AquariaEquipmentArt.h` maps a layout's part to its mesh): the canister's body and pump head, an intake strainer (the canister's and the hang-on-back's), the internal filter's body, the sponge filter's sponge, the hang-on-back's box, the heater's tube and head, the light bar, the air pump's body and stone, and the feeder's drum. Hoses, pipes, cables, the airline, clamps and lift tubes stay the cylinders they were: a cylinder is what they are.
-- Each mesh is made inside the engine cylinder it replaces (the "upright" shape: radius 50 cm, 100 cm long along Z, centred), and the layout's transform sizes it exactly as it sized the cylinder. So the fish's obstacles, the fit checks and the saves, all measured from the layouts, are unchanged. A part lying along the tank's width (the light bar, the pump, the stone, the feeder, the hang-on-back's box) has its Z along the tank's +Y, its +Y down and its X the tank's depth: its underside is authored at +Y.
+- Each mesh is made inside the engine cylinder it replaces (the "upright" shape: radius 50 cm, 100 cm long along Z, centred), and the layout's transform sizes it exactly as it sized the cylinder. So the fish's obstacles, the fit checks and the saves, all measured from the layouts, are unchanged. A part lying along the tank's width (the light bar, the pump, the stone, the feeder, the hang-on-back's box) has its Z along the tank's +Y, its +Y down and its X the tank's depth: its underside is authored at +Y. Its record's shape is "upright" too: the table below says "upright, laid" for these.
+- A boxy body is narrower than its round cylinder, so where a part meets something a small piece reaches out to the cylinder's edge: the internal filter's outlet housing (where its nozzle starts), the hang-on-back's rail against the back glass and the socket its intake tube comes down into, the light bar's brackets down to the rim, and the air pump's feet down to the shelf and its outlet on its back, where the airline comes in. The light rests on the side glass: where the bar ends short of the middle of the glass's top, its layout runs a thin arm (a cylinder) from under each end along the rim to there.
 - Colour: a part's colour and finish still come from its instance (`AquariaEquipmentLook`: the model's `BodyColor`, a glass tube's gloss). The mesh carries only grey shades per vertex (white keeps the look; greys darken grooves, slots, seams, clips and dials), which `M_AquariaEquipment` decodes from sRGB and multiplies in. The engine cylinder has no vertex colours, which read as white, so a part drawn as a cylinder keeps its look unchanged.
 - Drawn in game worlds only: the tank keeps one instanced mesh per equipment mesh, made when first needed, beside each drawing's cylinders. The editor's preview keeps the cylinders, as it keeps the aquascape's shapes. A mesh that cannot be loaded is drawn as its cylinder, and the tank says so once.
 
@@ -180,15 +181,15 @@ A step leaves what has not changed as it is, so running it again changes no file
 | `SM_EQ_CanisterBody` | canister filter | upright | 1,730 | 3,456 |
 | `SM_EQ_CanisterHead` | canister filter | upright | 578 | 1,152 |
 | `SM_EQ_Strainer` | canister and hang-on-back filters | upright | 2,178 | 4,352 |
-| `SM_EQ_InternalBody` | internal filter | upright | 1,562 | 3,120 |
+| `SM_EQ_InternalBody` | internal filter | upright | 1,628 | 3,248 |
 | `SM_EQ_Sponge` | sponge filter | upright | 2,162 | 4,320 |
-| `SM_EQ_HangOnBox` | hang-on-back filter | lying | 1,242 | 2,480 |
+| `SM_EQ_HangOnBox` | hang-on-back filter | upright, laid | 1,329 | 2,636 |
 | `SM_EQ_HeaterTube` | heater | upright | 1,430 | 2,856 |
 | `SM_EQ_HeaterHead` | heater | upright | 434 | 864 |
-| `SM_EQ_LightBar` | light | lying | 1,986 | 3,968 |
-| `SM_EQ_AirPumpBody` | air pump | lying | 1,087 | 2,108 |
-| `SM_EQ_AirStone` | air pump | lying | 1,171 | 2,324 |
-| `SM_EQ_FeederDrum` | automatic feeder | lying | 1,684 | 3,360 |
+| `SM_EQ_LightBar` | light | upright, laid | 2,118 | 4,224 |
+| `SM_EQ_AirPumpBody` | air pump | upright, laid | 1,087 | 2,108 |
+| `SM_EQ_AirStone` | air pump | upright, laid | 1,171 | 2,324 |
+| `SM_EQ_FeederDrum` | automatic feeder | upright, laid | 1,684 | 3,360 |
 
 - River stones: squashed lumps with mottling, mineral flecks and, on one, a quartz vein.
 - Lava rocks: cut by a few flat planes, then cragged and pitted, rust-patched and very rough.
@@ -206,12 +207,12 @@ A step leaves what has not changed as it is, so running it again changes no file
 - Kribensis: a dwarf cichlid with a dark band along its side, a cherry-red belly, a long, gold-edged back fin with two eye-spots, and a rounded, spotted tail.
 - Canister: a foot, a ribbed body and two clip bands under a pump head that rises to a priming button, with a seam.
 - Intake strainer: a slotted cage with a closed, rounded foot.
-- Internal filter: a rounded box with intake slots below and the motor's housing above.
+- Internal filter: a rounded box with intake slots below and the motor's housing above, and the outlet's housing on its front, where the nozzle leaves.
 - Sponge filter: a sponge of deep rings with a porous surface, under a plastic cap.
-- Hang-on-back: a box taller than deep, with a lid along its top and a vent stripe on the lid.
+- Hang-on-back: a box taller than deep, with a lid along its top and a vent stripe on the lid, a rail along its glass side resting against the back glass, and the intake tube's socket on the lid.
 - Heater: a glass tube with a rounded foot, the element's coil showing through as a darker spiral and a rubber collar, under a thermostat head with a chamfered top and a knurled dial.
-- Light: a slim bar, darker along its top and at its end caps, with the LEDs' diffuser beneath.
-- Air pump: a rounded body on four short feet, with a vent across its top and its outlet at one end.
+- Light: a slim bar, darker along its top and at its end caps, with the LEDs' diffuser beneath and a dark bracket under each end, down to the rim.
+- Air pump: a rounded body on four short feet that stand on the shelf, with a vent across its top and its outlet in the middle of its back, where the airline comes in.
 - Air stone: a porous cylinder with rounded ends and the airline's connector at one end.
 - Feeder: the motor's housing with a dial at one end, and the ribbed food drum beside it with its opening underneath.
 
@@ -229,7 +230,7 @@ The setting is made in code and in `Scripts/Editor/BuildEffects.py`, not in Blen
 **Known issues**
 - A fish's fins are a little smaller than a real fish's, as they keep within the bounds its placeholder was drawn in (above).
 - Every fish of a species has the same markings and proportions. Since M43 each differs a little in size (never above its species' adult length) and tone; a small fish keeps the clearances of a full-sized one, so it turns a little further from the glass and stones than it needs to.
-- The equipment's hoses, pipes, cables, airline and clamps are still cylinders (M41 modelled the bodies). A part's mesh keeps within its cylinder, so a body is as wide as the cylinder the layout gave it: the canister and the light bar are round in section, not boxy.
+- The equipment's hoses, pipes, cables, airline, clamps and the light's arms are cylinders (M41 modelled the bodies). A part's mesh keeps within its cylinder, so a boxy body (the internal filter, the hang-on-back, the light bar, the air pump) is narrower than the round part the layout gives it: the internal filter's back stands 1.5 cm off the back glass (its suction cups are not modelled), and the hang-on-back's box 2.4 cm off it, touching it by its rail. The canister's body and the heater are round, as they are in life.
 - The fill light has no shadows, so it also lights, a little, what stands just behind the back glass and the equipment in the stand's cabinet. The cabinet itself is kept out of the tank's lights (M42).
 - The driftwood's side branches are short, because the item is 6 cm thick and the branches stay inside its cylinder.
 - The editor's preview of a tank's starting aquascape and equipment still draws the placeholder shapes; game worlds draw the art.

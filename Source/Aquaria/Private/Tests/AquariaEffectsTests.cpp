@@ -706,7 +706,7 @@ bool FAquariaEquipmentLookTest::RunTest(const FString& Parameters)
 	{
 		Looks.Add({ FString::Printf(TEXT("heater part %d"), static_cast<int32>(Part)), ForHeater(Part, Body) });
 	}
-	for (const EAquariaLightAirPart Part : { EAquariaLightAirPart::LightBar, EAquariaLightAirPart::AirStone, EAquariaLightAirPart::AirLine, EAquariaLightAirPart::PumpBody })
+	for (const EAquariaLightAirPart Part : { EAquariaLightAirPart::LightBar, EAquariaLightAirPart::AirStone, EAquariaLightAirPart::AirLine, EAquariaLightAirPart::PumpBody, EAquariaLightAirPart::LightArm })
 	{
 		Looks.Add({ FString::Printf(TEXT("light or air part %d"), static_cast<int32>(Part)), ForLightAir(Part, Body) });
 	}

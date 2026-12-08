@@ -146,11 +146,26 @@ FTransform AquariaFishBodyPlan::ComputeArtTransform(const FShape& Shape, const F
 
 namespace AquariaFishBodyPlanImpl
 {
-	/** Two values in 0..1 from a fish's id, independent of each other (the two halves of a mixed hash). */
+	/**
+	 * Two values in 0..1 from a fish's id, independent of each other: the two halves of the id's
+	 * MurmurHash3 (x86, 32-bit, seed 0, over its four words A, B, C, D as 16 little-endian bytes).
+	 * Written out here, not the engine's GetTypeHash or HashCombine, so a fish keeps its size and
+	 * tone whatever engine version builds the game.
+	 */
 	void IndividualDraws(const FGuid& FishId, double& OutSize, double& OutTone)
 	{
-		// The id's CRC, mixed (MurmurHash3's finalizer) so that each half varies with every bit.
-		uint32 Hash = GetTypeHash(FishId);
+		auto RotateLeft = [](uint32 Value, int32 Bits) { return (Value << Bits) | (Value >> (32 - Bits)); };
+		uint32 Hash = 0u;
+		for (uint32 Word : { FishId.A, FishId.B, FishId.C, FishId.D })
+		{
+			Word *= 0xcc9e2d51u;
+			Word = RotateLeft(Word, 15);
+			Word *= 0x1b873593u;
+			Hash ^= Word;
+			Hash = RotateLeft(Hash, 13);
+			Hash = Hash * 5u + 0xe6546b64u;
+		}
+		Hash ^= 16u;  // the length in bytes
 		Hash ^= Hash >> 16;
 		Hash *= 0x85ebca6bu;
 		Hash ^= Hash >> 13;

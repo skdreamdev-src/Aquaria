@@ -16,6 +16,11 @@ bar, the air pump, the air stone, the feeder's drum, a hang-on-back box) is turn
 along the tank's +Y: its +Y then points down and its X is the tank's depth, so its underside is
 authored at +Y.
 
+A body is narrower than its cylinder where its shape is boxy, so where it meets something (the glass,
+the rim, the shelf, a pipe the layout starts at the cylinder's edge) a small piece reaches out to the
+cylinder's edge: the internal filter's outlet housing, the hang-on-back's rail against the glass and
+its intake socket, the light bar's end brackets, the air pump's feet and its air outlet.
+
 The material (M_AquariaEquipment) colours each part from its instance's look (AquariaEquipmentLook:
 the model's body colour, a hose's or a glass tube's finish) and multiplies it by the vertex colour:
 white keeps the look, greys shade grooves, slots, clips and dials. The vertex alpha is unused (1).
@@ -35,7 +40,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aquaria_art as art  # noqa: E402  (after the path is set)
 
 SHAPE = "upright"
-# The vertex colour's alpha: unused by the equipment's material, kept at 1.
+# The vertex colour's alpha, which the equipment's material does not read: set_color stores
+# (roughness - ROUGHNESS_MIN) / (ROUGHNESS_MAX - ROUGHNESS_MIN), so ROUGHNESS_MAX keeps it at 1.
 ALPHA_ROUGHNESS = art.ROUGHNESS_MAX
 # Inside the cylinder with room for rounding: no vertex beyond this radius or half-length.
 LIMIT = 0.4995
@@ -74,10 +80,10 @@ def revolve(builder, profile, segments, radial=None, shade=None, caps=(True, Tru
     return rings
 
 
-def superellipse(t, half_x, half_y, power, center_y=0.0):
+def superellipse(t, half_x, half_y, power, center_y=0.0, center_x=0.0):
     """A point on a rounded rectangle (power 2: an ellipse; higher: squarer), across X and Y."""
     c, s = math.cos(t), math.sin(t)
-    x = half_x * math.copysign(abs(c) ** (2.0 / power), c)
+    x = center_x + half_x * math.copysign(abs(c) ** (2.0 / power), c)
     y = center_y + half_y * math.copysign(abs(s) ** (2.0 / power), s)
     return x, y
 
@@ -117,6 +123,29 @@ def rounded_ends(z0, z1, rounding, steps=4, inner=()):
         a = k / steps
         stations.append((z1 - rounding * (1.0 - math.cos(a * math.pi / 2.0)), 0.82 + 0.18 * math.sin(a * math.pi / 2.0)))
     return sorted(stations)
+
+
+def peg(builder, center, axis, rings, shade, stretch=(1.0, 1.0), segments=12):
+    """A small round piece (a foot, a socket, a nipple) along one axis ('x', 'y' or 'z') from the
+    point `center`: rings of (offset along the axis, radius), closed at the last ring (the first is
+    buried in the body). stretch scales the radius across the two other axes (in their order x, y,
+    z), so a piece on a part not as long as it is wide is still round in the tank."""
+    index = "xyz".index(axis)
+    across = [k for k in range(3) if k != index]
+    built = []
+    for offset, radius in rings:
+        ring = []
+        for k in range(segments):
+            a = 2.0 * math.pi * k / segments
+            co = list(center)
+            co[index] += offset
+            co[across[0]] += radius * stretch[0] * math.cos(a)
+            co[across[1]] += radius * stretch[1] * math.sin(a)
+            vert = builder.bm.verts.new(Vector(co))
+            builder.set_color(vert, shade_color(shade), ALPHA_ROUGHNESS)
+            ring.append(vert)
+        built.append(ring)
+    fill(builder, built, (False, True), shade)
 
 
 def band(z, z0, z1, soft=0.004):
@@ -261,6 +290,13 @@ def internal_body():
 
     inner = [(-0.42 + k * 0.0227) for k in range(25)] + [0.2, 0.22, 0.26, 0.3]
     extrude(b, section, rounded_ends(-0.5, 0.5, 0.04, inner=inner), 40, shade=shade, cap_shade=0.9)
+
+    # The outlet's housing on the front (-X), out to the cylinder's edge, where the layout starts
+    # the outlet nozzle: 2 cm under the top (z 0.39 on an 18 cm body; the nozzle 0.8 cm round).
+    def housing(t, _z):
+        return superellipse(t, 0.09, 0.15, 4.0, center_x=-0.41)
+
+    extrude(b, housing, [(0.31, 1.0), (0.47, 1.0)], 32, shade=lambda *_: 0.85, cap_shade=0.85)
     return b
 
 
@@ -295,7 +331,8 @@ def sponge():
 
 def hang_on_box():
     """A hang-on-back filter's box (HangOnBody), lying along the tank's width: taller than deep, a
-    lid along its top (-Y) and a vent stripe on the lid."""
+    lid along its top (-Y) and a vent stripe on the lid; a rail along its glass side (-X) that rests
+    against the back glass, and the socket on the lid where the intake tube comes down into it."""
     b = art.Builder(SHAPE)
 
     def section(t, _z):
@@ -310,6 +347,15 @@ def hang_on_box():
 
     inner = [(-0.46 + k * 0.046) for k in range(21)]
     extrude(b, section, rounded_ends(-0.5, 0.5, 0.03, inner=inner), 40, shade=shade, cap_shade=0.85)
+
+    # The rail against the back glass: the layout hangs the box's cylinder on the glass's outer face.
+    def rail(t, _z):
+        return superellipse(t, 0.10, 0.07, 4.0, center_x=-0.40)
+
+    extrude(b, rail, [(-0.46, 1.0), (0.46, 1.0)], 24, shade=lambda *_: 0.35, cap_shade=0.35)
+    # The intake's socket: the tube comes down to the top of the cylinder over the box's middle,
+    # a quarter of the box's length from its right end (z 0.25). 0.9 cm round on a 12 cm x 22 cm box.
+    peg(b, (0.0, -0.37, 0.25), "y", [(0.0, 0.075), (-0.105, 0.075), (-0.12, 0.06)], 0.4, stretch=(1.0, 12.0 / 22.0))
     return b
 
 
@@ -317,7 +363,8 @@ def hang_on_box():
 
 def light_bar():
     """The light bar (LightBar), lying along the tank's width: a slim body, darker along its top
-    (-Y), the LEDs' diffuser underneath (+Y) and darker end caps."""
+    (-Y), the LEDs' diffuser underneath (+Y) and darker end caps; under each end a bracket down to
+    the rim, on the side glass or on the arm the layout runs from there to the glass."""
     b = art.Builder(SHAPE)
 
     def section(t, _z):
@@ -334,51 +381,41 @@ def light_bar():
 
     inner = [(-0.47 + k * 0.047) for k in range(21)] + [-0.475, 0.475]
     extrude(b, section, rounded_ends(-0.5, 0.5, 0.025, inner=inner), 64, shade=shade, cap_shade=0.45)
+
+    # The brackets: from inside the bar down to the cylinder's bottom (the rim), over its last 6%.
+    def bracket(t, _z):
+        return superellipse(t, 0.15, 0.20, 4.0, center_y=0.30)
+
+    for z0, z1 in ((-0.4995, -0.44), (0.44, 0.4995)):
+        extrude(b, bracket, [(z0, 1.0), (z1, 1.0)], 32, shade=lambda *_: 0.35, cap_shade=0.35)
     return b
 
 
 def air_pump_body():
-    """The air pump (PumpBody), lying along the tank's width: a rounded body on four feet (+Y),
-    a vent across its top (-Y) and the air outlet at its +Z end."""
+    """The air pump (PumpBody), lying along the tank's width: a rounded body on four feet that
+    stand on the shelf (+Y, the cylinder's bottom), a vent across its top (-Y) and the air outlet in
+    the middle of its back (+X), where the layout brings the airline in from behind the tank."""
     b = art.Builder(SHAPE)
 
     def section(t, z):
-        x, y = superellipse(t, 0.44, 0.30, 3.2, center_y=-0.02)
+        x, y = superellipse(t, 0.44, 0.30, 3.2, center_y=0.05)
         return x, y
 
     def shade(_t, z, x, y):
-        if y < -0.27 and abs(z) < 0.25:
+        if y < -0.20 and abs(z) < 0.25:
             return 0.55 if (z * 30.0) % 1.0 < 0.5 else 0.75  # vent slots
-        if y > 0.25:
+        if y > 0.32:
             return 0.7
         return 1.0
 
-    extrude(b, section, rounded_ends(-0.44, 0.40, 0.08, steps=5, inner=[(-0.3 + k * 0.1) for k in range(7)]), 48, shade=shade, cap_shade=0.9)
-    # The feet: four short studs under the body.
-    for fx in (-0.2, 0.2):
-        for fz in (-0.30, 0.26):
-            stud = [(0.24, 0.05), (0.34, 0.05), (0.37, 0.04)]
-            rings = []
-            for y, r in stud:
-                ring = []
-                for k in range(10):
-                    a = 2.0 * math.pi * k / 10
-                    vert = b.bm.verts.new(Vector((fx + r * math.cos(a), y, fz + r * math.sin(a))))
-                    b.set_color(vert, shade_color(0.25), ALPHA_ROUGHNESS)
-                    ring.append(vert)
-                rings.append(ring)
-            fill(b, rings, (False, True), 0.25)
-    # The outlet nipple at the +Z end.
-    rings = []
-    for z, r in ((0.38, 0.06), (0.47, 0.06), (0.47, 0.075), (0.5, 0.065)):
-        ring = []
-        for k in range(12):
-            a = 2.0 * math.pi * k / 12
-            vert = b.bm.verts.new(Vector((r * math.cos(a), -0.05 + r * math.sin(a), z)))
-            b.set_color(vert, shade_color(0.6), ALPHA_ROUGHNESS)
-            ring.append(vert)
-        rings.append(ring)
-    fill(b, rings, (False, True), 0.6)
+    extrude(b, section, rounded_ends(-0.44, 0.44, 0.08, steps=5, inner=[(-0.3 + k * 0.1) for k in range(7)]), 48, shade=shade, cap_shade=0.9)
+    # The feet: four short studs under the body, down to the cylinder's bottom. Round on a pump
+    # 6 cm across and 9 cm long (PumpRadiusCm, PumpLengthCm).
+    for fx in (-0.1, 0.1):
+        for fz in (-0.28, 0.28):
+            peg(b, (fx, 0.30, fz), "y", [(0.0, 0.05), (0.15, 0.05), (0.175, 0.04)], 0.25, stretch=(1.0, 6.0 / 9.0), segments=10)
+    # The air outlet: a nipple from the middle of its back.
+    peg(b, (0.40, 0.0, 0.0), "x", [(0.0, 0.06), (0.065, 0.06), (0.065, 0.075), (0.09, 0.065)], 0.6, stretch=(1.0, 6.0 / 9.0))
     return b
 
 
