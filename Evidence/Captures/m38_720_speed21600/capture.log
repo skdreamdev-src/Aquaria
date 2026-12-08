@@ -8,7 +8,7 @@ LogWindows: Failed to load 'VtuneApi32e.dll' (GetLastError=126)
 LogWindows: File 'VtuneApi32e.dll' does not exist
 LogWindows: Custom abort handler registered for crash reporting.
 LogInit: Running DelayedAutoRegister Phase StartOfEnginePreInit
-LogCore: Display: UTS: The Unreal Trace <computer> binary is not available ('../../../Engine/Binaries/Win64/UnrealTraceServer.exe')
+LogCore: Display: UTS: The Unreal Trace Server binary is not available ('../../../Engine/Binaries/Win64/UnrealTraceServer.exe')
 LogTrace: Initializing trace...
 LogTrace: Finished trace initialization.
 LogCsvProfiler: Display: Metadata set : platform="Windows"
@@ -938,7 +938,7 @@ LogConfig: Set CVar [[D3D12.Bindless.ResourceDescriptorHeapSize:32768]]
 [2026.12.08-02.42.42:720][  0]LogInit: Running DelayedAutoRegister Phase ObjectSystemReady
 [2026.12.08-02.42.42:720][  0]LogModuleManager: StartProcessingNewlyLoadedObjects
 [2026.12.08-02.42.42:722][  0]LogMoviePlayer: Initializing movie player
-[2026.12.08-02.42.42:725][  0]LogNiagaraDebuggerClient: Niagara Debugger Client Initialized | Session: [redacted-hex32] | Instance: [redacted-hex32] (<computer>-69416).
+[2026.12.08-02.42.42:725][  0]LogNiagaraDebuggerClient: Niagara Debugger Client Initialized | Session: [redacted-hex32] | Instance: [redacted-hex32] (SERVER-69416).
 [2026.12.08-02.42.42:738][  0]LogNNERuntimeORT: MakeRuntimeORTDml:
 [2026.12.08-02.42.42:738][  0]LogNNERuntimeORT:   DirectML:  yes
 [2026.12.08-02.42.42:738][  0]LogNNERuntimeORT:   RHI D3D12: no

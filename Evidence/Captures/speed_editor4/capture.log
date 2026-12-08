@@ -10,7 +10,7 @@ LogWindows: Started CrashReportClient (pid=18168)
 LogWindows: Custom abort handler registered for crash reporting.
 LogInit: Running DelayedAutoRegister Phase StartOfEnginePreInit
 LogInit: Display: Running engine for game: Aquaria
-LogCore: UTS: Unreal Trace <computer> launched successfully
+LogCore: UTS: Unreal Trace Server launched successfully
 LogTrace: Initializing trace...
 LogCore: Display: Requested channels: 'cpu,gpu,frame,log,bookmark,screenshot,region'
 LogCore: No trace connection. Tracing to in-memory cache.
@@ -1139,7 +1139,7 @@ LogConfig: CVar [[D3D12.Bindless.ResourceDescriptorHeapSize:32768]] deferred - d
 [2026.12.07-07.57.59:846][  0]LogZenServiceInstance: Display: Installed service at '<home>/AppData/Local/UnrealEngine/Common/Zen/Install/zenserver.exe' is up to date
 [2026.12.07-07.57.59:846][  0]LogZenServiceInstance: No current process using the data dir found, launching a new instance
 [2026.12.07-07.57.59:846][  0]LogZenServiceInstance: Display: Launching executable '<home>/AppData/Local/UnrealEngine/Common/Zen/Install/zenserver.exe', working dir '<home>/AppData/Local/UnrealEngine/Common/Zen/Install', data dir '<home>/AppData/Local/UnrealEngine/Common/Zen/Data', args '--port 8558 --data-dir <home>\AppData\Local\UnrealEngine\Common\Zen\Data --http asio --gc-cache-duration-seconds 1209600 --gc-interval-seconds 21600 --gc-low-diskspace-threshold 2147483648 --cache-bucket-limit-overwrites --quiet --restrict-content-types --allow-external-oidctoken-exe=false --plugins-config "<home>/AppData/Local/UnrealEngine/Common/Zen/Install/zen_plugins_v1.json" --security-config-path "<home>/AppData/Local/UnrealEngine/Common/Zen/Install/security-config.json" --owner-pid 56720  --child-id Zen_56720_Startup'
-[2026.12.07-07.58.03:743][  0]LogZenServiceInstance: Display: Unreal Zen Storage <computer> HTTP service at http://[::1]:8558 status: OK!.
+[2026.12.07-07.58.03:743][  0]LogZenServiceInstance: Display: Unreal Zen Storage Server HTTP service at http://[::1]:8558 status: OK!.
 [2026.12.07-07.58.03:743][  0]LogZenServiceInstance: Local ZenServer AutoLaunch initialization completed in 3.899 seconds
 [2026.12.07-07.58.03:746][  0]LogDerivedDataCache: Display: ZenLocal: Using ZenServer HTTP service at [::1] with namespace ue.ddc. Status: OK!.
 [2026.12.07-07.58.03:756][  0]LogDerivedDataCache: <home>/AppData/Local/UnrealEngine/Common/DerivedDataCache: Speed tests took 0.01 seconds.
@@ -1307,7 +1307,7 @@ LogConfig: CVar [[D3D12.Bindless.ResourceDescriptorHeapSize:32768]] deferred - d
 [2026.12.07-07.58.07:969][  0]LogModuleManager: InternalLoadLibrary: 'NNEEditor' ('C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor-NNEEditor.dll')
 [2026.12.07-07.58.07:972][  0]LogModuleManager: InternalLoadLibrary: 'NiagaraCore' ('C:/Program Files/Epic Games/UE_5.8/Engine/Plugins/FX/Niagara/Binaries/Win64/UnrealEditor-NiagaraCore.dll')
 [2026.12.07-07.58.07:972][  0]LogModuleManager: InternalLoadLibrary: 'Niagara' ('C:/Program Files/Epic Games/UE_5.8/Engine/Plugins/FX/Niagara/Binaries/Win64/UnrealEditor-Niagara.dll')
-[2026.12.07-07.58.07:973][  0]LogNiagaraDebuggerClient: Niagara Debugger Client Initialized | Session: [redacted-hex32] | Instance: [redacted-hex32] (<computer>-56720).
+[2026.12.07-07.58.07:973][  0]LogNiagaraDebuggerClient: Niagara Debugger Client Initialized | Session: [redacted-hex32] | Instance: [redacted-hex32] (SERVER-56720).
 [2026.12.07-07.58.07:973][  0]LogModuleManager: InternalLoadLibrary: 'NiagaraEditor' ('C:/Program Files/Epic Games/UE_5.8/Engine/Plugins/FX/Niagara/Binaries/Win64/UnrealEditor-NiagaraEditor.dll')
 [2026.12.07-07.58.08:002][  0]LogModuleManager: InternalLoadLibrary: 'ContentBrowser' ('C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor-ContentBrowser.dll')
 [2026.12.07-07.58.08:003][  0]LogModuleManager: InternalLoadLibrary: 'ContentBrowserData' ('C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor-ContentBrowserData.dll')
