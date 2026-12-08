@@ -32,3 +32,6 @@
 
 # --- Golden save and settings files (M30): kept byte for byte as the game wrote them ---
 Source/Aquaria/Private/Tests/Fixtures/** -text
+
+# --- Claude Code session transcripts (Scripts/Sync): generated, kept out of diffs and language statistics ---
+ClaudeSessions/** linguist-generated=true -diff

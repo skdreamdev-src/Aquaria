@@ -4,6 +4,134 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-08 — Publishing on GitHub
+
+The owner asked (2026-12-07) for the whole source, with the Claude Code sessions, to be published on GitHub as a public repository under the account skdreamdev-src. The repository is to be brought up to date every day, at each prompt, and even without one while a session is active. The owner chose to have every commit signed as skdreamdev-src, and to name the repository `Aquaria`.
+
+### Decisions
+- **The repository: [skdreamdev-src/Aquaria](https://github.com/skdreamdev-src/Aquaria), public.** It holds `main` and the release tags. Git LFS carries the binary assets, as locally.
+- **Every commit is signed as skdreamdev-src,** with its GitHub no-reply address.
+  - The 47 commits up to `v0.10.0` were rewritten so; their trees did not change.
+  - The tags were moved to the rewritten commits: `v0.9.0` is now `824313a`, and `v0.10.0` is `ae22b36`.
+  - The history before the rewrite stays on the local branch `backup/before-author-rewrite-2026-12-08`, which is not published.
+  - The identity is set in this repository's own configuration, never the machine's.
+- **Only that account publishes.** A credential helper in this repository's configuration answers GitHub with skdreamdev-src's token, taken from the GitHub CLI at each push. Another account signed in to the machine is never used, and the token is never written down.
+- **The sessions are published masked** (`ClaudeSessions/`, written by `Scripts/Sync/export_claude_sessions.py`). Its docstring has the full rules. Masked:
+  - e-mail addresses, except Anthropic's no-reply address and the owner's GitHub no-reply address (another account's no-reply address carries that account's number);
+  - GitHub and Anthropic tokens, AWS access key IDs, PEM and PGP private keys, and 32-digit hex secrets;
+  - the owner's private terms: the account's address and user name, the names and descriptions of the owner's private repositories (read from GitHub at each export), the other GitHub accounts on this machine, and the lines of two terms files kept outside the repository.
+  - Every term masked once stays masked: they are remembered in a file outside the repository, so a renamed or deleted private repository or a signed-out account does not unmask it.
+  - If the private repositories cannot be read, nothing is exported.
+- **An export masks only what was added.** The transcripts only grow. A state file in `.git` keeps how far each one was masked.
+  - An export with nothing new takes 3 s. A whole export (the first, or after a private term or a masking rule changes) takes about 3 minutes for the 490 MB of transcripts so far.
+  - When a term is added, the exports of transcripts that Claude Code has since deleted are masked again too.
+  - A transcript over 40 MB is cut into parts at line ends (GitHub refuses files over 100 MB). A finished part never changes.
+- **Nothing is pushed unchecked.** `Scripts/Sync/Sync-GitHub.ps1` exports, then checks for anything left unmasked. Before it commits, it checks:
+  - every transcript once a day, and the transcripts git sees changed at the other runs;
+  - every other file git would commit, binary files included (Git LFS publishes them).
+
+  Before it pushes, it checks everything the push would send that GitHub does not have yet: each new commit's message and author, each new file version and its path, and each new tag's message. Work committed by hand is checked there too. If a check fails, nothing is committed or pushed. Otherwise it commits what is pending as "Auto-sync" (work in progress included) and pushes `main` and the new `v*` tags.
+- **When it runs:**
+  - a Windows scheduled task, "Aquaria GitHub sync", daily at 21:00. It runs only while the owner is logged on; a missed run is made as soon as the PC is on with the owner logged on;
+  - a Claude Code hook, at each prompt, in the background;
+  - after each milestone or release commit.
+
+  One runs at a time. It skips while the checkout is not on `main`, while a merge or rebase is under way, and while a release holds it.
+- **A release holds the sync.** `ReleaseCheck.ps1` needs the commit packaged checked out, with no change. The release procedure now writes `.git\aquaria-sync.hold` before packaging and removes it after tagging. A hold older than 12 hours is ignored, so a forgotten one cannot stop publishing for good.
+- **The Android file server's settings are gone.** The engine had written a `SecurityToken` for its Android file server into `DefaultEngine.ini` (M0). The game has no Android target.
+  - The section is removed, and the plugin is disabled in `Aquaria.uproject` so it is not written again.
+  - The token stays in the published history. It only opens a development file server on an Android device, and there is none.
+
+### Completed work
+- `Scripts/Sync/export_claude_sessions.py`:
+  - the export, incremental and in parts;
+  - the masking;
+  - `--verify`, `--verify-changed`, `--verify-tree` and `--verify-outgoing`;
+  - `--self-test`: 38 checks. Among them: each kind of secret masked, also just after a JSON escape; only the right no-reply addresses kept; an export done in steps equal to one done whole; parts within the limit; a new term masking every export again; and the outgoing check finding a file added and removed again, and a private tag message.
+- `Scripts/Sync/Sync-GitHub.ps1`.
+- `ClaudeSessions/README.md`, and the folder's attributes in `.gitattributes` (generated, without diffs).
+- The scheduled task, and the hook in `.claude/settings.local.json` (local, not published).
+- Docs: `CLAUDE.md` (the sync), `RELEASE_CHECKLIST.md` (the hold).
+
+### Findings on the way
+- **One pattern over 77 terms costs 0.8 s a MB in Python.** A plain search for each term costs 0.04 s a MB, so only the terms found go into the pattern.
+- **Masking the raw JSON lines can break them.** The first export had one broken line in 115,000:
+  - A key's pattern had run to the next quote, eating the backslash that escaped it.
+  - An address just after a `\n` takes its `n`, leaving an invalid escape.
+
+  Now a key's pattern takes escapes whole and stays within its string. A line that was valid JSON and no longer is gets masked again on its decoded strings. All 115,532 exported lines are valid JSON.
+- **A term with a quote in it** reads `\"` in a transcript. Each term is also matched as it reads in a JSON string, escaped once or twice, and, if it is not ASCII, as Windows code pages garble it.
+- **A review of the tooling, before the first push, found six faults.** All are fixed and covered by the self-test:
+  - Any GitHub no-reply address was kept, but another account's carries that account's number. Only the owner's is kept now.
+  - A secret just after a JSON escape (`\n`, `\t`) was missed, because the escape's letter hid the start of the word.
+  - A term dropped from GitHub's answer (a renamed or deleted private repository, a signed-out account) would have been unmasked at the next export. Terms are now remembered.
+  - When a term was added, the exports of transcripts Claude Code had deleted were not masked again.
+  - In Windows PowerShell 5.1, a tool that could not be started left the previous command's exit code behind, so a check could pass without running. Each step now starts from a failure code, and the tools are looked for first.
+  - Only the working tree was checked, so a commit made by hand would have been pushed unchecked. The push is now checked object by object.
+- **The first full check found two more:**
+  - A no-reply address quoted in a test's output, with its account masked, kept its number. A number left in front of a mask is now dropped.
+  - Random bytes in 11 binary assets (art exports, `.uasset` files, design PNGs) read as e-mail addresses. In a binary file only the private terms (the owner's address among them), tokens and keys are looked for, not every address.
+
+### Verification
+- **Builds and tests,** with the Android file server's plugin disabled: the editor and the game build with no warnings, and the full suite passed, 325 of 325.
+- **The exporter:**
+  - the self-test passes, 38 of 38;
+  - the whole export, 122 transcripts in 130 files, took 3 minutes and checked clean;
+  - all 116,280 exported lines are valid JSON;
+  - a plain search of the exports for each private term of five or more characters, in any case and as a JSON key too, found none.
+- **Every other file** git would commit checked clean, binary files included.
+
+### Known issues
+- **A private term added later** is masked in the next export, but stays in the commits already published.
+- **In a binary file, an e-mail address that is not a private term is not looked for** (random bytes read as addresses). One design PNG holds an image generator's public certificate address in its metadata.
+- **Auto-sync commits can hold unfinished work,** since every prompt publishes the working tree.
+- **The repository grows with each session.** The transcripts were 490 MB at the start.
+
+---
+
+## 2026-12-08 — Release check of AQUARIA 0.10.0
+
+The release procedure (`RELEASE_CHECKLIST.md`) run on version 0.10.0, the art pass (M37–M40), commit `ae22b36`, with no uncommitted changes or untracked files. Machine: as for 0.9.0 (Intel Core i7-8700, 64 GB, Intel UHD Graphics 630, DirectX 11, driver 26.20.100.7642, Windows 11 Pro 10.0.26200).
+
+The commits were re-signed for publishing (the entry above) between the soak and the packages. A commit's tree did not change, but its ID did. The Development package was therefore made again from `ae22b36`, and its checks run again on it. The soak ran on the package of the same tree before the rewrite.
+
+### Results, step by step
+1. **What is released:** version 0.10.0, a release candidate. The company and copyright are still the placeholders.
+2. **The automated tests:** 325 of 325 (M40). The release commit changed only the version and docs.
+3. **The Development package:** `Package.ps1 -Configuration Development -Clean`, 1,038 MB. On it:
+   - `DisplayCheck.ps1`: OK.
+   - `AutoSaveCheck.ps1`: OK, all five runs.
+   - `Soak.ps1 -Minutes 60` (`Saved/Soak/v0.10.0`): OK. Four aquariums, kept as a careful player would:
+     - 3,600 s, game days 0 to 900.0.
+     - Fish went from 20 to 50, and none died.
+     - 31 saves and loads, none with a problem. The largest save was 70.2 KB, saved in 32 ms or less and loaded in 10 ms or less.
+     - Committed memory 445.9 → 447.5 MB (second quarter to last). Objects alive: 35,791 in both.
+     - No warning, error or state problem.
+     - 59.6–60.0 FPS in the 240 samples. The slowest frame was 81 ms: no long hitch at a save this time (0.9.0: 488 ms).
+     - The care given: 14,618 feedings, 498 water changes, 88 media rinsed, 8 replaced, 161 services, 6 pieces of equipment installed, 30 fish bought, and nothing refused or failed.
+4. **The Shipping package:** `Package.ps1 -Configuration Shipping -Clean`, 452 MB. Its symbols are in `Saved\Packaged\Shipping\Symbols`.
+5. **The release check:** `ReleaseCheck.ps1 -Zip`: all 34 checks passed, with no warning (`Saved\Release\Check-20261208-000931`).
+   - Both packages were made from `ae22b36` with no changes, at 0.10.0.
+   - Each package's identity, icon, guide, runtime's installer, effect materials and art were checked.
+   - Each package ran for 60 s.
+
+   The archive: `Saved\Release\AQUARIA-0.10.0-Windows.zip`, 314 MB, 29 entries, with no `.pdb`.
+   - SHA-256 `78CBE4DC67F14BDC12688FB0C98EFDCB30FEBC86F43AD82137ADA13FAB5DEA27`, the same in the `.sha256` file.
+6. **On a screen:** not made. This machine runs the game offscreen only.
+7. **On a clean PC:** not made.
+8. **Recorded** here. The commit is tagged `v0.10.0`: an annotated tag, which says that steps 6 and 7 are still to make. The tag is published.
+
+### Known issues
+- **0.10.0 is a release candidate,** as 0.9.0 was:
+  - steps 6 and 7 are still to make, for both versions;
+  - the company and copyright are placeholders;
+  - there is no installer or code signature;
+  - prices and pay are placeholders;
+  - 60 FPS is unmeasured on a graphics card.
+- **The art's known issues:** as in M40.
+
+---
+
 ## 2026-12-07 — M40: The tank's setting
 
 The fourth and last planned step of the art pass (approved 2026-12-07). The sand, the backdrop, the equipment and the bubbles get their own materials. The lighting faults M37–M39 left are fixed: the fish's dark flanks, the dots along outlines and the sand washing out to white.

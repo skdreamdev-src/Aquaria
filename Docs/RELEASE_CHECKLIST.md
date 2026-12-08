@@ -11,6 +11,7 @@ Run every command from the repository root, as `powershell -ExecutionPolicy Bypa
    - Check `CompanyName` and `CopyrightNotice` there. They are placeholders ("AQUARIA", "Copyright 2026 AQUARIA") until the owner's name is decided.
    - Read `Docs\PLAYER_GUIDE.md` against the game as it is now.
    - Commit everything. A release is made from a commit, with no uncommitted changes and no untracked files.
+   - Hold the GitHub sync: create the file `.git\aquaria-sync.hold`. The sync otherwise commits on its own (at each prompt, and daily), and `ReleaseCheck.ps1` would find a commit other than the one packaged. The sync ignores a hold older than 12 hours.
 2. **The automated tests.** `RunTests.ps1`: every test passes.
 3. **The Development package.** `Package.ps1 -Configuration Development -Clean`. Then, on it:
    - `DisplayCheck.ps1 -Exe Saved\Packaged\Development\Windows\Aquaria.exe`;
@@ -28,6 +29,7 @@ Run every command from the repository root, as `powershell -ExecutionPolicy Bypa
 6. **On a screen.** Make the checks below with that Shipping package, unpacked from the archive into a folder of its own, and with the Development package where they say so.
 7. **On a clean PC.** On a Windows 10 or 11 PC (or Windows Sandbox) where the game has never run and the Visual C++ runtime is not installed, unpack the archive and start `Aquaria.exe`. Expect the starter to say the runtime is missing and offer to install it. Accept: expect the runtime's installer (it asks for administrator rights), then the game. Starting the game's own executable (`Aquaria\Binaries\Win64\…`) skips this offer: players start `Aquaria.exe`.
 8. **Record** the version, the commit, the archive's SHA-256, each check's result and the machines in `DEVELOPMENT_LOG.md`, and tag the commit (`git tag v<version>`).
+9. **Publish.** Delete `.git\aquaria-sync.hold`. Commit the log, then run `Scripts\Sync\Sync-GitHub.ps1 -Reason milestone`, which pushes `main` and the new tag.
 
 What a release does not have yet: an installer (the archive is unpacked anywhere, and the player starts `Aquaria.exe`), a code signature (Windows SmartScreen may warn on the first start), and measured performance on a discrete GPU. Before signing the starter, clear the security directory entry left from the engine's stripped signature (UAT's resource patch keeps it).
 
