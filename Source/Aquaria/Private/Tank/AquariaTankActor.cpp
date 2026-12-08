@@ -1263,19 +1263,14 @@ void AAquariaTankActor::DrawHeater()
 	const UAquariaHeaterDefinition* Model = FindHeaterDefinition(DrawnHeaterModelId);
 	TArray<FTransform> Parts;
 	TArray<FAquariaPartLook> Looks;
+	TArray<EAquariaPartArt> Arts;
 	for (const FAquariaHeaterPart& Part : AquariaHeaterLayout::Compute(Setup.Geometry, Model).Parts)
 	{
 		Parts.Add(Part.ToCylinderTransform());
 		Looks.Add(AquariaEquipmentLook::ForHeater(Part.Kind, Model ? Model->BodyColor : FrameColor));
+		Arts.Add(AquariaEquipmentArt::ForHeater(Part.Kind));
 	}
-	if (HeaterPartsMesh)
-	{
-		SetInstances(HeaterPartsMesh, Parts);
-		if (Model)
-		{
-			DrawEquipmentLooks(HeaterPartsMesh, Looks, Model->BodyColor);
-		}
-	}
+	DrawEquipmentParts(EAquariaEquipmentDrawing::Heater, HeaterPartsMesh, Parts, Looks, Arts, Model ? Model->BodyColor : FrameColor, Model != nullptr);
 }
 
 bool AAquariaTankActor::CanFitHeater(const UAquariaHeaterDefinition& Model, FText& OutReason) const
@@ -1923,20 +1918,14 @@ void AAquariaTankActor::DrawFeeder()
 	const UAquariaFeederDefinition* Model = FindFeederDefinition(DrawnFeederModelId);
 	TArray<FTransform> Parts;
 	TArray<FAquariaPartLook> Looks;
+	TArray<EAquariaPartArt> Arts;
 	for (const FAquariaFeederPart& Part : AquariaFeederLayout::Compute(Setup.Geometry, Model).Parts)
 	{
 		Parts.Add(Part.ToCylinderTransform());
 		Looks.Add(AquariaEquipmentLook::ForFeeder(Part.Kind, Model ? Model->BodyColor : FrameColor));
+		Arts.Add(AquariaEquipmentArt::ForFeeder(Part.Kind));
 	}
-	if (!FeederPartsMesh)
-	{
-		return;
-	}
-	SetInstances(FeederPartsMesh, Parts);
-	if (Model)
-	{
-		DrawEquipmentLooks(FeederPartsMesh, Looks, Model->BodyColor);
-	}
+	DrawEquipmentParts(EAquariaEquipmentDrawing::Feeder, FeederPartsMesh, Parts, Looks, Arts, Model ? Model->BodyColor : FrameColor, Model != nullptr);
 }
 
 bool AAquariaTankActor::CanFitFeeder(const UAquariaFeederDefinition& Model, FText& OutReason) const
@@ -2219,20 +2208,14 @@ void AAquariaTankActor::DrawFilter()
 	const UAquariaFilterModelDefinition* Model = FindFilterDefinition(DrawnFilterModelId);
 	TArray<FTransform> Parts;
 	TArray<FAquariaPartLook> Looks;
+	TArray<EAquariaPartArt> Arts;
 	for (const FAquariaFilterPart& Part : UAquariaFilterComponent::ComputeLayout(Setup.Geometry, Model).Parts)
 	{
 		Parts.Add(Part.ToCylinderTransform());
 		Looks.Add(AquariaEquipmentLook::ForFilter(Model ? Model->FilterType : EAquariaFilterType::Canister, Part.Group, Model ? Model->BodyColor : FrameColor));
+		Arts.Add(Part.Art);
 	}
-	if (!FilterPartsMesh)
-	{
-		return;
-	}
-	SetInstances(FilterPartsMesh, Parts);
-	if (Model)
-	{
-		DrawEquipmentLooks(FilterPartsMesh, Looks, Model->BodyColor);
-	}
+	DrawEquipmentParts(EAquariaEquipmentDrawing::Filter, FilterPartsMesh, Parts, Looks, Arts, Model ? Model->BodyColor : FrameColor, Model != nullptr);
 }
 
 UMaterialInterface* AAquariaTankActor::LoadSettingMaterial(const TSoftObjectPtr<UMaterialInterface>& Material)
@@ -2289,6 +2272,137 @@ void AAquariaTankActor::DrawEquipmentLooks(UInstancedStaticMeshComponent* Mesh, 
 	{
 		SetColor(Mesh, ShapeMaterial, Body);
 	}
+}
+
+void AAquariaTankActor::DrawEquipmentParts(EAquariaEquipmentDrawing Drawing, UInstancedStaticMeshComponent* Cylinders, const TArray<FTransform>& Transforms,
+	const TArray<FAquariaPartLook>& Looks, const TArray<EAquariaPartArt>& Arts, const FLinearColor& Body, bool bHasModel)
+{
+	using namespace AquariaTankActorImpl;
+
+	// Which mesh draws each part: its art's where it has one and the mesh is there, else the cylinders.
+	TArray<FTransform> CylinderParts;
+	TArray<FAquariaPartLook> CylinderLooks;
+	TArray<FTransform> ArtParts[AquariaEquipmentArt::ArtCount];
+	TArray<FAquariaPartLook> ArtLooks[AquariaEquipmentArt::ArtCount];
+	TArray<EAquariaPartArt>& Drawn = DrawnPartArts[static_cast<int32>(Drawing)];
+	Drawn.Reset();
+	USceneComponent* Parent = Cylinders && Cylinders->GetAttachParent() ? Cylinders->GetAttachParent() : TankRoot.Get();
+	for (int32 Index = 0; Index < Transforms.Num(); ++Index)
+	{
+		const FAquariaPartLook Look = Looks.IsValidIndex(Index) ? Looks[Index] : FAquariaPartLook();
+		const EAquariaPartArt Art = bHasModel && Arts.IsValidIndex(Index) ? Arts[Index] : EAquariaPartArt::None;
+		if (Art != EAquariaPartArt::None && FindOrAddEquipmentArtMesh(Art, Parent))
+		{
+			ArtParts[static_cast<int32>(Art)].Add(Transforms[Index]);
+			ArtLooks[static_cast<int32>(Art)].Add(Look);
+			Drawn.Add(Art);
+		}
+		else
+		{
+			CylinderParts.Add(Transforms[Index]);
+			CylinderLooks.Add(Look);
+			Drawn.Add(EAquariaPartArt::None);
+		}
+	}
+	if (Cylinders)
+	{
+		SetInstances(Cylinders, CylinderParts);
+		if (bHasModel)
+		{
+			DrawEquipmentLooks(Cylinders, CylinderLooks, Body);
+		}
+	}
+	// Every art mesh of this drawing, so one no part uses now (a filter swapped for another type) is emptied.
+	for (int32 ArtIndex = 1; ArtIndex < AquariaEquipmentArt::ArtCount && ArtIndex < EquipmentArtMeshes.Num(); ++ArtIndex)
+	{
+		UInstancedStaticMeshComponent* Mesh = EquipmentArtMeshes[ArtIndex];
+		if (Mesh && AquariaEquipmentArt::GetDrawing(static_cast<EAquariaPartArt>(ArtIndex)) == Drawing)
+		{
+			SetInstances(Mesh, ArtParts[ArtIndex]);
+			DrawEquipmentLooks(Mesh, ArtLooks[ArtIndex], Body);
+		}
+	}
+}
+
+UInstancedStaticMeshComponent* AAquariaTankActor::FindOrAddEquipmentArtMesh(EAquariaPartArt Art, USceneComponent* Parent)
+{
+	using namespace AquariaTankActorImpl;
+
+	const int32 Index = static_cast<int32>(Art);
+	if (Art == EAquariaPartArt::None || Index >= AquariaEquipmentArt::ArtCount)
+	{
+		return nullptr;
+	}
+	if (EquipmentArtMeshes.IsValidIndex(Index) && EquipmentArtMeshes[Index])
+	{
+		return EquipmentArtMeshes[Index];
+	}
+	// Game worlds draw the art; the editor's preview keeps the cylinders, as it keeps the aquascape's shapes.
+	const UWorld* World = GetWorld();
+	if (!World || !World->IsGameWorld())
+	{
+		return nullptr;
+	}
+	const FSoftObjectPath Path = AquariaEquipmentArt::GetMeshPath(Art);
+	if (MissingArt.Contains(Path))
+	{
+		return nullptr;
+	}
+	UStaticMesh* Mesh = Cast<UStaticMesh>(Path.TryLoad());
+	if (!Mesh)
+	{
+		MissingArt.Add(Path);
+		UE_LOG(LogAquaria, Warning, TEXT("%s: the equipment mesh %s could not be loaded (Scripts/Editor/ImportArt.py imports it); that part is drawn as its cylinder."), *GetName(), *Path.ToString());
+		return nullptr;
+	}
+	UInstancedStaticMeshComponent* Component = NewObject<UInstancedStaticMeshComponent>(this, MakeUniqueObjectName(this, UInstancedStaticMeshComponent::StaticClass(), TEXT("EquipmentArt")), RF_Transient);
+	Component->SetupAttachment(Parent ? Parent : TankRoot.Get());
+	Component->SetStaticMesh(Mesh);
+	ConfigurePrimitive(Component);
+	Component->RegisterComponent();
+	if (EquipmentArtMeshes.Num() < AquariaEquipmentArt::ArtCount)
+	{
+		EquipmentArtMeshes.SetNum(AquariaEquipmentArt::ArtCount);
+	}
+	EquipmentArtMeshes[Index] = Component;
+	return Component;
+}
+
+const UInstancedStaticMeshComponent* AAquariaTankActor::GetEquipmentArtMesh(EAquariaPartArt Art) const
+{
+	const int32 Index = static_cast<int32>(Art);
+	return EquipmentArtMeshes.IsValidIndex(Index) ? EquipmentArtMeshes[Index].Get() : nullptr;
+}
+
+const TArray<EAquariaPartArt>& AAquariaTankActor::GetDrawnPartArts(EAquariaEquipmentDrawing Drawing) const
+{
+	static const TArray<EAquariaPartArt> None;
+	const int32 Index = static_cast<int32>(Drawing);
+	return Index >= 0 && Index < AquariaEquipmentArt::DrawingCount ? DrawnPartArts[Index] : None;
+}
+
+int32 AAquariaTankActor::CountDrawnParts(EAquariaEquipmentDrawing Drawing) const
+{
+	const UInstancedStaticMeshComponent* Cylinders = nullptr;
+	switch (Drawing)
+	{
+	case EAquariaEquipmentDrawing::Filter: Cylinders = FilterPartsMesh; break;
+	case EAquariaEquipmentDrawing::Heater: Cylinders = HeaterPartsMesh; break;
+	case EAquariaEquipmentDrawing::Light: Cylinders = LightPartsMesh; break;
+	case EAquariaEquipmentDrawing::AirPump: Cylinders = AirPumpPartsMesh; break;
+	case EAquariaEquipmentDrawing::Feeder: Cylinders = FeederPartsMesh; break;
+	default: break;
+	}
+	int32 Count = Cylinders ? Cylinders->GetInstanceCount() : 0;
+	for (int32 ArtIndex = 1; ArtIndex < EquipmentArtMeshes.Num(); ++ArtIndex)
+	{
+		const UInstancedStaticMeshComponent* Mesh = EquipmentArtMeshes[ArtIndex];
+		if (Mesh && AquariaEquipmentArt::GetDrawing(static_cast<EAquariaPartArt>(ArtIndex)) == Drawing)
+		{
+			Count += Mesh->GetInstanceCount();
+		}
+	}
+	return Count;
 }
 
 bool AAquariaTankActor::FindItemBlockingFilter(const FAquariaFilterLayout& Layout, FText& OutName, EAquariaFilterPartGroup& OutGroup) const
@@ -2451,34 +2565,24 @@ void AAquariaTankActor::DrawLightAndAir()
 	const FAquariaAirPumpLayout PumpLayout = AquariaAirPumpLayout::Compute(Setup.Geometry, Pump, &FilterLayout);
 	TArray<FTransform> LightParts;
 	TArray<FAquariaPartLook> LightLooks;
+	TArray<EAquariaPartArt> LightArts;
 	for (const FAquariaLightAirPart& Part : LightLayout.Parts)
 	{
 		LightParts.Add(Part.ToCylinderTransform());
 		LightLooks.Add(AquariaEquipmentLook::ForLightAir(Part.Kind, Light ? Light->BodyColor : FrameColor));
+		LightArts.Add(AquariaEquipmentArt::ForLightAir(Part.Kind));
 	}
 	TArray<FTransform> PumpParts;
 	TArray<FAquariaPartLook> PumpLooks;
+	TArray<EAquariaPartArt> PumpArts;
 	for (const FAquariaLightAirPart& Part : PumpLayout.Parts)
 	{
 		PumpParts.Add(Part.ToCylinderTransform());
 		PumpLooks.Add(AquariaEquipmentLook::ForLightAir(Part.Kind, Pump ? Pump->BodyColor : FrameColor));
+		PumpArts.Add(AquariaEquipmentArt::ForLightAir(Part.Kind));
 	}
-	if (LightPartsMesh)
-	{
-		SetInstances(LightPartsMesh, LightParts);
-		if (Light)
-		{
-			DrawEquipmentLooks(LightPartsMesh, LightLooks, Light->BodyColor);
-		}
-	}
-	if (AirPumpPartsMesh)
-	{
-		SetInstances(AirPumpPartsMesh, PumpParts);
-		if (Pump)
-		{
-			DrawEquipmentLooks(AirPumpPartsMesh, PumpLooks, Pump->BodyColor);
-		}
-	}
+	DrawEquipmentParts(EAquariaEquipmentDrawing::Light, LightPartsMesh, LightParts, LightLooks, LightArts, Light ? Light->BodyColor : FrameColor, Light != nullptr);
+	DrawEquipmentParts(EAquariaEquipmentDrawing::AirPump, AirPumpPartsMesh, PumpParts, PumpLooks, PumpArts, Pump ? Pump->BodyColor : FrameColor, Pump != nullptr);
 	// The bubbles and specks are placed and moved by the water's effects (M27). Their materials
 	// are set at run time (ApplyRuntimeMaterials); before that, the placeholder's in their colour.
 	const UWorld* World = GetWorld();

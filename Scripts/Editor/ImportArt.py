@@ -30,8 +30,10 @@ Safe to run repeatedly.
   bend_tail, bend_wave): the import stops unless it is the material's. Its bounds are extended
   sideways by the furthest its tail bends at its species' swing, so a bent tail is not culled.
 - Art/Export/<Kind>/<name>.fbx -> /Game/Aquaria/Art/<Kind>/<name> (static mesh) for each kind
-  (Scape, Fish), drawn with the material its record names ("material": "scape", the default,
-  "plant" or "fish"). Data/scape_items.json names the scape meshes (an item's "meshes") and
+  (Scape, Fish, Equipment), drawn with the material its record names ("material": "scape", the
+  default, "plant", "fish" or "equipment"). The equipment's meshes (M41, MakeEquipment.py) draw
+  with /Game/Aquaria/Effects/M_AquariaEquipment, which Scripts/Editor/BuildEffects.py builds: run
+  that first. The game finds them by name (AquariaEquipmentArt). Data/scape_items.json names the scape meshes (an item's "meshes") and
   Data/species.json the fish (a species' visual "mesh"); run this before
   Scripts/Editor/ImportContent.py.
 
@@ -68,9 +70,12 @@ SWAY_PARAMETER = "Sway"
 # Export folders under Art/Export, imported into /Game/Aquaria/Art/<folder>.
 FISH_MATERIAL = "M_AquariaFish"
 
-KINDS = ["Scape", "Fish"]
+KINDS = ["Scape", "Fish", "Equipment"]
 # A record's "material" -> the material its mesh draws with.
-RECORD_MATERIALS = {"scape": SCAPE_MATERIAL, "plant": PLANT_MATERIAL, "fish": FISH_MATERIAL}
+# The equipment's material is built by BuildEffects.py (its look comes from each part's instance).
+EQUIPMENT_MATERIAL = "M_AquariaEquipment"
+EQUIPMENT_MATERIAL_PATH = "/Game/Aquaria/Effects/M_AquariaEquipment"
+RECORD_MATERIALS = {"scape": SCAPE_MATERIAL, "plant": PLANT_MATERIAL, "fish": FISH_MATERIAL, "equipment": EQUIPMENT_MATERIAL}
 # The plants' current: how far a vertex of sway 1 moves (cm), how fast (radians per second), and
 # how the wave travels across the tank (radians per cm of world X and Y). A second, smaller sine
 # across it keeps the motion from looking like a metronome.
@@ -606,6 +611,10 @@ try:
                                        lambda material: build_plant_graph(material, motion)),
         FISH_MATERIAL: build_material(FISH_MATERIAL, graph_version(FISH_MATERIAL), fish_problems, build_fish_graph),
     }
+    equipment = unreal.EditorAssetLibrary.load_asset(EQUIPMENT_MATERIAL_PATH) if unreal.EditorAssetLibrary.does_asset_exist(EQUIPMENT_MATERIAL_PATH) else None
+    if not isinstance(equipment, unreal.Material):
+        raise ArtError(f"{EQUIPMENT_MATERIAL_PATH} is not built: run Scripts/Editor/BuildEffects.py (with -Render) first.")
+    materials[EQUIPMENT_MATERIAL] = equipment
     summary = []
     for kind in KINDS:
         counts = import_kind(kind, materials)

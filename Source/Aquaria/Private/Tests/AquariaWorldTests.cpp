@@ -4255,7 +4255,7 @@ bool FAquariaHeaterWorldTest::RunTest(const FString& Parameters)
 	FAquariaHeaterState Heater = HeaterOf();
 	const FGuid HeaterId = AquariaTankSetup::MakeHeaterId(TankId);
 	TestTrue(TEXT("The setup's heater is installed, at its setpoint"), Heater.HeaterId == HeaterId && Heater.ModelId == FName(TEXT("heater.test_200w")) && Heater.SetpointC == 25.0 && Heater.bPowered);
-	TestTrue(TEXT("The heater is drawn: tube, head and three cable runs"), Tank->GetHeaterPartsMesh() && Tank->GetHeaterPartsMesh()->GetInstanceCount() == 5);
+	TestTrue(TEXT("The heater is drawn: tube, head and three cable runs"), Tank->CountDrawnParts(EAquariaEquipmentDrawing::Heater) == 5);
 	TestTrue(TEXT("Fish swim around it"), FMath::IsNearlyEqual(HeaterTopZ(), 38.0, 1e-9));
 	TestTrue(TEXT("It is the model drawn"), Tank->GetInstalledHeaterModel() == Equipment.Large.Get());
 
@@ -4283,7 +4283,7 @@ bool FAquariaHeaterWorldTest::RunTest(const FString& Parameters)
 	Heater = HeaterOf();
 	TestTrue(TEXT("...keeping the heater's id, its switch and its setting"), Heater.HeaterId == HeaterId && Heater.ModelId == FName(TEXT("heater.test_300w")) && Heater.PowerW == 300.0
 		&& Heater.SetpointC == 26.0 && Heater.bPowered && Heater.EnergyUsedWh == 0.0);
-	TestTrue(TEXT("...drawn"), Tank->GetInstalledHeaterModel() == Equipment.Long.Get() && Tank->GetHeaterPartsMesh()->GetInstanceCount() == 5);
+	TestTrue(TEXT("...drawn"), Tank->GetInstalledHeaterModel() == Equipment.Long.Get() && Tank->CountDrawnParts(EAquariaEquipmentDrawing::Heater) == 5);
 	TestTrue(TEXT("...and swum around (its top is 5 cm higher)"), FMath::IsNearlyEqual(HeaterTopZ(), 43.0, 1e-9));
 	FAquariaScapeCheck Blocked;
 	TestFalse(TEXT("Construction now keeps clear of the new heater"), Tank->PlaceScapeItem(Scape.MakeItem(*Scape.Stone, 10.0, -52.0), Blocked));
@@ -4458,9 +4458,9 @@ bool FAquariaLightAndAirWorldTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The setup's light is installed, on its timer"), Light.LightId == LightId && Light.ModelId == FName(TEXT("light.test_planted")) && Light.OnHour == 10.0
 		&& Light.OffHour == 20.0 && Light.bPowered);
 	TestTrue(TEXT("The setup's air pump is installed, off"), Pump.AirPumpId == PumpId && Pump.ModelId == FName(TEXT("air_pump.test_medium")) && Pump.Mode == EAquariaAirPumpMode::Off);
-	TestTrue(TEXT("The light bar is drawn"), Tank->GetLightPartsMesh() && Tank->GetLightPartsMesh()->GetInstanceCount() == 1 && Tank->GetInstalledLightModel() == Equipment.PlantedLight.Get());
+	TestTrue(TEXT("The light bar is drawn"), Tank->CountDrawnParts(EAquariaEquipmentDrawing::Light) == 1 && Tank->GetInstalledLightModel() == Equipment.PlantedLight.Get());
 	TestTrue(FString::Printf(TEXT("The air pump, its airline and stone are drawn (%d parts)"), PumpPartCount()), PumpPartCount() >= 3
-		&& Tank->GetAirPumpPartsMesh() && Tank->GetAirPumpPartsMesh()->GetInstanceCount() == PumpPartCount());
+		&& Tank->CountDrawnParts(EAquariaEquipmentDrawing::AirPump) == PumpPartCount());
 	TestTrue(TEXT("Fish swim around the stone"), StoneSwumAround());
 	TestTrue(TEXT("At 09:00 the tank is dark, the light unseen and no bubbles rise"), Tank->GetDrawnLightLevel() == 0.0 && Tank->GetTankLight() && !Tank->GetTankLight()->IsVisible()
 		&& Tank->GetBubblesMesh() && Tank->GetBubblesMesh()->GetInstanceCount() == 0);
@@ -4498,7 +4498,7 @@ bool FAquariaLightAndAirWorldTest::RunTest(const FString& Parameters)
 	Pump = PumpOf();
 	TestTrue(TEXT("...keeping the air pump's id and mode"), Pump.AirPumpId == PumpId && Pump.ModelId == FName(TEXT("air_pump.test_small")) && Pump.AirflowLph == 60.0
 		&& Pump.Mode == EAquariaAirPumpMode::LightsOff);
-	TestTrue(TEXT("...drawn and swum around"), Tank->GetInstalledAirPumpModel() == Equipment.SmallAirPump.Get() && Tank->GetAirPumpPartsMesh()->GetInstanceCount() == PumpPartCount() && StoneSwumAround());
+	TestTrue(TEXT("...drawn and swum around"), Tank->GetInstalledAirPumpModel() == Equipment.SmallAirPump.Get() && Tank->CountDrawnParts(EAquariaEquipmentDrawing::AirPump) == PumpPartCount() && StoneSwumAround());
 	{
 		// Grass where the small stone (4 cm) leaves room, but the medium one (8 cm) would not.
 		const FAquariaScapeItemState Grass = Scape.MakeItem(*Scape.Grass, 19.0, 21.5);
@@ -4618,7 +4618,7 @@ bool FAquariaLightAndAirWorldTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("...and its air pump, in the setup's mode"), AfterOld->AirPumps.Num() == 1 && AfterOld->AirPumps[0].AirPumpId == PumpId
 			&& AfterOld->AirPumps[0].Mode == Tank->Setup.AirPumpMode && !AfterOld->bAirPumpsFromSetup);
 	}
-	TestTrue(TEXT("...and drawn"), Tank->GetInstalledLightModel() == Equipment.PlantedLight.Get() && Tank->GetLightPartsMesh()->GetInstanceCount() == 1 && StoneSwumAround());
+	TestTrue(TEXT("...and drawn"), Tank->GetInstalledLightModel() == Equipment.PlantedLight.Get() && Tank->CountDrawnParts(EAquariaEquipmentDrawing::Light) == 1 && StoneSwumAround());
 	World.End(*this);
 	return true;
 }
@@ -4660,7 +4660,7 @@ bool FAquariaFeederWorldTest::RunTest(const FString& Parameters)
 	const FGuid TankId = Tank->GetActiveTankId();
 	const FGuid FeederId = AquariaTankSetup::MakeFeederId(TankId);
 	auto FeederOf = [&]() { const FAquariaTankState* S = Simulation->FindTank(TankId); return S && S->Feeders.Num() == 1 ? S->Feeders[0] : FAquariaFeederState(); };
-	auto DrawnParts = [&]() { return Tank->GetFeederPartsMesh() ? Tank->GetFeederPartsMesh()->GetInstanceCount() : -1; };
+	auto DrawnParts = [&]() { return Tank->CountDrawnParts(EAquariaEquipmentDrawing::Feeder); };
 
 	FAquariaFeederState Feeder = FeederOf();
 	TestTrue(TEXT("The setup's feeder is installed: off, full, on its default times and portion"), Feeder.FeederId == FeederId && Feeder.ModelId == FName(TEXT("feeder.test_compact"))
@@ -5072,7 +5072,7 @@ bool FAquariaFilterTypesWorldTest::RunTest(const FString& Parameters)
 	auto DrawnAndSwumAround = [&](const UAquariaFilterModelDefinition* Expected)
 	{
 		const FAquariaFilterLayout Layout = UAquariaFilterComponent::ComputeLayout(Tank->Setup.Geometry, Expected);
-		return Tank->GetInstalledFilterModel() == Expected && Tank->GetFilterPartsMesh() && Tank->GetFilterPartsMesh()->GetInstanceCount() == Layout.Parts.Num()
+		return Tank->GetInstalledFilterModel() == Expected && Tank->CountDrawnParts(EAquariaEquipmentDrawing::Filter) == Layout.Parts.Num()
 			&& !Layout.Obstacles.IsEmpty() && !Layout.Obstacles.ContainsByPredicate([&Swims](const FAquariaSwimObstacle& O) { return !Swims(O); });
 	};
 	const FAquariaFilterLayout CanisterLayout = UAquariaFilterComponent::ComputeLayout(Tank->Setup.Geometry, Content.Filter.Get());
@@ -5100,7 +5100,7 @@ bool FAquariaFilterTypesWorldTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("...the canister's pipes are gone from the fish's way"), Swims(CanisterLayout.Obstacles[1]));
 	const FAquariaAirPumpLayout Driving = Tank->GetAirPumpLayout();
 	TestTrue(TEXT("The air pump drives it: its airline goes into the lift tube, and there is no stone"), Driving.bDrivesFilter && Driving.Obstacles.IsEmpty() && !Swims(StoneObstacle)
-		&& Tank->GetAirPumpPartsMesh() && Tank->GetAirPumpPartsMesh()->GetInstanceCount() == Driving.Parts.Num());
+		&& Tank->CountDrawnParts(EAquariaEquipmentDrawing::AirPump) == Driving.Parts.Num());
 	TestTrue(TEXT("With the pump off, it does not flow"), Filter.DrivingAirLph == 0.0 && Filter.CurrentFlowLph == 0.0);
 	Simulation->SetAirPumpMode(TankId, AquariaTankSetup::MakeAirPumpId(TankId), EAquariaAirPumpMode::Always);
 	Filter = FilterOf();
@@ -6191,7 +6191,7 @@ bool FAquariaInstallingEquipmentWorldTest::RunTest(const FString& Parameters)
 	const FGuid TankId = Tank->GetActiveTankId();
 	auto Feedback = [&]() { Hud->RefreshNow(); return Hud->GetHudState().Feedback.ToString(); };
 	auto TankState = [&]() { return Simulation->FindTank(TankId); };
-	auto Drawn = [](const UInstancedStaticMeshComponent* Mesh) { return Mesh ? Mesh->GetInstanceCount() : -1; };
+	auto Drawn = [&](EAquariaEquipmentDrawing Drawing) { return Tank->CountDrawnParts(Drawing); };
 	const FAquariaTankState* Start = TankState();
 	if (!TestTrue(TEXT("The setup gives the tank one of each part"), Start && Start->Filters.Num() == 1 && Start->Heaters.Num() == 1 && Start->Lights.Num() == 1
 		&& Start->AirPumps.Num() == 1 && Start->Feeders.Num() == 1))
@@ -6204,7 +6204,7 @@ bool FAquariaInstallingEquipmentWorldTest::RunTest(const FString& Parameters)
 	const FGuid LightId = Start->Lights[0].LightId;
 	const FGuid PumpId = Start->AirPumps[0].AirPumpId;
 	const FGuid FeederId = Start->Feeders[0].FeederId;
-	TestTrue(TEXT("...each drawn"), Drawn(Tank->GetHeaterPartsMesh()) == 5 && Drawn(Tank->GetLightPartsMesh()) == 1 && Drawn(Tank->GetAirPumpPartsMesh()) > 0 && Drawn(Tank->GetFeederPartsMesh()) > 0);
+	TestTrue(TEXT("...each drawn"), Drawn(EAquariaEquipmentDrawing::Heater) == 5 && Drawn(EAquariaEquipmentDrawing::Light) == 1 && Drawn(EAquariaEquipmentDrawing::AirPump) > 0 && Drawn(EAquariaEquipmentDrawing::Feeder) > 0);
 
 	// Refused: a second part of a kind, a filter either way, each saying why.
 	TestFalse(TEXT("A second heater is not installed"), Hud->InstallEquipment(EAquariaEquipmentKind::Heater, Equipment.Medium->GetEquipmentId()));
@@ -6224,7 +6224,7 @@ bool FAquariaInstallingEquipmentWorldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("...said, with what follows"), Feedback(), FString(TEXT("The test heater 200 W was taken out. The water now drifts toward the room's temperature.")));
 	TestTrue(TEXT("...gone from the tank, with nothing paid or refunded"), TankState()->Heaters.IsEmpty() && Simulation->GetEconomy().Funds == StartingFunds
 		&& Simulation->GetEconomy().Transactions.Num() == Transactions);
-	TestTrue(TEXT("...no longer drawn, nor in the fish's way"), Drawn(Tank->GetHeaterPartsMesh()) == 0 && Tank->GetInstalledHeaterModel() == nullptr
+	TestTrue(TEXT("...no longer drawn, nor in the fish's way"), Drawn(EAquariaEquipmentDrawing::Heater) == 0 && Tank->GetInstalledHeaterModel() == nullptr
 		&& School->GetSchool().GetObstacles().Num() < Obstacles);
 	{
 		const FAquariaEquipmentView& Panel = Hud->GetHudState().Equipment;
@@ -6243,29 +6243,29 @@ bool FAquariaInstallingEquipmentWorldTest::RunTest(const FString& Parameters)
 		&& NewHeater->SetpointC == Equipment.Medium->DefaultSetpointC && NewHeater->bPowered && NewHeater->HeaterId != HeaterId && NewHeater->Condition == 1.0);
 	TestTrue(TEXT("...paid for: a purchase in the ledger"), Simulation->GetEconomy().Funds == StartingFunds - 40.0 && Simulation->GetEconomy().Transactions.Last().Kind == EAquariaTransactionKind::Purchase
 		&& Simulation->GetEconomy().Transactions.Last().Label == TEXT("Test heater 100 W"));
-	TestTrue(TEXT("...drawn, and in the fish's way again"), Drawn(Tank->GetHeaterPartsMesh()) == 5 && Tank->GetInstalledHeaterModel() == Equipment.Medium.Get()
+	TestTrue(TEXT("...drawn, and in the fish's way again"), Drawn(EAquariaEquipmentDrawing::Heater) == 5 && Tank->GetInstalledHeaterModel() == Equipment.Medium.Get()
 		&& School->GetSchool().GetObstacles().Num() == Obstacles);
 
 	// The light: the tank goes dark; another comes on its default timer.
 	TestTrue(TEXT("The light is taken out"), Hud->RemoveEquipment(LightId));
 	TestEqual(TEXT("...said"), Feedback(), FString(TEXT("The test light 1 was taken out. The tank is dark: algae stop growing, and plants slowly shrink, shedding leaves that rot into ammonia.")));
-	TestTrue(TEXT("...not drawn, and nothing lights the tank"), Drawn(Tank->GetLightPartsMesh()) == 0 && TankState()->Lights.IsEmpty() && FAquariaTankSimulator::GetLightHoursPerDay(*TankState()) == 0.0);
+	TestTrue(TEXT("...not drawn, and nothing lights the tank"), Drawn(EAquariaEquipmentDrawing::Light) == 0 && TankState()->Lights.IsEmpty() && FAquariaTankSimulator::GetLightHoursPerDay(*TankState()) == 0.0);
 	TestTrue(TEXT("The basic light is installed"), Hud->InstallEquipment(EAquariaEquipmentKind::Light, Equipment.BasicLight->GetEquipmentId()));
 	TestEqual(TEXT("...on its timer"), Feedback(), FString(TEXT("The test light 0.6 was installed, on its timer from 10:00 to 20:00. A test light.")));
-	TestTrue(TEXT("...drawn"), Drawn(Tank->GetLightPartsMesh()) == 1 && Tank->GetInstalledLightModel() == Equipment.BasicLight.Get());
+	TestTrue(TEXT("...drawn"), Drawn(EAquariaEquipmentDrawing::Light) == 1 && Tank->GetInstalledLightModel() == Equipment.BasicLight.Get());
 
 	// The air pump: a new one comes in its model's mode.
-	TestTrue(TEXT("The air pump is taken out"), Hud->RemoveEquipment(PumpId) && TankState()->AirPumps.IsEmpty() && Drawn(Tank->GetAirPumpPartsMesh()) == 0);
+	TestTrue(TEXT("The air pump is taken out"), Hud->RemoveEquipment(PumpId) && TankState()->AirPumps.IsEmpty() && Drawn(EAquariaEquipmentDrawing::AirPump) == 0);
 	TestEqual(TEXT("...said"), Feedback(), FString(TEXT("The test air pump 150 L/h was taken out.")));
 	TestTrue(TEXT("The small air pump is installed"), Hud->InstallEquipment(EAquariaEquipmentKind::AirPump, Equipment.SmallAirPump->GetEquipmentId()));
 	TestTrue(FString::Printf(TEXT("...set to run at night, as its model comes (%s)"), *Feedback()), Feedback().StartsWith(TEXT("The test air pump 60 L/h was installed, set to run while the lights are off."))
-		&& TankState()->AirPumps.Num() == 1 && TankState()->AirPumps[0].Mode == EAquariaAirPumpMode::LightsOff && Drawn(Tank->GetAirPumpPartsMesh()) > 0);
+		&& TankState()->AirPumps.Num() == 1 && TankState()->AirPumps[0].Mode == EAquariaAirPumpMode::LightsOff && Drawn(EAquariaEquipmentDrawing::AirPump) > 0);
 
 	// The feeder: its food goes with it, and the system's nitrogen is unchanged.
 	const double SystemN = TankState()->GetSystemNitrogenMgN();
 	TestTrue(TEXT("The feeder is taken out"), Hud->RemoveEquipment(FeederId));
 	TestEqual(TEXT("...said"), Feedback(), FString(TEXT("The test feeder 10 g was taken out. Feed the fish by hand.")));
-	TestTrue(TEXT("...gone and not drawn; food by hand falls where it always did"), TankState()->Feeders.IsEmpty() && Drawn(Tank->GetFeederPartsMesh()) == 0
+	TestTrue(TEXT("...gone and not drawn; food by hand falls where it always did"), TankState()->Feeders.IsEmpty() && Drawn(EAquariaEquipmentDrawing::Feeder) == 0
 		&& Tank->GetFeederDropPointLocal().Equals(Tank->GetFeedingPointLocal()));
 	TestEqual(TEXT("...the system's nitrogen unchanged (hopper food is dry food outside the water)"), TankState()->GetSystemNitrogenMgN(), SystemN, 1e-9);
 
@@ -6276,18 +6276,18 @@ bool FAquariaInstallingEquipmentWorldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("...full and switched off"), Feedback(), FString(TEXT("The test feeder 30 g was installed, full and switched off: check its times, then switch it on. A test feeder.")));
 	const FAquariaFeederState* NewFeeder = TankState()->Feeders.Num() == 1 ? &TankState()->Feeders[0] : nullptr;
 	TestTrue(TEXT("...full, off, at its default times and portion"), NewFeeder && NewFeeder->FoodInHopperMg == 30000.0 && !NewFeeder->bPowered
-		&& NewFeeder->FeedingHours == TArray<double>({ 11.0, 18.0 }) && NewFeeder->PortionMg == 600.0 && Drawn(Tank->GetFeederPartsMesh()) > 0);
+		&& NewFeeder->FeedingHours == TArray<double>({ 11.0, 18.0 }) && NewFeeder->PortionMg == 600.0 && Drawn(EAquariaEquipmentDrawing::Feeder) > 0);
 	const FGuid NewFeederId = NewFeeder ? NewFeeder->FeederId : FGuid();
 	FAquariaLoadResult Loaded;
 	TestTrue(TEXT("The save without a feeder loads"), Saves->LoadGame(TEXT("no_feeder"), Loaded));
-	TestTrue(TEXT("...and the tank has none, drawn so"), TankState() && TankState()->Feeders.IsEmpty() && !TankState()->bFeedersFromSetup && Drawn(Tank->GetFeederPartsMesh()) == 0);
+	TestTrue(TEXT("...and the tank has none, drawn so"), TankState() && TankState()->Feeders.IsEmpty() && !TankState()->bFeedersFromSetup && Drawn(EAquariaEquipmentDrawing::Feeder) == 0);
 	TestTrue(TEXT("...with the parts bought before it was saved"), TankState() && TankState()->Heaters.Num() == 1 && TankState()->Heaters[0].ModelId == Equipment.Medium->GetEquipmentId()
-		&& TankState()->Lights.Num() == 1 && TankState()->Lights[0].ModelId == Equipment.BasicLight->GetEquipmentId() && Drawn(Tank->GetHeaterPartsMesh()) == 5);
+		&& TankState()->Lights.Num() == 1 && TankState()->Lights[0].ModelId == Equipment.BasicLight->GetEquipmentId() && Drawn(EAquariaEquipmentDrawing::Heater) == 5);
 	TestTrue(TEXT("A feeder is installed again"), Hud->InstallEquipment(EAquariaEquipmentKind::Feeder, Equipment.LargeFeeder->GetEquipmentId()));
 	const FGuid AgainId = TankState()->Feeders.Num() == 1 ? TankState()->Feeders[0].FeederId : FGuid();
 	TestTrue(TEXT("The game is saved with it"), Saves->SaveGame(TEXT("with_feeder"), Saved));
 	TestTrue(TEXT("...and loads with it"), Saves->LoadGame(TEXT("with_feeder"), Loaded) && TankState()->Feeders.Num() == 1 && TankState()->Feeders[0].FeederId == AgainId
-		&& AgainId != NewFeederId && Drawn(Tank->GetFeederPartsMesh()) > 0);
+		&& AgainId != NewFeederId && Drawn(EAquariaEquipmentDrawing::Feeder) > 0);
 
 	// Beside a sponge filter: taking out its only air pump stops it, and a new pump comes set to run
 	// all the time (though the small one's model comes set for the night), so the filter flows again.
@@ -6322,7 +6322,7 @@ bool FAquariaInstallingEquipmentWorldTest::RunTest(const FString& Parameters)
 	}
 	TestFalse(TEXT("A heater the funds do not cover is not installed"), Hud->InstallEquipment(EAquariaEquipmentKind::Heater, Equipment.Medium->GetEquipmentId()));
 	TestTrue(FString::Printf(TEXT("...saying why (%s)"), *Feedback()), Feedback().Contains(TEXT("Test heater 100 W costs 40 coins: you have 10 coins.")));
-	TestTrue(TEXT("...and nothing changes"), TankState()->Heaters.IsEmpty() && Simulation->GetEconomy().Funds == 10.0 && Drawn(Tank->GetHeaterPartsMesh()) == 0
+	TestTrue(TEXT("...and nothing changes"), TankState()->Heaters.IsEmpty() && Simulation->GetEconomy().Funds == 10.0 && Drawn(EAquariaEquipmentDrawing::Heater) == 0
 		&& Simulation->GetEconomy().Transactions.Last().Label == TEXT("Test spend"));
 	World.End(*this);
 	return true;
@@ -7423,60 +7423,93 @@ bool FAquariaTankSettingWorldTest::RunTest(const FString& Parameters)
 	// Each piece of equipment drawn in the equipment material, each part in its look.
 	const UAquariaFilterModelDefinition* FilterModel = Tank->GetInstalledFilterModel();
 	const FAquariaFilterLayout FilterLayout = UAquariaFilterComponent::ComputeLayout(Geometry, FilterModel);
-	auto CheckLooks = [&](const TCHAR* What, const UInstancedStaticMeshComponent* Parts, const TArray<FAquariaPartLook>& Expected)
+	// Each part drawn with its own mesh where it has one (M41; the art is imported), the rest with
+	// the drawing's cylinders: in the drawing's order, each mesh's instances in turn.
+	auto CheckLooks = [&](const TCHAR* What, EAquariaEquipmentDrawing Drawing, const UInstancedStaticMeshComponent* Cylinders,
+		const TArray<FAquariaPartLook>& Expected, const TArray<EAquariaPartArt>& ExpectedArts)
 	{
-		if (!TestTrue(FString::Printf(TEXT("The %s is drawn (%d parts)"), What, Expected.Num()), Parts && !Expected.IsEmpty() && Parts->GetInstanceCount() == Expected.Num()))
+		const TArray<EAquariaPartArt>& Drawn = Tank->GetDrawnPartArts(Drawing);
+		if (!TestTrue(FString::Printf(TEXT("The %s is drawn (%d parts)"), What, Expected.Num()),
+			!Expected.IsEmpty() && Drawn.Num() == Expected.Num() && Tank->CountDrawnParts(Drawing) == Expected.Num()))
 		{
 			return;
 		}
-		const UMaterialInterface* Material = Parts->GetMaterial(0);
-		TestTrue(FString::Printf(TEXT("...the %s in the equipment material"), What), Material && Material->GetName() == TEXT("M_AquariaEquipment"));
-		bool bAllLooks = Parts->NumCustomDataFloats == AquariaEquipmentLook::CustomDataCount
-			&& Parts->PerInstanceSMCustomData.Num() == Expected.Num() * AquariaEquipmentLook::CustomDataCount;
-		for (int32 Index = 0; bAllLooks && Index < Expected.Num(); ++Index)
+		TestTrue(FString::Printf(TEXT("...each of the %s's parts with its own mesh where it has one"), What), Drawn == ExpectedArts);
+		TMap<const UInstancedStaticMeshComponent*, int32> Next;
+		bool bAllMaterials = true;
+		bool bAllLooks = true;
+		for (int32 Index = 0; bAllLooks && Index < Drawn.Num(); ++Index)
 		{
-			const TArray<float> Look = AquariaEquipmentLook::ToCustomData(Expected[Index]);
-			for (int32 Value = 0; Value < Look.Num(); ++Value)
+			const UInstancedStaticMeshComponent* Parts = Drawn[Index] == EAquariaPartArt::None ? Cylinders : Tank->GetEquipmentArtMesh(Drawn[Index]);
+			if (!Parts)
 			{
-				bAllLooks &= Parts->PerInstanceSMCustomData[Index * AquariaEquipmentLook::CustomDataCount + Value] == Look[Value];
+				bAllLooks = false;
+				break;
 			}
+			const UMaterialInterface* Material = Parts->GetMaterial(0);
+			bAllMaterials &= Material && Material->GetName() == TEXT("M_AquariaEquipment");
+			int32& Instance = Next.FindOrAdd(Parts);
+			bAllLooks &= Parts->NumCustomDataFloats == AquariaEquipmentLook::CustomDataCount
+				&& Parts->PerInstanceSMCustomData.Num() >= (Instance + 1) * AquariaEquipmentLook::CustomDataCount;
+			const TArray<float> Look = AquariaEquipmentLook::ToCustomData(Expected[Index]);
+			for (int32 Value = 0; bAllLooks && Value < Look.Num(); ++Value)
+			{
+				bAllLooks &= Parts->PerInstanceSMCustomData[Instance * AquariaEquipmentLook::CustomDataCount + Value] == Look[Value];
+			}
+			++Instance;
 		}
+		for (const TPair<const UInstancedStaticMeshComponent*, int32>& Used : Next)
+		{
+			bAllLooks &= Used.Key->GetInstanceCount() == Used.Value;
+		}
+		TestTrue(FString::Printf(TEXT("...the %s in the equipment material"), What), bAllMaterials);
 		TestTrue(FString::Printf(TEXT("...each of the %s's parts in its look"), What), bAllLooks);
 	};
+	TArray<EAquariaPartArt> Arts;
 	TArray<FAquariaPartLook> Expected;
 	for (const FAquariaFilterPart& Part : FilterLayout.Parts)
 	{
 		Expected.Add(AquariaEquipmentLook::ForFilter(FilterModel ? FilterModel->FilterType : EAquariaFilterType::Canister, Part.Group, FilterModel ? FilterModel->BodyColor : FLinearColor::Black));
+		Arts.Add(Part.Art);
 	}
-	CheckLooks(TEXT("filter"), Tank->GetFilterPartsMesh(), Expected);
+	TestTrue(TEXT("The filter has parts with their own meshes"), Arts.ContainsByPredicate([](EAquariaPartArt Art) { return Art != EAquariaPartArt::None; }));
+	CheckLooks(TEXT("filter"), EAquariaEquipmentDrawing::Filter, Tank->GetFilterPartsMesh(), Expected, Arts);
 	Expected.Reset();
+	Arts.Reset();
 	const UAquariaHeaterDefinition* Heater = Tank->GetInstalledHeaterModel();
 	for (const FAquariaHeaterPart& Part : AquariaHeaterLayout::Compute(Geometry, Heater).Parts)
 	{
 		Expected.Add(AquariaEquipmentLook::ForHeater(Part.Kind, Heater ? Heater->BodyColor : FLinearColor::Black));
+		Arts.Add(AquariaEquipmentArt::ForHeater(Part.Kind));
 	}
-	CheckLooks(TEXT("heater"), Tank->GetHeaterPartsMesh(), Expected);
+	CheckLooks(TEXT("heater"), EAquariaEquipmentDrawing::Heater, Tank->GetHeaterPartsMesh(), Expected, Arts);
 	Expected.Reset();
+	Arts.Reset();
 	const UAquariaLightDefinition* Light = Tank->GetInstalledLightModel();
 	for (const FAquariaLightAirPart& Part : AquariaLightLayout::Compute(Geometry, Light).Parts)
 	{
 		Expected.Add(AquariaEquipmentLook::ForLightAir(Part.Kind, Light ? Light->BodyColor : FLinearColor::Black));
+		Arts.Add(AquariaEquipmentArt::ForLightAir(Part.Kind));
 	}
-	CheckLooks(TEXT("light bar"), Tank->GetLightPartsMesh(), Expected);
+	CheckLooks(TEXT("light bar"), EAquariaEquipmentDrawing::Light, Tank->GetLightPartsMesh(), Expected, Arts);
 	Expected.Reset();
+	Arts.Reset();
 	const UAquariaAirPumpDefinition* Pump = Tank->GetInstalledAirPumpModel();
 	for (const FAquariaLightAirPart& Part : AquariaAirPumpLayout::Compute(Geometry, Pump, &FilterLayout).Parts)
 	{
 		Expected.Add(AquariaEquipmentLook::ForLightAir(Part.Kind, Pump ? Pump->BodyColor : FLinearColor::Black));
+		Arts.Add(AquariaEquipmentArt::ForLightAir(Part.Kind));
 	}
-	CheckLooks(TEXT("air pump"), Tank->GetAirPumpPartsMesh(), Expected);
+	CheckLooks(TEXT("air pump"), EAquariaEquipmentDrawing::AirPump, Tank->GetAirPumpPartsMesh(), Expected, Arts);
 	Expected.Reset();
+	Arts.Reset();
 	const UAquariaFeederDefinition* Feeder = Tank->GetInstalledFeederModel();
 	for (const FAquariaFeederPart& Part : AquariaFeederLayout::Compute(Geometry, Feeder).Parts)
 	{
 		Expected.Add(AquariaEquipmentLook::ForFeeder(Part.Kind, Feeder ? Feeder->BodyColor : FLinearColor::Black));
+		Arts.Add(AquariaEquipmentArt::ForFeeder(Part.Kind));
 	}
-	CheckLooks(TEXT("feeder"), Tank->GetFeederPartsMesh(), Expected);
+	CheckLooks(TEXT("feeder"), EAquariaEquipmentDrawing::Feeder, Tank->GetFeederPartsMesh(), Expected, Arts);
 
 	// A light swapped in is drawn in its own look.
 	UAquariaLightDefinition* Bright = Content.Scape.Equipment.HighLight.Get();
@@ -7484,11 +7517,13 @@ bool FAquariaTankSettingWorldTest::RunTest(const FString& Parameters)
 	FText Reason;
 	TestTrue(TEXT("The bright light is swapped in"), Tank->ReplaceLight(TEXT("light.test_high"), Reason) && Tank->GetInstalledLightModel() == Bright);
 	Expected.Reset();
+	Arts.Reset();
 	for (const FAquariaLightAirPart& Part : AquariaLightLayout::Compute(Geometry, Bright).Parts)
 	{
 		Expected.Add(AquariaEquipmentLook::ForLightAir(Part.Kind, Bright->BodyColor));
+		Arts.Add(AquariaEquipmentArt::ForLightAir(Part.Kind));
 	}
-	CheckLooks(TEXT("swapped light bar"), Tank->GetLightPartsMesh(), Expected);
+	CheckLooks(TEXT("swapped light bar"), EAquariaEquipmentDrawing::Light, Tank->GetLightPartsMesh(), Expected, Arts);
 
 	World.End(*this);
 	return true;

@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Components/SceneComponent.h"
 #include "Fish/AquariaFishSchoolSim.h"
+#include "Tank/AquariaEquipmentArt.h"
 #include "AquariaFilterComponent.generated.h"
 
 class UAquariaFilterModelDefinition;
@@ -36,6 +37,8 @@ struct AQUARIA_API FAquariaFilterPart
 	FVector End = FVector::ZeroVector;
 	double RadiusCm = 1.0;
 	EAquariaFilterPartGroup Group = EAquariaFilterPartGroup::Canister;
+	/** The mesh that draws it in a game world (M41): the canister, a strainer, a sponge...; None for a cylinder (a hose, a pipe). */
+	EAquariaPartArt Art = EAquariaPartArt::None;
 
 	/** Instance transform for the engine cylinder (/Engine/BasicShapes/Cylinder: 100 cm long along Z, radius 50, pivot at its centre). */
 	FTransform ToCylinderTransform() const;

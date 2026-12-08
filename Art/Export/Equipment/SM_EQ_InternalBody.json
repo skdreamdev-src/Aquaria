@@ -1,0 +1,22 @@
+{
+  "name": "SM_EQ_InternalBody",
+  "shape": "upright",
+  "generator_version": 1,
+  "geometry_sha256": "9849f519919ad490182645e35073cdbddecd98f5257f72049f1a140f452653b6",
+  "vertices": 1562,
+  "triangles": 3120,
+  "item_bounds_cm": {
+    "min": [
+      -35.0,
+      -35.0,
+      -50.0
+    ],
+    "max": [
+      35.0,
+      35.0,
+      50.0
+    ]
+  },
+  "part": "filter.internal.body",
+  "material": "equipment"
+}

@@ -8,6 +8,7 @@
 #include "Fish/AquariaFishSchoolSim.h"
 #include "Scape/AquariaScapeHistory.h"
 #include "Scape/AquariaScapePlacement.h"
+#include "Tank/AquariaEquipmentArt.h"
 #include "Tank/AquariaFeederLayout.h"
 #include "Tank/AquariaHeaterLayout.h"
 #include "Tank/AquariaLightAirLayout.h"
@@ -418,6 +419,18 @@ public:
 	/** The feeder's drawn parts (drum and clamp, M15). */
 	const UInstancedStaticMeshComponent* GetFeederPartsMesh() const { return FeederPartsMesh; }
 
+	/**
+	 * The equipment's art (M41). In a game world a part with its own mesh (AquariaEquipmentArt: a
+	 * canister, a heater's tube, the light bar...) is drawn by that mesh's component, made when first
+	 * needed; the rest (hoses, pipes, cables, airlines), and any part whose mesh is missing, by the
+	 * Get*PartsMesh cylinders. The component drawing an art; null until it is first drawn.
+	 */
+	const UInstancedStaticMeshComponent* GetEquipmentArtMesh(EAquariaPartArt Art) const;
+	/** How each part of a piece of equipment was last drawn, in its layout's order: its art, or None for a cylinder. */
+	const TArray<EAquariaPartArt>& GetDrawnPartArts(EAquariaEquipmentDrawing Drawing) const;
+	/** The parts of a piece of equipment drawn, cylinders and art together. */
+	int32 CountDrawnParts(EAquariaEquipmentDrawing Drawing) const;
+
 	/** The bubbles rising from the air stone (M27, UAquariaWaterEffectsComponent). */
 	const UInstancedStaticMeshComponent* GetBubblesMesh() const { return BubblesMesh; }
 	/** The specks of suspended matter in the water (M27). */
@@ -738,6 +751,13 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UInstancedStaticMeshComponent> BubblesMesh;
 
+	/** The equipment's art meshes (M41), indexed by EAquariaPartArt, made at play time when first drawn. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> EquipmentArtMeshes;
+
+	/** GetDrawnPartArts, indexed by EAquariaEquipmentDrawing. */
+	TArray<EAquariaPartArt> DrawnPartArts[AquariaEquipmentArt::DrawingCount];
+
 	/** Specks of suspended matter in the water (placeholder spheres, moved by WaterEffects, M27). */
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UInstancedStaticMeshComponent> MotesMesh;
@@ -812,6 +832,16 @@ private:
 	 * equipment material reads each instance's look; without it, the placeholder's material in Body.
 	 */
 	void DrawEquipmentLooks(UInstancedStaticMeshComponent* Mesh, const TArray<FAquariaPartLook>& Looks, const FLinearColor& Body);
+	/**
+	 * Draws a piece of equipment's parts (M41): each part with an art (Arts, in the parts' order) by
+	 * its art mesh, the rest by Cylinders, all in their looks when the equipment has a model
+	 * (bHasModel; without one every part is a cylinder, as before). The art meshes of this drawing
+	 * that no part uses now are emptied (a filter swapped for another type).
+	 */
+	void DrawEquipmentParts(EAquariaEquipmentDrawing Drawing, UInstancedStaticMeshComponent* Cylinders, const TArray<FTransform>& Transforms,
+		const TArray<FAquariaPartLook>& Looks, const TArray<EAquariaPartArt>& Arts, const FLinearColor& Body, bool bHasModel);
+	/** The component drawing an art, made (in a game world, attached to Parent) when first needed; null when its mesh is missing (warned once). */
+	UInstancedStaticMeshComponent* FindOrAddEquipmentArtMesh(EAquariaPartArt Art, USceneComponent* Parent);
 
 	FGuid ActiveTankId;
 	bool bUsingSessionId = false;

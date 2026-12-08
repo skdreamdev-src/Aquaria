@@ -127,12 +127,12 @@ FText FAquariaFilterLayout::GetRunWhere(EAquariaFilterPartGroup Group) const
 
 namespace AquariaFilterComponentImpl
 {
-	void AddPart(FAquariaFilterLayout& Layout, EAquariaFilterPartGroup Group, const FVector& Start, const FVector& End, double Radius)
+	void AddPart(FAquariaFilterLayout& Layout, EAquariaFilterPartGroup Group, const FVector& Start, const FVector& End, double Radius, EAquariaPartArt Art = EAquariaPartArt::None)
 	{
 		// Parts of zero length (a run that needs no turn) are left out.
 		if (FVector::DistSquared(Start, End) > FMath::Square(1e-3))
 		{
-			Layout.Parts.Add({ Start, End, Radius, Group });
+			Layout.Parts.Add({ Start, End, Radius, Group, Art });
 		}
 	}
 
@@ -172,8 +172,8 @@ namespace AquariaFilterComponentImpl
 		const double CanisterBottom = FloorZ + ShelfCm;
 		const double CanisterTop = CanisterBottom + CanisterHeight;
 		Layout.CanisterCenter = FVector(0.0, CanisterY, 0.5 * (CanisterBottom + CanisterTop));
-		AddPart(Layout, EAquariaFilterPartGroup::Canister, FVector(0.0, CanisterY, CanisterBottom), FVector(0.0, CanisterY, CanisterTop), CanisterRadius);
-		AddPart(Layout, EAquariaFilterPartGroup::Canister, FVector(0.0, CanisterY, CanisterTop), FVector(0.0, CanisterY, CanisterTop + PumpHeadCm), PumpHeadRadiusShare * CanisterRadius);
+		AddPart(Layout, EAquariaFilterPartGroup::Canister, FVector(0.0, CanisterY, CanisterBottom), FVector(0.0, CanisterY, CanisterTop), CanisterRadius, EAquariaPartArt::CanisterBody);
+		AddPart(Layout, EAquariaFilterPartGroup::Canister, FVector(0.0, CanisterY, CanisterTop), FVector(0.0, CanisterY, CanisterTop + PumpHeadCm), PumpHeadRadiusShare * CanisterRadius, EAquariaPartArt::CanisterHead);
 
 		const double HoseZ = CanisterTop + HoseAboveCanisterCm;
 		const double BehindX = HalfDepth + Glass + HoseBehindGlassCm;
@@ -188,7 +188,7 @@ namespace AquariaFilterComponentImpl
 		const double IntakeY = HalfWidth - PipeFromSideCm;
 		const double StrainerBottom = Geometry.SubstrateDepthCm + IntakeAboveSubstrateCm;
 		const double StrainerTop = StrainerBottom + StrainerLengthCm;
-		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(IntakeX, IntakeY, StrainerBottom), FVector(IntakeX, IntakeY, StrainerTop), IntakeRadius);
+		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(IntakeX, IntakeY, StrainerBottom), FVector(IntakeX, IntakeY, StrainerTop), IntakeRadius, EAquariaPartArt::Strainer);
 		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(IntakeX, IntakeY, StrainerTop), FVector(IntakeX, IntakeY, RimZ), PipeRadiusShare * IntakeRadius);
 		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(IntakeX, IntakeY, RimZ), FVector(BehindX, IntakeY, RimZ), HoseRadiusCm);
 		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(BehindX, IntakeY, RimZ), FVector(BehindX, IntakeY, HoseZ), HoseRadiusCm);
@@ -245,7 +245,7 @@ namespace AquariaFilterComponentImpl
 		const FVector OutletStart(X - Radius, Y, OutletZ);
 		const FVector OutletEnd(X - Radius - NozzleLengthCm, Y, OutletZ);
 		Layout.CanisterCenter = FVector(X, Y, 0.5 * (Top + Bottom));
-		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(X, Y, Bottom), FVector(X, Y, Top), Radius);
+		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(X, Y, Bottom), FVector(X, Y, Top), Radius, EAquariaPartArt::InternalBody);
 		AddPart(Layout, EAquariaFilterPartGroup::Return, OutletStart, OutletEnd, OutletRadius);
 
 		const double CableX = HalfDepth - CableRadiusCm;
@@ -284,7 +284,7 @@ namespace AquariaFilterComponentImpl
 		const double Right = HalfWidth - BodyFromSideCm;
 		const double Left = Right - Model.FootprintCm.Y;
 		Layout.CanisterCenter = FVector(BoxX, 0.5 * (Left + Right), BoxZ);
-		AddPart(Layout, EAquariaFilterPartGroup::HangOnBody, FVector(BoxX, Left, BoxZ), FVector(BoxX, Right, BoxZ), Radius);
+		AddPart(Layout, EAquariaFilterPartGroup::HangOnBody, FVector(BoxX, Left, BoxZ), FVector(BoxX, Right, BoxZ), Radius, EAquariaPartArt::HangOnBox);
 
 		// Intake tube: strainer near the substrate, tube up and over the rim, down into the box.
 		const double IntakeRadius = Model.IntakePipeRadiusCm;
@@ -293,7 +293,7 @@ namespace AquariaFilterComponentImpl
 		const double StrainerBottom = Geometry.SubstrateDepthCm + IntakeAboveSubstrateCm;
 		const double StrainerTop = StrainerBottom + StrainerLengthCm;
 		const double RimZ = Geometry.InteriorHeightCm + PipeAboveRimCm;
-		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(IntakeX, IntakeY, StrainerBottom), FVector(IntakeX, IntakeY, StrainerTop), IntakeRadius);
+		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(IntakeX, IntakeY, StrainerBottom), FVector(IntakeX, IntakeY, StrainerTop), IntakeRadius, EAquariaPartArt::Strainer);
 		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(IntakeX, IntakeY, StrainerTop), FVector(IntakeX, IntakeY, RimZ), PipeRadiusShare * IntakeRadius);
 		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(IntakeX, IntakeY, RimZ), FVector(BoxX, IntakeY, RimZ), PipeRadiusShare * IntakeRadius);
 		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(BoxX, IntakeY, RimZ), FVector(BoxX, IntakeY, BoxTop), PipeRadiusShare * IntakeRadius);
@@ -333,7 +333,7 @@ namespace AquariaFilterComponentImpl
 		const double ElbowZ = Geometry.WaterLevelCm - ElbowBelowSurfaceCm;
 		const FVector ElbowEnd(X - ElbowLengthCm, Y, ElbowZ);
 		Layout.CanisterCenter = FVector(X, Y, 0.5 * (Top + Bottom));
-		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(X, Y, Bottom), FVector(X, Y, Top), Radius);
+		AddPart(Layout, EAquariaFilterPartGroup::Intake, FVector(X, Y, Bottom), FVector(X, Y, Top), Radius, EAquariaPartArt::Sponge);
 		AddPart(Layout, EAquariaFilterPartGroup::Return, FVector(X, Y, Top), FVector(X, Y, TubeTop), TubeRadius);
 		AddPart(Layout, EAquariaFilterPartGroup::Return, FVector(X, Y, ElbowZ), ElbowEnd, NozzleRadiusShare * TubeRadius);
 		Layout.bTakesAir = true;

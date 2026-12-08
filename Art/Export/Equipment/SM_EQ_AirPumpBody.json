@@ -1,0 +1,22 @@
+{
+  "name": "SM_EQ_AirPumpBody",
+  "shape": "upright",
+  "generator_version": 1,
+  "geometry_sha256": "9ac27433307d6bf8117e93e272dd940bef9bf10d8cc8c30340fdf8aad61f7457",
+  "vertices": 1087,
+  "triangles": 2108,
+  "item_bounds_cm": {
+    "min": [
+      -44.0,
+      -32.0,
+      -44.0
+    ],
+    "max": [
+      44.0,
+      37.0,
+      50.0
+    ]
+  },
+  "part": "air_pump.body",
+  "material": "equipment"
+}

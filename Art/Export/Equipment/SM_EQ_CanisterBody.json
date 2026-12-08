@@ -1,0 +1,22 @@
+{
+  "name": "SM_EQ_CanisterBody",
+  "shape": "upright",
+  "generator_version": 1,
+  "geometry_sha256": "528c0e66a8bff0697b1043e55e02b882ffd87bb882c372834aaa1a918e1a630c",
+  "vertices": 1730,
+  "triangles": 3456,
+  "item_bounds_cm": {
+    "min": [
+      -49.95,
+      -49.95,
+      -50.0
+    ],
+    "max": [
+      49.95,
+      49.95,
+      50.0
+    ]
+  },
+  "part": "filter.canister.body",
+  "material": "equipment"
+}

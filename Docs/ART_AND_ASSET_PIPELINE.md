@@ -76,12 +76,12 @@ A beautiful, artistic aquarium simulator with rich aquatic life and a calm premi
 - Use natural accents and restrained cyan highlights.
 - Avoid tiny decorative text that cannot be read at normal game resolution.
 
-## 9. The pipeline as built (M37–M40)
+## 9. The pipeline as built (M37–M41)
 The game's art is generated. Each mesh is built from a seed by a Python script that runs in Blender (Blender 5.3, headless); none is modelled by hand, bought or downloaded, so all of it is original, can be reviewed as code and can be made again. The scripts (`Scripts/Art/Blender`) are the source. The `.blend` a generator saves (`Saved/Art`) is for looking at, not for editing.
 
 **Steps**, from the repository root:
-1. `powershell -ExecutionPolicy Bypass -File Scripts\RunBlender.ps1 -Script Scripts\Art\Blender\MakeScape.py` writes the hardscape's `Art/Export/Scape/<name>.fbx` and `<name>.json` (add `-Only <name>,<name>` for some meshes); `MakePlants.py` writes the plants' beside them (M38), and `MakeFish.py` the fish's to `Art/Export/Fish` (M39). `RunBlender.ps1` finds Blender from `-BlenderExe`, else `AQUARIA_BLENDER`, else the newest under `Program Files\Blender Foundation`, and exits 1 unless the generator logs `[AQUARIA] <Script> OK`.
-2. `powershell -ExecutionPolicy Bypass -File Scripts\RunEditorScript.ps1 -Render -Script Scripts\Editor\ImportArt.py` builds the art materials and the motion collection, and imports the meshes into `/Game/Aquaria/Art/<Kind>` (`Scape`, `Fish`).
+1. `powershell -ExecutionPolicy Bypass -File Scripts\RunBlender.ps1 -Script Scripts\Art\Blender\MakeScape.py` writes the hardscape's `Art/Export/Scape/<name>.fbx` and `<name>.json` (add `-Only <name>,<name>` for some meshes); `MakePlants.py` writes the plants' beside them (M38), `MakeFish.py` the fish's to `Art/Export/Fish` (M39), and `MakeEquipment.py` the equipment's to `Art/Export/Equipment` (M41). `RunBlender.ps1` finds Blender from `-BlenderExe`, else `AQUARIA_BLENDER`, else the newest under `Program Files\Blender Foundation`, and exits 1 unless the generator logs `[AQUARIA] <Script> OK`.
+2. `powershell -ExecutionPolicy Bypass -File Scripts\RunEditorScript.ps1 -Render -Script Scripts\Editor\ImportArt.py` builds the art materials and the motion collection, and imports the meshes into `/Game/Aquaria/Art/<Kind>` (`Scape`, `Fish`, `Equipment`). The equipment's meshes draw with `M_AquariaEquipment`, which `Scripts/Editor/BuildEffects.py` builds: run it first.
 3. `powershell -ExecutionPolicy Bypass -File Scripts\RunEditorScript.ps1 -Script Scripts\Editor\ImportContent.py` gives the items their meshes (an item's `meshes` in `Data/scape_items.json`) and the species theirs (a species' `visual.mesh` in `Data/species.json`; `null` draws the placeholder).
 
 A step leaves what has not changed as it is, so running it again changes no file. A generator does not rewrite an FBX whose geometry is unchanged (FBX files carry their export time). `ImportArt.py` skips a mesh whose geometry hash (its record's, kept in the asset's metadata) matches and whose set-up is right.
@@ -93,7 +93,7 @@ A step leaves what has not changed as it is, so running it again changes no file
 - One material per kind of art, named by a mesh's record (`"material"`, `"scape"` when there is none): `M_AquariaScape` (opaque, lit, used with instanced meshes) for the hardscape, `M_AquariaPlant` for the plants (M38): the same colour and roughness, drawn from both sides, and swaying (below), and `M_AquariaFish` for the fish (M39): the same again, drawn from both sides, and bending (below).
 - A plant is authored in centimetres from its item's size (`base_size_cm` in `Data/scape_items.json`) and put into the unit box. Its leaves are thin strips folded along the midrib, each fitted into the shape by leaning it less or, if that is not enough, shortening it. How far each vertex sways, 0 at the roots and up to 1 at the tips, is in a second UV channel named `Sway` (its U).
 - A fish is authored 1 Blender unit (100 cm) long in the fish's own frame (X forward, its snout toward +0.5; Y right; Z up; the pivot at its centre), from its species' proportions in `Data/species.json`. The game scales it uniformly to the species' length (`AquariaFishBodyPlan::ComputeArtTransform`). How far along the fish a vertex is, u = 0.5 − x (0 at the snout, 1 at the tail's tip), is in a second UV channel named `Bend` (its U).
-- Names: `SM_<Kind>_<Family>_<NN>`, such as `SM_Rock_River_01`, `SM_Driftwood_Branch_02` and `SM_Plant_Vallisneria_01`; a fish is `SM_Fish_<Species>`, such as `SM_Fish_NeonTetra`.
+- Names: `SM_<Kind>_<Family>_<NN>`, such as `SM_Rock_River_01`, `SM_Driftwood_Branch_02` and `SM_Plant_Vallisneria_01`; a fish is `SM_Fish_<Species>`, such as `SM_Fish_NeonTetra`; an equipment part `SM_EQ_<Part>`, such as `SM_EQ_HeaterTube`.
 - A mesh has at most 25,000 triangles, one level of detail, no Nanite (the basic shapes it replaces had none, and this machine's D3D11 renderer has none) and no collision.
 - An item may have several meshes. Each placed item shows the one its id picks (`AquariaScapePlacement::GetMeshVariant`, a hash of the id), so it keeps its look through saves, and its construction ghost shows that look. A plant's ghost and selection marker are its shape (M38): its leaves are single sheets, which the one-sided marker material would draw by halves, and a still copy would cut through its swaying leaves.
 
@@ -129,6 +129,11 @@ A step leaves what has not changed as it is, so running it again changes no file
 - A species with no mesh, or one whose mesh cannot be loaded, is drawn as the placeholder in its body and fin colours; the school says once which mesh did not load.
 - Reduced motion does not still the fish: they swim as before, and the bend is their swimming.
 
+**The equipment (M41).** Twelve meshes, one for each part that has its own look (`Tank/AquariaEquipmentArt.h` maps a layout's part to its mesh): the canister's body and pump head, an intake strainer (the canister's and the hang-on-back's), the internal filter's body, the sponge filter's sponge, the hang-on-back's box, the heater's tube and head, the light bar, the air pump's body and stone, and the feeder's drum. Hoses, pipes, cables, the airline, clamps and lift tubes stay the cylinders they were: a cylinder is what they are.
+- Each mesh is made inside the engine cylinder it replaces (the "upright" shape: radius 50 cm, 100 cm long along Z, centred), and the layout's transform sizes it exactly as it sized the cylinder. So the fish's obstacles, the fit checks and the saves, all measured from the layouts, are unchanged. A part lying along the tank's width (the light bar, the pump, the stone, the feeder, the hang-on-back's box) has its Z along the tank's +Y, its +Y down and its X the tank's depth: its underside is authored at +Y.
+- Colour: a part's colour and finish still come from its instance (`AquariaEquipmentLook`: the model's `BodyColor`, a glass tube's gloss). The mesh carries only grey shades per vertex (white keeps the look; greys darken grooves, slots, seams, clips and dials), which `M_AquariaEquipment` decodes from sRGB and multiplies in. The engine cylinder has no vertex colours, which read as white, so a part drawn as a cylinder keeps its look unchanged.
+- Drawn in game worlds only: the tank keeps one instanced mesh per equipment mesh, made when first needed, beside each drawing's cylinders. The editor's preview keeps the cylinders, as it keeps the aquascape's shapes. A mesh that cannot be loaded is drawn as its cylinder, and the tank says so once.
+
 **The materials' versions.** `ImportArt.py` keeps each material's graph version in its metadata: a number raised by hand when a graph's wiring changes, and a hash of the constants it is built from, so a changed constant rebuilds the material by itself. The plant material's includes the scape graph's (it is built on it) and the motion collection's token, so a collection made again rebuilds it. A material is rebuilt in place, so the meshes that use it keep it.
 
 **A finding: deleting a material's nodes.** This engine's `delete_all_material_expressions` removes only about half of a graph's nodes per call. Each rebuild in place had left orphans (`M_AquariaScape` carried one from M37's rebuild). `ImportArt.py` now deletes until none is left, records how many nodes its build made, and rebuilds a material holding any other number.
@@ -148,6 +153,7 @@ A step leaves what has not changed as it is, so running it again changes no file
   - nothing is made or imported that no item draws.
   - the plants (M38): their material is two-sided and moves its vertices, by the motion collection's Sway (1 by default); their meshes draw with it and carry the sway channel (identified by its V, one value throughout), their lowest centimetre of the box does not sway, something of them sways at least 0.1, and no vertex could sway into the glass at the item's smallest scale (its record's reach and glass clearance, which must be the placement rules').
 - `Aquaria.Art.FishMeshes` checks the fish material (two-sided, bending, its three parameters equal to the code's constants, and its wiring: the phase from custom data 0 and 2, the swing from 1 and 3 scaled to the mesh's 100 cm, u from UV channel 1, sines of period 2π, the offset from the instance's space to the world's) and each species' mesh (a species may have none, and is then drawn as the placeholder) against its record: made and checked for the species' current length, proportions and swing and for the code's bend; the set-up above; the `Bend` channel (u = 0.5 − x, its V one value throughout); every vertex, bent as far as it bends, within the swim's bounds (0.1% of the length allowed for rounding), banked up to 20° and rolled dead from 0° to 90°; bounds that hold the bent fish; varied colours; the geometry hash. `Aquaria.World.FishArt` checks that the school draws a species with its art (one instance per fish, the fish material, no tail instances), places and scales each fish as `ComputeArtTransform` does, writes each fish's phase and swing and the last frame's (kept when a frame draws twice), stills a dead fish, and draws a species whose mesh cannot be loaded as the placeholder, saying so once.
+- `Aquaria.Art.EquipmentMeshes` (M41) checks each equipment mesh against its record: made for its part, in the upright shape, for the equipment's material; the set-up above; the generator's triangles, a shade for every vertex; every vertex inside the cylinder (0.25 cm allowed); grey shades (R = G = B) that vary by at least 0.1; the geometry hash; and that nothing is made or imported that no part draws. `Aquaria.Art.SettingMaterials` checks that `M_AquariaEquipment` multiplies the look by the vertex colour raised to 2.2. `Aquaria.World.TankSetting` checks that each part is drawn with its mesh (where it has one), the others with the cylinders, each in its look.
 - `Aquaria.World.ScapeArt` checks that the tank draws the art, and that a plant's markers are its shape. `Aquaria.Scape.MeshVariant` pins the variant choice. `Aquaria.World.WaterEffects` checks that reduced motion sets the world's Sway to 0, and turned off, back to 1.
 - `Package.ps1` and `ReleaseCheck.ps1` check that every mesh in `Art/Export` is in the package.
 
@@ -170,6 +176,18 @@ A step leaves what has not changed as it is, so running it again changes no file
 | `SM_Fish_HarlequinRasbora` | harlequin rasbora | fish | 2,341 | 4,504 |
 | `SM_Fish_Otocinclus` | otocinclus | fish | 1,555 | 2,950 |
 | `SM_Fish_Kribensis` | kribensis | fish | 1,647 | 3,100 |
+| `SM_EQ_CanisterBody` | canister filter | upright | 1,730 | 3,456 |
+| `SM_EQ_CanisterHead` | canister filter | upright | 578 | 1,152 |
+| `SM_EQ_Strainer` | canister and hang-on-back filters | upright | 2,178 | 4,352 |
+| `SM_EQ_InternalBody` | internal filter | upright | 1,562 | 3,120 |
+| `SM_EQ_Sponge` | sponge filter | upright | 2,162 | 4,320 |
+| `SM_EQ_HangOnBox` | hang-on-back filter | lying | 1,242 | 2,480 |
+| `SM_EQ_HeaterTube` | heater | upright | 1,430 | 2,856 |
+| `SM_EQ_HeaterHead` | heater | upright | 434 | 864 |
+| `SM_EQ_LightBar` | light | lying | 1,986 | 3,968 |
+| `SM_EQ_AirPumpBody` | air pump | lying | 1,087 | 2,108 |
+| `SM_EQ_AirStone` | air pump | lying | 1,171 | 2,324 |
+| `SM_EQ_FeederDrum` | automatic feeder | lying | 1,684 | 3,360 |
 
 - River stones: squashed lumps with mottling, mineral flecks and, on one, a quartz vein.
 - Lava rocks: cut by a few flat planes, then cragged and pitted, rust-patched and very rough.
@@ -185,12 +203,22 @@ A step leaves what has not changed as it is, so running it again changes no file
 - Harlequin rasbora: copper-pink, with a black wedge from below its back fin to the tail's stalk, and red-edged fins.
 - Otocinclus: a small, low fish with a flat belly, mottled brown above a cream belly, with a dark stripe from the snout to a spot on the tail.
 - Kribensis: a dwarf cichlid with a dark band along its side, a cherry-red belly, a long, gold-edged back fin with two eye-spots, and a rounded, spotted tail.
+- Canister: a foot, a ribbed body and two clip bands under a pump head that rises to a priming button, with a seam.
+- Intake strainer: a slotted cage with a closed, rounded foot.
+- Internal filter: a rounded box with intake slots below and the motor's housing above.
+- Sponge filter: a sponge of deep rings with a porous surface, under a plastic cap.
+- Hang-on-back: a box taller than deep, with a lid along its top and a vent stripe on the lid.
+- Heater: a glass tube with a rounded foot, the element's coil showing through as a darker spiral and a rubber collar, under a thermostat head with a chamfered top and a knurled dial.
+- Light: a slim bar, darker along its top and at its end caps, with the LEDs' diffuser beneath.
+- Air pump: a rounded body on four short feet, with a vent across its top and its outlet at one end.
+- Air stone: a porous cylinder with rounded ends and the airline's connector at one end.
+- Feeder: the motor's housing with a dial at one end, and the ribbed food drum beside it with its opening underneath.
 
 **The tank's setting (M40)**
 The setting is made in code and in `Scripts/Editor/BuildEffects.py`, not in Blender: there is no mesh to model. Each part has a material in `/Game/Aquaria/Effects`, and the tank actor keeps the placeholder look for any part whose material is missing (`TECHNICAL_ARCHITECTURE.md` §11, *The look on screen*).
 - The sand (`M_AquariaSubstrate`): a 512 × 512 tile, 20 cm across, made at start from a seed (`AquariaSand::MakeTile`): fine, warm sand with lighter and darker grains and a slight mottle, strewn with small pebbles of six shades (beige, grey, brown, dark, rust and quartz), each rounded, with a darker rim and a shadowed gap round it. It carries colour, roughness (the sand matte, the pebbles a little glossier) and normals, so the grains catch the light. It reflects 24% of the light, where the placeholder's flat colour reflected 53%, and its pebbles cover 13% of it (measured by `Aquaria.Effects.Sand`): the lit sand no longer washes out. It is laid in world space, from above and along each side, so it never stretches.
 - The backdrop (`M_AquariaBackdrop`) on the back glass: deep blue, glowing softly while the light is on, most just above the sand and fading upward and to the sides. The fish stand out against a gradient rather than a flat wall, and the plants' shadows fall on it. An algae film on the glass turns it greener and dims its glow.
-- The equipment (`M_AquariaEquipment`): each part in its own colour and finish (`Tank/AquariaEquipmentLook.h`): a model's body in its `BodyColor`; hoses glossy dark green-grey; cables black; an airline pale silicone; an air stone grey and porous; a heater's tube glossy as glass; a light bar satin metal; a sponge filter's sponge matte and its lift tube clear. Kept dark and quiet, so the equipment stays secondary to the aquarium. The parts are still the cylinders the layouts place; models of them are later work.
+- The equipment (`M_AquariaEquipment`): each part in its own colour and finish (`Tank/AquariaEquipmentLook.h`): a model's body in its `BodyColor`; hoses glossy dark green-grey; cables black; an airline pale silicone; an air stone grey and porous; a heater's tube glossy as glass; a light bar satin metal; a sponge filter's sponge matte and its lift tube clear. Kept dark and quiet, so the equipment stays secondary to the aquarium. Since M41 the bodies are modelled (*The equipment*, above), shaded by their meshes' vertex colours.
 - The bubbles (`M_AquariaBubble`): a bright rim, a highlight and a faint core, brighter with the tank's light and glinting faintly at night.
 - A fill light along the inside top of the front glass, half as bright as the tank's light and in its colour, without shadows. It stands in for the light the sand, glass and water bounce about, which this renderer does not work out: without it, the side of a fish or stone that faces the viewer faced away from all light (M39's gouramis were nearly black). With it the gouramis' pearl spots and orange throats show.
 - The exposure meters on the brighter half of the picture and no longer goes below EV100 6, so the dark room round the aquarium does not brighten the lit sand to white.
@@ -201,9 +229,9 @@ The setting is made in code and in `Scripts/Editor/BuildEffects.py`, not in Blen
 - A fish's fins are a little smaller than a real fish's, as they keep within the bounds its placeholder was drawn in (above).
 - Every fish of a species has the same markings, proportions and size (its adult length, as its placeholder had); they differ in their behaviour and their tail's phase.
 - The sand's front face, seen through the front glass, is dark (about 17 of 255): it faces away from both lights, as it would in a real tank, but it reads as a dark band under the aquarium.
-- The equipment is still made of cylinders: the looks make it read as hoses, glass and metal, not as modelled filters and heaters.
+- The equipment's hoses, pipes, cables, airline and clamps are still cylinders (M41 modelled the bodies). A part's mesh keeps within its cylinder, so a body is as wide as the cylinder the layout gave it: the canister and the light bar are round in section, not boxy.
 - The fill light has no shadows, so it also lights, a little, the inside of the stand's cabinet under the tank and what stands just behind the back glass. At Low, which draws no shadows at all, the tank's own light reaches the cabinet too: its inside shows a dim warm brown (about 15–26 of 255) where at Epic it is black.
 - The driftwood's side branches are short, because the item is 6 cm thick and the branches stay inside its cylinder.
-- The editor's preview of a tank's starting aquascape still draws the placeholder shapes; game worlds draw the art.
+- The editor's preview of a tank's starting aquascape and equipment still draws the placeholder shapes; game worlds draw the art.
 - Turning reduced motion off restarts the plants' sway where its wave is at that moment: they move up to about 1.8 cm in one frame.
 - The glass limit is set for an item's smallest scale and the nearest place to the glass, so a Vallisneria or a sword sways less than it could at a larger scale or in the middle of the tank.

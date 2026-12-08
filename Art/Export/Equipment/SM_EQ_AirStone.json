@@ -1,0 +1,22 @@
+{
+  "name": "SM_EQ_AirStone",
+  "shape": "upright",
+  "generator_version": 1,
+  "geometry_sha256": "6aa3ded0190707a67fd3b992d6bbd7fc9c512def2b42a47494b694066c08aa4d",
+  "vertices": 1171,
+  "triangles": 2324,
+  "item_bounds_cm": {
+    "min": [
+      -48.0,
+      -48.0,
+      -50.0
+    ],
+    "max": [
+      48.0,
+      48.0,
+      50.0
+    ]
+  },
+  "part": "air_pump.stone",
+  "material": "equipment"
+}

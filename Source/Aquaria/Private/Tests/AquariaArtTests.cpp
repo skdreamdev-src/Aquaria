@@ -8,7 +8,9 @@
 // following reduced motion. The fish (M39, Aquaria.Art.FishMeshes): one mesh per species, drawn
 // with the fish material, which bends it by its "Bend" UV channel and each instance's custom data;
 // bent as far as it bends, each keeps within the bounds the swim keeps clear for its species.
-// Aquaria.World.FishArt tests the school drawing them.
+// Aquaria.World.FishArt tests the school drawing them. The equipment (M41, Aquaria.Art.EquipmentMeshes):
+// one mesh for each part with its own, inside the engine cylinder it replaces, drawn with the
+// equipment's material in each part's look; Aquaria.World.TankSetting tests the tank drawing them.
 
 #include "Misc/AutomationTest.h"
 
@@ -29,6 +31,7 @@
 #include "Materials/MaterialExpressionDDX.h"
 #include "Materials/MaterialExpressionDDY.h"
 #include "Materials/MaterialExpressionSceneTexture.h"
+#include "Tank/AquariaEquipmentArt.h"
 #include "Tank/AquariaEquipmentLook.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionParameter.h"
@@ -37,7 +40,9 @@
 #include "Materials/MaterialExpressionSine.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionPower.h"
 #include "Materials/MaterialExpressionTransform.h"
+#include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -65,6 +70,8 @@ namespace AquariaArtTests
 	const TCHAR* const FishArtFolder = TEXT("/Game/Aquaria/Art/Fish");
 	const TCHAR* const FishMaterialPath = TEXT("/Game/Aquaria/Art/Materials/M_AquariaFish.M_AquariaFish");
 	const TCHAR* const SpeciesCatalogPath = TEXT("/Game/Aquaria/Data/Species/DA_SpeciesCatalog_Slice.DA_SpeciesCatalog_Slice");
+	const TCHAR* const EquipmentArtFolder = TEXT("/Game/Aquaria/Art/Equipment");
+	const TCHAR* const EquipmentMaterialPath = TEXT("/Game/Aquaria/Effects/M_AquariaEquipment.M_AquariaEquipment");
 	/** A fish's vertex may lie this share of its length beyond a swim bound: MakeFish.py keeps 0.002 inside; the rest is FBX rounding. */
 	constexpr double FishBoundToleranceShare = 0.001;
 	/** The metadata tag ImportArt.py gives a mesh: the geometry hash of the export it came from. */
@@ -820,23 +827,138 @@ bool FAquariaSettingMaterialsTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("...on instanced meshes"), Equipment->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes));
 #if WITH_EDITORONLY_DATA
 		// Each part's look from its instance's custom data (AquariaEquipmentLook): the colour from
-		// 0, 1 and 2 (appended in that order), the roughness from 3 and the metallic from 4.
+		// 0, 1 and 2 (appended in that order), shaded by the mesh's vertex colour decoded from sRGB
+		// (M41: the art's greys; white on the engine cylinder), the roughness from 3 and the
+		// metallic from 4.
 		const UMaterialEditorOnlyData* Inputs = Equipment->GetEditorOnlyData();
 		auto DataIndex = [](const UMaterialExpression* Expression)
 		{
 			const UMaterialExpressionPerInstanceCustomData* Data = Cast<UMaterialExpressionPerInstanceCustomData>(Expression);
 			return Data ? static_cast<int32>(Data->DataIndex) : INDEX_NONE;
 		};
-		const UMaterialExpressionAppendVector* Color = Inputs ? Cast<UMaterialExpressionAppendVector>(Inputs->BaseColor.Expression) : nullptr;
+		const UMaterialExpressionMultiply* Shaded = Inputs ? Cast<UMaterialExpressionMultiply>(Inputs->BaseColor.Expression) : nullptr;
+		const UMaterialExpressionAppendVector* Color = Shaded ? Cast<UMaterialExpressionAppendVector>(Shaded->A.Expression) : nullptr;
 		const UMaterialExpressionAppendVector* RedGreen = Color ? Cast<UMaterialExpressionAppendVector>(Color->A.Expression) : nullptr;
 		TestTrue(TEXT("Its colour is custom data 0, 1 and 2"), RedGreen && DataIndex(RedGreen->A.Expression) == 0 && DataIndex(RedGreen->B.Expression) == 1
 			&& DataIndex(Color->B.Expression) == 2);
+		const UMaterialExpressionPower* Decoded = Shaded ? Cast<UMaterialExpressionPower>(Shaded->B.Expression) : nullptr;
+		TestTrue(TEXT("...shaded by the vertex colour, decoded from sRGB (a power of 2.2)"),
+			Decoded && Cast<UMaterialExpressionVertexColor>(Decoded->Base.Expression) && FMath::IsNearlyEqual(Decoded->ConstExponent, 2.2f));
 		TestTrue(FString::Printf(TEXT("Its roughness is custom data %d"), AquariaEquipmentLook::CustomDataRoughness),
 			Inputs && DataIndex(Inputs->Roughness.Expression) == AquariaEquipmentLook::CustomDataRoughness);
 		TestTrue(FString::Printf(TEXT("Its metallic is custom data %d"), AquariaEquipmentLook::CustomDataMetallic),
 			Inputs && DataIndex(Inputs->Metallic.Expression) == AquariaEquipmentLook::CustomDataMetallic);
 		TestEqual(TEXT("A look is five floats"), AquariaEquipmentLook::CustomDataCount, 5);
 #endif
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEquipmentArtTest, "Aquaria.Art.EquipmentMeshes", AquariaTest::Flags)
+
+bool FAquariaEquipmentArtTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaArtTests;
+
+	// The equipment's art (M41): one mesh for each part that has its own, made by
+	// Scripts/Art/Blender/MakeEquipment.py and drawn with the equipment's material, which takes each
+	// part's look from its instance (AquariaEquipmentLook) and shades it by the mesh's vertex colour.
+	const UMaterial* Material = LoadObject<UMaterial>(nullptr, EquipmentMaterialPath);
+	TestNotNull(TEXT("The equipment's material is built (Scripts/Editor/BuildEffects.py)"), Material);
+	const TMap<FString, TSharedPtr<FJsonObject>> Records = ReadExportRecords(*this, TEXT("Equipment"));
+	TestEqual(TEXT("Art/Export/Equipment holds one record for each part with its own mesh"), Records.Num(), AquariaEquipmentArt::ArtCount - 1);
+
+	TSet<FString> Drawn;
+	for (int32 Index = 1; Index < AquariaEquipmentArt::ArtCount; ++Index)
+	{
+		const EAquariaPartArt Art = static_cast<EAquariaPartArt>(Index);
+		const FString Name = AquariaEquipmentArt::GetMeshName(Art).ToString();
+		const FString What = FString::Printf(TEXT("%s (%s)"), *Name, *AquariaEquipmentArt::GetPartKey(Art));
+		Drawn.Add(Name);
+		TestEqual(FString::Printf(TEXT("%s is in %s"), *What, EquipmentArtFolder), AquariaEquipmentArt::GetMeshPath(Art).GetLongPackageName(), FString::Printf(TEXT("%s/%s"), EquipmentArtFolder, *Name));
+
+		const TSharedPtr<FJsonObject>* Record = Records.Find(Name);
+		if (TestNotNull(FString::Printf(TEXT("%s has a generator record (Art/Export/Equipment/%s.json)"), *What, *Name), Record))
+		{
+			TestEqual(FString::Printf(TEXT("%s was made for its part"), *What), (*Record)->GetStringField(TEXT("part")), AquariaEquipmentArt::GetPartKey(Art));
+			TestEqual(FString::Printf(TEXT("%s was made inside the engine cylinder"), *What), (*Record)->GetStringField(TEXT("shape")), FString(TEXT("upright")));
+			FString RecordMaterial;
+			(*Record)->TryGetStringField(TEXT("material"), RecordMaterial);
+			TestEqual(FString::Printf(TEXT("%s was made for the equipment's material"), *What), RecordMaterial, FString(TEXT("equipment")));
+		}
+
+		const UStaticMesh* Mesh = Cast<UStaticMesh>(AquariaEquipmentArt::GetMeshPath(Art).TryLoad());
+		if (!TestNotNull(FString::Printf(TEXT("%s loads"), *What), Mesh))
+		{
+			continue;
+		}
+		TestFalse(FString::Printf(TEXT("%s has no Nanite data to draw"), *What), Mesh->HasValidNaniteData());
+		TestEqual(FString::Printf(TEXT("%s has one level of detail"), *What), Mesh->GetNumLODs(), 1);
+		const TArray<FStaticMaterial>& Materials = Mesh->GetStaticMaterials();
+		TestTrue(FString::Printf(TEXT("%s draws with the equipment's material alone"), *What),
+			Material && Materials.Num() == 1 && Materials[0].MaterialInterface == Material);
+		const UBodySetup* Body = Mesh->GetBodySetup();
+		TestTrue(FString::Printf(TEXT("%s has no collision"), *What), !Body || Body->AggGeom.GetElementCount() == 0);
+
+		const FStaticMeshRenderData* RenderData = Mesh->GetRenderData();
+		if (TestTrue(FString::Printf(TEXT("%s has render data"), *What), RenderData && RenderData->LODResources.Num() > 0))
+		{
+			const FStaticMeshLODResources& Lod = RenderData->LODResources[0];
+			const int32 Triangles = Lod.GetNumTriangles();
+			TestTrue(FString::Printf(TEXT("%s has at most %d triangles (%d)"), *What, MaxTriangles, Triangles), Triangles > 0 && Triangles <= MaxTriangles);
+			if (Record)
+			{
+				TestEqual(FString::Printf(TEXT("%s has the generator's triangles"), *What), Triangles, static_cast<int32>((*Record)->GetNumberField(TEXT("triangles"))));
+			}
+			const uint32 Vertices = Lod.VertexBuffers.PositionVertexBuffer.GetNumVertices();
+			TestTrue(FString::Printf(TEXT("%s draws a shade for each of its %u vertices"), *What, Vertices),
+				Vertices > 0 && Lod.VertexBuffers.ColorVertexBuffer.GetNumVertices() == Vertices);
+		}
+
+#if WITH_EDITOR
+		// Inside the cylinder it replaces, so the layout's transform keeps it within the part.
+		const FMeshDescription* Description = Mesh->GetMeshDescription(0);
+		if (TestNotNull(FString::Printf(TEXT("%s has a source mesh"), *What), Description))
+		{
+			double WorstCm = 0.0;
+			for (const FVertexID Vertex : Description->Vertices().GetElementIDs())
+			{
+				WorstCm = FMath::Max(WorstCm, EnvelopeExcessCm(FVector(Description->GetVertexPosition(Vertex)), EAquariaScapeShape::Upright));
+			}
+			TestTrue(FString::Printf(TEXT("%s lies inside the engine cylinder (worst vertex %.3f cm outside; %.2f allowed)"), *What, WorstCm, EnvelopeToleranceCm),
+				Description->Vertices().Num() > 0 && WorstCm <= EnvelopeToleranceCm);
+			// Shades, not colours: grey (R = G = B), varying over the mesh (grooves, slots, dials).
+			const TVertexInstanceAttributesConstRef<FVector4f> Colors = FStaticMeshConstAttributes(*Description).GetVertexInstanceColors();
+			float Low = TNumericLimits<float>::Max();
+			float High = -TNumericLimits<float>::Max();
+			float WorstGrey = 0.0f;
+			for (const FVertexInstanceID Instance : Description->VertexInstances().GetElementIDs())
+			{
+				const FVector4f Color = Colors.Get(Instance);
+				Low = FMath::Min(Low, Color.X);
+				High = FMath::Max(High, Color.X);
+				WorstGrey = FMath::Max(WorstGrey, FMath::Max(FMath::Abs(Color.X - Color.Y), FMath::Abs(Color.X - Color.Z)));
+			}
+			TestTrue(FString::Printf(TEXT("%s's shades are greys (worst %.4f off)"), *What, WorstGrey), WorstGrey <= 0.002f);
+			TestTrue(FString::Printf(TEXT("%s's shades vary (%.3f..%.3f) and stay within 0..1"), *What, Low, High), High - Low >= 0.1f && Low >= 0.0f && High <= 1.0f);
+		}
+#endif
+#if WITH_METADATA
+		if (Record)
+		{
+			const FString* Imported = Mesh->GetPackage()->GetMetaData().FindValue(Mesh, GeometryTag);
+			TestTrue(FString::Printf(TEXT("%s is imported from its export as it is now (run Scripts/Editor/ImportArt.py after Scripts/RunBlender.ps1)"), *What),
+				Imported && *Imported == (*Record)->GetStringField(TEXT("geometry_sha256")));
+		}
+#endif
+	}
+	for (const TPair<FString, TSharedPtr<FJsonObject>>& Record : Records)
+	{
+		TestTrue(FString::Printf(TEXT("Art/Export/Equipment/%s draws a part"), *Record.Key), Drawn.Contains(Record.Key));
+	}
+	for (const FString& AssetName : AssetNamesOnDisk(EquipmentArtFolder))
+	{
+		TestTrue(FString::Printf(TEXT("%s/%s has a generator record"), EquipmentArtFolder, *AssetName), Records.Contains(AssetName));
 	}
 	return true;
 }

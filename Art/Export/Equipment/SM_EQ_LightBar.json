@@ -1,0 +1,22 @@
+{
+  "name": "SM_EQ_LightBar",
+  "shape": "upright",
+  "generator_version": 1,
+  "geometry_sha256": "9b7e9d76b384f5d97250171edb29c4bc3b5c16b3176e58f001c22a2c151c82ff",
+  "vertices": 1986,
+  "triangles": 3968,
+  "item_bounds_cm": {
+    "min": [
+      -47.0,
+      -16.0,
+      -50.0
+    ],
+    "max": [
+      47.0,
+      16.0,
+      50.0
+    ]
+  },
+  "part": "light.bar",
+  "material": "equipment"
+}

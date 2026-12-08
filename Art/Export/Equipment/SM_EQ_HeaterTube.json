@@ -1,0 +1,22 @@
+{
+  "name": "SM_EQ_HeaterTube",
+  "shape": "upright",
+  "generator_version": 1,
+  "geometry_sha256": "40f30918d3d21c299f9cf0a6e016bcbe53cdcd0089c51e533172442498c52213",
+  "vertices": 1430,
+  "triangles": 2856,
+  "item_bounds_cm": {
+    "min": [
+      -49.95,
+      -49.95,
+      -50.0
+    ],
+    "max": [
+      49.95,
+      49.95,
+      50.0
+    ]
+  },
+  "part": "heater.tube",
+  "material": "equipment"
+}

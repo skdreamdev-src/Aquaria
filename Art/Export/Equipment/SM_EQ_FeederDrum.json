@@ -1,0 +1,22 @@
+{
+  "name": "SM_EQ_FeederDrum",
+  "shape": "upright",
+  "generator_version": 1,
+  "geometry_sha256": "2c3cc39bf089ba3dc59258fd86a2d5e098e2eedf14b11c66b303d5f85a86d2aa",
+  "vertices": 1684,
+  "triangles": 3360,
+  "item_bounds_cm": {
+    "min": [
+      -44.0,
+      -44.0,
+      -50.0
+    ],
+    "max": [
+      44.0,
+      44.0,
+      50.0
+    ]
+  },
+  "part": "feeder.drum",
+  "material": "equipment"
+}

@@ -51,8 +51,11 @@
   actor raises it with the tank's light).
 - /Game/Aquaria/Effects/M_AquariaEquipment (M40): the equipment's parts (filters, heaters, lights,
   air pumps, feeders), lit and opaque, each instance in its own look from its custom data: 0-2 the
-  colour (linear), 3 the roughness, 4 the metallic (AquariaEquipmentLook::ToCustomData). No
-  parameters.
+  colour (linear), 3 the roughness, 4 the metallic (AquariaEquipmentLook::ToCustomData). The colour
+  is shaded by the mesh's vertex colour (M41: the equipment's art, Scripts/Art/Blender/
+  MakeEquipment.py, carries greys for its grooves, slots and dials), decoded from sRGB as
+  ImportArt.py's art material decodes it; the engine cylinder has none, which reads as white and
+  leaves its look as it was. No parameters.
 
 An existing material with the right domain, blend mode, lighting and parameters, which compiles and
 carries this script's version of its graph (the AquariaGraphVersion metadata tag: a hash of the
@@ -97,6 +100,8 @@ SAND_TILE_CM = 20.0
 FLAT_NORMAL_TEXTURE = "/Engine/EngineMaterials/DefaultNormal_Uncompressed.DefaultNormal_Uncompressed"
 # AquariaEquipmentLook::CustomDataCount: R, G, B, roughness, metallic.
 EQUIPMENT_CUSTOM_DATA = 5
+# The vertex colour reaches the shader as the FBX's sRGB bytes (ImportArt.py's SRGB_DECODE_EXPONENT).
+SRGB_DECODE_EXPONENT = 2.2
 # The backdrop's glow across it (local position, the unit cube's -50..50): brightest just above the
 # sand, fading upward to BACKDROP_TOP_SHARE at the top and toward the sides by BACKDROP_SIDE_FADE.
 BACKDROP_TOP_SHARE = 0.12
@@ -170,7 +175,7 @@ def graph_version(name):
         SUBSTRATE_NAME: [SAND_TILE_CM, FLAT_NORMAL_TEXTURE],
         BACKDROP_NAME: [BACKDROP_TOP_SHARE, BACKDROP_SIDE_FADE],
         BUBBLE_NAME: [BUBBLE_CORE, BUBBLE_RIM_EXPONENT, BUBBLE_HIGHLIGHT_EXPONENT],
-        EQUIPMENT_NAME: [EQUIPMENT_CUSTOM_DATA],
+        EQUIPMENT_NAME: [EQUIPMENT_CUSTOM_DATA, SRGB_DECODE_EXPONENT],
     }[name]
     code = code_fingerprint(GRAPH_BUILDERS[name].__code__)
     return hashlib.sha256(repr(constants).encode("utf-8") + code.encode("utf-8")).hexdigest()[:16]
@@ -625,7 +630,14 @@ def build_equipment_graph(material):
     color = expression(material, unreal.MaterialExpressionAppendVector, -450, 100)
     connect(red_green, "", color, "A")
     connect(blue, "", color, "B")
-    connect_property(color, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    # Shaded by the art's vertex colour (white on the engine cylinder, which has none).
+    shades = expression(material, unreal.MaterialExpressionVertexColor, -650, -150)
+    linear = expression(material, unreal.MaterialExpressionPower, -450, -150, const_exponent=SRGB_DECODE_EXPONENT)
+    connect(shades, "", linear, "Base")
+    shaded = expression(material, unreal.MaterialExpressionMultiply, -250, 0)
+    connect(color, "", shaded, "A")
+    connect(linear, "", shaded, "B")
+    connect_property(shaded, "", unreal.MaterialProperty.MP_BASE_COLOR)
     connect_property(custom_data(3, 0.5, 350), "", unreal.MaterialProperty.MP_ROUGHNESS)
     connect_property(custom_data(4, 0.0, 450), "", unreal.MaterialProperty.MP_METALLIC)
 

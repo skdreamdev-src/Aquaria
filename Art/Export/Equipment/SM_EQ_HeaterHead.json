@@ -1,0 +1,22 @@
+{
+  "name": "SM_EQ_HeaterHead",
+  "shape": "upright",
+  "generator_version": 1,
+  "geometry_sha256": "520336d404c711fa2cb1653d34fa72bce19af867993fd5ca2205a35dd3bf0458",
+  "vertices": 434,
+  "triangles": 864,
+  "item_bounds_cm": {
+    "min": [
+      -49.95,
+      -49.95,
+      -50.0
+    ],
+    "max": [
+      49.95,
+      49.95,
+      50.0
+    ]
+  },
+  "part": "heater.head",
+  "material": "equipment"
+}

@@ -1,0 +1,22 @@
+{
+  "name": "SM_EQ_Sponge",
+  "shape": "upright",
+  "generator_version": 1,
+  "geometry_sha256": "ef2199b2b52b0e9adf25d24b10ea684191354b9f9c4c38162c46276a90344f96",
+  "vertices": 2162,
+  "triangles": 4320,
+  "item_bounds_cm": {
+    "min": [
+      -49.224,
+      -49.455,
+      -50.0
+    ],
+    "max": [
+      49.342,
+      49.356,
+      50.0
+    ]
+  },
+  "part": "filter.sponge",
+  "material": "equipment"
+}
