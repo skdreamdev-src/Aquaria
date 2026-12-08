@@ -21,6 +21,7 @@ class UAquariaFilterComponent;
 class UAquariaHeaterDefinition;
 class UAquariaLightDefinition;
 class URectLightComponent;
+class USpotLightComponent;
 class UDecalComponent;
 class UAquariaFishSchoolComponent;
 class UAquariaSimulationSubsystem;
@@ -453,6 +454,36 @@ public:
 	 */
 	const URectLightComponent* GetTankFillLight() const { return TankFillLight; }
 
+	/**
+	 * The room's light on this aquarium (after 1.1.0): a soft, warm, wide spot in front of it and above,
+	 * shining down at its front, on day and night. The camera keeps only the viewed aquarium's on
+	 * (SetRoomLightOn): each costs as much as the part of the screen it covers, and the viewed one's
+	 * reaches the wall, the floor and the neighbours in view. On this machine's graphics, every
+	 * aquarium's own took Low with four aquariums from 70 to 55 FPS. The map's own sun is a dim placeholder, so without it the
+	 * stand, the frame, the equipment and the floor around the aquarium were black, and so was the
+	 * whole aquarium while its light was off. It lights the stand's lighting channel too (the tank's
+	 * own lights do not, M42). No shadows, and few highlights, so it adds no glare on the glass.
+	 */
+	const USpotLightComponent* GetRoomLight() const { return RoomLight; }
+
+	/** Turns the room light on or off (on at first). The camera pawn calls it as its view moves. */
+	void SetRoomLightOn(bool bOn);
+
+	/**
+	 * The room's wall behind the aquarium (after 1.1.0), which the room light shows: a warm grey
+	 * plane facing the front, from the floor up, as wide as the aquarium's place in the room
+	 * (AquariaRoom::GetSlotSpacingCm) and 4 m more on each side: the walls of neighbouring aquariums
+	 * overlap (alike, so it does not show), and past the room light's reach the room fades into the dark.
+	 * One-sided, so a camera behind it sees through it. On the stand's lighting channel: the tank's own
+	 * lights do not reach it.
+	 */
+	const UStaticMeshComponent* GetRoomWallMesh() const { return RoomWallMesh; }
+
+	/** The room's floor the aquarium stands on, from its wall to well in front of it, as wide; as the wall, lit by the room light only. */
+	const UStaticMeshComponent* GetRoomFloorMesh() const { return RoomFloorMesh; }
+
+	/** The room light's brightness, cd: some 30 lux on the aquarium's front, a fifth of what its own light gives its sand. */
+	static const float RoomLightCandelas;
 	/** The fill light's brightness as a share of the tank light's (M40). */
 	static const float TankFillShare;
 	/** How brightly the backdrop glows per unit of light level (M40, M_AquariaBackdrop's Glow). */
@@ -783,6 +814,18 @@ private:
 	/** See GetTankFillLight. */
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<URectLightComponent> TankFillLight;
+
+	/** See GetRoomLight. */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<USpotLightComponent> RoomLight;
+
+	/** See GetRoomWallMesh. */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UStaticMeshComponent> RoomWallMesh;
+
+	/** See GetRoomFloorMesh. */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UStaticMeshComponent> RoomFloorMesh;
 
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UAquariaFishSchoolComponent> FishSchool;

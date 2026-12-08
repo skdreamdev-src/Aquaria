@@ -155,6 +155,9 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UCameraComponent> Camera;
 
+	/** Turns on the viewed aquarium's room light and off every other's (all on when none is viewed). */
+	void ApplyRoomLights() const;
+
 	TWeakObjectPtr<AAquariaTankActor> FocusedTank;
 	FAquariaOrbitCamera OrbitCamera;
 	bool bReducedMotion = false;

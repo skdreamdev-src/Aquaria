@@ -4,6 +4,44 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-08 — The room's light, wall and floor
+
+The owner found the lighting poor after 1.1.0: nothing showed but the inside of the aquarium. The map's sun is a dim placeholder (10 lux), and the tank's own lights reach only the tank, so everything outside it was black: the stand and frame (as M42 meant for the stand's cabinet), the equipment, and the room. At night the whole aquarium was.
+
+### Decisions
+- **A room light per aquarium, always on:** a warm spot light in front of the aquarium and above, aimed at its front. It lights both lighting channels, so it reaches the stand too. No shadows and little specular, so it adds no glare on the glass.
+- **Something for it to fall on:** a plain wall behind each aquarium and a floor under it, 4 m wider than its place in the room on each side. Both are on the stand's channel, so the tank's lights do not reach them.
+- **Only the viewed aquarium's room light is on.** Each light costs as much as the screen it covers. With every aquarium's on, Low with four aquariums fell from 69.7 to 55.5 FPS on this machine; with the viewed one only it runs at 61.6.
+- **Tried and dropped:**
+  - A rect light: it cost as much as the spot.
+  - A cone fitted to the aquarium's front: cheaper, but it left the wall and stand in view nearly dark.
+  - A more orange wall: it looked brown-orange under the warm light.
+- **Nothing persistent changes:** saves 16, settings 4.
+
+### Completed work
+- **C++:**
+  - `AAquariaTankActor`: `RoomLight`, `RoomWall` and `RoomFloor`, placed with the layout; `SetRoomLightOn`.
+  - `AAquariaCameraPawn::ApplyRoomLights`, run on each focus and room change.
+- **Tests:**
+  - `Aquaria.World.TankSetting`: the room light is on at night; its place, aim, warmth, shadows and channels; its cone and reach cover the front; the wall and floor are where they should be, on the stand's channel and lit by the room light only.
+  - `Aquaria.World.UnlocksWithTwoTanks`: only the viewed aquarium's room light is on, and it follows the view.
+- **Docs:** `TECHNICAL_ARCHITECTURE.md` (*The look on screen*), `ART_AND_ASSET_PIPELINE.md` §9.
+
+### Verification
+- **Build:** the editor target builds.
+- **Tests:** 327 of 327.
+- **Captures** (Intel UHD 630, 1920 × 1080, editor build, `Saved/Capture/20261208-09*`):
+  - The front view shows the wall, the frame, the light bar and the stand round the lit aquarium.
+  - Low, four aquariums: 61.6 FPS (69.7 before; GPU 14.4 → 16.5 ms).
+  - Epic, one aquarium: 11.1–11.5 FPS (13.0 before).
+
+### Known issues
+- The room is only a wall and a floor (`ART_AND_ASSET_PIPELINE.md` §9).
+- Low with four aquariums is now just over 60 FPS on this machine.
+- The packages and the 1.1.0 release do not have this change; a new package is needed to play it.
+
+---
+
 ## 2026-12-08 — Release of AQUARIA 1.1.0
 
 The first release after 1.0.0. The release procedure (`RELEASE_CHECKLIST.md`) was run on version 1.1.0, commit `50c3a5d`, with no uncommitted changes or untracked files. Machine: as for 1.0.0 (Intel Core i7-8700, 64 GB, Intel UHD Graphics 630, DirectX 11, driver 26.20.100.7642, Windows 11 Pro 10.0.26200).

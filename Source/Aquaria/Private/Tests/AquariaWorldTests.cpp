@@ -23,6 +23,7 @@
 #include "Components/ChildActorComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/RectLightComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "Core/AquariaGameMode.h"
 #include "Core/AquariaPlayerController.h"
 #include "Diagnostics/AquariaSoak.h"
@@ -5935,6 +5936,14 @@ bool FAquariaUnlocksTwoTanksWorldTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	auto Feedback = [&]() { Hud->RefreshNow(); return Hud->GetHudState().Feedback.ToString(); };
+	// Only the viewed aquarium's room light is on (after 1.1.0), and it follows the view.
+	auto RoomLightOn = [](const AAquariaTankActor* Tank) { return Tank->GetRoomLight() && Tank->GetRoomLight()->IsVisible(); };
+	TestTrue(TEXT("Only the viewed aquarium's room light is on"), RoomLightOn(Viewed) && !RoomLightOn(Other));
+	Pawn->FocusOnTank(Other);
+	TestTrue(TEXT("...and it follows the view"), !RoomLightOn(Viewed) && RoomLightOn(Other));
+	Pawn->FocusOnTank(nullptr);
+	TestTrue(TEXT("...with none in view, all are on"), RoomLightOn(Viewed) && RoomLightOn(Other));
+	Pawn->FocusOnTank(Viewed);
 
 	// The first day's goal lifts the reputation past 30 at midnight, in the step both tanks' days close.
 	const int32 StepsToMidnight = FMath::RoundToInt32(AquariaUnits::DayEndSeconds(1) / Simulation->GetClock().StepSeconds);
@@ -7415,6 +7424,8 @@ bool FAquariaTankSettingWorldTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("At 09:00 the tank is dark: the fill light is off, the backdrop and the sand's sides do not glow and the bubbles show faintly"),
 		Tank->GetDrawnLightLevel() == 0.0 && !Fill->IsVisible() && Scalar(Backdrop, TEXT("Glow")) == 0.0f && Scalar(Sand, TEXT("SideGlow")) == 0.0f
 		&& FMath::IsNearlyEqual(Scalar(Bubbles, TEXT("Brightness")), AAquariaTankActor::BubbleBrightnessInDark));
+	TestTrue(TEXT("...but the room's light is on, so the aquarium is still seen"), Tank->GetRoomLight() && Tank->GetRoomLight()->IsVisible()
+		&& FMath::IsNearlyEqual(Tank->GetRoomLight()->Intensity, AAquariaTankActor::RoomLightCandelas, 1e-3f));
 	TestTrue(TEXT("The fill light casts no shadows and leaves the glass alone"), !Fill->CastShadows && !Fill->bAffectTranslucentLighting);
 	const FVector FillAt = Fill->GetRelativeLocation();
 	TestTrue(FString::Printf(TEXT("It runs along the top of the front glass, inside (%s)"), *FillAt.ToString()),
@@ -7451,6 +7462,53 @@ bool FAquariaTankSettingWorldTest::RunTest(const FString& Parameters)
 		Stand && Main && Stand->GetInstanceCount() > 0 && !SharesChannel(Stand->LightingChannels, Main->LightingChannels) && !SharesChannel(Stand->LightingChannels, Fill->LightingChannels));
 	TestTrue(TEXT("...while the sand is on theirs"),
 		Main && Tank->GetSubstrateMesh() && SharesChannel(Tank->GetSubstrateMesh()->LightingChannels, Main->LightingChannels) && SharesChannel(Tank->GetSubstrateMesh()->LightingChannels, Fill->LightingChannels));
+	// The room's light (after 1.1.0): soft and warm, in front of the aquarium and above, shining at its
+	// front; always on, without shadows, reaching the stand and the tank alike.
+	const USpotLightComponent* Room = Tank->GetRoomLight();
+	if (TestNotNull(TEXT("The aquarium has the room's light"), Room))
+	{
+		const FBox Outer = Geometry.GetOuterBox();
+		const FVector Where = Room->GetRelativeLocation();
+		const FVector Facing = Room->GetRelativeRotation().Vector();
+		TestTrue(FString::Printf(TEXT("...on, at %.0f cd, warm, without shadows or much glare"), AAquariaTankActor::RoomLightCandelas),
+			Room->IsVisible() && FMath::IsNearlyEqual(Room->Intensity, AAquariaTankActor::RoomLightCandelas, 1e-3f) && Room->bUseTemperature && Room->Temperature < 4000.0f
+			&& !Room->CastShadows && Room->SpecularScale < 0.5f);
+		TestTrue(FString::Printf(TEXT("...in front of the glass and above the rim (%s), shining down at the front (%s)"), *Where.ToString(), *Facing.ToString()),
+			Where.X < Outer.Min.X && Where.Z > Outer.Max.Z && Facing.X > 0.0 && Facing.Z < 0.0);
+		// Its cone takes in the whole front, from the rim's corners to the stand's feet.
+		bool bFrontInCone = true;
+		for (const FVector Corner : { FVector(Outer.Min.X, Outer.Min.Y, Outer.Max.Z), FVector(Outer.Min.X, Outer.Max.Y, Outer.Max.Z),
+			FVector(Outer.Min.X, Outer.Min.Y, Geometry.GetFloorZ()), FVector(Outer.Min.X, Outer.Max.Y, Geometry.GetFloorZ()) })
+		{
+			const double Degrees = FMath::RadiansToDegrees(FMath::Acos(FVector::DotProduct(Facing, (Corner - Where).GetSafeNormal())));
+			bFrontInCone &= Degrees < Room->OuterConeAngle && FVector::Dist(Corner, Where) < Room->AttenuationRadius;
+		}
+		TestTrue(TEXT("...its cone and reach take in the whole front, from the rim to the stand's feet"), bFrontInCone);
+		TestTrue(TEXT("...lighting the stand and the sand"), Stand && Tank->GetSubstrateMesh()
+			&& SharesChannel(Stand->LightingChannels, Room->LightingChannels) && SharesChannel(Tank->GetSubstrateMesh()->LightingChannels, Room->LightingChannels));
+	}
+	// The room's wall behind it (after 1.1.0): what the room light shows around the aquarium.
+	const UStaticMeshComponent* Wall = Tank->GetRoomWallMesh();
+	if (TestNotNull(TEXT("The aquarium has the room's wall behind it"), Wall))
+	{
+		const FBox Outer = Geometry.GetOuterBox();
+		const FTransform WallTransform = Wall->GetRelativeTransform();
+		const FBox WallBox = Wall->Bounds.GetBox().TransformBy(Tank->GetActorTransform().Inverse());
+		TestTrue(FString::Printf(TEXT("...behind the glass, facing the front, from the floor up and wider than the aquarium (%s)"), *WallBox.ToString()),
+			Wall->IsVisible() && Wall->GetStaticMesh() != nullptr && WallBox.Min.X > Outer.Max.X
+			&& WallTransform.GetUnitAxis(EAxis::Z).X < -0.99 && FMath::IsNearlyEqual(WallBox.Min.Z, Geometry.GetFloorZ(), 1.0)
+			&& WallBox.Max.Z > Outer.Max.Z + 50.0 && WallBox.Max.Y - WallBox.Min.Y > Outer.Max.Y - Outer.Min.Y);
+		TestTrue(TEXT("...lit by the room's light, not by the tank's"), Room && Main
+			&& SharesChannel(Wall->LightingChannels, Room->LightingChannels) && !SharesChannel(Wall->LightingChannels, Main->LightingChannels)
+			&& !SharesChannel(Wall->LightingChannels, Fill->LightingChannels) && !Wall->CastShadow);
+		const UStaticMeshComponent* Floor = Tank->GetRoomFloorMesh();
+		const FBox FloorBox = Floor ? Floor->Bounds.GetBox().TransformBy(Tank->GetActorTransform().Inverse()) : FBox(ForceInit);
+		TestTrue(FString::Printf(TEXT("...and the room's floor, from the wall to well in front of the glass, at the stand's foot (%s)"), *FloorBox.ToString()),
+			Floor && Floor->IsVisible() && Floor->GetStaticMesh() != nullptr && Floor->GetRelativeTransform().GetUnitAxis(EAxis::Z).Z > 0.99
+			&& FMath::IsNearlyEqual(FloorBox.Max.X, WallBox.Min.X, 1.0) && FloorBox.Min.X < Outer.Min.X - 200.0
+			&& FMath::Abs(FloorBox.Min.Z - Geometry.GetFloorZ()) <= 2.0 && FMath::IsNearlyEqual(FloorBox.Max.Y - FloorBox.Min.Y, WallBox.Max.Y - WallBox.Min.Y, 1.0)
+			&& SharesChannel(Floor->LightingChannels, Room->LightingChannels) && !SharesChannel(Floor->LightingChannels, Main->LightingChannels));
+	}
 	TestTrue(FString::Printf(TEXT("...the backdrop glows (%.0f per level)"), AAquariaTankActor::BackdropGlowPerLevel),
 		FMath::IsNearlyEqual(Scalar(Backdrop, TEXT("Glow")), static_cast<float>(AAquariaTankActor::BackdropGlowPerLevel * Level), 1e-3f));
 	TestTrue(FString::Printf(TEXT("...the sand's sides glow (%.0f per level)"), AAquariaTankActor::SandSideGlowPerLevel),

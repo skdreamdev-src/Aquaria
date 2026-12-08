@@ -7,6 +7,9 @@
 #include "Components/DecalComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/RectLightComponent.h"
+#include "Components/SpotLightComponent.h"
+#include "Data/AquariaTankFormatDefinition.h"
+#include "Room/AquariaRoomLayout.h"
 #include "Components/StaticMeshComponent.h"
 #include "Data/AquariaEquipmentDefinition.h"
 #include "Data/AquariaFilterModelDefinition.h"
@@ -74,6 +77,19 @@ namespace AquariaTankActorImpl
 	constexpr float TankFillSourceDepthCm = 2.0f;
 	constexpr double TankFillInsetCm = 1.0;
 	constexpr float TankFillSpecularScale = 0.5f;
+	/** The room light: how far in front of the glass and above the rim its middle hangs, how much wider than the aquarium and how tall it is (cm), its colour temperature and its highlights' share. */
+	constexpr double RoomLightAheadCm = 150.0;
+	constexpr double RoomLightAboveRimCm = 100.0;
+	/**
+	 * The room light's cone (full brightness inside the inner, none past the outer), degrees from its
+	 * aim, and its size, cm. Wide: a cone fitted to the aquarium's front left the wall and the stand in
+	 * view nearly dark.
+	 */
+	constexpr float RoomLightInnerConeDeg = 35.0f;
+	constexpr float RoomLightOuterConeDeg = 70.0f;
+	constexpr float RoomLightSourceRadiusCm = 30.0f;
+	constexpr float RoomLightTemperatureK = 3500.0f;
+	constexpr float RoomLightSpecularScale = 0.2f;
 	// The setting's materials' parameters (M40, Scripts/Editor/BuildEffects.py).
 	const TCHAR* const SandColorsParameter = TEXT("Albedo");
 	const TCHAR* const SandNormalsParameter = TEXT("Normal");
@@ -91,6 +107,16 @@ namespace AquariaTankActorImpl
 	const FLinearColor SubstrateColor(0.62f, 0.52f, 0.36f);
 	const FLinearColor BackPanelColor(0.006f, 0.02f, 0.04f);
 	const FLinearColor StandColor(0.09f, 0.055f, 0.03f);
+	/** The room's wall behind the aquarium: a soft grey the room light warms, how far behind the back glass and how tall, cm. */
+	const FLinearColor RoomWallColor(0.24f, 0.235f, 0.225f);
+	constexpr double RoomWallBehindCm = 25.0;
+	constexpr double RoomWallHeightCm = 260.0;
+	/** The room's floor: a warm wood, how far it reaches in front of the glass, and how far above the stand's foot (clear of the level's own floor), cm. */
+	const FLinearColor RoomFloorColor(0.26f, 0.18f, 0.12f);
+	constexpr double RoomFloorAheadCm = 600.0;
+	constexpr double RoomFloorLiftCm = 1.0;
+	/** How far the wall and the floor reach past each side of the aquarium's place in the room, cm. */
+	constexpr double RoomBeyondPlaceCm = 400.0;
 	const FLinearColor GlassColor(0.80f, 0.95f, 1.0f);
 	const FLinearColor WaterSurfaceColor(0.45f, 0.75f, 0.85f);
 	// How see-through the glass and the water's surface are (M28, M_AquariaGlass): straight on, and
@@ -554,6 +580,15 @@ bool AquariaTankIdentity::IsReleased(const FGuid& TankId)
 #endif
 
 const float AAquariaTankActor::TankFillShare = 0.5f;
+const float AAquariaTankActor::RoomLightCandelas = 150.0f;
+
+void AAquariaTankActor::SetRoomLightOn(bool bOn)
+{
+	if (RoomLight)
+	{
+		RoomLight->SetVisibility(bOn);
+	}
+}
 const float AAquariaTankActor::BackdropGlowPerLevel = 120.0f;
 const float AAquariaTankActor::BubbleBrightnessInDark = 0.3f;
 const float AAquariaTankActor::BubbleBrightnessPerLevel = 3.0f;
@@ -569,6 +604,7 @@ AAquariaTankActor::AAquariaTankActor()
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> ConeFinder(TEXT("/Engine/BasicShapes/Cone.Cone"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneFinder(TEXT("/Engine/BasicShapes/Plane.Plane"));
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> ShapeMaterialFinder(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> MarkerMaterialFinder(TEXT("/Engine/EngineDebugMaterials/M_SimpleTranslucent.M_SimpleTranslucent"));
 	CubeMesh = CubeFinder.Object;
@@ -596,6 +632,14 @@ AAquariaTankActor::AAquariaTankActor()
 	// does. Unlit by them it is as dark as the substrate's shadow left it at Epic.
 	StandMesh->LightingChannels.bChannel0 = false;
 	StandMesh->LightingChannels.bChannel1 = true;
+	RoomWallMesh = CreateMesh(this, TankRoot, TEXT("RoomWall"), PlaneFinder.Object, ShapeMaterial);
+	RoomWallMesh->LightingChannels.bChannel0 = false;
+	RoomWallMesh->LightingChannels.bChannel1 = true;
+	RoomWallMesh->SetCastShadow(false);
+	RoomFloorMesh = CreateMesh(this, TankRoot, TEXT("RoomFloor"), PlaneFinder.Object, ShapeMaterial);
+	RoomFloorMesh->LightingChannels.bChannel0 = false;
+	RoomFloorMesh->LightingChannels.bChannel1 = true;
+	RoomFloorMesh->SetCastShadow(false);
 	ScapeRoundedPreview = CreateInstancedMesh(this, TankRoot, TEXT("ScapeRoundedPreview"), SphereMesh, ShapeMaterial);
 	ScapeBlockPreview = CreateInstancedMesh(this, TankRoot, TEXT("ScapeBlockPreview"), CubeMesh, ShapeMaterial);
 	ScapeCylinderPreview = CreateInstancedMesh(this, TankRoot, TEXT("ScapeCylinderPreview"), CylinderMesh, ShapeMaterial);
@@ -650,6 +694,18 @@ AAquariaTankActor::AAquariaTankActor()
 	TankFillLight->SetAffectTranslucentLighting(false);
 	TankFillLight->SetSpecularScale(TankFillSpecularScale);
 	TankFillLight->SetVisibility(false);
+	RoomLight = CreateDefaultSubobject<USpotLightComponent>(TEXT("RoomLight"));
+	RoomLight->SetupAttachment(TankRoot);
+	RoomLight->SetMobility(EComponentMobility::Movable);
+	RoomLight->SetIntensityUnits(ELightUnits::Candelas);
+	RoomLight->SetIntensity(RoomLightCandelas);
+	RoomLight->SetUseTemperature(true);
+	RoomLight->SetTemperature(RoomLightTemperatureK);
+	RoomLight->SetCastShadows(false);
+	RoomLight->SetAffectTranslucentLighting(false);
+	RoomLight->SetSpecularScale(RoomLightSpecularScale);
+	// The tank's channel and the stand's (M42), so the cabinet shows in the room's light.
+	RoomLight->SetLightingChannels(true, true, false);
 
 	FishSchool = CreateDefaultSubobject<UAquariaFishSchoolComponent>(TEXT("FishSchool"));
 	FishSchool->SetupAttachment(TankRoot);
@@ -2640,6 +2696,21 @@ void AAquariaTankActor::DrawLightAndAir()
 			TankFillLight->SetLightColor(Light->LightColor);
 		}
 	}
+	if (RoomLight)
+	{
+		// In front of the aquarium and above, shining at its front halfway between the floor and the rim.
+		const FAquariaTankGeometry& Geometry = Setup.Geometry;
+		const FBox Outer = Geometry.GetOuterBox();
+		const FVector Target(Outer.Min.X, 0.0, 0.5 * (Geometry.GetFloorZ() + Outer.Max.Z));
+		const FVector Source(Outer.Min.X - RoomLightAheadCm, 0.0, Outer.Max.Z + RoomLightAboveRimCm);
+		RoomLight->SetRelativeLocation(Source);
+		RoomLight->SetRelativeRotation((Target - Source).Rotation());
+		RoomLight->SetInnerConeAngle(RoomLightInnerConeDeg);
+		RoomLight->SetOuterConeAngle(RoomLightOuterConeDeg);
+		RoomLight->SetSourceRadius(RoomLightSourceRadiusCm);
+		// To the floor behind the stand, and a little more.
+		RoomLight->SetAttenuationRadius(static_cast<float>(FVector::Dist(Source, FVector(Outer.Max.X, Outer.Max.Y, Geometry.GetFloorZ())) + 100.0));
+	}
 	DrawnLightLevel = -1.0;
 }
 
@@ -3523,6 +3594,18 @@ void AAquariaTankActor::UpdateLayout()
 	const FBox Outer = Geometry.GetOuterBox();
 
 	SubstrateMesh->SetRelativeTransform(BoxTransform(Geometry.GetSubstrateBox()));
+	if (RoomWallMesh && RoomFloorMesh)
+	{
+		// The plane faces +Z; pitched up 90 degrees it faces the front (-X), its X up and its Y along the room.
+		const UAquariaTankFormatCatalog* Formats = Setup.TankFormatCatalog;
+		const double PlaceCm = AquariaRoom::GetSlotSpacingCm(Geometry, Formats ? Formats->GetWidestOuterWidthCm() : 0.0) + 2.0 * RoomBeyondPlaceCm;
+		const double WallX = Outer.Max.X + RoomWallBehindCm;
+		RoomWallMesh->SetRelativeTransform(FTransform(FRotator(90.0, 0.0, 0.0), FVector(WallX, 0.0, Geometry.GetFloorZ() + 0.5 * RoomWallHeightCm),
+			FVector(RoomWallHeightCm / MeshSizeCm, PlaceCm / MeshSizeCm, 1.0)));
+		const double FloorFrontX = Outer.Min.X - RoomFloorAheadCm;
+		RoomFloorMesh->SetRelativeTransform(FTransform(FQuat::Identity, FVector(0.5 * (WallX + FloorFrontX), 0.0, Geometry.GetFloorZ() + RoomFloorLiftCm),
+			FVector((WallX - FloorFrontX) / MeshSizeCm, PlaceCm / MeshSizeCm, 1.0)));
+	}
 	BackPanelMesh->SetRelativeTransform(BoxTransform(FBox(FVector(HalfDepth, Outer.Min.Y, Outer.Min.Z), FVector(HalfDepth + Glass, Outer.Max.Y, Height))));
 	LeftGlassMesh->SetRelativeTransform(BoxTransform(FBox(FVector(-HalfDepth, -HalfWidth - Glass, 0.0), FVector(HalfDepth, -HalfWidth, Height))));
 	RightGlassMesh->SetRelativeTransform(BoxTransform(FBox(FVector(-HalfDepth, HalfWidth, 0.0), FVector(HalfDepth, HalfWidth + Glass, Height))));
@@ -3609,6 +3692,8 @@ void AAquariaTankActor::ApplyRuntimeMaterials()
 
 	SetColor(FrameMesh, ShapeMaterial, FrameColor);
 	SetColor(StandMesh, ShapeMaterial, StandColor);
+	SetColor(RoomWallMesh, ShapeMaterial, RoomWallColor);
+	SetColor(RoomFloorMesh, ShapeMaterial, RoomFloorColor);
 
 	// The substrate's sand (M40): the shared tile, repeated TileCm to a tile.
 	UTexture2D* SandColors = nullptr;

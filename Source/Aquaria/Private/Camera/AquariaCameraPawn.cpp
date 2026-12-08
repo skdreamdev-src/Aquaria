@@ -171,9 +171,22 @@ void AAquariaCameraPawn::SetReducedMotion(bool bInReducedMotion)
 	OrbitCamera.SetInstant(bReducedMotion);
 }
 
+void AAquariaCameraPawn::ApplyRoomLights() const
+{
+	const AAquariaTankActor* Viewed = FocusedTank.Get();
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<AAquariaTankActor> It(World); It; ++It)
+		{
+			It->SetRoomLightOn(!Viewed || *It == Viewed);
+		}
+	}
+}
+
 void AAquariaCameraPawn::FocusOnTank(AAquariaTankActor* Tank)
 {
 	FocusedTank = Tank;
+	ApplyRoomLights();
 	FAquariaOrbitCameraScene Scene;
 	if (Tank)
 	{
@@ -240,6 +253,8 @@ void AAquariaCameraPawn::NoteDriftStopped(bool bWasDrifting)
 
 void AAquariaCameraPawn::HandleRoomChanged()
 {
+	// A tank bought or sold: only the viewed one's room light stays on.
+	ApplyRoomLights();
 	if (const AAquariaTankActor* Tank = FocusedTank.Get())
 	{
 		OrbitCamera.SetObstacles(MakeObstacles(*Tank));
