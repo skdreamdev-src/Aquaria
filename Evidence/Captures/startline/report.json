@@ -1,0 +1,90 @@
+{
+	"succeeded": true,
+	"written_utc": "2026-12-07T07:19:11.404Z",
+	"build": "Development",
+	"editor_binary": true,
+	"machine":
+	{
+		"cpu": "Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz",
+		"cores": 6,
+		"threads": 12,
+		"ram_gb": 64,
+		"gpu": "Intel(R) UHD Graphics 630",
+		"gpu_driver": "26.20.100.7642",
+		"rhi": "DirectX 11",
+		"feature_level": "SM5",
+		"integrated_gpu": true
+	},
+	"resolution": "1920x1080",
+	"anti_aliasing": "TAA (auto)",
+	"aquariums": 1,
+	"measure_seconds": 2,
+	"run_seconds": 7.0018617995083332,
+	"levels": [
+		{
+			"quality": 0,
+			"settled_after_seconds": 3.118793398141861,
+			"fps_mean": 53.085956842555007,
+			"limited_by": "GPU",
+			"frame_ms":
+			{
+				"count": 106,
+				"mean": 18.837373563141192,
+				"median": 15.492849051952362,
+				"p95": 29.540300369262695,
+				"p99": 30.261099338531494,
+				"max": 31.097400933504105
+			},
+			"game_thread_ms":
+			{
+				"count": 106,
+				"mean": 1.8814735828705553,
+				"median": 1.8233000040054321,
+				"p95": 2.4275000095367432,
+				"p99": 2.6665999889373779,
+				"max": 3.2781000137329102
+			},
+			"render_thread_ms":
+			{
+				"count": 106,
+				"mean": 9.5970094698779995,
+				"median": 9.5633502006530762,
+				"p95": 11.19279956817627,
+				"p99": 12.301799774169922,
+				"max": 12.374699592590332
+			},
+			"rhi_thread_ms":
+			{
+				"count": 106,
+				"mean": 5.7640084995413723,
+				"median": 5.6382501125335693,
+				"p95": 7.3464999198913574,
+				"p99": 8.918299674987793,
+				"max": 9.3091001510620117
+			},
+			"gpu_ms":
+			{
+				"count": 106,
+				"mean": 18.181299875367362,
+				"median": 18.190349578857422,
+				"p95": 18.746999740600586,
+				"p99": 19.043699264526367,
+				"max": 22.64940071105957
+			},
+			"renderer":
+			{
+				"r.ScreenPercentage": "50",
+				"r.AntiAliasingMethod": "2",
+				"r.DynamicGlobalIlluminationMethod": "0",
+				"r.ReflectionMethod": "2",
+				"r.Shadow.Virtual.Enable": "1",
+				"r.PostProcessAAQuality": "(none)",
+				"r.Lumen.DiffuseIndirect.Allow": "0"
+			}
+		}
+	],
+	"screenshots": [
+		"quality0_front.png"
+	],
+	"notes": []
+}

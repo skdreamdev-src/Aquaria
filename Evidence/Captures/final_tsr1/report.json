@@ -1,0 +1,276 @@
+{
+	"succeeded": true,
+	"written_utc": "2026-12-07T07:16:53.598Z",
+	"build": "Development",
+	"editor_binary": true,
+	"machine":
+	{
+		"cpu": "Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz",
+		"cores": 6,
+		"threads": 12,
+		"ram_gb": 64,
+		"gpu": "Intel(R) UHD Graphics 630",
+		"gpu_driver": "26.20.100.7642",
+		"rhi": "DirectX 11",
+		"feature_level": "SM5",
+		"integrated_gpu": true
+	},
+	"resolution": "1920x1080",
+	"anti_aliasing": "TSR",
+	"aquariums": 1,
+	"measure_seconds": 10,
+	"run_seconds": 64.173513103276491,
+	"levels": [
+		{
+			"quality": 0,
+			"settled_after_seconds": 3.2300317995250225,
+			"fps_mean": 14.804536406463299,
+			"limited_by": "GPU",
+			"frame_ms":
+			{
+				"count": 148,
+				"mean": 67.546863511607455,
+				"median": 65.98610058426857,
+				"p95": 128.88320162892342,
+				"p99": 129.68859821557999,
+				"max": 131.17600232362747
+			},
+			"game_thread_ms":
+			{
+				"count": 148,
+				"mean": 2.4296445975432523,
+				"median": 2.3776999711990356,
+				"p95": 3.5399999618530273,
+				"p99": 4.7927999496459961,
+				"max": 4.8850998878479004
+			},
+			"render_thread_ms":
+			{
+				"count": 148,
+				"mean": 10.121441918450433,
+				"median": 9.8629999160766602,
+				"p95": 12.665300369262695,
+				"p99": 14.559300422668457,
+				"max": 16.931499481201172
+			},
+			"rhi_thread_ms":
+			{
+				"count": 148,
+				"mean": 6.1457358083209472,
+				"median": 5.9401500225067139,
+				"p95": 8.8851003646850586,
+				"p99": 11.354100227355957,
+				"max": 13.534500122070312
+			},
+			"gpu_ms":
+			{
+				"count": 148,
+				"mean": 66.852668143607474,
+				"median": 66.498397827148438,
+				"p95": 69.197303771972656,
+				"p99": 71.828399658203125,
+				"max": 71.828399658203125
+			},
+			"renderer":
+			{
+				"r.ScreenPercentage": "50",
+				"r.AntiAliasingMethod": "4",
+				"r.DynamicGlobalIlluminationMethod": "0",
+				"r.ReflectionMethod": "2",
+				"r.Shadow.Virtual.Enable": "1",
+				"r.PostProcessAAQuality": "(none)",
+				"r.Lumen.DiffuseIndirect.Allow": "0"
+			}
+		},
+		{
+			"quality": 1,
+			"settled_after_seconds": 3.1714421026408672,
+			"fps_mean": 5.5262169268175336,
+			"limited_by": "GPU",
+			"frame_ms":
+			{
+				"count": 55,
+				"mean": 180.95561814579096,
+				"median": 185.39430201053619,
+				"p95": 366.26449972391129,
+				"p99": 387.38270103931427,
+				"max": 387.38270103931427
+			},
+			"game_thread_ms":
+			{
+				"count": 55,
+				"mean": 3.7923236218365757,
+				"median": 3.8610999584197998,
+				"p95": 6.6740999221801758,
+				"p99": 7.206200122833252,
+				"max": 7.206200122833252
+			},
+			"render_thread_ms":
+			{
+				"count": 55,
+				"mean": 14.21931261582808,
+				"median": 13.775099754333496,
+				"p95": 19.336399078369141,
+				"p99": 21.111900329589844,
+				"max": 21.111900329589844
+			},
+			"rhi_thread_ms":
+			{
+				"count": 55,
+				"mean": 9.7379090655933727,
+				"median": 9.0041999816894531,
+				"p95": 14.208100318908691,
+				"p99": 15.114100456237793,
+				"max": 15.114100456237793
+			},
+			"gpu_ms":
+			{
+				"count": 55,
+				"mean": 181.18055197975852,
+				"median": 177.30599975585938,
+				"p95": 206.81289672851562,
+				"p99": 208.44000244140625,
+				"max": 208.44000244140625
+			},
+			"renderer":
+			{
+				"r.ScreenPercentage": "71",
+				"r.AntiAliasingMethod": "4",
+				"r.DynamicGlobalIlluminationMethod": "0",
+				"r.ReflectionMethod": "2",
+				"r.Shadow.Virtual.Enable": "1",
+				"r.PostProcessAAQuality": "(none)",
+				"r.Lumen.DiffuseIndirect.Allow": "1"
+			}
+		},
+		{
+			"quality": 2,
+			"settled_after_seconds": 3.1351603977382183,
+			"fps_mean": 3.5405327616207813,
+			"limited_by": "GPU",
+			"frame_ms":
+			{
+				"count": 35,
+				"mean": 282.44336864777972,
+				"median": 282.78769925236702,
+				"p95": 290.33400118350983,
+				"p99": 291.61179810762405,
+				"max": 291.61179810762405
+			},
+			"game_thread_ms":
+			{
+				"count": 35,
+				"mean": 4.7135857309613911,
+				"median": 4.5272002220153809,
+				"p95": 6.1363000869750977,
+				"p99": 6.1420001983642578,
+				"max": 6.1420001983642578
+			},
+			"render_thread_ms":
+			{
+				"count": 35,
+				"mean": 18.981145777021137,
+				"median": 19.022899627685547,
+				"p95": 21.974100112915039,
+				"p99": 26.275800704956055,
+				"max": 26.275800704956055
+			},
+			"rhi_thread_ms":
+			{
+				"count": 35,
+				"mean": 13.921957043239049,
+				"median": 13.652899742126465,
+				"p95": 16.637399673461914,
+				"p99": 16.88909912109375,
+				"max": 16.88909912109375
+			},
+			"gpu_ms":
+			{
+				"count": 35,
+				"mean": 282.29192330496653,
+				"median": 282.35171508789062,
+				"p95": 287.4088134765625,
+				"p99": 292.04660034179688,
+				"max": 292.04660034179688
+			},
+			"renderer":
+			{
+				"r.ScreenPercentage": "87",
+				"r.AntiAliasingMethod": "4",
+				"r.DynamicGlobalIlluminationMethod": "0",
+				"r.ReflectionMethod": "2",
+				"r.Shadow.Virtual.Enable": "1",
+				"r.PostProcessAAQuality": "(none)",
+				"r.Lumen.DiffuseIndirect.Allow": "1"
+			}
+		},
+		{
+			"quality": 3,
+			"settled_after_seconds": 3.1985388994216919,
+			"fps_mean": 2.5286184477562603,
+			"limited_by": "GPU",
+			"frame_ms":
+			{
+				"count": 25,
+				"mean": 395.47287210822105,
+				"median": 399.87879991531372,
+				"p95": 787.73249685764313,
+				"p99": 793.00139844417572,
+				"max": 793.00139844417572
+			},
+			"game_thread_ms":
+			{
+				"count": 25,
+				"mean": 5.3447800159454344,
+				"median": 5.7086000442504883,
+				"p95": 7.3487000465393066,
+				"p99": 8.1471996307373047,
+				"max": 8.1471996307373047
+			},
+			"render_thread_ms":
+			{
+				"count": 25,
+				"mean": 20.688275985717773,
+				"median": 19.604799270629883,
+				"p95": 29.067600250244141,
+				"p99": 37.650699615478516,
+				"max": 37.650699615478516
+			},
+			"rhi_thread_ms":
+			{
+				"count": 25,
+				"mean": 13.530664024353028,
+				"median": 13.027899742126465,
+				"p95": 17.864999771118164,
+				"p99": 27.053300857543945,
+				"max": 27.053300857543945
+			},
+			"gpu_ms":
+			{
+				"count": 25,
+				"mean": 394.58859619140622,
+				"median": 391.348388671875,
+				"p95": 410.81790161132812,
+				"p99": 412.56210327148438,
+				"max": 412.56210327148438
+			},
+			"renderer":
+			{
+				"r.ScreenPercentage": "100",
+				"r.AntiAliasingMethod": "4",
+				"r.DynamicGlobalIlluminationMethod": "0",
+				"r.ReflectionMethod": "2",
+				"r.Shadow.Virtual.Enable": "1",
+				"r.PostProcessAAQuality": "(none)",
+				"r.Lumen.DiffuseIndirect.Allow": "1"
+			}
+		}
+	],
+	"screenshots": [
+		"quality0_front.png",
+		"quality1_front.png",
+		"quality2_front.png",
+		"quality3_front.png"
+	],
+	"notes": []
+}

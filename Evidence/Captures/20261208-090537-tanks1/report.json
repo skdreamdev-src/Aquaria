@@ -1,0 +1,98 @@
+{
+	"succeeded": true,
+	"written_utc": "2026-12-08T17:06:20.393Z",
+	"build": "Development",
+	"editor_binary": true,
+	"machine":
+	{
+		"cpu": "Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz",
+		"cores": 6,
+		"threads": 12,
+		"ram_gb": 64,
+		"gpu": "Intel(R) UHD Graphics 630",
+		"gpu_driver": "26.20.100.7642",
+		"rhi": "DirectX 11",
+		"feature_level": "SM5",
+		"integrated_gpu": true
+	},
+	"resolution": "1920x1080",
+	"anti_aliasing": "FXAA (auto)",
+	"aquariums": 1,
+	"measure_seconds": 8,
+	"simulation_speed": 0,
+	"air_pumps_running": false,
+	"run_seconds": 28.268959503620863,
+	"levels": [
+		{
+			"quality": 3,
+			"settled_after_seconds": 3.4921766966581345,
+			"simulated_game_seconds": 0,
+			"fish_alive": 20,
+			"fps_mean": 11.289348745088249,
+			"limited_by": "GPU",
+			"frame_ms":
+			{
+				"count": 90,
+				"mean": 88.579068871008019,
+				"median": 88.359449058771133,
+				"p95": 95.30320018529892,
+				"p99": 98.606497049331665,
+				"max": 98.606497049331665
+			},
+			"game_thread_ms":
+			{
+				"count": 90,
+				"mean": 2.888624432351854,
+				"median": 2.7679499387741089,
+				"p95": 3.7046000957489014,
+				"p99": 4.350100040435791,
+				"max": 4.350100040435791
+			},
+			"render_thread_ms":
+			{
+				"count": 90,
+				"mean": 18.300001165601941,
+				"median": 18.025449752807617,
+				"p95": 21.221700668334961,
+				"p99": 22.110799789428711,
+				"max": 22.110799789428711
+			},
+			"rhi_thread_ms":
+			{
+				"count": 90,
+				"mean": 14.065547794765896,
+				"median": 14.06980037689209,
+				"p95": 16.631900787353516,
+				"p99": 20.502399444580078,
+				"max": 20.502399444580078
+			},
+			"gpu_ms":
+			{
+				"count": 90,
+				"mean": 88.612206268310544,
+				"median": 88.488147735595703,
+				"p95": 90.382797241210938,
+				"p99": 92.081703186035156,
+				"max": 92.081703186035156
+			},
+			"renderer":
+			{
+				"r.ScreenPercentage": "100",
+				"r.AntiAliasingMethod": "1",
+				"r.DynamicGlobalIlluminationMethod": "0",
+				"r.ReflectionMethod": "2",
+				"r.Shadow.Virtual.Enable": "1",
+				"r.PostProcessAAQuality": "(none)",
+				"r.Lumen.DiffuseIndirect.Allow": "1"
+			}
+		}
+	],
+	"screenshots": [
+		"quality3_front.png",
+		"view_front.png",
+		"view_top.png",
+		"view_left.png",
+		"view_right.png"
+	],
+	"notes": []
+}
