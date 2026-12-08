@@ -103,6 +103,20 @@ namespace AquariaTankActorImpl
 		return FTransform(FQuat::Identity, Box.GetCenter(), Box.GetSize() / MeshSizeCm);
 	}
 
+	/** The items one scape component draws: a definition's, in one art mesh (or in its shape when Art is null). */
+	struct FScapePartKey
+	{
+		const UAquariaScapeItemDefinition* Definition = nullptr;
+		UStaticMesh* Art = nullptr;
+		int32 Variant = 0;
+
+		bool operator==(const FScapePartKey& Other) const { return Definition == Other.Definition && Art == Other.Art && Variant == Other.Variant; }
+		friend uint32 GetTypeHash(const FScapePartKey& Key)
+		{
+			return HashCombine(HashCombine(::GetTypeHash(Key.Definition), ::GetTypeHash(Key.Art)), ::GetTypeHash(Key.Variant));
+		}
+	};
+
 	void ConfigurePrimitive(UPrimitiveComponent* Component)
 	{
 		Component->SetMobility(EComponentMobility::Movable);
@@ -2937,22 +2951,73 @@ UStaticMesh* AAquariaTankActor::GetShapeMesh(EAquariaScapeShape Shape) const
 	}
 }
 
-UInstancedStaticMeshComponent* AAquariaTankActor::FindOrAddScapeItemMesh(const UAquariaScapeItemDefinition& Definition)
+UStaticMesh* AAquariaTankActor::GetScapeArtMesh(const UAquariaScapeItemDefinition& Definition, const FGuid& ItemId, int32& OutVariant) const
+{
+	// Every item without its art is drawn by the definition's one placeholder component, whatever
+	// variant its id picks, so a missing mesh reports no variant.
+	OutVariant = INDEX_NONE;
+	const int32 Variant = AquariaScapePlacement::GetMeshVariant(ItemId, Definition.Meshes.Num());
+	if (!Definition.Meshes.IsValidIndex(Variant))
+	{
+		return nullptr;
+	}
+	const TSoftObjectPtr<UStaticMesh>& Art = Definition.Meshes[Variant];
+	UStaticMesh* Mesh = Art.Get();
+	if (!Mesh && !MissingArt.Contains(Art.ToSoftObjectPath()))
+	{
+		Mesh = Art.LoadSynchronous();
+		if (!Mesh)
+		{
+			MissingArt.Add(Art.ToSoftObjectPath());
+			UE_LOG(LogAquaria, Warning, TEXT("%s: %s's mesh %s could not be loaded; its placeholder shape is drawn."), *GetName(), *Definition.ItemId.ToString(), *Art.ToString());
+		}
+	}
+	if (Mesh)
+	{
+		OutVariant = Variant;
+	}
+	return Mesh;
+}
+
+FName AAquariaTankActor::GetScapePartName(FName ItemId, int32 ArtVariant)
+{
+	return ArtVariant == INDEX_NONE ? ItemId : FName(*FString::Printf(TEXT("%s#%d"), *ItemId.ToString(), ArtVariant));
+}
+
+UStaticMesh* AAquariaTankActor::GetItemMesh(const UAquariaScapeItemDefinition& Definition, const FGuid& ItemId) const
+{
+	int32 Variant = 0;
+	UStaticMesh* Art = GetScapeArtMesh(Definition, ItemId, Variant);
+	return Art ? Art : GetShapeMesh(Definition.Shape);
+}
+
+UInstancedStaticMeshComponent* AAquariaTankActor::FindOrAddScapeItemMesh(const UAquariaScapeItemDefinition& Definition, UStaticMesh* ArtMesh, int32 Variant)
 {
 	using namespace AquariaTankActorImpl;
 
-	if (const TObjectPtr<UInstancedStaticMeshComponent>* Found = ScapeItemMeshes.Find(Definition.ItemId))
+	const FName Key = GetScapePartName(Definition.ItemId, ArtMesh ? Variant : INDEX_NONE);
+	if (const TObjectPtr<UInstancedStaticMeshComponent>* Found = ScapeItemMeshes.Find(Key))
 	{
 		return *Found;
 	}
 	UInstancedStaticMeshComponent* Component = NewObject<UInstancedStaticMeshComponent>(this, MakeUniqueObjectName(this, UInstancedStaticMeshComponent::StaticClass(), TEXT("ScapeItems")), RF_Transient);
 	Component->SetupAttachment(TankRoot);
-	Component->SetStaticMesh(GetShapeMesh(Definition.Shape));
-	Component->SetMaterial(0, ShapeMaterial);
-	ConfigurePrimitive(Component);
-	Component->RegisterComponent();
-	SetColor(Component, ShapeMaterial, Definition.Color);
-	ScapeItemMeshes.Add(Definition.ItemId, Component);
+	if (ArtMesh)
+	{
+		// The art mesh draws with its own material (vertex colours: ImportArt.py).
+		Component->SetStaticMesh(ArtMesh);
+		ConfigurePrimitive(Component);
+		Component->RegisterComponent();
+	}
+	else
+	{
+		Component->SetStaticMesh(GetShapeMesh(Definition.Shape));
+		Component->SetMaterial(0, ShapeMaterial);
+		ConfigurePrimitive(Component);
+		Component->RegisterComponent();
+		SetColor(Component, ShapeMaterial, Definition.Color);
+	}
+	ScapeItemMeshes.Add(Key, Component);
 	return Component;
 }
 
@@ -3005,7 +3070,7 @@ void AAquariaTankActor::ShowScapeGhost(const FAquariaScapeItemState& Ghost, bool
 		HideScapeGhost();
 		return;
 	}
-	Marker->SetStaticMesh(GetShapeMesh(Definition->Shape));
+	Marker->SetStaticMesh(GetItemMesh(*Definition, Ghost.ItemId));
 	Marker->SetRelativeTransform(AquariaScapePlacement::GetShapeTransform(*Definition, Ghost));
 	const uint8 Look = bValid ? 1 : 2;
 	if (GhostLook != Look)
@@ -3058,7 +3123,7 @@ void AAquariaTankActor::UpdateSelectionMarker()
 	}
 	FTransform Transform = AquariaScapePlacement::GetShapeTransform(*Definition, *Item);
 	Transform.SetScale3D(Transform.GetScale3D() * SelectionMarkerScale);
-	Marker->SetStaticMesh(GetShapeMesh(Definition->Shape));
+	Marker->SetStaticMesh(GetItemMesh(*Definition, Item->ItemId));
 	Marker->SetRelativeTransform(Transform);
 	// Coloured once: a new material instance on every selection would only make garbage.
 	if (!Cast<UMaterialInstanceDynamic>(Marker->GetMaterial(0)))
@@ -3107,7 +3172,7 @@ void AAquariaTankActor::DrawScapeItems()
 	const FAquariaTankState* State = GetSimulationState();
 	const bool bLive = State && !State->bScapeFromSetup;
 	DrawnHeightFactors.Reset();
-	TMap<const UAquariaScapeItemDefinition*, TArray<FTransform>> Parts;
+	TMap<FScapePartKey, TArray<FTransform>> Parts;
 	int32 Unknown = 0;
 	for (const FAquariaScapeItemState& Item : GetScapeItems())
 	{
@@ -3130,7 +3195,10 @@ void AAquariaTankActor::DrawScapeItems()
 			{
 				DrawnHeightFactors.Add(Item.ItemId, HeightFactor);
 			}
-			Parts.FindOrAdd(Definition).Add(AquariaScapePlacement::GetShapeTransform(*Definition, Item, HeightFactor));
+			FScapePartKey Key;
+			Key.Definition = Definition;
+			Key.Art = GetScapeArtMesh(*Definition, Item.ItemId, Key.Variant);
+			Parts.FindOrAdd(Key).Add(AquariaScapePlacement::GetShapeTransform(*Definition, Item, HeightFactor));
 		}
 		else
 		{
@@ -3141,9 +3209,9 @@ void AAquariaTankActor::DrawScapeItems()
 	{
 		SetInstances(Pair.Value, {});
 	}
-	for (const TPair<const UAquariaScapeItemDefinition*, TArray<FTransform>>& Pair : Parts)
+	for (const TPair<FScapePartKey, TArray<FTransform>>& Pair : Parts)
 	{
-		SetInstances(FindOrAddScapeItemMesh(*Pair.Key), Pair.Value);
+		SetInstances(FindOrAddScapeItemMesh(*Pair.Key.Definition, Pair.Key.Art, Pair.Key.Variant), Pair.Value);
 	}
 
 	// A loaded save can hold items this tank's catalog lacks: the warning describes the aquascape

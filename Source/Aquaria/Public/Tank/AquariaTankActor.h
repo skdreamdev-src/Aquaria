@@ -387,8 +387,16 @@ public:
 	 */
 	double GetDrawnHeightFactor(const FGuid& ItemId) const;
 
-	/** The runtime meshes of the aquascape, one per item definition shown (tests, diagnostics). */
+	/** The runtime meshes of the aquascape, one per art mesh or placeholder definition shown (tests, diagnostics). */
 	const TMap<FName, TObjectPtr<UInstancedStaticMeshComponent>>& GetScapeItemMeshes() const { return ScapeItemMeshes; }
+
+	/**
+	 * The key in GetScapeItemMeshes of the component drawing a definition's items: the item id for
+	 * its placeholder shape (ArtVariant INDEX_NONE), "<id>#<variant>" for one of its art meshes.
+	 * Text rather than an FName number, so ids that end in digits (scape.seiryu_45, scape.seiryu_60)
+	 * never share a key.
+	 */
+	static FName GetScapePartName(FName ItemId, int32 ArtVariant = INDEX_NONE);
 
 	/** The heater's drawn parts (tube, head and cable), one instance per part. */
 	const UInstancedStaticMeshComponent* GetHeaterPartsMesh() const { return HeaterPartsMesh; }
@@ -567,12 +575,21 @@ private:
 	void DrawScapeItems();
 	/** The drawn height factor of an item of the live state (1 without a growing plant). */
 	double ComputeHeightFactor(const FAquariaTankState* State, const UAquariaScapeItemDefinition& Definition, const FAquariaScapeItemState& Item) const;
-	UInstancedStaticMeshComponent* FindOrAddScapeItemMesh(const UAquariaScapeItemDefinition& Definition);
+	/** The component drawing a definition's items: in ArtMesh (its variant Variant), or in the placeholder shape when ArtMesh is null (Variant is then ignored). */
+	UInstancedStaticMeshComponent* FindOrAddScapeItemMesh(const UAquariaScapeItemDefinition& Definition, UStaticMesh* ArtMesh, int32 Variant);
 	/** Makes a construction marker mesh on first use (null outside game worlds). */
 	UStaticMeshComponent* FindOrAddScapeMarker(TObjectPtr<UStaticMeshComponent>& Marker, const TCHAR* Name);
 	/** Draws the selection marker around the selected item, or hides it. */
 	void UpdateSelectionMarker();
 	UStaticMesh* GetShapeMesh(EAquariaScapeShape Shape) const;
+	/**
+	 * The art mesh an item with this id shows (M37), loaded on first use, with its variant; null,
+	 * with OutVariant INDEX_NONE, when the definition has none or it cannot be loaded (warned once
+	 * per mesh: the shape is drawn, for every variant alike).
+	 */
+	UStaticMesh* GetScapeArtMesh(const UAquariaScapeItemDefinition& Definition, const FGuid& ItemId, int32& OutVariant) const;
+	/** What draws an item: its art mesh, else its placeholder shape. */
+	UStaticMesh* GetItemMesh(const UAquariaScapeItemDefinition& Definition, const FGuid& ItemId) const;
 	/** UndoScape (bUndo) or RedoScape. */
 	bool StepScapeHistory(bool bUndo);
 	/** (Re)starts the visible fish from the live state's fish. */
@@ -651,9 +668,20 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UInstancedStaticMeshComponent> ScapeConePreview;
 
-	/** The live aquascape, one component per item definition (its colour), made at play time. */
+	/**
+	 * The live aquascape, made at play time: one component per art mesh shown (keyed
+	 * "scape.river_stone#1" for that item's second mesh), and one per item definition drawn as its
+	 * placeholder shape, in its colour (keyed by the id). GetScapePartName makes the keys.
+	 */
 	UPROPERTY(Transient)
 	TMap<FName, TObjectPtr<UInstancedStaticMeshComponent>> ScapeItemMeshes;
+
+	/**
+	 * Art meshes that could not be loaded: warned about once each, and not tried again (a load
+	 * that fails looks for the package on disk each time, and the aquascape is redrawn on every
+	 * edit). The placeholder shape is drawn instead.
+	 */
+	mutable TSet<FSoftObjectPath> MissingArt;
 
 	/** Construction mode's ghost and selection marker, made at play time when first needed. */
 	UPROPERTY(Transient)

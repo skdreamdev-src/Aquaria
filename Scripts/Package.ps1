@@ -24,8 +24,8 @@
     ProjectVersion, CompanyName, CopyrightNotice).
 
     Then it checks the package: UAT's exit code, the game's executable, that the content the game
-    loads by path rather than by reference is in it (the effect materials in /Game/Aquaria/Effects,
-    which Config\DefaultGame.ini cooks always), that the player guide is beside the game, the same
+    loads by path or soft reference is in it (the effect materials in /Game/Aquaria/Effects and the
+    art in /Game/Aquaria/Art, which Config\DefaultGame.ini cooks always), that the player guide is beside the game, the same
     file as Docs\PLAYER_GUIDE.md, that both executables carry the project's name, version, company,
     copyright and every image of its icon, that the runtime's installer is in it, and that a
     Shipping package holds no .pdb. It exits 1 if any check fails.
@@ -142,19 +142,16 @@ $gameExe = Join-Path $package 'Aquaria.exe'
 if (-not (Test-Path -LiteralPath $gameExe)) {
     $problems += "no game at $gameExe"
 }
-# The effect materials are loaded by path (soft references), so only DirectoriesToAlwaysCook cooks
-# them. The cook writes to the engine's store (Zen), not to loose files: the staged manifest lists
-# what went into the package.
+# The effect materials and the art (M37) are loaded by path or soft reference, so
+# DirectoriesToAlwaysCook cooks them. The cook writes to the engine's store (Zen), not to loose
+# files: the staged manifest lists what went into the package.
 $manifest = Join-Path $package 'Manifest_UFSFiles_Win64.txt'
 if (-not (Test-Path -LiteralPath $manifest)) {
     $problems += "no staged manifest at $manifest"
 }
 else {
-    $staged = Get-Content -LiteralPath $manifest
-    foreach ($asset in @('M_AquariaCaustics', 'M_AquariaGlass')) {
-        if (-not ($staged | Select-String -SimpleMatch -Quiet "Aquaria/Content/Aquaria/Effects/$asset.uasset")) {
-            $problems += "$asset is not in the package (Manifest_UFSFiles_Win64.txt)"
-        }
+    foreach ($asset in Get-MissingCookedAssets -Root $root -Package $package) {
+        $problems += "$asset is not in the package (Manifest_UFSFiles_Win64.txt)"
     }
 }
 # The player guide (M35) beside the game, where its Help panel looks for it (FPaths::RootDir) and
@@ -233,5 +230,5 @@ $record = [ordered]@{
 }
 $record | ConvertTo-Json | Set-Content -LiteralPath $recordPath -Encoding UTF8
 $from = if ($source.Commit) { $source.Commit.Substring(0, 7) + $(if ($source.Dirty) { ' with uncommitted changes' } else { '' }) } else { "an unknown commit ($($source.Error))" }
-Write-Host ("OK: {0} {1} {2} package in {3} ({4:N0} MB), from {5}; the effect materials, the player guide and the runtime installer are in it, and both executables carry the version and icon{6}. Recorded in {7}." -f $identity.ProjectName, $identity.ProjectVersion, $Configuration, $package, $size, $from, $kept, $recordPath)
+Write-Host ("OK: {0} {1} {2} package in {3} ({4:N0} MB), from {5}; the effect materials, the art, the player guide and the runtime installer are in it, and both executables carry the version and icon{6}. Recorded in {7}." -f $identity.ProjectName, $identity.ProjectVersion, $Configuration, $package, $size, $from, $kept, $recordPath)
 exit 0

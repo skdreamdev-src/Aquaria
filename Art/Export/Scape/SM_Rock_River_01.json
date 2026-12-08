@@ -1,0 +1,21 @@
+{
+  "name": "SM_Rock_River_01",
+  "shape": "rounded",
+  "generator_version": 1,
+  "geometry_sha256": "ed55494285d148295ff73718769befd14b5493fb32d196f76ba368cb1d5907cd",
+  "vertices": 2562,
+  "triangles": 5120,
+  "item_bounds_cm": {
+    "min": [
+      -49.553,
+      -37.575,
+      -37.508
+    ],
+    "max": [
+      48.727,
+      38.067,
+      37.131
+    ]
+  },
+  "item": "scape.river_stone"
+}

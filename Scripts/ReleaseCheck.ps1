@@ -10,7 +10,7 @@
       - both executables (the starter Aquaria.exe and the game's own) carry the project's name,
         version, company and copyright, and every image of Build\Windows\Application.ico;
       - the player guide beside the game is Docs\PLAYER_GUIDE.md, byte for byte; the Visual C++
-        runtime's installer and the effect materials are in it;
+        runtime's installer, the effect materials and the art are in it;
       - Shipping: no .pdb in the package, and its symbols kept beside it (Symbols);
       - it runs (Scripts\SmokeTest.ps1, 60 s; -SkipSmokeTest leaves this out). The Development
         game's log must give the version and find the guide beside the game. A Shipping game
@@ -116,9 +116,8 @@ foreach ($configuration in $packages.Keys) {
     $guideOk = (Test-Path -LiteralPath $guide) -and (Get-FileHash -LiteralPath $guide).Hash -eq (Get-FileHash -LiteralPath $guideSource).Hash
     Add-Result $scope 'the player guide is Docs\PLAYER_GUIDE.md' $guideOk $guide
     Add-Result $scope 'the Visual C++ runtime installer is in it' (Test-Path -LiteralPath (Join-Path $package 'Engine\Extras\Redist\en-us\vc_redist.x64.exe'))
-    $manifest = Join-Path $package 'Manifest_UFSFiles_Win64.txt'
-    $effects = (Test-Path -LiteralPath $manifest) -and @('M_AquariaCaustics', 'M_AquariaGlass' | Where-Object { -not (Select-String -LiteralPath $manifest -SimpleMatch -Quiet "Aquaria/Content/Aquaria/Effects/$_.uasset") }).Count -eq 0
-    Add-Result $scope 'the effect materials are in it' $effects
+    $missing = @(Get-MissingCookedAssets -Root $root -Package $package)
+    Add-Result $scope 'the effect materials and the art are in it' ($missing.Count -eq 0) $(if ($missing.Count) { "missing $($missing.Count), such as $($missing[0])" } else { "$(@(Get-AquariaCookedAssets -Root $root).Count) assets" })
 
     if ($configuration -eq 'Shipping') {
         $pdbs = @(Get-ChildItem -LiteralPath $package -Recurse -File -Filter '*.pdb' -ErrorAction SilentlyContinue)

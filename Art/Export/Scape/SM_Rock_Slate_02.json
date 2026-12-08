@@ -1,0 +1,21 @@
+{
+  "name": "SM_Rock_Slate_02",
+  "shape": "block",
+  "generator_version": 1,
+  "geometry_sha256": "afe9fa1a38726295e02b21abe7a11517e78ce51e5abe3f37b8137d8ac0993cfc",
+  "vertices": 6146,
+  "triangles": 12288,
+  "item_bounds_cm": {
+    "min": [
+      -47.167,
+      -46.943,
+      -50.0
+    ],
+    "max": [
+      46.675,
+      46.327,
+      46.316
+    ]
+  },
+  "item": "scape.slate_slab"
+}

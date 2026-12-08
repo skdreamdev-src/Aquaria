@@ -4,6 +4,68 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-07 — M37: The art pipeline and the hardscape's art
+
+The art pass began (approved 2026-12-07): M37 the pipeline and the hardscape, then plants (M38), fish (M39) and the tank's setting (M40). Blender 5.3 is installed on this machine (`C:\Program Files\Blender Foundation\Blender 5.3`).
+
+### Decisions
+- **The art is generated, not modelled or bought.** Each mesh is built from a seed by a Python script run in Blender (`Scripts/Art/Blender`), like the icon (M36). So all of it is original, can be reviewed as code, and can be made again exactly. The scripts are the source; the `.blend` a generator saves (`Saved/Art`) is for looking at.
+- **The art takes the placeholder shapes' place, inside them.** Each mesh is made in its shape's 100 cm box and inside its envelope (sphere, upright or lying cylinder, cone, box), and the game sizes it as it sized the shape (`GetShapeTransform`). The fish's obstacles, picking, the placement rules and saves use the shape, so none of them changes, and the save version stays 16.
+- **Colour per vertex, no textures yet.** The albedo is in the vertex colour and the roughness in its alpha (0.25–0.95), read by one material, `M_AquariaScape`. This keeps the meshes small and the material cheap on this machine's integrated chip; textures can come later on the projected UVs the meshes carry.
+- **Several meshes per item, chosen by the item's id** (`AquariaScapePlacement::GetMeshVariant`, FNV-1a of the id), so placed stones are not clones, an item keeps its look through saves, and the construction ghost shows the look the item will have.
+- **No Nanite, no collision, one level of detail.** The meshes are small and few (at most 20,480 triangles), drawn instanced; the game picks items and steers fish by their shapes.
+- **A missing mesh draws the placeholder.** A package or a clone without the art still shows every item, as its shape, with one warning per mesh.
+- **The art is always cooked** (`/Game/Aquaria/Art` in `DirectoriesToAlwaysCook`): the items reach their meshes by soft reference. `Package.ps1` and `ReleaseCheck.ps1` check that every mesh in `Art/Export` is in the package.
+
+### Completed work
+- `Scripts/Art/Blender/aquaria_art.py`: the shared conventions and helpers (axes, the shapes' envelopes, noise, a mesh builder with vertex colour and UVs, an outward-facing check, the recorded FBX export settings, an export that leaves an unchanged mesh's files as they are).
+- `Scripts/Art/Blender/MakeScape.py`: three river stones, three lava rocks, two slate slabs and two driftwood branches (`ART_AND_ASSET_PIPELINE.md` §9 has the table).
+- `Scripts/RunBlender.ps1`: runs a generator headless with Blender's factory settings; `-Only`, `-Out`, `-Blend`.
+- `Scripts/Editor/ImportArt.py`: builds `M_AquariaScape` and imports the meshes, then sets each one up and checks it.
+- `UAquariaScapeItemDefinition::Meshes`; `Data/scape_items.json` names each hardscape item's meshes (plants none yet), and `ImportContent.py` sets them.
+- `AAquariaTankActor` draws each item's art mesh, one instanced component per definition and variant (`GetScapePartName`), and its ghost and selection marker show it.
+- Tests: `Aquaria.Art.ScapeMeshes`, `Aquaria.World.ScapeArt`, `Aquaria.Scape.MeshVariant`, and the meshes in `Aquaria.Content.ImportedAssetsMatchJson`.
+- Docs: `ART_AND_ASSET_PIPELINE.md` (§5 and §6 status, new §9), `TECHNICAL_ARCHITECTURE.md`, `RELEASE_CHECKLIST.md` (*The aquascape's art*), `CLAUDE.md`.
+
+### Findings on the way
+- **Axes and scale, checked before any batch export.** An asymmetric test box (in Blender X −0.1..0.6 m, Y −0.2..0.4, Z −0.3..0.5, each face its own colour) was exported with these settings and imported: 1 Blender metre is 100 cm, Blender +X is Unreal +X, +Y is −Y, and Z is up. `aquaria_art.py` maps item space to Blender by this.
+- **This engine's import ignored the task's settings.** Nanite came out on and a convex collision hull was made, whatever the import task asked. `ImportArt.py` sets every mesh up after the import and checks it (the review found the hull: `get_simple_collision_count` leaves convex hulls out).
+- **Vertex colours reach the shader sRGB-encoded.** The engine's sources show it: the FBX reader decodes the bytes, the mesh build encodes them again, and the vertex factory does not decode them. The first captures drew the stones washed out; the material now decodes them (a power of 2.2).
+- **A tube built inside out drew as a flat, striped ribbon.** The driftwood looked like a flat band in the first captures. Its faces pointed inward. The tube builder now orients its faces, and every generator checks a mesh's signed volume is positive before export.
+- **Smoother shapes needed more vertices.** The first river stones (642 vertices) showed facets; they have 2,562, the lava rocks 10,242.
+
+### Verification
+- Builds: the editor and the game targets.
+- Tests: 319 of 319 on the final code, with the 3 new ones. (The run before the review's fixes passed too; one test there carried the engine's network check timing out, `LogHttp`, as in M26.)
+- Each step of the pipeline run twice: the second changed no file (`MakeScape.py`: 10 unchanged; `ImportArt.py`: 0 imported, 10 unchanged). A record changed by hand was rewritten alone, its FBX untouched.
+- Captures (`Scripts/Capture.ps1 -Quality 3`, 1920 × 1080, this machine's Intel UHD Graphics 630; made before the review's fixes, which changed no geometry): 14.5–14.9 FPS at Epic, as before the art (M28: 15). The stones read as warm brown and grey stone, the slate as dark layers, the driftwood as a round, brown, grooved branch.
+- The Development package: `Package.ps1 -Configuration Development -Clean`, 1,036 MB (M36: 1,030 MB) in 2.4 min. Its check found the art in it.
+- Smoke test: 60 s, no crash report, and no missing-mesh warning in the game's log.
+- Soak, 15 minutes (`Saved/Soak/m37-15min`): OK. A missing mesh would have logged a warning and failed it.
+  - 900 s, game days 0 to 225, four aquariums kept as a careful player would.
+  - Fish went from 20 to 50, and none died. 8 saves and loads, none with a problem.
+  - Committed memory 439.2 → 439.9 MB (second quarter to last); objects 35,815 → 35,815; handles 666 → 664; threads 38 → 37.
+  - No warning, error or state problem. 59.9–60.0 FPS.
+
+### Review
+One read-only review. Fixed:
+- **Items vanished when several of an item's meshes were missing.** Each missing variant was grouped apart but drawn by the same placeholder component, so each group cleared the one before. A missing mesh now has no variant. `Aquaria.World.ScapeArt` places stones picking two missing meshes and checks all three are drawn.
+- **Two ids differing only in their closing number could share a component** (`FName(Id, Variant + 1)` replaces an id's number). Components are now keyed by text, `<id>#<variant>`.
+- **A failed reimport could be reported as done.** `ImportArt.py` took whatever mesh was at the path and stamped the new hash on it. It now requires the mesh to be one the import made.
+- **The "unchanged" check missed changes to normals and records.** The hash now covers the sharp edges and faces and the export settings, and a record whose fields changed is rewritten.
+- The convex collision hull above; `__pycache__` ignored; `ImportArt.py`'s bounds allowance matched to the generators' (0.25 cm); the test now checks the normals and lightmap UVs too; a wrong comment fixed.
+- Found on the way: `RunBlender.ps1 -Arguments '--only','<name>'` reached the script as one string under `powershell -File`. It takes `-Only`, `-Out` and `-Blend` now.
+
+### Known issues
+- **Dark dots along the edges of shadows on the stones.** They showed on the placeholders too: the shadows or the caustics decal. For the lighting work (M40).
+- **The driftwood's side branches are short:** the item is 6 cm thick, and the branches stay inside its cylinder.
+- **The editor's preview** of a tank's starting aquascape still draws the placeholder shapes; game worlds draw the art.
+- **The C++ test cannot catch a mirrored mesh:** every envelope is symmetric. The axis check above covers the mapping.
+- **Not looked at on a screen** beyond the captures: `RELEASE_CHECKLIST.md`, *The aquascape's art*.
+- **Open items from before:** as in M36 (2).
+
+---
+
 ## 2026-12-07 — M36 (2): Release check of AQUARIA 0.9.0
 
 The release procedure (`RELEASE_CHECKLIST.md`) run on version 0.9.0, commit `e6c6f0e` (M36), with no uncommitted changes or untracked files. Machine: Intel Core i7-8700 (6 cores), 64 GB, Intel UHD Graphics 630 (DirectX 11, driver 26.20.100.7642), Windows 11 Pro 10.0.26200.

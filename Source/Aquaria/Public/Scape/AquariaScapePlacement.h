@@ -144,6 +144,13 @@ namespace AquariaScapePlacement
 	 */
 	AQUARIA_API FTransform GetShapeTransform(const UAquariaScapeItemDefinition& Definition, const FAquariaScapeItemState& Item, double HeightFactor = 1.0);
 
+	/**
+	 * Which of Count art meshes an item shows (M37): the same for its id every time, on every
+	 * machine (an FNV-1a hash of the id's four parts), so an item keeps its look through saves and
+	 * the construction ghost shows the look the item will have. 0 when Count is 1 or less.
+	 */
+	AQUARIA_API int32 GetMeshVariant(const FGuid& ItemId, int32 Count);
+
 	/** Steps a plant's drawn height changes by, so growth redraws the aquascape rarely. */
 	inline constexpr double GrowthHeightStep = 0.02;
 

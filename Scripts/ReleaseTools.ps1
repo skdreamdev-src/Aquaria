@@ -20,6 +20,38 @@ function Get-AquariaIdentity {
     [pscustomobject]$identity
 }
 
+# What a package's cooked manifest must list (Manifest_UFSFiles_Win64.txt; the cook writes to the
+# engine's store, not to loose files): the materials the game loads by path, and the art (M37):
+# the art material and every mesh Scripts\Art\Blender exported (Art\Export\<kind>\<name>.json),
+# which ImportArt.py imports to /Game/Aquaria/Art/<kind>/<name>. Paths as the manifest spells them.
+function Get-AquariaCookedAssets {
+    param([Parameter(Mandatory)][string]$Root)
+    $assets = @(
+        'Aquaria/Content/Aquaria/Effects/M_AquariaCaustics.uasset',
+        'Aquaria/Content/Aquaria/Effects/M_AquariaGlass.uasset',
+        'Aquaria/Content/Aquaria/Art/Materials/M_AquariaScape.uasset'
+    )
+    $export = Join-Path $Root 'Art\Export'
+    if (Test-Path -LiteralPath $export) {
+        foreach ($kind in Get-ChildItem -LiteralPath $export -Directory | Sort-Object Name) {
+            foreach ($record in Get-ChildItem -LiteralPath $kind.FullName -File -Filter '*.json' | Sort-Object Name) {
+                $assets += "Aquaria/Content/Aquaria/Art/$($kind.Name)/$($record.BaseName).uasset"
+            }
+        }
+    }
+    $assets
+}
+
+# The assets of Get-AquariaCookedAssets that a package's manifest lacks (all of them when it has none).
+function Get-MissingCookedAssets {
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Package)
+    $expected = @(Get-AquariaCookedAssets -Root $Root)
+    $manifest = Join-Path $Package 'Manifest_UFSFiles_Win64.txt'
+    if (-not (Test-Path -LiteralPath $manifest)) { return $expected }
+    $staged = Get-Content -LiteralPath $manifest
+    @($expected | Where-Object { -not ($staged | Select-String -SimpleMatch -Quiet $_) })
+}
+
 # The game's own executable inside a package's Windows folder (the starter Aquaria.exe runs it).
 function Get-AquariaGameExe {
     param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$Configuration)

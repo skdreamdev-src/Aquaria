@@ -28,6 +28,10 @@
 *.blend1
 *.blend2
 
+# --- Python bytecode (the art generators import a shared module) ---
+__pycache__/
+*.pyc
+
 # --- OS noise ---
 Thumbs.db
 Desktop.ini

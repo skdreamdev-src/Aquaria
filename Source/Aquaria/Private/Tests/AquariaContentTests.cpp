@@ -2646,6 +2646,15 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		Same(TEXT("tannin_release_per_day"), Item->TanninReleasePerDay == Json.GetNumberField(TEXT("tannin_release_per_day")));
 		Same(TEXT("color"), SameColor(Json.GetArrayField(TEXT("color")), Item->Color));
 		Same(TEXT("unlock"), SameUnlock(Json, Item->Unlock));
+		// The art meshes (M37), by name, in order: the order picks each placed item's variant.
+		const TArray<TSharedPtr<FJsonValue>>& Meshes = Json.GetArrayField(TEXT("meshes"));
+		bool bSameMeshes = Meshes.Num() == Item->Meshes.Num();
+		for (int32 Index = 0; bSameMeshes && Index < Meshes.Num(); ++Index)
+		{
+			const FString Name = Meshes[Index]->AsString();
+			bSameMeshes = Item->Meshes[Index].ToSoftObjectPath() == FSoftObjectPath(FString::Printf(TEXT("/Game/Aquaria/Art/Scape/%s.%s"), *Name, *Name));
+		}
+		Same(TEXT("meshes"), bSameMeshes);
 
 		TArray<FString> Errors;
 		TestTrue(FString::Printf(TEXT("%s is valid"), *Id), Item->Validate(Errors));

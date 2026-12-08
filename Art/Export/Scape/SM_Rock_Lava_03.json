@@ -1,0 +1,21 @@
+{
+  "name": "SM_Rock_Lava_03",
+  "shape": "rounded",
+  "generator_version": 1,
+  "geometry_sha256": "d70cc8069de48171c82f8e19b536a894593d6db69bae06cd3c1e57008249e1c6",
+  "vertices": 10242,
+  "triangles": 20480,
+  "item_bounds_cm": {
+    "min": [
+      -45.396,
+      -41.419,
+      -47.472
+    ],
+    "max": [
+      44.167,
+      42.371,
+      47.699
+    ]
+  },
+  "item": "scape.lava_rock"
+}

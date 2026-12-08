@@ -1,0 +1,21 @@
+{
+  "name": "SM_Driftwood_Branch_01",
+  "shape": "lying",
+  "generator_version": 1,
+  "geometry_sha256": "dd7ea759f27d622ba87f046f0da8c58d6d12d0a003168c9f8897327ada8386f7",
+  "vertices": 4605,
+  "triangles": 9152,
+  "item_bounds_cm": {
+    "min": [
+      -46.404,
+      -48.958,
+      -39.927
+    ],
+    "max": [
+      38.845,
+      50.0,
+      36.32
+    ]
+  },
+  "item": "scape.branch_driftwood"
+}

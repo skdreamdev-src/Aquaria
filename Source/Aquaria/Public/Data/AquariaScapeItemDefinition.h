@@ -8,6 +8,8 @@
 #include "Data/AquariaDataTypes.h"
 #include "AquariaScapeItemDefinition.generated.h"
 
+class UStaticMesh;
+
 /** What kind of aquascape item a definition is. Plants root in the substrate; the others are hardscape. */
 UENUM(BlueprintType)
 enum class EAquariaScapeCategory : uint8
@@ -18,7 +20,10 @@ enum class EAquariaScapeCategory : uint8
 	Decoration
 };
 
-/** The placeholder shape an item is drawn and measured with, until its Blender mesh exists. */
+/**
+ * The shape an item is measured with (its footprint, the fish's obstacles), and drawn with when it
+ * has no art meshes. An art mesh is made inside the shape's 100 cm unit box (Meshes).
+ */
 UENUM(BlueprintType)
 enum class EAquariaScapeShape : uint8
 {
@@ -103,9 +108,20 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shape", meta = (ClampMin = "0", ClampMax = "0.5"))
 	double SinkFraction = 0.2;
 
-	/** Colour of the placeholder shape. */
+	/** Colour of the placeholder shape, drawn when the item has no art meshes. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shape")
 	FLinearColor Color = FLinearColor(0.35f, 0.33f, 0.3f);
+
+	/**
+	 * The item's art (M37): variants of one look, made by Scripts/Art/Blender and imported by
+	 * Scripts/Editor/ImportArt.py. Each is made inside the 100 cm unit box of Shape, centred, X depth,
+	 * Y width, Z up (a Lying item along Z, like the engine's cylinder), and never outside the shape,
+	 * so AquariaScapePlacement::GetShapeTransform sizes it as it sizes the shape and the obstacles
+	 * measured from the shape still hold. A placed item shows the variant its id picks
+	 * (AquariaScapePlacement::GetMeshVariant). Empty: the placeholder shape, in Color.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Art")
+	TArray<TSoftObjectPtr<UStaticMesh>> Meshes;
 
 	/**
 	 * Tannins a new item of scale 1 can release into the water, mg (driftwood; 0 for inert items).

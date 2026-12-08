@@ -19,9 +19,10 @@ public class Aquaria : ModuleRules
 		if (Target.bBuildEditor)
 		{
 			// UnrealEd: the tank identity's editor hooks (deleted package files), and the editor-only
-			// tests that drive the editor's own copy, paste, undo and saves. MeshDescription: the
-			// tests read the engine's placeholder meshes.
-			PrivateDependencyModuleNames.AddRange(new string[] { "UnrealEd", "MeshDescription" });
+			// tests that drive the editor's own copy, paste, undo and saves. MeshDescription and
+			// StaticMeshDescription: the tests read the engine's placeholder meshes and the art's
+			// source meshes (vertex positions and colours).
+			PrivateDependencyModuleNames.AddRange(new string[] { "UnrealEd", "MeshDescription", "StaticMeshDescription" });
 		}
 	}
 }

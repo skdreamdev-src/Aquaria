@@ -20,7 +20,7 @@ Run every command from the repository root, as `powershell -ExecutionPolicy Bypa
 5. **The release check.** `ReleaseCheck.ps1 -Zip`. It checks both packages:
    - they were made from the commit checked out, with no uncommitted changes, at the version set;
    - both executables carry the name, version, company, copyright and icon;
-   - the player guide, the Visual C++ runtime's installer and the effect materials are in them;
+   - the player guide, the Visual C++ runtime's installer, the effect materials and the art are in them;
    - Shipping holds no debug symbols, which are kept beside it;
    - each runs for 60 s.
 
@@ -87,5 +87,17 @@ The tests check the Help panel's controls against the keys the game reads, and t
 4. **Open the guide.** In Borderless, press Open the guide. Expect the guide in the system's text editor (Notepad, unless the player chose another for `.txt` files), the message "The player guide opens in your text editor.", and the game still running behind it. Switch back with Alt+Tab. Repeat in Fullscreen; the game may leave the full screen while the editor has it, and must come back as it was.
 5. **The guide's text.** In that editor, read the guide from start to end: it is Markdown read as plain text. Note anything hard to follow.
 6. **Shipping.** Repeat 1 and 4 with a Shipping package (it writes no log, so the Help panel's guide line, "The player guide says more: <path>", shows where it found the guide).
+
+Record each check's result.
+
+## The aquascape's art (M37)
+
+The tests check the meshes (inside their items' shapes, coloured, within budget) and that the tank draws them; `ReleaseCheck.ps1` checks they are in the packages. These checks look at them on a screen.
+
+1. **The starting aquarium.** Start a new game with a Shipping package. Expect the stones, the slate and the driftwood drawn as rocks and wood (mottled stone, layered slate, a brown grooved branch), not as smooth coloured shapes. Expect no item to poke through the glass or float above the sand.
+2. **Each item.** In construction mode (B), place a river stone, a lava rock, a slate slab and a driftwood branch. Expect the ghost to show the item's art, then the placed item to look as its ghost did. Place a few of each: expect them not all alike (an item has two or three looks).
+3. **Saving keeps the looks.** Note how the placed items look, save (F5), quit, start again and load (F9). Expect every item to look as it did.
+4. **Lit and unlit.** Watch through a day in the game (the light turns off at night). Expect the stones and wood to read in both, with no item glowing or turning black.
+5. **Low quality.** In Settings set Graphics Low, then Epic. Expect the art at both.
 
 Record each check's result.

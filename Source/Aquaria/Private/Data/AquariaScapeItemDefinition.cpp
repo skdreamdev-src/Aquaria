@@ -68,6 +68,13 @@ bool UAquariaScapeItemDefinition::Validate(TArray<FString>& OutErrors) const
 	{
 		OutErrors.Add(TEXT("An item with tannins needs TanninReleasePerDay > 0, or it never releases them."));
 	}
+	for (int32 Index = 0; Index < Meshes.Num(); ++Index)
+	{
+		if (Meshes[Index].IsNull())
+		{
+			OutErrors.Add(FString::Printf(TEXT("Meshes[%d] names no mesh."), Index));
+		}
+	}
 	return OutErrors.Num() == ErrorsBefore;
 }
 

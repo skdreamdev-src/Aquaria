@@ -3241,6 +3241,165 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// M37: an item whose definition names art meshes draws the one its id picks, with the mesh's own
+// material, where its placeholder shape would be; the construction ghost and the selection marker
+// show the same mesh; a mesh that cannot be loaded leaves the placeholder shape, with one warning,
+// and every item whose mesh is missing is drawn, whichever variant its id picks.
+// (Aquaria.Art.ScapeMeshes checks the meshes themselves.)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaScapeArtWorldTest, "Aquaria.World.ScapeArt", AquariaTest::Flags)
+
+bool FAquariaScapeArtWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	// The tank tries to load each missing mesh once (the engine says it failed), and says so once.
+	for (const TCHAR* Missing : { TEXT("SM_Not_Made"), TEXT("SM_Never_Made") })
+	{
+		AddExpectedMessagePlain(FString::Printf(TEXT("%s could not be loaded; its placeholder shape is drawn."), Missing), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+		AddExpectedMessagePlain(FString::Printf(TEXT("Failed to find object 'Object /Game/Aquaria/Art/Scape/%s.%s'"), Missing, Missing), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	}
+
+	const TSoftObjectPtr<UStaticMesh> Art[] = {
+		TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Aquaria/Art/Scape/SM_Driftwood_Branch_01.SM_Driftwood_Branch_01"))),
+		TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Aquaria/Art/Scape/SM_Driftwood_Branch_02.SM_Driftwood_Branch_02"))) };
+	UStaticMesh* const Meshes[] = { Art[0].LoadSynchronous(), Art[1].LoadSynchronous() };
+	const UStaticMesh* const Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	if (!TestTrue(TEXT("The driftwood art is imported (Scripts/Editor/ImportArt.py)"), Meshes[0] && Meshes[1]) || !TestNotNull(TEXT("The engine sphere loads"), Sphere))
+	{
+		return false;
+	}
+
+	// The test branch draws the two driftwood meshes; the test stone names two meshes never made.
+	const FContent Content;
+	const AquariaTest::FTestScape& Scape = Content.Scape;
+	Scape.Branch->Meshes = { Art[0], Art[1] };
+	Scape.Stone->Meshes = {
+		TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Aquaria/Art/Scape/SM_Not_Made.SM_Not_Made"))),
+		TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Aquaria/Art/Scape/SM_Never_Made.SM_Never_Made"))) };
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	AAquariaTankActor* Tank = Simulation ? SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0))) : nullptr;
+	if (!Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FGuid TankId = Tank->GetActiveTankId();
+	auto Find = [&](const FGuid& ItemId)
+	{
+		const FAquariaTankState* State = Simulation->FindTank(TankId);
+		const FAquariaScapeItemState* Found = State ? State->FindScapeItem(ItemId) : nullptr;
+		return Found ? *Found : FAquariaScapeItemState();
+	};
+	auto Part = [&](const FName Key) -> const UInstancedStaticMeshComponent*
+	{
+		const TObjectPtr<UInstancedStaticMeshComponent>* Found = Tank->GetScapeItemMeshes().Find(Key);
+		return Found ? Found->Get() : nullptr;
+	};
+	auto Instances = [&](const FName Key)
+	{
+		const UInstancedStaticMeshComponent* Component = Part(Key);
+		return Component ? Component->GetInstanceCount() : 0;
+	};
+	// The parts the tank draws the branch with: one per variant.
+	const FName BranchArt[] = { AAquariaTankActor::GetScapePartName(Scape.Branch->ItemId, 0), AAquariaTankActor::GetScapePartName(Scape.Branch->ItemId, 1) };
+	TestEqual(TEXT("A part's name is the item's id and the variant"), BranchArt[1].ToString(), FString(TEXT("scape.test_branch#1")));
+	TestNotEqual(TEXT("Ids that differ only in their closing number name different parts"),
+		AAquariaTankActor::GetScapePartName(TEXT("scape.seiryu_45"), 1), AAquariaTankActor::GetScapePartName(TEXT("scape.seiryu_60"), 1));
+	TestNotEqual(TEXT("...also against a placeholder's"), AAquariaTankActor::GetScapePartName(TEXT("scape.seiryu_1")), AAquariaTankActor::GetScapePartName(TEXT("scape.seiryu"), 0));
+
+	// The setup's stone: its art cannot be loaded, so its placeholder sphere is drawn, coloured.
+	const UInstancedStaticMeshComponent* Stones = Part(Scape.Stone->ItemId);
+	TestTrue(TEXT("A stone whose mesh cannot be loaded is drawn as its placeholder shape"), Stones && Stones->GetStaticMesh() == Sphere && Stones->GetInstanceCount() == 1);
+	TestTrue(TEXT("...in its colour"), Stones && Cast<UMaterialInstanceDynamic>(Stones->GetMaterial(0)) != nullptr);
+
+	// Three branches: two whose ids pick the first mesh, one the second.
+	auto IdOfVariant = [](int32 Variant, uint32 First) -> FGuid
+	{
+		for (uint32 A = First;; ++A)
+		{
+			const FGuid Id(A, 0x5EEDu, 0xB4A1Cu, 37u);
+			if (AquariaScapePlacement::GetMeshVariant(Id, 2) == Variant)
+			{
+				return Id;
+			}
+		}
+	};
+	const FGuid FirstA = IdOfVariant(0, 1u);
+	const FGuid FirstB = IdOfVariant(0, FirstA.A + 1u);
+	const FGuid Second = IdOfVariant(1, 1u);
+	const FAquariaScapeItemState Branches[] = {
+		Scape.MakeItem(*Scape.Branch, -14.0, 22.0, 1.0, 0.0, FirstA),
+		Scape.MakeItem(*Scape.Branch, -4.0, 22.0, 1.0, 0.0, Second),
+		Scape.MakeItem(*Scape.Branch, 6.0, 22.0, 1.0, 0.0, FirstB) };
+	FAquariaScapeCheck Check;
+	for (const FAquariaScapeItemState& Branch : Branches)
+	{
+		const bool bPlaced = Tank->PlaceScapeItem(Branch, Check);
+		TestTrue(FString::Printf(TEXT("A branch is placed at X %.0f (%s)"), Branch.PositionCm.X, *FText::Join(FText::FromString(TEXT(" ")), Check.Reasons).ToString()), bPlaced);
+	}
+	const UInstancedStaticMeshComponent* FirstPart = Part(BranchArt[0]);
+	const UInstancedStaticMeshComponent* SecondPart = Part(BranchArt[1]);
+	TestTrue(TEXT("The two branches whose ids pick the first mesh are drawn with it"), FirstPart && FirstPart->GetStaticMesh() == Meshes[0] && FirstPart->GetInstanceCount() == 2);
+	TestTrue(TEXT("The third is drawn with the second mesh"), SecondPart && SecondPart->GetStaticMesh() == Meshes[1] && SecondPart->GetInstanceCount() == 1);
+	TestNull(TEXT("No branch is drawn as a placeholder"), Part(Scape.Branch->ItemId));
+	TestTrue(TEXT("The art draws with its own material, not a coloured placeholder one"), FirstPart && SecondPart
+		&& FirstPart->GetNumOverrideMaterials() == 0 && FirstPart->GetMaterial(0) == Meshes[0]->GetMaterial(0)
+		&& SecondPart->GetNumOverrideMaterials() == 0 && SecondPart->GetMaterial(0) == Meshes[1]->GetMaterial(0));
+	if (SecondPart && SecondPart->GetInstanceCount() == 1)
+	{
+		// Sized and placed as the placeholder cylinder would be: the item's obstacles and picking
+		// (which use its shape) are unchanged.
+		FTransform Drawn;
+		SecondPart->GetInstanceTransform(0, Drawn, /*bWorldSpace*/ false);
+		const FTransform Expected = AquariaScapePlacement::GetShapeTransform(*Scape.Branch, Find(Second));
+		TestTrue(FString::Printf(TEXT("The art is drawn where its shape would be (%s; expected %s)"), *Drawn.ToString(), *Expected.ToString()), Drawn.Equals(Expected, 1e-4));
+	}
+
+	// The ghost and the selection marker show the mesh the item is drawn with.
+	Tank->ShowScapeGhost(Find(Second), true);
+	TestTrue(TEXT("The ghost of a placed branch shows its mesh"), Tank->GetScapeGhostMesh() && Tank->GetScapeGhostMesh()->GetStaticMesh() == Meshes[1]);
+	const FAquariaScapeItemState NewBranch = Scape.MakeItem(*Scape.Branch, 16.0, 22.0, 1.0, 0.0, IdOfVariant(0, Second.A + 1u));
+	Tank->ShowScapeGhost(NewBranch, true);
+	TestTrue(TEXT("The ghost of a new branch shows the mesh it will have"), Tank->GetScapeGhostMesh() && Tank->GetScapeGhostMesh()->GetStaticMesh() == Meshes[0]);
+	Tank->HideScapeGhost();
+	Tank->SetSelectedScapeItem(Second);
+	TestTrue(TEXT("The selection marker shows the selected branch's mesh"), Tank->GetScapeSelectionMesh() && Tank->GetScapeSelectionMesh()->GetStaticMesh() == Meshes[1]);
+	Tank->SetSelectedScapeItem(FGuid());
+
+	// An item keeps its mesh when it is moved and turned, and after undo.
+	FAquariaScapeItemState Moved = Find(Second);
+	Moved.PositionCm.Y = -2.0;
+	Moved.YawDeg = 4.0;
+	const bool bMoved = Tank->PlaceScapeItem(Moved, Check);
+	TestTrue(FString::Printf(TEXT("The branch is moved and turned (%s)"), *FText::Join(FText::FromString(TEXT(" ")), Check.Reasons).ToString()), bMoved);
+	TestTrue(TEXT("...and keeps its mesh"), Instances(BranchArt[0]) == 2 && Instances(BranchArt[1]) == 1);
+	TestTrue(TEXT("Removing it leaves the other mesh's branches"), Tank->RemoveScapeItem(Second) && Instances(BranchArt[0]) == 2 && Instances(BranchArt[1]) == 0);
+	TestTrue(TEXT("Undo brings it back with its mesh"), Tank->UndoScape() && Instances(BranchArt[0]) == 2 && Instances(BranchArt[1]) == 1);
+
+	// Stones whose ids pick each of the two missing meshes: every one is drawn as the placeholder
+	// (one component for them all), and each missing mesh is reported once, not on every redraw
+	// (the expected messages count them).
+	const FAquariaScapeItemState MoreStones[] = {
+		Scape.MakeItem(*Scape.Stone, -12.0, -30.0, 1.0, 0.0, IdOfVariant(0, 1000u)),
+		Scape.MakeItem(*Scape.Stone, -12.0, -44.0, 1.0, 0.0, IdOfVariant(1, 1000u)) };
+	for (const FAquariaScapeItemState& Stone : MoreStones)
+	{
+		const bool bPlaced = Tank->PlaceScapeItem(Stone, Check);
+		TestTrue(FString::Printf(TEXT("A stone is placed at Y %.0f (%s)"), Stone.PositionCm.Y, *FText::Join(FText::FromString(TEXT(" ")), Check.Reasons).ToString()), bPlaced);
+	}
+	TestEqual(TEXT("All three stones are drawn as the placeholder"), Instances(Scape.Stone->ItemId), 3);
+	TestTrue(TEXT("...by one component"), !Part(AAquariaTankActor::GetScapePartName(Scape.Stone->ItemId, 0)) && !Part(AAquariaTankActor::GetScapePartName(Scape.Stone->ItemId, 1)));
+	TestTrue(TEXT("A redraw draws them all again"), Tank->UndoScape() && Tank->RedoScape() && Instances(Scape.Stone->ItemId) == 3);
+
+	World.End(*this);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaPlantsWorldTest, "Aquaria.World.Plants", AquariaTest::Flags)
 
 bool FAquariaPlantsWorldTest::RunTest(const FString& Parameters)

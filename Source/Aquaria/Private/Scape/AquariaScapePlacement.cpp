@@ -224,6 +224,23 @@ FTransform AquariaScapePlacement::GetShapeTransform(const UAquariaScapeItemDefin
 	return FTransform(Yaw, Location, Size / 100.0);
 }
 
+int32 AquariaScapePlacement::GetMeshVariant(const FGuid& ItemId, int32 Count)
+{
+	if (Count <= 1)
+	{
+		return 0;
+	}
+	uint32 Hash = 2166136261u;
+	for (const uint32 Part : { ItemId.A, ItemId.B, ItemId.C, ItemId.D })
+	{
+		for (int32 Byte = 0; Byte < 4; ++Byte)
+		{
+			Hash = (Hash ^ ((Part >> (8 * Byte)) & 0xFFu)) * 16777619u;
+		}
+	}
+	return static_cast<int32>(Hash % static_cast<uint32>(Count));
+}
+
 TArray<FAquariaSwimObstacle> AquariaScapePlacement::GetObstacles(const UAquariaScapeCatalog* Catalog, const TArray<FAquariaScapeItemState>& Items)
 {
 	TArray<FAquariaSwimObstacle> Obstacles;

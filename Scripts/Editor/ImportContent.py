@@ -7,7 +7,9 @@
 - Data/filter_models.json -> /Game/Aquaria/Data/Filters/<asset_name>  (UAquariaFilterModelDefinition), each
   media slot a copy of the filter_media.json medium it names
 - Data/scape_items.json   -> /Game/Aquaria/Data/Scape/<asset_name>    (UAquariaScapeItemDefinition), and
-  /Game/Aquaria/Data/Scape/<catalog_asset_name> (UAquariaScapeCatalog) listing every item in file order
+  /Game/Aquaria/Data/Scape/<catalog_asset_name> (UAquariaScapeCatalog) listing every item in file order;
+  an item's "meshes" name its art, /Game/Aquaria/Art/Scape/<name> (M37), which
+  Scripts/Editor/ImportArt.py imports: run it first
 - Data/equipment.json     -> /Game/Aquaria/Data/Equipment/<asset_name> (UAquariaHeaterDefinition for kind
   "heater", UAquariaLightDefinition for "light", UAquariaAirPumpDefinition for "air_pump",
   UAquariaFeederDefinition for "feeder"), and
@@ -58,6 +60,7 @@ SPECIES_PATH = "/Game/Aquaria/Data/Species"
 FILTER_PATH = "/Game/Aquaria/Data/Filters"
 MEDIA_PATH = "/Game/Aquaria/Data/Media"
 SCAPE_PATH = "/Game/Aquaria/Data/Scape"
+SCAPE_ART_PATH = "/Game/Aquaria/Art/Scape"
 EQUIPMENT_PATH = "/Game/Aquaria/Data/Equipment"
 OBJECTIVES_PATH = "/Game/Aquaria/Data/Objectives"
 TANKS_PATH = "/Game/Aquaria/Data/Tanks"
@@ -293,7 +296,8 @@ MEDIA_NUMBERS = ("capture_efficiency", "debris_capacity_mg", "bio_capacity_mg_n_
 GEOMETRY_FIELDS = ("interior_width_cm", "interior_depth_cm", "interior_height_cm", "water_level_cm", "substrate_depth_cm",
                    "glass_thickness_cm", "stand_height_cm")
 SCAPE_FIELDS = ("id", "asset_name", "display_name", "data_status", "description", "category", "plant_zone", "shape",
-                "base_size_cm", "min_scale", "max_scale", "sink_fraction", "tannin_mg", "tannin_release_per_day", "color", "unlock")
+                "base_size_cm", "min_scale", "max_scale", "sink_fraction", "tannin_mg", "tannin_release_per_day", "color", "meshes",
+                "unlock")
 # Plants (category "plant") also have "plant", with these fields; other items have none.
 PLANT_FIELDS = ("full_dry_mass_mg", "max_growth_per_day", "light_half_saturation", "nitrogen_fraction", "temperature_c")
 EQUIPMENT_FIELDS = ("id", "asset_name", "kind", "display_name", "data_status", "description", "care_notes",
@@ -543,11 +547,35 @@ def check_scape_file(data, problems, objective_ids):
         for key in ("min_scale", "max_scale", "sink_fraction", "tannin_mg", "tannin_release_per_day"):
             checker.number(entry, key, where)
         checker.numbers(entry, "color", where, (3, 4))
+        check_scape_meshes(checker, entry, where)
     check_unique(checker, entries, "id", "id")
     check_unique(checker, entries, "asset_name", "asset_name")
     if isinstance(data, dict) and any(isinstance(entry, dict) and entry.get("asset_name") == data.get("catalog_asset_name") for entry in entries):
         checker.report("", "catalog_asset_name", "repeats an item's asset_name")
     return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+
+
+def scape_mesh_path(name):
+    return f"{SCAPE_ART_PATH}/{name}.{name}"
+
+
+def check_scape_meshes(checker, entry, where):
+    """meshes: art mesh names, each an imported static mesh (ImportArt.py), none twice; [] for none."""
+    meshes = checker.items(entry, "meshes", where)
+    seen = set()
+    for index, name in enumerate(meshes):
+        field = f"meshes[{index}]"
+        if not isinstance(name, str) or ASSET_NAME_PATTERN.match(name) is None:
+            checker.report(where, field, f"must be an asset name (is {kind(name)}: {name!r})")
+            continue
+        if name in seen:
+            checker.report(where, field, f"names {name} twice")
+        seen.add(name)
+        path = scape_mesh_path(name)
+        if not unreal.EditorAssetLibrary.does_asset_exist(path):
+            checker.report(where, field, f"{path} does not exist: run Scripts/Editor/ImportArt.py first")
+        elif not isinstance(unreal.EditorAssetLibrary.load_asset(path), unreal.StaticMesh):
+            checker.report(where, field, f"{path} is not a static mesh")
 
 
 def check_objectives_file(data, problems):
@@ -985,6 +1013,7 @@ def apply_scape_item(entry):
         "tannin_mg": float(entry["tannin_mg"]),
         "tannin_release_per_day": float(entry["tannin_release_per_day"]),
         "color": linear_color(entry["color"]),
+        "meshes": [unreal.EditorAssetLibrary.load_asset(scape_mesh_path(name)) for name in entry["meshes"]],
         "plant_spec": plant_spec(entry.get("plant")),
         "unlock": unlock_rule(entry["unlock"]),
     })
