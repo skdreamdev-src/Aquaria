@@ -4,6 +4,49 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-08 — Release of AQUARIA 1.1.0
+
+The first release after 1.0.0. The release procedure (`RELEASE_CHECKLIST.md`) was run on version 1.1.0, commit `50c3a5d`, with no uncommitted changes or untracked files. Machine: as for 1.0.0 (Intel Core i7-8700, 64 GB, Intel UHD Graphics 630, DirectX 11, driver 26.20.100.7642, Windows 11 Pro 10.0.26200).
+
+What is new since 1.0.0 is art only; no save or settings version changed (saves 16, settings 4):
+- the equipment's bodies are modelled (M41);
+- the sand's sides glow and the stand's cabinet is kept out of the tank's light (M42);
+- each fish differs a little in size and tone (M43);
+- the review fixes (the entry below).
+
+### Results, step by step
+1. **What is released:** version 1.1.0. The company and copyright stay "AQUARIA" and "Copyright 2026 AQUARIA", as the owner chose for 1.0.0. The player guide needed no change: M41–M43 changed only the art.
+2. **The automated tests:** 327 of 327, on the release commit.
+3. **The Development package:** `Package.ps1 -Configuration Development -Clean`, 1,039 MB. On it:
+   - `DisplayCheck.ps1`: OK.
+   - `AutoSaveCheck.ps1`: OK, all five runs.
+   - `Soak.ps1 -Minutes 60` (`Saved/Soak/v1.1.0`): OK. Four aquariums, kept as a careful player would:
+     - 3,600 s, game days 0 to 899.9.
+     - Fish went from 20 to 50, and none died.
+     - 30 saves and loads, none with a problem. The largest save was 70.2 KB, saved in 33 ms or less and loaded in 7.0 ms or less.
+     - Committed memory 452.7 → 453.0 MB (second quarter to last). Objects alive: 35,847 in both. Handles 677 and threads 37 throughout.
+     - No warning, error or state problem.
+     - 56.6–60.0 FPS in the 240 samples.
+     - The slowest frame was 623 ms, 2,926 s in (game day 731), not at a save, and nothing was logged then. The live objects fell by 32 just after, so a garbage collection is the likely cause; that is not confirmed. The next slowest were 348 ms at the start and 128 ms.
+     - The care given: 14,614 feedings, 498 water changes, 88 media rinsed, 8 replaced, 1,404 plants trimmed, 512 glass scrubs, 161 services, 6 pieces of equipment installed, 30 fish bought, and nothing refused or failed.
+4. **The Shipping package:** `Package.ps1 -Configuration Shipping -Clean`, 453 MB; its symbols are kept apart, in `Saved/Packaged/Shipping/Symbols`.
+5. **The release check:** `ReleaseCheck.ps1 -Zip`: all 34 checks passed (`Saved/Release/Check-20261208-072619`), each package's 60 s smoke test among them.
+   - The archive: `Saved/Release/AQUARIA-1.1.0-Windows.zip`, 314 MB.
+   - Its SHA-256: `7A65866C957A3B39F58E79D407BFDFEDE89125596802A288A74255AFD1489036`.
+6. **On a screen:** not yet made. They are the owner's, on the archive above.
+7. **On a clean PC:** not yet made, as step 6.
+8. **Recorded** here. The commit is tagged `v1.1.0`, with a note that steps 6 and 7 are still to make.
+
+### Known issues
+- **Steps 6 and 7 are still to make,** by the owner, on this archive.
+- **No installer and no code signature:** Windows SmartScreen may warn on the first start.
+- **Prices and pay are placeholders.**
+- **60 FPS is unmeasured on a graphics card;** on this machine's integrated graphics only Low reaches it.
+- **Now and then a frame takes over half a second** at the fastest speed with four aquariums. 1.0.0's soak had one of 506 ms, at a save. 1.1.0's had one of 623 ms, with no save and no log line near it.
+- **The art's known issues:** as listed in `ART_AND_ASSET_PIPELINE.md` §9.
+
+---
+
 ## 2026-12-08 — Review fixes for M41–M43
 
 A review of M41–M43 before release 1.1.0 found parts that did not meet what they rest on, a test that could fail by chance, a hash the engine could change, and errors in the docs. Each finding was checked against the code first. One was wrong: the equipment's vertex alpha is 1, as its comment says (`ROUGHNESS_MAX` encodes to 1).
