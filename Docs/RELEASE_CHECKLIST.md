@@ -8,7 +8,7 @@ Run every command from the repository root, as `powershell -ExecutionPolicy Bypa
 
 1. **Decide what is released.**
    - Set the version in `Config\DefaultGame.ini` (`ProjectVersion`, major.minor.patch). The executables, the Help panel and the log take it from there.
-   - Check `CompanyName` and `CopyrightNotice` there. They are placeholders ("AQUARIA", "Copyright 2026 AQUARIA") until the owner's name is decided.
+   - Check `CompanyName` and `CopyrightNotice` there. They are "AQUARIA" and "Copyright 2026 AQUARIA": the owner chose to keep them (2026-12-08).
    - Read `Docs\PLAYER_GUIDE.md` against the game as it is now.
    - Commit everything. A release is made from a commit, with no uncommitted changes and no untracked files.
    - Hold the GitHub sync: create the file `.git\aquaria-sync.hold`. The sync otherwise commits on its own (at each prompt, and daily), and `ReleaseCheck.ps1` would find a commit other than the one packaged. The sync ignores a hold older than 12 hours.
