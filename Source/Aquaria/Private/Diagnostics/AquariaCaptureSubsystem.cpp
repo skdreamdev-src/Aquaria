@@ -56,6 +56,12 @@ namespace AquariaCaptureImpl
 	constexpr double RoomSeconds = 120.0;
 	/** The hour the capture shows: the lights on. */
 	constexpr double CaptureHour = 12.0;
+	/** The video's frames, in the run's folder. */
+	const TCHAR* const VideoFolder = TEXT("video");
+	FString VideoFrameName(int32 Index)
+	{
+		return FString::Printf(TEXT("frame_%05d.png"), Index);
+	}
 	/** The renderer's settings recorded at each level. */
 	const TCHAR* const RecordedCVars[] = {
 		TEXT("r.ScreenPercentage"), TEXT("r.AntiAliasingMethod"), TEXT("r.DynamicGlobalIlluminationMethod"), TEXT("r.ReflectionMethod"),
@@ -129,6 +135,10 @@ FAquariaCaptureOptions FAquariaCaptureOptions::Parse(const TCHAR* CommandLine, T
 	if (ParseNumber(CommandLine, TEXT("AquariaCaptureTimeout="), Number, OutErrors))
 	{
 		Options.TimeoutSeconds = FMath::Clamp(Number, 60.0, 7200.0);
+	}
+	if (ParseNumber(CommandLine, TEXT("AquariaCaptureVideo="), Number, OutErrors))
+	{
+		Options.VideoSeconds = FMath::Clamp(Number, 0.0, 120.0);
 	}
 	if (ParseNumber(CommandLine, TEXT("AquariaCaptureSpeed="), Number, OutErrors))
 	{
@@ -513,13 +523,13 @@ void UAquariaCaptureSubsystem::Tick(float DeltaTime)
 		}
 		else
 		{
-			Enter(Options.bViews ? EStage::Views : EStage::Finish);
+			Enter(Options.bViews ? EStage::Views : Options.VideoSeconds > 0.0 ? EStage::Video : EStage::Finish);
 		}
 		break;
 	case EStage::Views:
 		if (ViewIndex >= UE_ARRAY_COUNT(ViewShots))
 		{
-			Enter(EStage::Finish);
+			Enter(Options.VideoSeconds > 0.0 ? EStage::Video : EStage::Finish);
 		}
 		else if (StageSeconds <= Seconds)
 		{
@@ -538,6 +548,65 @@ void UAquariaCaptureSubsystem::Tick(float DeltaTime)
 			Enter(EStage::Shoot);
 		}
 		break;
+	case EStage::Video:
+	{
+		const FString VideoDir = FPaths::Combine(Options.OutDir, VideoFolder);
+		if (VideoFrames == 0)
+		{
+			// The front view, drifting, the interface hidden and the simulation running. From the next
+			// frame on the clock steps one video frame a frame, whatever the frame takes.
+			VideoFrames = FMath::Max(1, FMath::RoundToInt32(Options.VideoSeconds * FAquariaCaptureOptions::VideoFps));
+			IFileManager::Get().MakeDirectory(*VideoDir, /*Tree*/ true);
+			// An earlier run's frames into the same folder would be read as this video's.
+			TArray<FString> OldFrames;
+			IFileManager::Get().FindFiles(OldFrames, *FPaths::Combine(VideoDir, TEXT("frame_*.png")), /*Files*/ true, /*Directories*/ false);
+			for (const FString& OldFrame : OldFrames)
+			{
+				IFileManager::Get().Delete(*FPaths::Combine(VideoDir, OldFrame), /*RequireExists*/ false, /*EvenReadOnly*/ true, /*Quiet*/ true);
+			}
+			if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
+			{
+				if (AAquariaCameraPawn* Pawn = Cast<AAquariaCameraPawn>(Controller->GetPawn()))
+				{
+					Pawn->SetView(EAquariaCameraView::Front);
+					Pawn->SetDrifting(true);
+				}
+				if (AAquariaHUD* Hud = Cast<AAquariaHUD>(Controller->GetHUD()))
+				{
+					Hud->SetUIHidden(true);
+				}
+			}
+			FApp::SetFixedDeltaTime(1.0 / FAquariaCaptureOptions::VideoFps);
+			FApp::SetUseFixedTimeStep(true);
+			RunSimulation(true);
+			UE_LOG(LogAquariaCapture, Display, TEXT("[AQUARIA] Capture: recording the video, %d frames at %d a second, into %s"), VideoFrames, FAquariaCaptureOptions::VideoFps, *VideoDir);
+		}
+		else if (VideoFrame < VideoFrames)
+		{
+			// Taken and saved as this frame is drawn, after the tick.
+			FScreenshotRequest::RequestScreenshot(FPaths::Combine(VideoDir, VideoFrameName(VideoFrame)), /*bShowUI*/ false, /*bAddFilenameSuffix*/ false);
+			++VideoFrame;
+		}
+		else
+		{
+			// The last frame was drawn and written in the frame before this one.
+			RunSimulation(false);
+			FApp::SetUseFixedTimeStep(false);
+			VideoFramesWritten = 0;
+			for (int32 Index = 0; Index < VideoFrames; ++Index)
+			{
+				VideoFramesWritten += IFileManager::Get().FileSize(*FPaths::Combine(VideoDir, VideoFrameName(Index))) > 0 ? 1 : 0;
+			}
+			UE_LOG(LogAquariaCapture, Display, TEXT("[AQUARIA] Capture: the video's frames written: %d of %d"), VideoFramesWritten, VideoFrames);
+			if (VideoFramesWritten < VideoFrames)
+			{
+				Finish(false, FString::Printf(TEXT("only %d of the video's %d frames were written"), VideoFramesWritten, VideoFrames));
+				return;
+			}
+			Enter(EStage::Finish);
+		}
+		break;
+	}
 	case EStage::Finish:
 		Finish(true, FString());
 		break;
@@ -604,6 +673,15 @@ void UAquariaCaptureSubsystem::WriteReport(bool bSucceeded, const FString& Why) 
 	Root->SetNumberField(TEXT("measure_seconds"), Options.MeasureSeconds);
 	Root->SetNumberField(TEXT("simulation_speed"), Options.SimSpeed);
 	Root->SetBoolField(TEXT("air_pumps_running"), Options.bAirOn);
+	if (Options.VideoSeconds > 0.0)
+	{
+		TSharedRef<FJsonObject> Video = MakeShared<FJsonObject>();
+		Video->SetStringField(TEXT("folder"), VideoFolder);
+		Video->SetNumberField(TEXT("fps"), FAquariaCaptureOptions::VideoFps);
+		Video->SetNumberField(TEXT("frames"), VideoFrames);
+		Video->SetNumberField(TEXT("frames_written"), VideoFramesWritten);
+		Root->SetObjectField(TEXT("video"), Video);
+	}
 	Root->SetNumberField(TEXT("run_seconds"), RunSeconds);
 
 	TArray<TSharedPtr<FJsonValue>> LevelValues;

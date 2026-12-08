@@ -8,7 +8,7 @@ public; DEVELOPMENT_LOG.md, 2026-12-08). Before anything is written into the rep
   * GitHub tokens (ghp_/gho_/ghu_/ghs_/ghr_/github_pat_), Anthropic API keys and AWS access key IDs ->
     [redacted-token];
   * Unreal AndroidFileServer SecurityToken values -> SecurityToken=[redacted]; any other standalone 32-digit
-    upper-case hex string -> [redacted-hex32];
+    hex string, upper or lower case (Unreal logs its machine and login ids in lower case) -> [redacted-hex32];
   * PEM and PGP private keys -> [redacted-private-key];
   * private terms, in any case -> [redacted]:
       - the signed-in Claude account's e-mail and its user name (~/.claude.json);
@@ -72,7 +72,7 @@ HEAD_BYTES = 64 * 1024
 MIN_TERM = 3
 SHORT_TERM = 5
 DESCRIPTION_PREFIX = 30
-RULES_VERSION = 5  # Raise when the masking rules change: every transcript is then exported again.
+RULES_VERSION = 6  # Raise when the masking rules change: every transcript is then exported again.
 
 # The start of a word, or just after a JSON escape such as \n (whose letter would otherwise hide the start).
 WORD_START = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf]))"
@@ -82,7 +82,7 @@ ALLOWED_EMAILS = {"noreply@anthropic.com"}
 NOREPLY_ID_LEFT_RE = re.compile(r"[0-9]+\+\[redacted")  # a no-reply address whose account was masked, not its number
 TOKEN_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}")
 AFS_TOKEN_RE = re.compile(r"(SecurityToken=)[0-9A-Fa-f]{16,}")
-HEX32_RE = re.compile(WORD_START + r"[0-9A-F]{32}(?![0-9A-Za-z])")
+HEX32_RE = re.compile(WORD_START + r"(?:[0-9A-F]{32}|[0-9a-f]{32})(?![0-9A-Za-z])")
 KEY_HEAD = r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
 KEY_TAIL = r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
 # In a JSONL line: from the BEGIN marker to its END marker within the same JSON string, or, with no END there, to the
@@ -598,6 +598,10 @@ def self_test() -> int:
         "tokens masked": "gho_aaaa" not in out and "github_pat_BBBB" not in out and "sk-ant-cccc" not in out,
         "AFS token masked": "SecurityToken=[redacted]" in out and afs_hex not in out,
         "bare 32-hex masked": bare_hex not in out,
+        "a lower-case 32-hex id masked, a 40- or 64-digit hash kept": (
+            "0123456789abcdef" * 2 not in masker.redact("MachineId=" + "0123456789abcdef" * 2 + ' loginid="' + "0123456789abcdef" * 2 + '"')
+            and "0123456789" * 4 in masker.redact("commit " + "0123456789" * 4)
+            and "0123456789abcdef" * 4 in masker.redact("sha " + "0123456789abcdef" * 4)),
         "private key masked": "abc" not in out,
         "verify finds nothing left": masker.problems(out, transcript=True) == 0,
         "verify finds the original": masker.problems(sample, transcript=True) > 0,

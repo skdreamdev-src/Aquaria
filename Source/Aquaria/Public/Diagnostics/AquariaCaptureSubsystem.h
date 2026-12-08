@@ -45,6 +45,18 @@ struct AQUARIA_API FAquariaCaptureOptions
 	 */
 	bool bAirOn = false;
 
+	/**
+	 * Records a video after the measuring and the views (-AquariaCaptureVideo=<seconds>, 0..120; 0,
+	 * the default, records none): the front view of the room's aquarium with the camera drifting,
+	 * the interface hidden and the simulation running at the speed asked (paused without one). Each
+	 * frame goes to video/frame_00000.png and on, and the game's clock steps 1/VideoFps of a second
+	 * a frame however long a frame takes to draw and write, so the video plays smoothly at VideoFps
+	 * even where the game itself would not (Scripts/Capture.ps1 -Video makes them video.mp4).
+	 */
+	double VideoSeconds = 0.0;
+	/** The video's frames a second of game time. */
+	static constexpr int32 VideoFps = 30;
+
 	bool IsActive() const { return !OutDir.IsEmpty(); }
 
 	/** Reads the options from a command line. Values out of range are clamped; a value that is not a number, or a bad list or method, keeps the default, and OutErrors says so. */
@@ -110,6 +122,7 @@ private:
 		ProfileGpu,
 		NextLevel,
 		Views,
+		Video,
 		Finish,
 		Done
 	};
@@ -148,4 +161,8 @@ private:
 	TArray<FString> Shots;
 	TArray<FString> Notes;
 	int32 TanksInRoom = 0;
+	/** The video's frames: asked (0 until it starts), asked for so far, and found written at its end. */
+	int32 VideoFrames = 0;
+	int32 VideoFrame = 0;
+	int32 VideoFramesWritten = 0;
 };

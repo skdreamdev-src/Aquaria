@@ -4,6 +4,44 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-08 — A video, and the capture logs published
+
+The owner asked for all the evidence, video and screenshots, to be public. The screenshots and reports went up first (`Evidence/`, `ef53e99`). There was no video, and the capture logs were held back because they name local folders.
+
+### Decisions
+- **The game records the video itself, offscreen.** After the measuring, a capture run with `-AquariaCaptureVideo=<seconds>` (`Capture.ps1 -Video`) shows the front view drifting with the interface hidden, and writes every frame as a screenshot. Nothing on the desktop is recorded.
+- **A fixed clock:** while recording, the game steps 1/30 s a frame, so the video plays smoothly even at Epic, which this machine draws at 2.4 FPS.
+- **ffmpeg makes the file:** H.264, 4:2:0, CRF 20, which browsers and GitHub play. The frames (about 2–3 MB each) are removed afterwards unless `-KeepFrames` is given.
+- **The logs are published masked.** The masking covers the project and home folders, the computer's and user's names, and the engine's machine and login ids. The session exporter masked only upper-case 32-digit hex ids, and Unreal logs its machine and login ids in lower case. It now masks both cases (`RULES_VERSION` 6), in the logs and in the published sessions.
+
+### Completed work
+- **C++:** `UAquariaCaptureSubsystem` has a `Video` stage, `FAquariaCaptureOptions::VideoSeconds` (0–120), and a `video` field in the report (frames asked for and written).
+- **Scripts:**
+  - `Capture.ps1`: `-Video`, `-KeepFrames` and `-Ffmpeg`.
+  - `export_claude_sessions.py`: lower-case hex ids, with a self-test case.
+- **Tests:** `Aquaria.Diagnostics.CaptureOptions` checks that there is no video unless asked, and that its length is clamped to 0–120 s.
+- **Evidence:**
+  - `Captures/video-epic-tsr/video.mp4`.
+  - Every run's `capture.log` and `profilegpu.txt`, masked.
+  - The README.
+- **Docs:** `CLAUDE.md` (the capture command) and `TECHNICAL_ARCHITECTURE.md` (the capture run).
+
+### Verification
+- **Build:** the editor target builds.
+- **Tests:** 327 of 327. The exporter's self-test passes every check.
+- **The video:**
+  - Made by `Capture.ps1 -Quality 3 -Seconds 1 -NoViews -Air -SimSpeed 1 -AntiAliasing tsr -Video 30`.
+  - 900 of 900 frames written; 30.0 s at 1920 × 1080, 10.3 MB.
+  - Checked by eye at 0, 15 and 30 s, and at two frames 1/3 s apart: the fish swim, the camera drifts away from the front and back, and the bubbles show.
+  - The file holds no metadata but the encoder's.
+- **Masking:** 116 files. Afterwards, neither the exporter's check nor the script's own finds anything private: no private term, address, token, hex id, folder or name.
+
+### Known issues
+- Recording is slow: each frame is drawn and saved as a PNG before the next. At Epic with TSR on this machine, 900 frames took 11 min 17 s (about 0.75 s a frame).
+- The video has no sound and no interface.
+
+---
+
 ## 2026-12-08 — The room's light, wall and floor
 
 The owner found the lighting poor after 1.1.0: nothing showed but the inside of the aquarium. The map's sun is a dim placeholder (10 lux), and the tank's own lights reach only the tank, so everything outside it was black: the stand and frame (as M42 meant for the stand's cabinet), the equipment, and the room. At night the whole aquarium was.

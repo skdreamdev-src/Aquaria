@@ -86,6 +86,10 @@ bool FAquariaDiagnosticsCaptureOptionsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The air pumps keep their modes unless asked to run (-AquariaCaptureAir=1)"), !Defaults.bAirOn
 		&& FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureAir=1"), Errors).bAirOn
 		&& !FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureAir=0"), Errors).bAirOn && Errors.IsEmpty());
+	TestTrue(TEXT("No video unless asked (-AquariaCaptureVideo=<seconds>, clamped to 0..120)"), Defaults.VideoSeconds == 0.0
+		&& FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureVideo=30"), Errors).VideoSeconds == 30.0
+		&& FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureVideo=500"), Errors).VideoSeconds == 120.0
+		&& FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureVideo=-1"), Errors).VideoSeconds == 0.0 && Errors.IsEmpty());
 	TestTrue(TEXT("The simulation is paused unless a speed is asked for; a negative one pauses it"), Defaults.SimSpeed == 0.0
 		&& FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureSpeed=3600"), Errors).SimSpeed == 3600.0
 		&& FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureSpeed=-5"), Errors).SimSpeed == 0.0 && Errors.IsEmpty());

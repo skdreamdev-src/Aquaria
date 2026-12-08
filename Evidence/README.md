@@ -1,19 +1,25 @@
-# AQUARIA: screenshots and measurements
+# AQUARIA: screenshots, a video and measurements
 
-The screenshots and measurements made while building AQUARIA, kept as evidence of what each step looked like and how fast it ran.
+The screenshots, video and measurements made while building AQUARIA, kept as evidence of what each step looked like and how fast it ran.
 
 - **`Captures/<run>/`**: one folder per run of `Scripts/Capture.ps1`. The game ran offscreen at 1920 × 1080, unless the run says otherwise.
   - `quality<N>_front.png`: the front view at each quality level (0 Low to 3 Epic).
   - `view_front/left/right/top.png`: the four camera views.
   - `report.json`: the machine, the settings and each level's frame times.
+  - `capture.log`: the game's log of the run, and `profilegpu.txt`: the GPU's passes at each level (ProfileGPU). The local folders, the computer's and user's names and the engine's machine and login ids are masked (`<project>`, `<home>`, `<computer>`, `<user>`, `[redacted-hex32]`).
 - **`ArtPreviews/`**: renders of the Blender meshes, and crops and before/after comparisons of the captures, made while checking the art (M37–M43).
   - The text Blender writes into its PNGs (the file it rendered, dates and render times) was removed; the pixels are unchanged.
 
-Not included:
-- the capture logs and GPU profiles, which hold the local folder's path;
-- screenshots of the desktop.
+## Video
 
-There are no videos: the capture script takes screenshots only.
+[`Captures/video-epic-tsr/video.mp4`](Captures/video-epic-tsr/video.mp4): 30 seconds of the starter aquarium at Epic quality with TSR, 1920 × 1080, 30 frames a second (H.264, 10 MB).
+
+- Made by `Scripts/Capture.ps1 -Quality 3 -Seconds 1 -NoViews -Air -SimSpeed 1 -AntiAliasing tsr -Video 30`.
+- The camera drifts about the front view, the interface is hidden, the air pump runs and the simulation runs in real time.
+- The game drew every frame offscreen, its clock stepping 1/30 s a frame. This machine draws Epic at 2.4 frames a second, so the video shows the picture and its motion, not this machine's frame rate.
+- It has no sound: the game makes its sounds as it plays, and capture runs are silent.
+
+Not included: screenshots of the desktop.
 
 Machine for every run: Intel Core i7-8700, 64 GB, Intel UHD Graphics 630 (integrated), DirectX 11. Numbers on a graphics card will differ.
 
@@ -80,5 +86,6 @@ Oldest first. *Build*: the editor's binaries (`-game`) or a packaged game.
 | [20261208-091756-tanks2](Captures/20261208-091756-tanks2/) | 2026-12-08 17:18 | editor Development | 2 | 1920x1080 | FXAA (auto) | 0 | Q0: 61.0 | 5 |
 | [20261208-092141-tanks4](Captures/20261208-092141-tanks4/) | 2026-12-08 17:22 | editor Development | 4 | 1920x1080 | FXAA (auto) | 0 | Q0: 61.6 | 1 |
 | [20261208-092223-tanks2](Captures/20261208-092223-tanks2/) | 2026-12-08 17:23 | editor Development | 2 | 1920x1080 | FXAA (auto) | 0 | Q0: 61.5, Q3: 11.5 | 6 |
+| [video-epic-tsr](Captures/video-epic-tsr/) | 2026-12-08 22:27 | editor Development | 1 | 1920x1080 | TSR | 1 | Q3: 2.4 | 1, and the video |
 
 The development log (`Docs/DEVELOPMENT_LOG.md`) says what each run was for.

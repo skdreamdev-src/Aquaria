@@ -12,6 +12,12 @@
     times for -Seconds, takes a screenshot and logs the GPU's passes (ProfileGPU). Then it
     screenshots the four views, writes report.json and quits.
 
+    With -Video it then records a video of that many seconds: the front view with the camera
+    drifting and the interface hidden, every frame written to Out\video, the game's clock stepping
+    1/30 s a frame however long a frame takes, so it plays smoothly even where the game itself
+    would not (at Epic on this machine). ffmpeg makes the frames Out\video.mp4 (H.264), and the
+    frames are removed unless -KeepFrames.
+
     The first run compiles the game's shaders for this machine and can take many minutes; later
     runs reuse them.
 
@@ -31,6 +37,8 @@
     .\Scripts\Capture.ps1 -Out Saved\Capture\tsr -AntiAliasing tsr -NoViews
 .EXAMPLE
     .\Scripts\Capture.ps1 -Exe Saved\Packaged\Development\Windows\Aquaria.exe -Out Saved\Capture\packaged
+.EXAMPLE
+    .\Scripts\Capture.ps1 -Quality 3 -Seconds 1 -NoViews -Air -SimSpeed 1 -Video 30
 #>
 param(
     [string]$Out,
@@ -60,12 +68,24 @@ param(
     # Run every aquarium's air pumps throughout, so the bubbles show (by default each keeps its mode,
     # and the starter's rests while its light is on).
     [switch]$Air,
+    # Record a video this many seconds long after the measuring and the views (0: none). Pair it with
+    # -SimSpeed 1, so the simulation runs in real time, and -Air, so the bubbles show.
+    [ValidateRange(0, 120)]
+    [double]$Video = 0,
+    # Keep the video's frames (a few MB each) after video.mp4 is made.
+    [switch]$KeepFrames,
+    # ffmpeg, which makes the video: by default the one on the PATH.
+    [string]$Ffmpeg,
     [string]$EngineDir
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Common.ps1')
 
+if ($Video -gt 0) {
+    if (-not $Ffmpeg) { $Ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source }
+    if (-not $Ffmpeg -or -not (Test-Path -LiteralPath $Ffmpeg)) { throw 'A video needs ffmpeg: install it (winget install ffmpeg) or pass -Ffmpeg <ffmpeg.exe>.' }
+}
 $project = Get-AquariaProjectFile
 $root = Split-Path $project
 if ($Exe) {
@@ -99,7 +119,7 @@ $editorArgs = $gameArgs + @(
     '-unattended', '-nopause', '-nosplash', '-nosound', "-abslog=$logFile",
     "-AquariaCapture=$Out", "-AquariaCaptureTanks=$Tanks", "-AquariaCaptureQuality=$((($Quality -join ',') -replace '\s', ''))",
     "-AquariaCaptureSeconds=$Seconds", "-AquariaCaptureViews=$(if ($NoViews) { 0 } else { 1 })", "-AquariaCaptureAA=$AntiAliasing",
-    "-AquariaCaptureSpeed=$SimSpeed", "-AquariaCaptureAir=$(if ($Air) { 1 } else { 0 })"
+    "-AquariaCaptureSpeed=$SimSpeed", "-AquariaCaptureAir=$(if ($Air) { 1 } else { 0 })", "-AquariaCaptureVideo=$Video"
 ) + $EngineArgs
 Write-Host "Capturing into $Out (this can take many minutes the first time: shaders compile)"
 # Piped so PowerShell waits for a packaged game too (a windowed program, which & alone does not wait for).
@@ -152,6 +172,26 @@ else {
             $level.quality, $level.fps_mean, $level.frame_ms.mean, $level.frame_ms.p95, $level.game_thread_ms.mean, $level.render_thread_ms.mean, $level.gpu_ms.mean)
     }
     foreach ($note in $report.notes) { Write-Host "  note: $note" }
+}
+if ($Video -gt 0 -and $problems.Count -eq 0) {
+    $frameDir = Join-Path $Out $report.video.folder
+    $frames = @(Get-ChildItem -LiteralPath $frameDir -Filter 'frame_*.png' -ErrorAction SilentlyContinue)
+    if ($frames.Count -eq 0 -or $frames.Count -ne [int]$report.video.frames) {
+        $problems += "the video has $($frames.Count) frame(s) where $($report.video.frames) were asked for"
+    }
+    else {
+        # H.264 in 4:2:0, which browsers (and GitHub) play.
+        $videoFile = Join-Path $Out 'video.mp4'
+        & $Ffmpeg -hide_banner -loglevel error -y -framerate $report.video.fps -i (Join-Path $frameDir 'frame_%05d.png') `
+            -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -movflags +faststart $videoFile
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $videoFile)) {
+            $problems += "ffmpeg could not make video.mp4 (exit code $LASTEXITCODE)"
+        }
+        else {
+            Write-Host ("Video: {0} ({1:N1} MB; {2} frames at {3} a second)" -f $videoFile, ((Get-Item -LiteralPath $videoFile).Length / 1MB), $frames.Count, $report.video.fps)
+            if (-not $KeepFrames) { Remove-Item -LiteralPath $frameDir -Recurse -Force }
+        }
+    }
 }
 
 if ($problems.Count -gt 0) {
