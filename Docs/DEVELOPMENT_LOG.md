@@ -4,6 +4,62 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-08 — M41: The equipment's art
+
+The first post-1.0 step: the equipment's bodies are modelled, as the aquascape and the fish were in M37–M39. Until now every filter, heater, light, pump and feeder was drawn as the engine's cylinders, coloured by their looks (M40).
+
+The work itself reached `main` in the publishing hook's commit `5f3826e` ("Auto-sync … (prompt)"), made while the package below was being checked; this entry's commit names the milestone.
+
+### Decisions
+- **Each mesh stays inside the cylinder it replaces.** The layouts place every part as a cylinder (radius, length, axis), and the fish's obstacles, the fit checks and the saves are measured from them. A mesh authored inside the engine cylinder's own frame and sized by the same transform changes none of that. The cost: a body is round in section, as wide as its cylinder, so the canister and the light bar are not boxy.
+- **Only the bodies get meshes.** Twelve parts: the canister's body and head, an intake strainer, the internal filter's body, the sponge, the hang-on-back's box, the heater's tube and head, the light bar, the air pump's body and stone, and the feeder's drum. Hoses, pipes, cables, the airline and clamps are cylinders in life too.
+- **The look stays the instance's; the mesh adds shades.** A part's colour and finish still come from `AquariaEquipmentLook` (a model's `BodyColor` among them). The meshes carry grey vertex shades for grooves, slots, seams and dials, which `M_AquariaEquipment` decodes from sRGB and multiplies in. The engine cylinder has no vertex colours, which read as white, so a cylinder keeps its look exactly: one material serves both.
+- **Game worlds only.** As with the aquascape's art, the editor's preview keeps the cylinders.
+- **A missing mesh falls back to its cylinder,** with one warning per mesh.
+- **Nothing persistent changes.** The save version stays 16 and the settings version 4.
+
+### Completed work
+- **Blender:** `Scripts/Art/Blender/MakeEquipment.py` makes the twelve meshes (864–4,352 triangles each; `ART_AND_ASSET_PIPELINE.md` §9 lists them). Each is checked inside the cylinder and facing outward, as the other generators check theirs.
+- **C++**
+  - `Tank/AquariaEquipmentArt`: the parts' meshes (`EAquariaPartArt`), which drawing each belongs to, its asset path and its part key; the mapping from heater, light, air and feeder part kinds.
+  - `FAquariaFilterPart::Art`: the filter layouts name the art of the canister's body and head, the strainers, the internal body, the hang-on-back's box and the sponge.
+  - The tank actor: `DrawEquipmentParts` sends each part to its art's instanced mesh or to the drawing's cylinders, and empties an art mesh no part uses any more (a filter swapped for another type). `FindOrAddEquipmentArtMesh` makes one instanced mesh per art when first needed. `GetEquipmentArtMesh`, `GetDrawnPartArts` and `CountDrawnParts` report what was drawn.
+- **Editor scripts**
+  - `BuildEffects.py`: `M_AquariaEquipment` multiplies the look by the vertex colour raised to 2.2.
+  - `ImportArt.py`: the `Equipment` kind, drawn with `M_AquariaEquipment` (built by `BuildEffects.py`; the import stops if it is missing).
+- **Tests**
+  - `Aquaria.Art.EquipmentMeshes` (new): each mesh against its record and its part; the set-up (no Nanite, one level of detail, the material alone, no collision); the generator's triangles; a shade for every vertex; every vertex inside the cylinder; grey shades that vary; the geometry hash; no orphan export or asset.
+  - `Aquaria.Art.SettingMaterials`: the equipment's colour is the look × VertexColor^2.2.
+  - `Aquaria.World.TankSetting`: each part is drawn with its own mesh where it has one, the rest with the cylinders, each in its look and the equipment material; a swapped light too.
+  - The world tests that counted a drawing's cylinders now count its parts across all its meshes (`CountDrawnParts`).
+- **Docs:** `ART_AND_ASSET_PIPELINE.md` §9 (*The equipment*, the checks, the table, the known issues), `TECHNICAL_ARCHITECTURE.md` (the equipment's art), `RELEASE_CHECKLIST.md` check 11, `CLAUDE.md` (the art bullet).
+
+### Verification
+- **Build:** the editor target and, in the package, the game build with no warnings.
+- **Materials and import:** `BuildEffects.py` rebuilt `M_AquariaEquipment`; `ImportArt.py` imported the twelve meshes (`Equipment: 12 imported`) and left the 24 others unchanged.
+- **Tests:** the full suite, 326 of 326.
+- **Captures** (Intel UHD 630, 1920 × 1080, `Saved/Capture/m41-*`):
+  - **Epic, one aquarium, air on:** 13.0 FPS (M40: 13.3). The heater shows its ribbed tube, collar and dialled head; the canister's intake its slotted strainer; the light bar, the air stone on the sand and the feeder on the rim read as modelled parts. No stripes, holes or inside-out faces.
+  - **Low, packaged, four aquariums, FXAA** (as M40's):
+
+    | | M40 | M41 |
+    |---|---|---|
+    | FPS | 70.1 | 69.7 |
+    | GPU median | 14.04 ms | 14.21 ms |
+    | GPU 95th percentile | 17.23 ms | 17.30 ms |
+
+    The art costs about 0.2 ms of GPU here, within the runs' spread.
+- **Package and smoke test:** the Development package (`Saved/Packaged/M41-Development`) is 1,039 MB; `Package.ps1` found the twelve meshes in it (its art check reads `Art/Export`, so it needed no change) and the cook logged no warning. It ran 60 s offscreen and closed with no crash report, and its log has no warning from the game.
+- **Run again,** `BuildEffects.py` and `ImportArt.py` changed nothing (`Equipment: 0 imported, 12 unchanged`).
+
+### Known issues
+- A body is round in section, as wide as the cylinder its layout gives it (above).
+- Hoses, pipes, cables, the airline and clamps are still cylinders.
+- The editor's preview draws the equipment as cylinders.
+- The lighting issues M40 listed remain (the sand's dark front face; the fill light reaching the stand's cabinet).
+
+---
+
 ## 2026-12-08 — Release of AQUARIA 1.0.0
 
 The first full release. The release procedure (`RELEASE_CHECKLIST.md`) was run on version 1.0.0, commit `678edae`, with no uncommitted changes or untracked files. Machine: as for 0.10.0 (Intel Core i7-8700, 64 GB, Intel UHD Graphics 630, DirectX 11, driver 26.20.100.7642, Windows 11 Pro 10.0.26200).
