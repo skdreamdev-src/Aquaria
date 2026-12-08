@@ -40,7 +40,7 @@ A beautiful, artistic aquarium simulator with rich aquatic life and a calm premi
 - Use instancing for repeated plants/rocks where possible.
 - Maintain consistent naming and collision conventions.
 
-*Status (M37): the hardscape has its art: three river stones, three lava rocks, two slate slabs and two driftwood branches, drawn instanced, each placed item one of its item's meshes. They have one level of detail each (at most 20,480 triangles; small in the frame and few), and no collision: the game picks items and steers fish by their shapes. Plants are next (M38), then fish (M39). How the art is made: §9.*
+*Status (M37): the hardscape has its art: three river stones, three lava rocks, two slate slabs and two driftwood branches, drawn instanced, each placed item one of its item's meshes. They have one level of detail each (at most 20,480 triangles; small in the frame and few), and no collision: the game picks items and steers fish by their shapes. The plants have theirs (M38): two meshes each of Vallisneria, Amazon sword, Java fern and a dwarf carpet, drawn from both sides and swaying in the water; reduced motion stills them. Fish are next (M39), then the tank's setting (M40). How the art is made: §9.*
 
 ## 6. Blender workflow
 1. Create source assets in Blender.
@@ -73,12 +73,12 @@ A beautiful, artistic aquarium simulator with rich aquatic life and a calm premi
 - Use natural accents and restrained cyan highlights.
 - Avoid tiny decorative text that cannot be read at normal game resolution.
 
-## 9. The pipeline as built (M37)
+## 9. The pipeline as built (M37, M38)
 The game's art is generated. Each mesh is built from a seed by a Python script that runs in Blender (Blender 5.3, headless); none is modelled by hand, bought or downloaded, so all of it is original, can be reviewed as code and can be made again. The scripts (`Scripts/Art/Blender`) are the source. The `.blend` a generator saves (`Saved/Art`) is for looking at, not for editing.
 
 **Steps**, from the repository root:
-1. `powershell -ExecutionPolicy Bypass -File Scripts\RunBlender.ps1 -Script Scripts\Art\Blender\MakeScape.py` writes `Art/Export/Scape/<name>.fbx` and `<name>.json` (add `-Only <name>,<name>` for some meshes). `RunBlender.ps1` finds Blender from `-BlenderExe`, else `AQUARIA_BLENDER`, else the newest under `Program Files\Blender Foundation`, and exits 1 unless the generator logs `[AQUARIA] <Script> OK`.
-2. `powershell -ExecutionPolicy Bypass -File Scripts\RunEditorScript.ps1 -Render -Script Scripts\Editor\ImportArt.py` builds the art material and imports the meshes into `/Game/Aquaria/Art`.
+1. `powershell -ExecutionPolicy Bypass -File Scripts\RunBlender.ps1 -Script Scripts\Art\Blender\MakeScape.py` writes the hardscape's `Art/Export/Scape/<name>.fbx` and `<name>.json` (add `-Only <name>,<name>` for some meshes); `MakePlants.py` writes the plants' beside them (M38). `RunBlender.ps1` finds Blender from `-BlenderExe`, else `AQUARIA_BLENDER`, else the newest under `Program Files\Blender Foundation`, and exits 1 unless the generator logs `[AQUARIA] <Script> OK`.
+2. `powershell -ExecutionPolicy Bypass -File Scripts\RunEditorScript.ps1 -Render -Script Scripts\Editor\ImportArt.py` builds the art materials and the motion collection, and imports the meshes into `/Game/Aquaria/Art`.
 3. `powershell -ExecutionPolicy Bypass -File Scripts\RunEditorScript.ps1 -Script Scripts\Editor\ImportContent.py` gives the items their meshes (an item's `meshes` in `Data/scape_items.json`).
 
 A step leaves what has not changed as it is, so running it again changes no file. A generator does not rewrite an FBX whose geometry is unchanged (FBX files carry their export time). `ImportArt.py` skips a mesh whose geometry hash (its record's, kept in the asset's metadata) matches and whose set-up is right.
@@ -87,10 +87,11 @@ A step leaves what has not changed as it is, so running it again changes no file
 - Units and axes: 1 Blender metre is 100 cm in Unreal. Blender +X is Unreal +X, Blender +Y is Unreal −Y, and Z is up in both. This was checked with an asymmetric test mesh before the first batch export (`DEVELOPMENT_LOG.md`, M37).
 - An item's mesh is made in its placeholder shape's 100 cm box, pivot at the centre, inside that shape's envelope: the sphere, the upright or lying cylinder, the cone (point up) or the box. The game sizes and places it exactly as it did the shape (`AquariaScapePlacement::GetShapeTransform`). The fish's obstacles, picking and the placement rules use the shape, so they and the saves are the same with the art as without it. A lying item's mesh stands along Z like the engine's cylinder; the game rolls it onto the item's width.
 - Colour is per vertex: the albedo in RGB, and the roughness in alpha (0.25–0.95 mapped to 0–1). There are no textures yet; the meshes carry simple projected UVs for later.
-- One material per kind of art: `M_AquariaScape` (opaque, lit, used with instanced meshes) for the aquascape.
-- Names: `SM_<Kind>_<Family>_<NN>`, such as `SM_Rock_River_01` and `SM_Driftwood_Branch_02`.
+- One material per kind of art, named by a mesh's record (`"material"`, `"scape"` when there is none): `M_AquariaScape` (opaque, lit, used with instanced meshes) for the hardscape, and `M_AquariaPlant` for the plants (M38): the same colour and roughness, drawn from both sides, and swaying (below).
+- A plant is authored in centimetres from its item's size (`base_size_cm` in `Data/scape_items.json`) and put into the unit box. Its leaves are thin strips folded along the midrib, each fitted into the shape by leaning it less or, if that is not enough, shortening it. How far each vertex sways, 0 at the roots and up to 1 at the tips, is in a second UV channel named `Sway` (its U).
+- Names: `SM_<Kind>_<Family>_<NN>`, such as `SM_Rock_River_01`, `SM_Driftwood_Branch_02` and `SM_Plant_Vallisneria_01`.
 - A mesh has at most 25,000 triangles, one level of detail, no Nanite (the basic shapes it replaces had none, and this machine's D3D11 renderer has none) and no collision.
-- An item may have several meshes. Each placed item shows the one its id picks (`AquariaScapePlacement::GetMeshVariant`, a hash of the id), so it keeps its look through saves, and its construction ghost shows that look.
+- An item may have several meshes. Each placed item shows the one its id picks (`AquariaScapePlacement::GetMeshVariant`, a hash of the id), so it keeps its look through saves, and its construction ghost shows that look. A plant's ghost and selection marker are its shape (M38): its leaves are single sheets, which the one-sided marker material would draw by halves, and a still copy would cut through its swaying leaves.
 
 **Export settings** (`FBX_SETTINGS` in `Scripts/Art/Blender/aquaria_art.py`):
 - the selected mesh only;
@@ -106,6 +107,17 @@ A step leaves what has not changed as it is, so running it again changes no file
 - the art material alone;
 - bounds within the box, and one level of detail.
 
+**The plants' sway (M38).** `M_AquariaPlant` moves each vertex by its `Sway` share of a slow current, along the floor:
+- offset = Sway × 1.6 cm × weight × (sin φ, 0.5 sin(1.7 φ + 1.3), 0), where φ = 1.1 rad/s × the material's time + the world position · (0.045, 0.03) per cm (`PLANT_SWAY_*` in `ImportArt.py`). The wave travels across the tank, so neighbouring plants move a little apart, and the second, smaller sine keeps the motion from looking like a metronome.
+- The time is the world's, not the simulation's: the plants sway at the same pace at any game speed, and while the simulation is paused, as the fish swim on.
+- Sway is the one value of `MPC_AquariaMotion` (1). `UAquariaWaterEffectsComponent` sets it to 0 under reduced motion, which stops every plant at its modelled shape, and back to 1 when that setting is turned off. The component holds the collection: a world forgets the values of a collection that is unloaded, and a packaged game would unload it when no plant material holds it.
+- A plant grows by the game stretching its mesh upward, as it did its shape; the sway is in world centimetres and does not stretch with it.
+- The sway takes a leaf a little outside the item's shape (the fish, which steer by the shape, may brush its tips), but never through the glass. The placement rules keep an item's footprint 0.5 cm from the glass (`AquariaScapePlacement::GlassClearanceCm`). `MakePlants.py` scales each leaf's sway down, the whole leaf together so it keeps its motion, until none of its vertices could come nearer the glass than 1 mm, at the item's smallest scale, wherever it stands and however it is turned (`Plant.limit_sway`). Its record keeps the reach it allowed for (`sway_reach_cm`, 1.8 cm at sway 1), and `ImportArt.py` stops if the material would move a vertex further (1.6 × |(1, 0.5)| = 1.79 cm). Java ferns and carpets keep all their sway; Vallisneria and sword leaves that reach their shape's edge keep about a quarter to a half of it.
+
+**The materials' versions.** `ImportArt.py` keeps each material's graph version in its metadata: a number raised by hand when a graph's wiring changes, and a hash of the constants it is built from, so a changed constant rebuilds the material by itself. The plant material's includes the scape graph's (it is built on it) and the motion collection's token, so a collection made again rebuilds it. A material is rebuilt in place, so the meshes that use it keep it.
+
+**A finding: deleting a material's nodes.** This engine's `delete_all_material_expressions` removes only about half of a graph's nodes per call. Each rebuild in place had left orphans (`M_AquariaScape` carried one from M37's rebuild). `ImportArt.py` now deletes until none is left, records how many nodes its build made, and rebuilds a material holding any other number.
+
 **A finding: vertex colours.** The colours reach the shader as the FBX's bytes. Blender writes them sRGB-encoded. The import keeps them so: its FBX reader decodes them and the mesh build encodes them again. The vertex factory does not decode them. The material therefore decodes them itself (a power of 2.2); without that step they draw washed out.
 
 **Checks**
@@ -118,7 +130,8 @@ A step leaves what has not changed as it is, so running it again changes no file
   - the set-up above holds;
   - the import is of the export as it is now (the geometry hash);
   - nothing is made or imported that no item draws.
-- `Aquaria.World.ScapeArt` checks that the tank draws the art. `Aquaria.Scape.MeshVariant` pins the variant choice.
+  - the plants (M38): their material is two-sided and moves its vertices, by the motion collection's Sway (1 by default); their meshes draw with it and carry the sway channel (identified by its V, one value throughout), their lowest centimetre of the box does not sway, something of them sways at least 0.1, and no vertex could sway into the glass at the item's smallest scale (its record's reach and glass clearance, which must be the placement rules').
+- `Aquaria.World.ScapeArt` checks that the tank draws the art, and that a plant's markers are its shape. `Aquaria.Scape.MeshVariant` pins the variant choice. `Aquaria.World.WaterEffects` checks that reduced motion sets the world's Sway to 0, and turned off, back to 1.
 - `Package.ps1` and `ReleaseCheck.ps1` check that every mesh in `Art/Export` is in the package.
 
 **Made so far**
@@ -130,13 +143,23 @@ A step leaves what has not changed as it is, so running it again changes no file
 | `SM_Rock_Slate_01`, `02` | slate slab | block | 6,146 | 12,288 |
 | `SM_Driftwood_Branch_01` | branch driftwood | lying | 4,605 | 9,152 |
 | `SM_Driftwood_Branch_02` | branch driftwood | lying | 4,364 | 8,688 |
+| `SM_Plant_Vallisneria_01`, `02` | Vallisneria | upright | 1,168; 949 | 1,504; 1,222 |
+| `SM_Plant_AmazonSword_01`, `02` | Amazon sword | upright | 1,515; 1,212 | 2,340; 1,872 |
+| `SM_Plant_JavaFern_01`, `02` | Java fern | cone | 1,175; 1,013 | 1,852; 1,604 |
+| `SM_Plant_Carpet_01`, `02` | dwarf carpet | block | 14,220; 13,212 | 7,110; 6,606 |
 
 - River stones: squashed lumps with mottling, mineral flecks and, on one, a quartz vein.
 - Lava rocks: cut by a few flat planes, then cragged and pitted, rust-patched and very rough.
 - Slate slabs: stacked layers with ragged edges and a terraced top.
 - Driftwood: a wandering, tapering branch with grooves, knots, a broken end and short side branches.
+- Vallisneria: 16 and 13 long ribbon leaves from one crown, twisting and arching outward, paler toward their tips.
+- Amazon sword: a rosette of 15 and 12 broad leaves on stalks, young and pale at the heart, darker and older outside, each with a pale midrib.
+- Java fern: a brown, creeping rhizome with 13 and 11 dark, wavy fronds.
+- Dwarf carpet: a low mat of tiny plantlets, three to five leaves each. The patch has a rounded, ragged outline, thinning toward it, with a few runners past it, so it reads as grown rather than as a square tile.
 
 **Known issues**
 - Dark dots along the edges of shadows on the stones. They showed on the placeholder shapes too, so they come from the shadows or the caustics decal; to look into with the lighting (M40).
 - The driftwood's side branches are short, because the item is 6 cm thick and the branches stay inside its cylinder.
 - The editor's preview of a tank's starting aquascape still draws the placeholder shapes; game worlds draw the art.
+- Turning reduced motion off restarts the plants' sway where its wave is at that moment: they move up to about 1.8 cm in one frame.
+- The glass limit is set for an item's smallest scale and the nearest place to the glass, so a Vallisneria or a sword sways less than it could at a larger scale or in the middle of the tank.

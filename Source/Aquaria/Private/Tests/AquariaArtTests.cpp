@@ -2,8 +2,10 @@
 // wrote to Art/Export (Scripts/Art/Blender), checked against the generators' records
 // (Art/Export/<Kind>/<name>.json) and against the item each mesh draws: inside the envelope of
 // the item's shape (so drawing it changes nothing the fish swim around or the player picks),
-// coloured, within the triangle budget, and drawn with the art material. Aquaria.World.ScapeArt
-// tests the tank drawing them.
+// coloured, within the triangle budget, and drawn with the art material: the plants (M38) with the
+// plant material, which sways each vertex by its "Sway" UV channel times the motion collection's
+// Sway. Aquaria.World.ScapeArt tests the tank drawing them, Aquaria.World.WaterEffects the sway's
+// following reduced motion.
 
 #include "Misc/AutomationTest.h"
 
@@ -12,12 +14,16 @@
 #include "AquariaTestHelpers.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Dom/JsonObject.h"
+#include "Effects/AquariaWaterEffectsComponent.h"
 #include "Engine/StaticMesh.h"
 #include "HAL/FileManager.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionCollectionParameter.h"
+#include "Materials/MaterialParameterCollection.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "Scape/AquariaScapePlacement.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "StaticMeshResources.h"
@@ -35,6 +41,7 @@ namespace AquariaArtTests
 {
 	const TCHAR* const ScapeArtFolder = TEXT("/Game/Aquaria/Art/Scape");
 	const TCHAR* const ScapeMaterialPath = TEXT("/Game/Aquaria/Art/Materials/M_AquariaScape.M_AquariaScape");
+	const TCHAR* const PlantMaterialPath = TEXT("/Game/Aquaria/Art/Materials/M_AquariaPlant.M_AquariaPlant");
 	const TCHAR* const ScapeCatalogPath = TEXT("/Game/Aquaria/Data/Scape/DA_ScapeCatalog_Slice.DA_ScapeCatalog_Slice");
 	/** The metadata tag ImportArt.py gives a mesh: the geometry hash of the export it came from. */
 	const TCHAR* const GeometryTag = TEXT("AquariaGeometry");
@@ -45,6 +52,34 @@ namespace AquariaArtTests
 	constexpr double EnvelopeToleranceCm = 0.25;
 	/** ImportArt.py's budget for one mesh (MAX_TRIANGLES). */
 	constexpr int32 MaxTriangles = 25000;
+	/** A plant's sway (its UV channel 1): its roots (its lowest RootBandCm of the box) stay put, something of it sways. */
+	constexpr float RootSwayAtMost = 0.01f;
+	constexpr float RootBandCm = 1.0f;
+	constexpr float TipSwayAtLeast = 0.1f;
+
+	/**
+	 * How far a point of a plant's mesh (cm, mesh space) lies inside the item's footprint, sideways,
+	 * at the item's smallest scale, in cm. The placement rules keep the footprint (its shape's widest
+	 * outline) GlassClearanceCm from the glass however the item is turned, so the point can move this
+	 * much plus the clearance toward the glass before it reaches it.
+	 */
+	double FootprintRoomCm(const FVector& Point, const UAquariaScapeItemDefinition& Item)
+	{
+		const FVector ItemCm = Point / (2.0 * HalfCm) * Item.BaseSizeCm;
+		const double Room = Item.Shape == EAquariaScapeShape::Block
+			? FMath::Min(0.5 * Item.BaseSizeCm.X - FMath::Abs(ItemCm.X), 0.5 * Item.BaseSizeCm.Y - FMath::Abs(ItemCm.Y))
+			: 0.5 * FMath::Min(Item.BaseSizeCm.X, Item.BaseSizeCm.Y) - FVector2D(ItemCm.X, ItemCm.Y).Size();
+		return Room * Item.MinScale;
+	}
+
+	/** What every art material is: lit, opaque, and allowed on the tank's instanced meshes. */
+	void TestArtMaterial(FAutomationTestBase& Test, const UMaterial& Material)
+	{
+		const FString Name = Material.GetName();
+		Test.TestEqual(FString::Printf(TEXT("%s is opaque"), *Name), Material.GetBlendMode(), BLEND_Opaque);
+		Test.TestTrue(FString::Printf(TEXT("%s is lit"), *Name), Material.GetShadingModels().HasOnlyShadingModel(MSM_DefaultLit));
+		Test.TestTrue(FString::Printf(TEXT("%s may be used on instanced meshes (the tank draws the aquascape instanced)"), *Name), Material.GetUsageByFlag(MATUSAGE_InstancedStaticMeshes));
+	}
 
 	/**
 	 * How far a point of a mesh (cm, mesh space) lies outside the engine shape it stands in for
@@ -118,13 +153,37 @@ bool FAquariaScapeArtTest::RunTest(const FString& Parameters)
 {
 	using namespace AquariaArtTests;
 
-	// The art material: lit, opaque, and allowed on the tank's instanced meshes.
-	const UMaterial* Material = LoadObject<UMaterial>(nullptr, ScapeMaterialPath);
-	if (TestNotNull(TEXT("The aquascape art material is imported"), Material))
+	// The art materials. The plants' also draws both sides of a leaf and sways, by the motion
+	// collection's Sway (the game's water effects set it; reduced motion sets it to 0).
+	const UMaterial* ScapeMaterial = LoadObject<UMaterial>(nullptr, ScapeMaterialPath);
+	if (TestNotNull(TEXT("The aquascape art material is imported"), ScapeMaterial))
 	{
-		TestEqual(TEXT("It is opaque"), Material->GetBlendMode(), BLEND_Opaque);
-		TestTrue(TEXT("It is lit"), Material->GetShadingModels().HasOnlyShadingModel(MSM_DefaultLit));
-		TestTrue(TEXT("It may be used on instanced meshes (the tank draws the aquascape instanced)"), Material->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes));
+		TestArtMaterial(*this, *ScapeMaterial);
+	}
+	const UMaterial* PlantMaterial = LoadObject<UMaterial>(nullptr, PlantMaterialPath);
+	const UAquariaWaterEffectsComponent* Effects = GetDefault<UAquariaWaterEffectsComponent>();
+	const UMaterialParameterCollection* Motion = Effects->MotionCollection.LoadSynchronous();
+	const FName Sway = UAquariaWaterEffectsComponent::SwayParameter;
+	if (TestNotNull(FString::Printf(TEXT("The motion collection the water effects set (%s) is imported"), *Effects->MotionCollection.ToString()), Motion))
+	{
+		bool bFound = false;
+		const float Default = Motion->GetScalarParameterDefaultValue(Sway, bFound);
+		TestTrue(TEXT("It has Sway, 1 by default (the plants sway unless the game stills them)"), bFound && Default == 1.0f);
+	}
+	if (TestNotNull(TEXT("The plant art material is imported"), PlantMaterial))
+	{
+		TestArtMaterial(*this, *PlantMaterial);
+		TestTrue(TEXT("The plant material draws both sides (a leaf is one sheet)"), PlantMaterial->IsTwoSided());
+		TestTrue(TEXT("The plant material moves its vertices (World Position Offset: the sway)"), PlantMaterial->HasVertexPositionOffsetConnected());
+#if WITH_EDITORONLY_DATA
+		bool bReadsSway = false;
+		for (const UMaterialExpression* Expression : PlantMaterial->GetExpressions())
+		{
+			const UMaterialExpressionCollectionParameter* Parameter = Cast<UMaterialExpressionCollectionParameter>(Expression);
+			bReadsSway |= Parameter && Motion && Parameter->Collection == Motion && Parameter->ParameterName == Sway && Parameter->ParameterId == Motion->GetParameterId(Sway);
+		}
+		TestTrue(TEXT("The plant material reads the motion collection's Sway"), bReadsSway);
+#endif
 	}
 
 	const TMap<FString, TSharedPtr<FJsonObject>> Records = ReadExportRecords(*this, TEXT("Scape"));
@@ -143,10 +202,10 @@ bool FAquariaScapeArtTest::RunTest(const FString& Parameters)
 			continue;
 		}
 		const FString Id = Item->ItemId.ToString();
-		if (Item->Category != EAquariaScapeCategory::Plant)
-		{
-			TestTrue(FString::Printf(TEXT("%s (hardscape) has art meshes"), *Id), Item->Meshes.Num() > 0);
-		}
+		TestTrue(FString::Printf(TEXT("%s has art meshes"), *Id), Item->Meshes.Num() > 0);
+		const bool bPlant = Item->Category == EAquariaScapeCategory::Plant;
+		const UMaterial* Material = bPlant ? PlantMaterial : ScapeMaterial;
+		const TCHAR* const MaterialKey = bPlant ? TEXT("plant") : TEXT("scape");
 		for (const TSoftObjectPtr<UStaticMesh>& Art : Item->Meshes)
 		{
 			const FString Name = Art.GetAssetName();
@@ -161,6 +220,10 @@ bool FAquariaScapeArtTest::RunTest(const FString& Parameters)
 			{
 				TestEqual(FString::Printf(TEXT("%s was made for this item"), *What), (*Record)->GetStringField(TEXT("item")), Id);
 				TestEqual(FString::Printf(TEXT("%s was made for the item's shape"), *What), (*Record)->GetStringField(TEXT("shape")), ShapeName(Item->Shape));
+				// ImportArt.py gives a mesh the material its record names ("scape" when none).
+				FString RecordMaterial = TEXT("scape");
+				(*Record)->TryGetStringField(TEXT("material"), RecordMaterial);
+				TestEqual(FString::Printf(TEXT("%s was made for the %s material"), *What, MaterialKey), RecordMaterial, FString(MaterialKey));
 			}
 
 			const UStaticMesh* Mesh = Art.LoadSynchronous();
@@ -174,7 +237,8 @@ bool FAquariaScapeArtTest::RunTest(const FString& Parameters)
 			TestFalse(FString::Printf(TEXT("%s has no Nanite data to draw"), *What), Mesh->HasValidNaniteData());
 			TestEqual(FString::Printf(TEXT("%s has one level of detail"), *What), Mesh->GetNumLODs(), 1);
 			const TArray<FStaticMaterial>& Materials = Mesh->GetStaticMaterials();
-			TestTrue(FString::Printf(TEXT("%s draws with the art material alone"), *What), Materials.Num() == 1 && Materials[0].MaterialInterface == Material);
+			TestTrue(FString::Printf(TEXT("%s draws with %s alone"), *What, Material ? *Material->GetName() : TEXT("its art material")),
+				Material && Materials.Num() == 1 && Materials[0].MaterialInterface == Material);
 			const UBodySetup* Body = Mesh->GetBodySetup();
 			TestTrue(FString::Printf(TEXT("%s has no collision (picking and the fish use the item's shape)"), *What), !Body || Body->AggGeom.GetElementCount() == 0);
 			const FBox Bounds = Mesh->GetBoundingBox();
@@ -195,6 +259,10 @@ bool FAquariaScapeArtTest::RunTest(const FString& Parameters)
 				const uint32 Vertices = Lod.VertexBuffers.PositionVertexBuffer.GetNumVertices();
 				TestTrue(FString::Printf(TEXT("%s draws a colour for each of its %u vertices"), *What, Vertices),
 					Vertices > 0 && Lod.VertexBuffers.ColorVertexBuffer.GetNumVertices() == Vertices);
+				if (bPlant)
+				{
+					TestTrue(FString::Printf(TEXT("%s draws its sway (UV channel 1; it has %u)"), *What, Lod.GetNumTexCoords()), Lod.GetNumTexCoords() >= 2);
+				}
 			}
 
 #if WITH_EDITOR
@@ -233,6 +301,54 @@ bool FAquariaScapeArtTest::RunTest(const FString& Parameters)
 				TestTrue(FString::Printf(TEXT("%s's colours vary (by %.3f)"), *What, Spread), Spread >= 0.02f);
 				TestTrue(FString::Printf(TEXT("%s's colours and roughness are within 0..1"), *What),
 					FMath::Min(FMath::Min3(Low.X, Low.Y, Low.Z), Low.W) >= 0.0f && FMath::Max(FMath::Max3(High.X, High.Y, High.Z), High.W) <= 1.0f);
+
+				// A plant's sway (U of UV channel 1, whose V is one value throughout, 0 flipped to 1 by
+				// the import: the channel is the generator's "Sway", not its leaf UVs, whose V runs
+				// along each leaf): within 0..1, 0 at its roots so it stays
+				// planted, enough at its tips to be seen, and never far enough to reach the glass.
+				const TVertexInstanceAttributesConstRef<FVector2f> UVs = FStaticMeshConstAttributes(*Description).GetVertexInstanceUVs();
+				if (bPlant && TestTrue(FString::Printf(TEXT("%s has a sway channel (UV 1)"), *What), UVs.GetNumChannels() >= 2))
+				{
+					double ReachCm = 0.0;
+					double ClearanceCm = 0.0;
+					if (Record)
+					{
+						(*Record)->TryGetNumberField(TEXT("sway_reach_cm"), ReachCm);
+						(*Record)->TryGetNumberField(TEXT("glass_clearance_cm"), ClearanceCm);
+					}
+					TestTrue(FString::Printf(TEXT("%s was made for a sway reach (%.2f cm) and the placement rules' glass clearance (%.2f cm; the rules' %.2f)"), *What, ReachCm, ClearanceCm, AquariaScapePlacement::GlassClearanceCm),
+						ReachCm > 0.0 && FMath::IsNearlyEqual(ClearanceCm, AquariaScapePlacement::GlassClearanceCm));
+					float LowestZ = TNumericLimits<float>::Max();
+					for (const FVertexID Vertex : Description->Vertices().GetElementIDs())
+					{
+						LowestZ = FMath::Min(LowestZ, Description->GetVertexPosition(Vertex).Z);
+					}
+					float LeastSway = TNumericLimits<float>::Max();
+					float MostSway = -TNumericLimits<float>::Max();
+					float RootSway = 0.0f;
+					float LeastV = TNumericLimits<float>::Max();
+					float MostV = -TNumericLimits<float>::Max();
+					double WorstGlassCm = TNumericLimits<double>::Max();
+					for (const FVertexInstanceID Instance : Description->VertexInstances().GetElementIDs())
+					{
+						const FVector2f SwayUV = UVs.Get(Instance, 1);
+						const FVector Position(Description->GetVertexPosition(Description->GetVertexInstanceVertex(Instance)));
+						LeastSway = FMath::Min(LeastSway, SwayUV.X);
+						MostSway = FMath::Max(MostSway, SwayUV.X);
+						LeastV = FMath::Min(LeastV, SwayUV.Y);
+						MostV = FMath::Max(MostV, SwayUV.Y);
+						if (Position.Z <= LowestZ + RootBandCm)
+						{
+							RootSway = FMath::Max(RootSway, SwayUV.X);
+						}
+						WorstGlassCm = FMath::Min(WorstGlassCm, FootprintRoomCm(Position, *Item) + AquariaScapePlacement::GlassClearanceCm - SwayUV.X * ReachCm);
+					}
+					TestTrue(FString::Printf(TEXT("%s's sway channel is its sway (V is one value throughout; %.3f..%.3f)"), *What, LeastV, MostV), LeastV == MostV);
+					TestTrue(FString::Printf(TEXT("%s's sway is within 0..1 (%.3f..%.3f)"), *What, LeastSway, MostSway), LeastSway >= 0.0f && MostSway <= 1.0f);
+					TestTrue(FString::Printf(TEXT("%s's roots (its lowest %.0f cm of the box) stay put (sway at most %.3f; allowed %.2f)"), *What, RootBandCm, RootSway, RootSwayAtMost), RootSway <= RootSwayAtMost);
+					TestTrue(FString::Printf(TEXT("%s sways enough to be seen (at most %.3f; at least %.2f wanted)"), *What, MostSway, TipSwayAtLeast), MostSway >= TipSwayAtLeast);
+					TestTrue(FString::Printf(TEXT("%s's leaves cannot sway into the glass at the item's smallest scale, wherever it stands (nearest %.3f cm)"), *What, WorstGlassCm), WorstGlassCm >= 0.0);
+				}
 			}
 #endif
 #if WITH_METADATA

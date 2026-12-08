@@ -588,7 +588,7 @@ private:
 	 * per mesh: the shape is drawn, for every variant alike).
 	 */
 	UStaticMesh* GetScapeArtMesh(const UAquariaScapeItemDefinition& Definition, const FGuid& ItemId, int32& OutVariant) const;
-	/** What draws an item: its art mesh, else its placeholder shape. */
+	/** What the construction ghost and the selection marker draw an item as: its art mesh, else its placeholder shape; a plant's shape (M38). */
 	UStaticMesh* GetItemMesh(const UAquariaScapeItemDefinition& Definition, const FGuid& ItemId) const;
 	/** UndoScape (bUndo) or RedoScape. */
 	bool StepScapeHistory(bool bUndo);

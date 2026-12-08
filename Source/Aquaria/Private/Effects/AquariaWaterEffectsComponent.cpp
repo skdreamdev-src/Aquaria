@@ -8,10 +8,13 @@
 #include "Engine/World.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
 #include "Settings/AquariaSettingsSubsystem.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogAquariaEffects, Log, All);
 
+const FName UAquariaWaterEffectsComponent::SwayParameter(TEXT("Sway"));
 const FLinearColor UAquariaWaterEffectsComponent::CausticsTint(0.9f, 0.97f, 1.0f);
 const FLinearColor UAquariaWaterEffectsComponent::MoteColor(0.78f, 0.74f, 0.62f);
 const FVector2D UAquariaWaterEffectsComponent::CausticsFirstWay(0.8, 0.6);
@@ -135,6 +138,7 @@ UAquariaWaterEffectsComponent::UAquariaWaterEffectsComponent()
 	PrimaryComponentTick.bStartWithTickEnabled = false;
 	PrimaryComponentTick.bTickEvenWhenPaused = false;
 	CausticsMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Aquaria/Effects/M_AquariaCaustics.M_AquariaCaustics")));
+	MotionCollection = TSoftObjectPtr<UMaterialParameterCollection>(FSoftObjectPath(TEXT("/Game/Aquaria/Art/Materials/MPC_AquariaMotion.MPC_AquariaMotion")));
 }
 
 void UAquariaWaterEffectsComponent::SetTargets(UInstancedStaticMeshComponent* InMotes, UInstancedStaticMeshComponent* InBubbles, UDecalComponent* InCaustics)
@@ -201,6 +205,7 @@ void UAquariaWaterEffectsComponent::StartEffects(uint32 InSeed, const FAquariaWa
 			}
 		}
 	}
+	UpdatePlantSway();
 	ApplyLevels(InLevels);
 }
 
@@ -290,6 +295,28 @@ void UAquariaWaterEffectsComponent::ApplySettings(const FAquariaSettings& Settin
 {
 	bReducedMotion = Settings.bReducedMotion;
 	UpdateCaustics();
+	UpdatePlantSway();
+}
+
+void UAquariaWaterEffectsComponent::UpdatePlantSway()
+{
+	// The world's value: every aquarium's component sets the same one, from the same setting.
+	UWorld* World = GetWorld();
+	if (!World || !World->IsGameWorld())
+	{
+		return;
+	}
+	if (!LoadedMotionCollection)
+	{
+		LoadedMotionCollection = MotionCollection.LoadSynchronous();
+	}
+	UMaterialParameterCollectionInstance* Instance = LoadedMotionCollection ? World->GetParameterCollectionInstance(LoadedMotionCollection) : nullptr;
+	if ((!Instance || !Instance->SetScalarParameterValue(SwayParameter, GetPlantSway())) && !bWarnedNoMotion)
+	{
+		bWarnedNoMotion = true;
+		UE_LOG(LogAquariaEffects, Warning, TEXT("%s: no %s in the motion collection %s (Scripts/Editor/ImportArt.py makes it); the plants sway even under reduced motion."),
+			*GetPathName(), *SwayParameter.ToString(), *MotionCollection.ToString());
+	}
 }
 
 void UAquariaWaterEffectsComponent::HandleSettingsChanged(const FAquariaSettings& Settings)

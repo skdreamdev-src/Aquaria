@@ -1,0 +1,25 @@
+{
+  "name": "SM_Plant_JavaFern_02",
+  "shape": "cone",
+  "generator_version": 1,
+  "geometry_sha256": "e10b3152d64ea913151357d2c75003a43c0319fd1f38d7b0acf3fa382bd1f700",
+  "vertices": 1013,
+  "triangles": 1604,
+  "item_bounds_cm": {
+    "min": [
+      -10.244,
+      -34.453,
+      -48.957
+    ],
+    "max": [
+      24.023,
+      33.597,
+      20.845
+    ]
+  },
+  "item": "scape.java_fern",
+  "material": "plant",
+  "sway_reach_cm": 1.8,
+  "glass_clearance_cm": 0.5,
+  "glass_gap_cm": 0.1
+}

@@ -1,0 +1,25 @@
+{
+  "name": "SM_Plant_Carpet_01",
+  "shape": "block",
+  "generator_version": 1,
+  "geometry_sha256": "4a4a0b2821b671735d81427cd2f6a5d547d5e1be3884182be39d5f7df644ad87",
+  "vertices": 14220,
+  "triangles": 7110,
+  "item_bounds_cm": {
+    "min": [
+      -49.291,
+      -47.533,
+      -47.498
+    ],
+    "max": [
+      47.78,
+      47.772,
+      7.738
+    ]
+  },
+  "item": "scape.dwarf_carpet",
+  "material": "plant",
+  "sway_reach_cm": 1.8,
+  "glass_clearance_cm": 0.5,
+  "glass_gap_cm": 0.1
+}

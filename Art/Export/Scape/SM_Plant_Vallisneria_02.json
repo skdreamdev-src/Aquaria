@@ -1,0 +1,25 @@
+{
+  "name": "SM_Plant_Vallisneria_02",
+  "shape": "upright",
+  "generator_version": 1,
+  "geometry_sha256": "052bb704900e2e2ffc281ac0b4ca117c2989523e9d24f126c2f2d682a6b13ab3",
+  "vertices": 949,
+  "triangles": 1222,
+  "item_bounds_cm": {
+    "min": [
+      -44.805,
+      -43.814,
+      -49.852
+    ],
+    "max": [
+      39.763,
+      28.299,
+      47.099
+    ]
+  },
+  "item": "scape.vallisneria",
+  "material": "plant",
+  "sway_reach_cm": 1.8,
+  "glass_clearance_cm": 0.5,
+  "glass_gap_cm": 0.1
+}

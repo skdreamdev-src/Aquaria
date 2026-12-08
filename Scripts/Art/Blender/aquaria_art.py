@@ -17,6 +17,11 @@ the engine shape it replaces. item_to_blender() maps item space to Blender's axe
 Vertex colours carry the albedo in linear RGB and the roughness in alpha (0.25..0.95 mapped to
 0..1, ROUGHNESS_MIN/MAX: the art material reads them the same way). No textures yet.
 
+A plant's mesh also carries how far each vertex sways in the water (0 at the roots, 1 where it
+sways most), in a second UV channel named "Sway" (its U): the plant material moves the vertex by
+that share of its sway (M38). Plants are authored in centimetres from their item's size
+(item_size, read from Data/scape_items.json) and put into the unit box by cm_to_unit.
+
 Each export writes <name>.fbx and <name>.json (the geometry's hash, counts, bounds and shape). An
 FBX whose geometry is unchanged is left as it is (FBX files carry their export time), so running a
 generator again changes no file and Scripts/Editor/ImportArt.py has nothing to reimport.
@@ -58,6 +63,16 @@ FBX_SETTINGS = dict(
 # How far a vertex may lie outside its shape's envelope, in unit-box units (0.002 = 0.2 mm on a
 # 10 cm item): rounding only.
 ENVELOPE_TOLERANCE = 0.002
+
+# The plants' sway (M38). The plant material moves a vertex of sway 1 at most this far sideways, in
+# cm: Scripts/Editor/ImportArt.py's PLANT_SWAY_CM x |(1, PLANT_SWAY_SIDE)| (1.6 x 1.118 = 1.79),
+# which it checks against the reach a mesh's record says it was made for. The placement rules keep
+# an item's footprint GLASS_CLEARANCE_CM from the glass (AquariaScapePlacement::GlassClearanceCm):
+# a plant's sway is limited so that, even at its item's smallest scale, no leaf comes nearer the
+# glass than GLASS_GAP_CM.
+SWAY_REACH_CM = 1.8
+GLASS_CLEARANCE_CM = 0.5
+GLASS_GAP_CM = 0.1
 
 
 class ArtError(RuntimeError):
@@ -203,20 +218,50 @@ def envelope_excess(point, shape):
     return box  # block
 
 
+# --- Items ---------------------------------------------------------------------------------
+
+def item_data(item_id):
+    """An item's entry in Data/scape_items.json."""
+    with open(os.path.join(REPO_ROOT, "Data", "scape_items.json"), encoding="utf-8") as handle:
+        for item in json.load(handle)["items"]:
+            if item["id"] == item_id:
+                return item
+    raise ArtError(f"Data/scape_items.json has no item {item_id!r}")
+
+
+def item_size(item_id):
+    """An item's base size in cm, (depth, width, height), from Data/scape_items.json: the game
+    stretches the unit box to it, so a mesh authored in cm is put into the box by dividing by it."""
+    size = item_data(item_id)["base_size_cm"]
+    return size["depth"], size["width"], size["height"]
+
+
+def cm_to_unit(point, size):
+    """A point in cm (X depth, Y width, Z up from the item's base, centred) to the unit box."""
+    depth, width, height = size
+    return Vector((point[0] / depth, point[1] / width, point[2] / height - 0.5))
+
+
 # --- Mesh building ---------------------------------------------------------------------------
 
 class Builder:
-    """A bmesh in item space with a per-vertex colour (linear RGB, roughness in alpha)."""
+    """A bmesh in item space with a per-vertex colour (linear RGB, roughness in alpha) and, for
+    plants, a per-vertex sway (the "Sway" UV channel)."""
 
     def __init__(self, shape):
         self.shape = shape
         self.bm = bmesh.new()
         self.color = self.bm.verts.layers.float_color.new("Col")
         self.uv = self.bm.loops.layers.uv.new("UVMap")
+        self.sway = {}
 
     def set_color(self, vert, rgb, roughness):
         alpha = clamp((roughness - ROUGHNESS_MIN) / (ROUGHNESS_MAX - ROUGHNESS_MIN), 0.0, 1.0)
         vert[self.color] = (clamp(rgb[0], 0.0, 1.0), clamp(rgb[1], 0.0, 1.0), clamp(rgb[2], 0.0, 1.0), alpha)
+
+    def set_sway(self, vert, weight):
+        """How far this vertex sways, 0..1 (a mesh with any sway gets the "Sway" UV channel)."""
+        self.sway[vert] = clamp(weight, 0.0, 1.0)
 
     def normals(self):
         self.bm.normal_update()
@@ -290,6 +335,11 @@ class Builder:
         # Item space to Blender's axes. Both maps are mirrors (determinant -1: Blender's Y is
         # Unreal's -Y; for 'lying', after the game's roll, which is a rotation), which turn the faces
         # inside out: flip them back, so they face outward in Blender as they did in item space.
+        if self.sway:
+            sway_layer = self.bm.loops.layers.uv.new("Sway")
+            for face in self.bm.faces:
+                for loop in face.loops:
+                    loop[sway_layer].uv = (self.sway.get(loop.vert, 0.0), 0.0)
         for vert in self.bm.verts:
             vert.co = item_to_blender(vert.co, self.shape)
         bmesh.ops.reverse_faces(self.bm, faces=list(self.bm.faces), flip_multires=False)
@@ -372,6 +422,11 @@ def geometry_hash(obj):
             digest.update(struct.pack("<4f", *value.color))
     if mesh.uv_layers:
         for value in mesh.uv_layers[0].data:
+            digest.update(struct.pack("<2f", *value.uv))
+    # Further UV channels (a plant's "Sway") by name and value; a mesh with one hashes as before.
+    for layer in list(mesh.uv_layers)[1:]:
+        digest.update(layer.name.encode("utf-8"))
+        for value in layer.data:
             digest.update(struct.pack("<2f", *value.uv))
     for attribute_name in ("sharp_edge", "sharp_face"):
         digest.update(attribute_name.encode("ascii"))

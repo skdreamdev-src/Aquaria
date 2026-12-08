@@ -13,6 +13,11 @@
     warning and error logged meanwhile. Then it judges the run, writes report.json, logs
     "[AQUARIA] Soak OK" (or FAILED) and quits.
 
+    The frame rate it samples is not judged. It reads the frame limit (60 by default) only while
+    Windows gives the game the 1 ms timer it asks for. Windows 11 need not, for a process the user
+    can neither see nor hear: with the screen switched off (found in M38), the engine's frame
+    limiter sleeps 15.6 ms at a time and the rate reads about 48 FPS, though a frame needs far less.
+
     This runner refuses to start while a game from the same package runs. It samples the game
     process from outside every 30 s into process.csv: its memory, handles and threads. It waits
     up to -Minutes plus 15 minutes, then stops the game it started and nothing else. It copies the

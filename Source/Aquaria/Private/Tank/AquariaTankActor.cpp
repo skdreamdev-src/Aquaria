@@ -2986,6 +2986,12 @@ FName AAquariaTankActor::GetScapePartName(FName ItemId, int32 ArtVariant)
 
 UStaticMesh* AAquariaTankActor::GetItemMesh(const UAquariaScapeItemDefinition& Definition, const FGuid& ItemId) const
 {
+	// A plant's markers are its shape (M38): its leaves are single sheets, which the one-sided
+	// marker material would draw by halves, and a still copy would cut through its swaying leaves.
+	if (Definition.Category == EAquariaScapeCategory::Plant)
+	{
+		return GetShapeMesh(Definition.Shape);
+	}
 	int32 Variant = 0;
 	UStaticMesh* Art = GetScapeArtMesh(Definition, ItemId, Variant);
 	return Art ? Art : GetShapeMesh(Definition.Shape);

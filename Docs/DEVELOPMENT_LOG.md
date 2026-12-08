@@ -4,6 +4,78 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-07 — M38: The plants' art
+
+The second step of the art pass (approved 2026-12-07): the four plants get generated meshes that sway in the water. Fish (M39) and the tank's setting (M40) follow.
+
+### Decisions
+- **Plants are made like the hardscape** (M37): a Blender script, `Scripts/Art/Blender/MakePlants.py`, builds two meshes per plant from seeds, each inside its item's placeholder shape. The simulation, the fish's obstacles, picking, the placement rules and saves are unchanged; the save version stays 16. A plant grows as its shape did: the game stretches its mesh upward.
+- **Authored in centimetres.** A plant is built from its item's size in `Data/scape_items.json` and put into the unit box, so a leaf keeps its real width. Each leaf is fitted into the shape by leaning it less or, if that is not enough, shortening it.
+- **The sway is in the material, not in code.** `M_AquariaPlant` moves each vertex by its share of the sway (a second UV channel, `Sway`: 0 at the roots, up to 1 at the tips) in a slow current: a sine of the world's time and position, 1.6 cm at full share, with a smaller sine across it. Nothing ticks for it. The time is the world's, so the plants sway at the same pace at any game speed.
+- **The sway never reaches the glass.** It takes a leaf a little outside its shape, so each leaf's sway is scaled down until it could not come within 1 mm of the glass at the item's smallest scale, wherever the item stands (the placement rules keep its footprint 0.5 cm from the glass). Java ferns and carpets keep all their sway; Vallisneria and sword leaves that reach their shape's edge keep a quarter to a half.
+- **Reduced motion stills the plants.** The world's `MPC_AquariaMotion` holds one value, `Sway`. `UAquariaWaterEffectsComponent`, which already stills the ripples, sets it to 0 under reduced motion and to 1 otherwise, and holds the collection.
+- **Two-sided leaves.** A leaf is one folded sheet, drawn from both sides, which keeps the meshes small (at most 7,110 triangles).
+- **A plant's construction ghost and selection marker are its shape**: the marker material is one-sided and would draw the leaves by halves, and a still copy would cut through the swaying leaves.
+- **A mesh's material is named by its record** (`"material": "plant"`; `"scape"` when none), so `ImportArt.py` imports both kinds from the one folder.
+
+### Completed work
+- `Scripts/Art/Blender/MakePlants.py`: Vallisneria (long twisting ribbons), Amazon sword (a rosette of broad, stalked leaves), Java fern (dark wavy fronds on a brown rhizome) and a dwarf carpet (a mat of tiny plantlets with a rounded, ragged outline); the glass limit (`Plant.limit_sway`).
+- `aquaria_art.py`: the sway channel (`Builder.set_sway`), `item_data`, `item_size` and `cm_to_unit`, the sway and glass constants; the geometry hash covers further UV channels.
+- `ImportArt.py`: builds `M_AquariaPlant` and `MPC_AquariaMotion` (with a token the plant material records); picks each mesh's material from its record; checks a plant mesh has its sway channel and was made for at least the material's reach; graph versions from a wiring number and a hash of the constants.
+- `Data/scape_items.json` names each plant's meshes; `ImportContent.py` set them.
+- `UAquariaWaterEffectsComponent::MotionCollection`, `SwayParameter`, `GetPlantSway` and `UpdatePlantSway`; `AAquariaTankActor::GetItemMesh` gives plants' markers their shape.
+- `ReleaseTools.ps1`: the package must hold the plant material and the motion collection.
+- Tests:
+  - `Aquaria.Art.ScapeMeshes` now requires art for every item, and checks each mesh's material by category.
+  - It checks the plant material (two-sided, moving its vertices, reading the collection's Sway) and the collection (Sway 1).
+  - It checks each plant's sway channel: identified by its V, still at the roots, enough at the tips, and never into the glass at the smallest scale.
+  - `Aquaria.World.WaterEffects` checks reduced motion sets the world's Sway to 0, and back to 1.
+  - `Aquaria.World.ScapeArt` checks a fern is drawn with its art and its markers are its shape.
+- Docs: `ART_AND_ASSET_PIPELINE.md` (§5 status; §9: the plant material, the sway and its glass limit, the versions, the table), `TECHNICAL_ARCHITECTURE.md`, `RELEASE_CHECKLIST.md` (three plant checks and one of the pace), `Soak.ps1` (what its frame rate means), `PLAYER_GUIDE.md` (reduced motion), `CLAUDE.md`.
+
+### Findings on the way
+- **A square carpet read as a tile.** The first carpet filled its item's 20 × 20 cm box to the edges, and from above it was a hard-edged green square. Its plantlets now thin and shrink toward a rounded outline that wanders with noise, with a few runners past it.
+- **This engine's `delete_all_material_expressions` removes only about half of a graph's nodes per call.** Every rebuild in place had left orphans; `M_AquariaScape` had carried one since M37. `ImportArt.py` now deletes until none is left, records how many nodes its build made, and rebuilds a material holding any other number. Both materials were rebuilt clean (3 and 24 nodes).
+- **The import flips a UV channel's V** (v to 1 − v): the sway channel's V is 1 in the engine, not the 0 the generator writes.
+- **The UV-channel count is on the static mesh editor subsystem** in this engine's Python, not on the mesh.
+- **A soak's frame rate can read 48 FPS when nothing is slow.** M38's soak held 60 FPS for 390 s and then read about 48, where every soak since M32 had held 60. The plants were not the cause:
+  - Profiled, the slow frames were idle, not busy.
+  - With the frame limit off, the same soak ran at 105–112 FPS. With vsync off and the limit kept, it read 47–48 FPS.
+  - The engine's frame limiter sleeps through a frame's spare time and counts on a 1 ms timer. Windows 11 need not give that timer to a process the user can neither see nor hear: an offscreen, silent soak with the screen switched off (it goes off after 5 minutes). The system timer then stood at 15.6 ms, so each sleep took about 15.6 ms and a frame of about 9 ms took about 31.
+  - `Soak.ps1` now says so, as its frame rate is not judged. A game on a screen is seen, so it should get its timer. `RELEASE_CHECKLIST.md` now checks the pace on a screen (*The aquascape's art*, 9).
+
+### Verification
+- **Builds:** the editor and the game build with no warnings.
+- **Tests:** the full suite, 319 of 319, passed twice; the last run came after every fix below.
+- **The art is repeatable:** `MakePlants.py` run again changed no file, and `ImportArt.py` imported nothing (18 unchanged); the materials' files kept their bytes.
+- **Captures** (Epic, 1920 × 1080, Intel UHD 630) show the plants drawn with their art and swaying. Between two frames a second apart, 33–43% of the pixels of the Vallisneria changed and none of the bare substrate. At Epic: 13.8–14.3 FPS (M37: 14.5–14.9).
+- **Low, packaged, four aquariums, 1920 × 1080, FXAA:** 82.3 FPS, GPU 12.15 ms (median). Before any art (M29), the same capture gave 86.2 FPS and 11.54 ms: the hardscape and the plants together cost about 0.6 ms at Low.
+- **Package and smoke test:** the Development package (1,037 MB) holds the plant material and the motion collection (`ReleaseTools.ps1`). It ran 60 s offscreen with no warning.
+- **Soak** (15 min, four aquariums at the fastest speed, cared for): OK.
+  - 900 s, from game day 0 to 225; 60 samples; 8 saves and loads.
+  - Fish 20 → 50, none died; no state problem; no warning or error logged.
+  - Committed memory 433 → 441 MB; objects 35,879 → 35,834; handles 669 → 667; threads 39 → 37 (the process's medians, second quarter → last).
+  - The care matched M37's run exactly (3,818 feedings, 114 water changes, 345 plants trimmed …).
+  - The frame rate read 60 for the first 390 s and about 48 after: see the finding below.
+
+### Review
+One read-only review. Fixed:
+- **Leaves could sway through the glass.** The sway moved tips up to 1.8 cm outside their shape, and the glass clearance is 0.5 cm. Each leaf's sway is now limited as above. `Aquaria.Art.ScapeMeshes` checks every plant vertex against the glass at its item's smallest scale. The import refuses a material that sways further than the meshes were made for.
+- **Reduced motion could fail in a package.** Nothing but a loaded plant material held the motion collection. Once it was unloaded, the world forgot Sway 0, and a plant placed later swayed. The component now holds it.
+- **A plant's ghost and selection marker showed half its leaves** (a one-sided material on single-sheet leaves) and did not sway. They are its shape now.
+- **A changed sway constant, or a remade collection, did not rebuild the plant material.** Graph versions now come from the constants and the collection's token. This brought the node-deletion finding above to light.
+- **The sway test could pass with the wrong channel or swaying roots.** It now identifies the channel by its V and checks the lowest centimetre of each plant.
+
+### Known issues
+- **Gentle sway for leaves at their shape's edge.** The glass limit is set for an item's smallest scale and the nearest place to the glass, so a Vallisneria or a sword sways less than it could at a larger scale or in the middle of the tank.
+- **Turning reduced motion off** restarts the sway where its wave is at that moment: the plants move up to about 1.8 cm in one frame.
+- **Dark dots along leaf and shadow edges**, as on the stones (M37): for the lighting work (M40).
+- **The frame rate at Epic** on this machine's Intel UHD 630 measured 13.8–14.3 FPS (M37: 14.5–14.9). At Low, the art costs about 0.6 ms of GPU time (above). The plants' cost was not measured apart from the hardscape's.
+- **Not looked at on a screen** beyond the captures: `RELEASE_CHECKLIST.md`, *The aquascape's art*, checks 6–9.
+- **Open items from before:** as in M37.
+
+---
+
 ## 2026-12-07 — M37: The art pipeline and the hardscape's art
 
 The art pass began (approved 2026-12-07): M37 the pipeline and the hardscape, then plants (M38), fish (M39) and the tank's setting (M40). Blender 5.3 is installed on this machine (`C:\Program Files\Blender Foundation\Blender 5.3`).

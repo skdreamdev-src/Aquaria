@@ -55,6 +55,8 @@
 #include "Effects/AquariaCaustics.h"
 #include "Effects/AquariaWaterEffectsComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
 #include "UI/AquariaPriceView.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/UnrealType.h"
@@ -3244,8 +3246,8 @@ bool FAquariaAquascapeWorldTest::RunTest(const FString& Parameters)
 // M37: an item whose definition names art meshes draws the one its id picks, with the mesh's own
 // material, where its placeholder shape would be; the construction ghost and the selection marker
 // show the same mesh; a mesh that cannot be loaded leaves the placeholder shape, with one warning,
-// and every item whose mesh is missing is drawn, whichever variant its id picks.
-// (Aquaria.Art.ScapeMeshes checks the meshes themselves.)
+// and every item whose mesh is missing is drawn, whichever variant its id picks. A plant's markers
+// are its shape (M38). (Aquaria.Art.ScapeMeshes checks the meshes themselves.)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaScapeArtWorldTest, "Aquaria.World.ScapeArt", AquariaTest::Flags)
 
 bool FAquariaScapeArtWorldTest::RunTest(const FString& Parameters)
@@ -3272,6 +3274,10 @@ bool FAquariaScapeArtWorldTest::RunTest(const FString& Parameters)
 	const FContent Content;
 	const AquariaTest::FTestScape& Scape = Content.Scape;
 	Scape.Branch->Meshes = { Art[0], Art[1] };
+	// The test fern draws the Java fern's art (M38).
+	Scape.Fern->Meshes = {
+		TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Aquaria/Art/Scape/SM_Plant_JavaFern_01.SM_Plant_JavaFern_01"))),
+		TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Aquaria/Art/Scape/SM_Plant_JavaFern_02.SM_Plant_JavaFern_02"))) };
 	Scape.Stone->Meshes = {
 		TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Aquaria/Art/Scape/SM_Not_Made.SM_Not_Made"))),
 		TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Aquaria/Art/Scape/SM_Never_Made.SM_Never_Made"))) };
@@ -3395,6 +3401,21 @@ bool FAquariaScapeArtWorldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("All three stones are drawn as the placeholder"), Instances(Scape.Stone->ItemId), 3);
 	TestTrue(TEXT("...by one component"), !Part(AAquariaTankActor::GetScapePartName(Scape.Stone->ItemId, 0)) && !Part(AAquariaTankActor::GetScapePartName(Scape.Stone->ItemId, 1)));
 	TestTrue(TEXT("A redraw draws them all again"), Tank->UndoScape() && Tank->RedoScape() && Instances(Scape.Stone->ItemId) == 3);
+
+	// A plant (M38) is drawn with its art, but its ghost and selection marker are its shape: its
+	// leaves are single sheets, which the one-sided marker material would draw by halves, and a
+	// still copy would cut through its swaying leaves.
+	const FAquariaScapeItemState Fern = Scape.MakeItem(*Scape.Fern, 10.0, -8.0, 1.0, 0.0, IdOfVariant(1, 2000u));
+	const bool bFernPlaced = Tank->PlaceScapeItem(Fern, Check);
+	TestTrue(FString::Printf(TEXT("A fern is placed (%s)"), *FText::Join(FText::FromString(TEXT(" ")), Check.Reasons).ToString()), bFernPlaced);
+	TestEqual(TEXT("...and drawn with its art"), Instances(AAquariaTankActor::GetScapePartName(Scape.Fern->ItemId, 1)), 1);
+	const UStaticMesh* Cone = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone"));
+	Tank->ShowScapeGhost(Fern, true);
+	TestTrue(TEXT("A plant's ghost is its shape"), Cone && Tank->GetScapeGhostMesh() && Tank->GetScapeGhostMesh()->GetStaticMesh() == Cone);
+	Tank->HideScapeGhost();
+	Tank->SetSelectedScapeItem(Fern.ItemId);
+	TestTrue(TEXT("...and so is its selection marker"), Cone && Tank->GetScapeSelectionMesh() && Tank->GetScapeSelectionMesh()->GetStaticMesh() == Cone);
+	Tank->SetSelectedScapeItem(FGuid());
 
 	World.End(*this);
 	return true;
@@ -6957,6 +6978,29 @@ bool FAquariaWaterEffectsWorldTest::RunTest(const FString& Parameters)
 		Ripples->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Speed")), Speed);
 		TestTrue(TEXT("...and turned back off they drift again, from there"), !Effects->IsMotionReduced() && Speed > 0.0f
 			&& SameTile(Effects->GetCausticsDrift(Now), Drifted) && !SameTile(Effects->GetCausticsDrift(Now + 1.0), Drifted) && OffsetSet());
+	}
+
+	// The plants' sway (M38): the world's motion collection's Sway, which the plant material
+	// multiplies its sway by. Reduced motion sets it to 0, and back off to 1.
+	{
+		const UMaterialParameterCollection* Motion = Effects->MotionCollection.LoadSynchronous();
+		const UMaterialParameterCollectionInstance* MotionValues = Motion ? World.Get()->GetParameterCollectionInstance(Motion) : nullptr;
+		auto PlantSway = [MotionValues]()
+		{
+			float Value = -1.0f;
+			return MotionValues && MotionValues->GetScalarParameterValue(UAquariaWaterEffectsComponent::SwayParameter, Value) ? Value : -1.0f;
+		};
+		if (TestNotNull(TEXT("The world has the plants' motion values (MPC_AquariaMotion, Scripts/Editor/ImportArt.py)"), MotionValues))
+		{
+			TestTrue(FString::Printf(TEXT("The plants sway while motion is not reduced (Sway %.2f)"), PlantSway()), !Effects->IsMotionReduced() && Effects->GetPlantSway() == 1.0f && PlantSway() == 1.0f);
+			FAquariaSettings Reduced = Settings->GetSettings();
+			Reduced.bReducedMotion = true;
+			Settings->SetSettings(Reduced);
+			TestTrue(FString::Printf(TEXT("Reduced motion stills the plants (Sway %.2f)"), PlantSway()), Effects->GetPlantSway() == 0.0f && PlantSway() == 0.0f);
+			Reduced.bReducedMotion = false;
+			Settings->SetSettings(Reduced);
+			TestTrue(FString::Printf(TEXT("...and turned back off they sway again (Sway %.2f)"), PlantSway()), Effects->GetPlantSway() == 1.0f && PlantSway() == 1.0f);
+		}
 	}
 
 	// A tank taken away stops its effects.

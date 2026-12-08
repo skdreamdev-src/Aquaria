@@ -90,7 +90,7 @@ The tests check the Help panel's controls against the keys the game reads, and t
 
 Record each check's result.
 
-## The aquascape's art (M37)
+## The aquascape's art (M37, M38)
 
 The tests check the meshes (inside their items' shapes, coloured, within budget) and that the tank draws them; `ReleaseCheck.ps1` checks they are in the packages. These checks look at them on a screen.
 
@@ -99,5 +99,10 @@ The tests check the meshes (inside their items' shapes, coloured, within budget)
 3. **Saving keeps the looks.** Note how the placed items look, save (F5), quit, start again and load (F9). Expect every item to look as it did.
 4. **Lit and unlit.** Watch through a day in the game (the light turns off at night). Expect the stones and wood to read in both, with no item glowing or turning black.
 5. **Low quality.** In Settings set Graphics Low, then Epic. Expect the art at both.
+6. **The plants (M38).** Expect the starting aquarium's plants drawn as plants (ribbon-leaved Vallisneria, dark Java ferns on their rhizomes, low carpet patches with ragged edges), not as green shapes. Place an Amazon sword once it is unlocked. Expect the plants to sway slowly and gently, the tips most, never pulling free of the sand, and the leaves to look right from behind as well as from the front (C steps through the front, top and side views). Expect a plant's ghost and selection marker to be its plain shape.
+   - Place a Vallisneria and a sword at their smallest, against the front glass and in a back corner. Watch them sway for a minute from the front and the sides: expect no leaf through the glass.
+7. **Reduced motion stills the plants.** In Settings turn Reduced motion on. Expect every plant to stop at once and stay still. Turn it off: expect them to sway again.
+8. **The plants grow.** Run the game at 6 h/s for a few game days. Expect young plants to grow taller as their shapes did, still swaying, with no leaf through the glass.
+9. **The pace.** With a Development package and the graphics the game chose, press the console key (` or ~, under Esc) and type `stat unit`. Watch each view (C) while the plants sway. Expect Frame at about 16.7 ms (the frame limit's 60 FPS) wherever the GPU's time stays below that. This machine's Intel UHD 630 needs about 9 ms at Low at 1280 × 720, and about 12 ms at 1920 × 1080. A soak cannot check this offscreen: with the screen off it reads about 48 FPS (M38).
 
 Record each check's result.

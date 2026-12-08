@@ -7,9 +7,20 @@ Safe to run repeatedly.
   shader as the FBX's bytes: Blender writes them sRGB-encoded (fine steps in dark colours),
   Interchange keeps them (its FBX parser reads them as sRGB, the mesh build writes them back as
   sRGB) and the vertex factory does not decode them, so the material does (a power of 2.2).
-- Art/Export/Scape/<name>.fbx -> /Game/Aquaria/Art/Scape/<name> (static mesh), drawn with
-  M_AquariaScape. Data/scape_items.json names them (an item's "meshes"); run this before
-  Scripts/Editor/ImportContent.py.
+- /Game/Aquaria/Art/Materials/M_AquariaPlant (M38): the same colour and roughness, drawn from both
+  sides (leaves are single sheets), and swaying: each vertex moves by its share of the sway (its
+  "Sway" UV channel, aquaria_art.py) in a slow current that travels across the tank (a sine of the
+  time and the world position, PLANT_SWAY_*), times MPC_AquariaMotion's Sway.
+- /Game/Aquaria/Art/Materials/MPC_AquariaMotion: one value, Sway (1). The game sets it to 0 under
+  reduced motion (UAquariaWaterEffectsComponent), which stops every plant at its rest shape. It
+  carries a token (made with it) that the plant material records, so a collection made again
+  rebuilds the material that reads it.
+- A plant mesh's record says how far a vertex of sway 1 may move (sway_reach_cm): the generator
+  kept its leaves that far from the glass (aquaria_art.SWAY_REACH_CM). The material must not move
+  them further: the import stops if PLANT_SWAY_CM x |(1, PLANT_SWAY_SIDE)| is above it.
+- Art/Export/Scape/<name>.fbx -> /Game/Aquaria/Art/Scape/<name> (static mesh), drawn with the
+  material its record names ("material": "scape", the default, or "plant"). Data/scape_items.json
+  names them (an item's "meshes"); run this before Scripts/Editor/ImportContent.py.
 
 Every mesh is set up the same way: no Nanite (the engine's basic shapes it replaces had none, and
 this machine's D3D11 renderer has none), no collision (the game measures items from their shapes),
@@ -27,16 +38,38 @@ Like BuildEffects.py, the material's shaders compile only with a graphics device
 The log ends with "[AQUARIA] ImportArt OK" or "[AQUARIA] ImportArt FAILED".
 """
 
+import hashlib
 import json
+import math
 import os
+import uuid
 
 import unreal
 
 ART_PATH = "/Game/Aquaria/Art"
 MATERIALS_PATH = f"{ART_PATH}/Materials"
 SCAPE_MATERIAL = "M_AquariaScape"
-# Export folder (under Art/Export) -> the material its meshes draw with.
-KINDS = {"Scape": SCAPE_MATERIAL}
+PLANT_MATERIAL = "M_AquariaPlant"
+MOTION_COLLECTION = "MPC_AquariaMotion"
+SWAY_PARAMETER = "Sway"
+# Export folders under Art/Export, imported into /Game/Aquaria/Art/<folder>.
+KINDS = ["Scape"]
+# A record's "material" -> the material its mesh draws with.
+RECORD_MATERIALS = {"scape": SCAPE_MATERIAL, "plant": PLANT_MATERIAL}
+# The plants' current: how far a vertex of sway 1 moves (cm), how fast (radians per second), and
+# how the wave travels across the tank (radians per cm of world X and Y). A second, smaller sine
+# across it keeps the motion from looking like a metronome.
+PLANT_SWAY_CM = 1.6
+PLANT_SWAY_SPEED = 1.1
+PLANT_SWAY_WAVE = (0.045, 0.03)
+# The second sine, across the first: this share of its size, this much quicker, this far behind.
+PLANT_SWAY_SIDE = 0.5
+PLANT_SWAY_SIDE_SPEED = 1.7
+PLANT_SWAY_SIDE_PHASE = 1.3
+# How far a vertex of sway 1 can move, cm (both sines at their peaks).
+PLANT_SWAY_REACH_CM = PLANT_SWAY_CM * math.hypot(1.0, PLANT_SWAY_SIDE)
+# The token MPC_AquariaMotion is made with, in its metadata.
+MOTION_TOKEN_TAG = "AquariaMotionToken"
 GEOMETRY_TAG = "AquariaGeometry"
 # The unit box's half size, cm, and the slack allowed: the generators let a vertex lie 0.2 cm
 # outside its envelope (aquaria_art.py's ENVELOPE_TOLERANCE), and the FBX round trip rounds. The
@@ -47,10 +80,18 @@ BOUNDS_SLACK_CM = 0.25
 ROUGHNESS_MIN = 0.25
 ROUGHNESS_MAX = 0.95
 MAX_TRIANGLES = 25000
-# The materials' graphs' version, kept in their metadata: a material of another version is rebuilt
-# in place (so the meshes that use it keep it). Raise it when a graph below changes.
+# Each material's graph version, kept in its metadata: a material of another version is rebuilt in
+# place (so the meshes that use it keep it). A version is a number raised by hand when a graph's
+# wiring below changes, followed by a hash of the constants the graph is built from (graph_version),
+# so a changed constant rebuilds the material by itself. The plant material's includes the scape
+# graph's (it is built on it) and the motion collection's token.
 GRAPH_TAG = "AquariaGraphVersion"
-GRAPH_VERSION = "2"
+GRAPH_WIRING = {SCAPE_MATERIAL: 2, PLANT_MATERIAL: 1}
+# How many expressions the build made, in the material's metadata: a material holding others (nodes
+# left behind, or added by hand) is rebuilt. This engine's delete_all_material_expressions removes
+# only about half of a graph's nodes per call (found in M38: each rebuild had left orphans).
+EXPRESSIONS_TAG = "AquariaExpressionCount"
+MAX_DELETE_PASSES = 32
 SRGB_DECODE_EXPONENT = 2.2
 
 MEL = unreal.MaterialEditingLibrary
@@ -67,11 +108,29 @@ def project_file(*parts):
 
 # --- Materials -------------------------------------------------------------------------------
 
+# The expressions made since the last delete_all_expressions (expression() counts them).
+made_expressions = [0]
+
+
 def expression(material, cls, x, y, **properties):
     node = MEL.create_material_expression(material, cls, x, y)
     for name, value in properties.items():
         node.set_editor_property(name, value)
+    made_expressions[0] += 1
     return node
+
+
+def delete_all_expressions(material):
+    """Every expression of the material, gone: delete_all_material_expressions is called until none
+    is left (see EXPRESSIONS_TAG)."""
+    for _ in range(MAX_DELETE_PASSES):
+        if MEL.get_num_material_expressions(material) == 0:
+            break
+        MEL.delete_all_material_expressions(material)
+    left = MEL.get_num_material_expressions(material)
+    if left:
+        raise ArtError(f"{material.get_path_name()} still has {left} expressions after {MAX_DELETE_PASSES} deletions.")
+    made_expressions[0] = 0
 
 
 def compile_errors(material):
@@ -80,10 +139,24 @@ def compile_errors(material):
     return [str(error) for error in MEL.recompile_material(material) or []]
 
 
-def scape_problems(material):
+def graph_version(name, motion_token=""):
+    """The version a material's graph is built at (see GRAPH_TAG)."""
+    constants = [SRGB_DECODE_EXPONENT, ROUGHNESS_MIN, ROUGHNESS_MAX]
+    wiring = [GRAPH_WIRING[SCAPE_MATERIAL]]
+    if name == PLANT_MATERIAL:
+        constants += [PLANT_SWAY_CM, PLANT_SWAY_SPEED, *PLANT_SWAY_WAVE, PLANT_SWAY_SIDE, PLANT_SWAY_SIDE_SPEED, PLANT_SWAY_SIDE_PHASE, SWAY_PARAMETER, motion_token]
+        wiring.append(GRAPH_WIRING[PLANT_MATERIAL])
+    digest = hashlib.sha256(repr(constants).encode("utf-8")).hexdigest()[:12]
+    return f"{'.'.join(str(number) for number in wiring)}-{digest}"
+
+
+def scape_problems(material, version):
     problems = []
-    if unreal.EditorAssetLibrary.get_metadata_tag(material, GRAPH_TAG) != GRAPH_VERSION:
-        problems.append(f"its graph is not version {GRAPH_VERSION}")
+    if unreal.EditorAssetLibrary.get_metadata_tag(material, GRAPH_TAG) != version:
+        problems.append(f"its graph is not version {version}")
+    count = MEL.get_num_material_expressions(material)
+    if unreal.EditorAssetLibrary.get_metadata_tag(material, EXPRESSIONS_TAG) != str(count):
+        problems.append(f"it has {count} expressions, not the {unreal.EditorAssetLibrary.get_metadata_tag(material, EXPRESSIONS_TAG) or '(unrecorded)'} its build made")
     if material.get_editor_property("blend_mode") != unreal.BlendMode.BLEND_OPAQUE:
         problems.append("its blend mode is not Opaque")
     if material.get_editor_property("shading_model") != unreal.MaterialShadingModel.MSM_DEFAULT_LIT:
@@ -94,6 +167,102 @@ def scape_problems(material):
         if MEL.get_material_property_input_node(material, prop) is None:
             problems.append(f"nothing drives its {what}")
     return problems
+
+
+def plant_problems(material, version):
+    problems = scape_problems(material, version)
+    if not material.get_editor_property("two_sided"):
+        problems.append("it is not two-sided")
+    if MEL.get_material_property_input_node(material, unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET) is None:
+        problems.append("nothing drives its World Position Offset (the sway)")
+    return problems
+
+
+def build_plant_graph(material, collection):
+    build_scape_graph(material)
+    material.set_editor_property("two_sided", True)
+    # The sway: weight (UV1.x) x Sway x PLANT_SWAY_CM x (sin(phase), SIDE sin(SIDE_SPEED phase +
+    # SIDE_PHASE), 0), phase = PLANT_SWAY_SPEED x time + the world position's dot with PLANT_SWAY_WAVE.
+    weight_uv = expression(material, unreal.MaterialExpressionTextureCoordinate, -1400, 400, coordinate_index=1)
+    weight = expression(material, unreal.MaterialExpressionComponentMask, -1200, 400, r=True, g=False, b=False, a=False)
+    MEL.connect_material_expressions(weight_uv, "", weight, "")
+    time = expression(material, unreal.MaterialExpressionTime, -1400, 550)
+    speed = expression(material, unreal.MaterialExpressionMultiply, -1200, 550, const_b=PLANT_SWAY_SPEED)
+    MEL.connect_material_expressions(time, "", speed, "A")
+    position = expression(material, unreal.MaterialExpressionWorldPosition, -1400, 700,
+                          world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_EXCLUDE_ALL_SHADER_OFFSETS)
+    across = expression(material, unreal.MaterialExpressionComponentMask, -1200, 700, r=True, g=True, b=False, a=False)
+    MEL.connect_material_expressions(position, "", across, "")
+    wave = expression(material, unreal.MaterialExpressionConstant2Vector, -1200, 850, r=PLANT_SWAY_WAVE[0], g=PLANT_SWAY_WAVE[1])
+    travel = expression(material, unreal.MaterialExpressionDotProduct, -1000, 750)
+    MEL.connect_material_expressions(across, "", travel, "A")
+    MEL.connect_material_expressions(wave, "", travel, "B")
+    phase = expression(material, unreal.MaterialExpressionAdd, -850, 600)
+    MEL.connect_material_expressions(speed, "", phase, "A")
+    MEL.connect_material_expressions(travel, "", phase, "B")
+    main_sine = expression(material, unreal.MaterialExpressionSine, -700, 550, period=6.283185307)
+    MEL.connect_material_expressions(phase, "", main_sine, "")
+    quicker = expression(material, unreal.MaterialExpressionMultiply, -700, 700, const_b=PLANT_SWAY_SIDE_SPEED)
+    MEL.connect_material_expressions(phase, "", quicker, "A")
+    shifted = expression(material, unreal.MaterialExpressionAdd, -550, 700, const_b=PLANT_SWAY_SIDE_PHASE)
+    MEL.connect_material_expressions(quicker, "", shifted, "A")
+    side_sine = expression(material, unreal.MaterialExpressionSine, -400, 700, period=6.283185307)
+    MEL.connect_material_expressions(shifted, "", side_sine, "")
+    side = expression(material, unreal.MaterialExpressionMultiply, -250, 700, const_b=PLANT_SWAY_SIDE)
+    MEL.connect_material_expressions(side_sine, "", side, "A")
+    flat = expression(material, unreal.MaterialExpressionAppendVector, -250, 550)
+    MEL.connect_material_expressions(main_sine, "", flat, "A")
+    MEL.connect_material_expressions(side, "", flat, "B")
+    zero = expression(material, unreal.MaterialExpressionConstant, -250, 850, r=0.0)
+    direction = expression(material, unreal.MaterialExpressionAppendVector, -100, 600)
+    MEL.connect_material_expressions(flat, "", direction, "A")
+    MEL.connect_material_expressions(zero, "", direction, "B")
+    sway = expression(material, unreal.MaterialExpressionCollectionParameter, -1200, 1000, collection=collection, parameter_name=SWAY_PARAMETER)
+    reach = expression(material, unreal.MaterialExpressionMultiply, -1000, 950, const_b=PLANT_SWAY_CM)
+    MEL.connect_material_expressions(sway, "", reach, "A")
+    weighted = expression(material, unreal.MaterialExpressionMultiply, -850, 450)
+    MEL.connect_material_expressions(weight, "", weighted, "A")
+    MEL.connect_material_expressions(reach, "", weighted, "B")
+    offset = expression(material, unreal.MaterialExpressionMultiply, 50, 550)
+    MEL.connect_material_expressions(direction, "", offset, "A")
+    MEL.connect_material_expressions(weighted, "", offset, "B")
+    MEL.connect_material_property(offset, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+
+
+def build_motion_collection():
+    """MPC_AquariaMotion with its one value, Sway (1), and its token; kept as it is when it already
+    has them (its parameter's id is what the plant material refers to)."""
+    path = f"{MATERIALS_PATH}/{MOTION_COLLECTION}"
+    if unreal.EditorAssetLibrary.does_asset_exist(path):
+        collection = unreal.EditorAssetLibrary.load_asset(path)
+        if not isinstance(collection, unreal.MaterialParameterCollection):
+            raise ArtError(f"{path} exists but is a {type(collection).__name__}, not a MaterialParameterCollection.")
+        scalars = list(collection.get_editor_property("scalar_parameters"))
+        sway = [p for p in scalars if str(p.get_editor_property("parameter_name")) == SWAY_PARAMETER]
+        if len(sway) != 1 or sway[0].get_editor_property("default_value") != 1.0:
+            raise ArtError(f"{path} has no {SWAY_PARAMETER} of 1: fix it by hand, or delete it to make it again (the plant material is rebuilt with it).")
+        if not unreal.EditorAssetLibrary.get_metadata_tag(collection, MOTION_TOKEN_TAG):
+            # Made before it had a token: given one now (the plant material is rebuilt with it).
+            unreal.EditorAssetLibrary.set_metadata_tag(collection, MOTION_TOKEN_TAG, uuid.uuid4().hex)
+            if not unreal.EditorAssetLibrary.save_loaded_asset(collection, False):
+                raise ArtError(f"could not save {path}.")
+            unreal.log(f"[AQUARIA] {path} given its token")
+        else:
+            unreal.log(f"[AQUARIA] {path} unchanged")
+        return collection
+    collection = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+        MOTION_COLLECTION, MATERIALS_PATH, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
+    if collection is None:
+        raise ArtError(f"could not create {path}.")
+    parameter = unreal.CollectionScalarParameter()
+    parameter.set_editor_property("parameter_name", SWAY_PARAMETER)
+    parameter.set_editor_property("default_value", 1.0)
+    collection.set_editor_property("scalar_parameters", [parameter])
+    unreal.EditorAssetLibrary.set_metadata_tag(collection, MOTION_TOKEN_TAG, uuid.uuid4().hex)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(collection, False):
+        raise ArtError(f"could not save {path}.")
+    unreal.log(f"[AQUARIA] {path} made ({SWAY_PARAMETER} = 1)")
+    return collection
 
 
 def build_scape_graph(material):
@@ -110,13 +279,13 @@ def build_scape_graph(material):
     MEL.connect_material_property(roughness, "", unreal.MaterialProperty.MP_ROUGHNESS)
 
 
-def build_material(name, problems_with, build_graph):
+def build_material(name, version, problems_with, build_graph):
     path = f"{MATERIALS_PATH}/{name}"
     if unreal.EditorAssetLibrary.does_asset_exist(path):
         material = unreal.EditorAssetLibrary.load_asset(path)
         if not isinstance(material, unreal.Material):
             raise ArtError(f"{path} exists but is a {type(material).__name__}, not a Material.")
-        problems = problems_with(material)
+        problems = problems_with(material, version)
         errors = [] if problems else compile_errors(material)
         if errors:
             problems.append(f"it does not compile: {'; '.join(errors)}")
@@ -124,25 +293,29 @@ def build_material(name, problems_with, build_graph):
             unreal.log(f"[AQUARIA] {path} unchanged")
             return material
         unreal.log_warning(f"[AQUARIA] {path} is rebuilt in place: {'; '.join(problems)}.")
-        MEL.delete_all_material_expressions(material)
+        delete_all_expressions(material)
     else:
         material = unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, MATERIALS_PATH, unreal.Material, unreal.MaterialFactoryNew())
         if material is None:
             raise ArtError(f"could not create {path}.")
+    made_expressions[0] = MEL.get_num_material_expressions(material)  # 0: a new or emptied material
     build_graph(material)
-    unreal.EditorAssetLibrary.set_metadata_tag(material, GRAPH_TAG, GRAPH_VERSION)
+    if MEL.get_num_material_expressions(material) != made_expressions[0]:
+        raise ArtError(f"{path} has {MEL.get_num_material_expressions(material)} expressions after its build made {made_expressions[0]}.")
+    unreal.EditorAssetLibrary.set_metadata_tag(material, GRAPH_TAG, version)
+    unreal.EditorAssetLibrary.set_metadata_tag(material, EXPRESSIONS_TAG, str(made_expressions[0]))
     MEL.layout_material_expressions(material)
     errors = [str(error) for error in MEL.recompile_material(material) or []] if RENDERING else []
     if not RENDERING:
         MEL.recompile_material(material)
     if errors:
         raise ArtError(f"{path} does not compile: {'; '.join(errors)}")
-    problems = problems_with(material)
+    problems = problems_with(material, version)
     if problems:
         raise ArtError(f"{path} was built wrong: {'; '.join(problems)}.")
     if not unreal.EditorAssetLibrary.save_loaded_asset(material, False):
         raise ArtError(f"could not save {path}.")
-    unreal.log(f"[AQUARIA] {path} built ({MEL.get_num_material_expressions(material)} expressions, graph version {GRAPH_VERSION})")
+    unreal.log(f"[AQUARIA] {path} built ({MEL.get_num_material_expressions(material)} expressions, graph version {version})")
     return material
 
 
@@ -220,6 +393,8 @@ def mesh_problems(mesh, material, record):
     triangles = record.get("triangles", 0)
     if triangles > MAX_TRIANGLES:
         problems.append(f"it has {triangles} triangles, above {MAX_TRIANGLES}")
+    if record.get("material") == "plant" and editor.get_num_uv_channels(mesh, 0) < 2:
+        problems.append("it has no Sway UV channel (UV 1)")
     return problems
 
 
@@ -262,7 +437,7 @@ def import_mesh(fbx_path, folder, name, material, record):
     return "imported"
 
 
-def import_kind(kind, material):
+def import_kind(kind, materials):
     source = project_file("Art", "Export", kind)
     folder = f"{ART_PATH}/{kind}"
     if not os.path.isdir(source):
@@ -279,7 +454,14 @@ def import_kind(kind, material):
             record = json.load(handle)
         if record.get("name") != name or not record.get("geometry_sha256"):
             raise ArtError(f"{name}.json does not describe {name} (no name or geometry hash).")
-        counts[import_mesh(fbx_path, folder, name, material, record)] += 1
+        material_key = record.get("material", "scape")
+        if material_key not in RECORD_MATERIALS:
+            raise ArtError(f"{name}.json names material {material_key!r}; known: {', '.join(sorted(RECORD_MATERIALS))}.")
+        if material_key == "plant" and record.get("sway_reach_cm", 0.0) < PLANT_SWAY_REACH_CM - 1e-6:
+            raise ArtError(f"{name} was made for a sway of {record.get('sway_reach_cm', 0.0)} cm, and the plant material sways "
+                           f"{PLANT_SWAY_REACH_CM:.3f} cm: its leaves could reach the glass. Raise aquaria_art.SWAY_REACH_CM and run "
+                           f"Scripts/Art/Blender/MakePlants.py again, or lower PLANT_SWAY_*.")
+        counts[import_mesh(fbx_path, folder, name, materials[RECORD_MATERIALS[material_key]], record)] += 1
     # Meshes whose source is gone are reported, not deleted: the data may still name them.
     for path in unreal.EditorAssetLibrary.list_assets(folder, recursive=False, include_folder=False):
         asset_name = path.rsplit("/", 1)[-1].split(".")[0]
@@ -291,10 +473,16 @@ def import_kind(kind, material):
 try:
     if not RENDERING:
         unreal.log_warning("[AQUARIA] ImportArt: no graphics device (-nullrhi), so no shader was compiled; run with -Render to check the materials compile.")
-    materials = {SCAPE_MATERIAL: build_material(SCAPE_MATERIAL, scape_problems, build_scape_graph)}
+    motion = build_motion_collection()
+    motion_token = unreal.EditorAssetLibrary.get_metadata_tag(motion, MOTION_TOKEN_TAG)
+    materials = {
+        SCAPE_MATERIAL: build_material(SCAPE_MATERIAL, graph_version(SCAPE_MATERIAL), scape_problems, build_scape_graph),
+        PLANT_MATERIAL: build_material(PLANT_MATERIAL, graph_version(PLANT_MATERIAL, motion_token), plant_problems,
+                                       lambda material: build_plant_graph(material, motion)),
+    }
     summary = []
-    for kind, material_name in KINDS.items():
-        counts = import_kind(kind, materials[material_name])
+    for kind in KINDS:
+        counts = import_kind(kind, materials)
         summary.append(f"{kind}: {counts['imported']} imported, {counts['unchanged']} unchanged")
     unreal.log(f"[AQUARIA] ImportArt OK ({'; '.join(summary)})")
 except Exception as error:  # pylint: disable=broad-except

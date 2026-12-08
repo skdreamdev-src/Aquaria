@@ -1,0 +1,25 @@
+{
+  "name": "SM_Plant_AmazonSword_01",
+  "shape": "upright",
+  "generator_version": 1,
+  "geometry_sha256": "b4959c43b92d2cbb1fe042698d83776aacd6923e2b5ea2bbf12403c26d93df3f",
+  "vertices": 1515,
+  "triangles": 2340,
+  "item_bounds_cm": {
+    "min": [
+      -48.782,
+      -41.769,
+      -49.662
+    ],
+    "max": [
+      48.074,
+      44.447,
+      41.323
+    ]
+  },
+  "item": "scape.amazon_sword",
+  "material": "plant",
+  "sway_reach_cm": 1.8,
+  "glass_clearance_cm": 0.5,
+  "glass_gap_cm": 0.1
+}

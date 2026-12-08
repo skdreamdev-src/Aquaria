@@ -173,7 +173,7 @@ The **Tanks** panel lists the room's aquariums and sells more (up to three besid
 **Settings (O)** has:
 - **Your aquarium:** when it was last saved, Save now, Start a new aquarium.
 - **Display:** the interface's size, the text size and high contrast.
-- **Camera:** its speed, inverted tilt and reduced motion (the views jump instead of gliding, and the light's ripples on the bottom stay still).
+- **Camera:** its speed, inverted tilt and reduced motion (the views jump instead of gliding, and the light's ripples on the bottom and the plants stay still).
 - **Messages:** how long they stay, and which reports are shown. Problems are always shown.
 - **Sound:** the volume, the water and bubbles, the equipment, the interface, and Mute.
 - **Graphics:** the window (Borderless, Fullscreen or Windowed), the resolution, the quality, how edges are smoothed, the resolution scale, the frame rate limit and vertical sync. A change to the window asks whether to keep it and goes back by itself after 15 seconds.

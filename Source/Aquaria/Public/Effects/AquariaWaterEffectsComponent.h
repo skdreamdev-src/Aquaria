@@ -10,6 +10,7 @@ class UDecalComponent;
 class UInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
+class UMaterialParameterCollection;
 class UTexture2D;
 class UAquariaSettingsSubsystem;
 struct FAquariaSettings;
@@ -38,7 +39,8 @@ struct AQUARIA_API FAquariaWaterEffectsPlaces
  *
  * It ticks only while started in a game world with specks or bubbles to move, and not while the
  * game is paused. Each tick moves them on (Advance) in fixed steps and redraws their instances.
- * The ripples move in their material, by the material's time: nothing ticks for them.
+ * The ripples and the plants' sway (M38) move in their materials, by the material's time: nothing
+ * ticks for them. The sway is the world's, one value for every aquarium in it.
  */
 UCLASS(ClassGroup = (Aquaria))
 class AQUARIA_API UAquariaWaterEffectsComponent : public UActorComponent
@@ -71,6 +73,15 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Aquaria|Effects")
 	TSoftObjectPtr<UMaterialInterface> CausticsMaterial;
 
+	/**
+	 * The world's motion values (M38): the plant material (M_AquariaPlant) multiplies its sway by
+	 * the collection's SwayParameter, which this sets to GetPlantSway. Scripts/Editor/ImportArt.py
+	 * makes both. Without it the plants sway even under reduced motion (a warning says so).
+	 */
+	UPROPERTY(EditAnywhere, Category = "Aquaria|Effects")
+	TSoftObjectPtr<UMaterialParameterCollection> MotionCollection;
+	static const FName SwayParameter;
+
 	/** The tank's components it draws with: set once, before StartEffects. */
 	void SetTargets(UInstancedStaticMeshComponent* InMotes, UInstancedStaticMeshComponent* InBubbles, UDecalComponent* InCaustics);
 
@@ -86,9 +97,14 @@ public:
 	const FAquariaWaterEffectLevels& GetLevels() const { return Levels; }
 	const FAquariaWaterEffectsPlaces& GetPlaces() const { return Places; }
 
-	/** The reduced-motion setting stills the ripples; the specks and bubbles still move, as they show the flow and the air. */
+	/**
+	 * The reduced-motion setting stills the ripples and the plants (M38); the specks and bubbles
+	 * still move, as they show the flow and the air.
+	 */
 	void ApplySettings(const FAquariaSettings& Settings);
 	bool IsMotionReduced() const { return bReducedMotion; }
+	/** How much the plants sway: 0 under reduced motion, else 1 (MotionCollection's Sway, for the whole world). */
+	float GetPlantSway() const { return bReducedMotion ? 0.0f : 1.0f; }
 
 	/** Moves the specks and bubbles on by Seconds (at most AquariaWaterMotion::MaxAdvanceSeconds) and redraws them, between their last two steps: what each tick does. */
 	void Advance(double Seconds);
@@ -121,6 +137,7 @@ private:
 	void PlaceCaustics();
 	void UpdateCaustics();
 	void UpdateTicking();
+	void UpdatePlantSway();
 	void HandleSettingsChanged(const FAquariaSettings& Settings);
 
 	UPROPERTY(Transient)
@@ -133,6 +150,13 @@ private:
 	TObjectPtr<UMaterialInstanceDynamic> CausticsInstance;
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> CausticsPattern;
+	/**
+	 * MotionCollection, held while the component lives: the world's values of a collection that is
+	 * unloaded are dropped, and one loaded again starts at its defaults (the plants would sway under
+	 * reduced motion). A packaged game unloads it once no plant material holds it.
+	 */
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialParameterCollection> LoadedMotionCollection;
 
 	FAquariaMoteField Motes;
 	FAquariaBubbleStream Bubbles;
@@ -142,6 +166,7 @@ private:
 	bool bStarted = false;
 	bool bReducedMotion = false;
 	bool bWarnedNoMaterial = false;
+	bool bWarnedNoMotion = false;
 	/** The Speed and Offset parameters last set. */
 	float SetSpeed = 0.0f;
 	FVector4 CausticsOffset = FVector4(0.0, 0.0, 0.0, 0.0);
