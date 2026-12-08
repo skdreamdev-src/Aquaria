@@ -23,8 +23,15 @@
 #include "Engine/StaticMesh.h"
 #include "HAL/FileManager.h"
 #include "Materials/Material.h"
+#include "Effects/AquariaSand.h"
+#include "Materials/MaterialExpressionAppendVector.h"
 #include "Materials/MaterialExpressionCollectionParameter.h"
+#include "Materials/MaterialExpressionDDX.h"
+#include "Materials/MaterialExpressionDDY.h"
+#include "Materials/MaterialExpressionSceneTexture.h"
+#include "Tank/AquariaEquipmentLook.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionParameter.h"
 #include "Materials/MaterialExpressionPerInstanceCustomData.h"
 #include "Materials/MaterialExpressionPreviousFrameSwitch.h"
 #include "Materials/MaterialExpressionSine.h"
@@ -707,6 +714,129 @@ bool FAquariaMeshVariantTest::RunTest(const FString& Parameters)
 	for (int32 Variant = 0; Variant < Count; ++Variant)
 	{
 		TestTrue(FString::Printf(TEXT("Variant %d is used about a third of the time (%d of %d)"), Variant, Uses[Variant], Ids), Uses[Variant] > Ids / Count * 8 / 10 && Uses[Variant] < Ids / Count * 12 / 10);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSettingMaterialsTest, "Aquaria.Art.SettingMaterials", AquariaTest::Flags)
+
+bool FAquariaSettingMaterialsTest::RunTest(const FString& Parameters)
+{
+	// The tank's setting (M40): what Scripts/Editor/BuildEffects.py builds and the tank relies on.
+	auto Load = [this](const TCHAR* Name) -> const UMaterial*
+	{
+		const UMaterial* Material = LoadObject<UMaterial>(nullptr, *FString::Printf(TEXT("/Game/Aquaria/Effects/%s.%s"), Name, Name));
+		TestNotNull(FString::Printf(TEXT("%s is built (Scripts/Editor/BuildEffects.py)"), Name), Material);
+		return Material;
+	};
+	auto HasParameter = [](const UMaterial& Material, EMaterialParameterType Type, const TCHAR* Name)
+	{
+		TArray<FMaterialParameterInfo> Infos;
+		TArray<FGuid> Ids;
+		Material.GetAllParameterInfoOfType(Type, Infos, Ids);
+		return Infos.ContainsByPredicate([Name](const FMaterialParameterInfo& Info) { return Info.Name == FName(Name); });
+	};
+
+	if (const UMaterial* Caustics = Load(TEXT("M_AquariaCaustics")))
+	{
+		TestEqual(TEXT("The caustics are a decal"), Caustics->MaterialDomain.GetValue(), MD_DeferredDecal);
+#if WITH_EDITORONLY_DATA
+		// The slope from the scene's normal, not from the position's change across the screen,
+		// which broke along outlines (dots) and could not tell up from down (streaks under stones).
+		bool bReadsNormal = false;
+		bool bDerivatives = false;
+		for (const UMaterialExpression* Expression : Caustics->GetExpressions())
+		{
+			const UMaterialExpressionSceneTexture* Scene = Cast<UMaterialExpressionSceneTexture>(Expression);
+			bReadsNormal |= Scene && Scene->SceneTextureId == PPI_WorldNormal;
+			bDerivatives |= Expression && (Expression->IsA<UMaterialExpressionDDX>() || Expression->IsA<UMaterialExpressionDDY>());
+		}
+		TestTrue(TEXT("The caustics fade by the surface's own normal (the scene's world normal)"), bReadsNormal);
+		TestFalse(TEXT("...not by screen derivatives of the position"), bDerivatives);
+#endif
+	}
+
+	if (const UMaterial* Substrate = Load(TEXT("M_AquariaSubstrate")))
+	{
+		TestEqual(TEXT("The substrate is opaque"), Substrate->GetBlendMode(), BLEND_Opaque);
+		TestTrue(TEXT("...and lit"), Substrate->GetShadingModels().HasOnlyShadingModel(MSM_DefaultLit));
+		TestFalse(TEXT("...writing a world-space normal (each face takes the sand along its own axes)"), static_cast<bool>(Substrate->bTangentSpaceNormal));
+		TestTrue(TEXT("...with the sand's colours and normals as parameters"),
+			HasParameter(*Substrate, EMaterialParameterType::Texture, TEXT("Albedo")) && HasParameter(*Substrate, EMaterialParameterType::Texture, TEXT("Normal")));
+		float Tile = -1.0f;
+		TestTrue(FString::Printf(TEXT("...repeating it every AquariaSand::TileCm (%g cm; its default is %g)"), AquariaSand::TileCm, Tile),
+			Substrate->GetScalarParameterDefaultValue(FHashedMaterialParameterInfo(TEXT("TileCm")), Tile) && FMath::IsNearlyEqual(static_cast<double>(Tile), AquariaSand::TileCm));
+	}
+
+	if (const UMaterial* Backdrop = Load(TEXT("M_AquariaBackdrop")))
+	{
+		TestEqual(TEXT("The backdrop is opaque"), Backdrop->GetBlendMode(), BLEND_Opaque);
+		TestTrue(TEXT("...with its colour (the algae film moves it), its glow's colour and its glow as parameters"),
+			HasParameter(*Backdrop, EMaterialParameterType::Vector, TEXT("Color")) && HasParameter(*Backdrop, EMaterialParameterType::Vector, TEXT("GlowColor"))
+			&& HasParameter(*Backdrop, EMaterialParameterType::Scalar, TEXT("Glow")));
+#if WITH_EDITORONLY_DATA
+		// The parameters the glow is made from: GlowColor and Glow, not Color, which an algae film
+		// turns green and brighter.
+		TSet<FName> GlowFrom;
+		TArray<const UMaterialExpression*> Open;
+		const UMaterialExpression* Emissive = Backdrop->GetEditorOnlyData() ? Backdrop->GetEditorOnlyData()->EmissiveColor.Expression : nullptr;
+		if (Emissive)
+		{
+			Open.Add(Emissive);
+		}
+		for (int32 Visited = 0; !Open.IsEmpty() && Visited < 256; ++Visited)
+		{
+			UMaterialExpression* Expression = const_cast<UMaterialExpression*>(Open.Pop());
+			if (const UMaterialExpressionParameter* Parameter = Cast<UMaterialExpressionParameter>(Expression))
+			{
+				GlowFrom.Add(Parameter->ParameterName);
+			}
+			for (FExpressionInputIterator Input(Expression); Input; ++Input)
+			{
+				if (Input.Input->Expression)
+				{
+					Open.Add(Input.Input->Expression);
+				}
+			}
+		}
+		TestTrue(TEXT("...glowing (Emissive Color) in GlowColor x Glow, not in its surface's Color"),
+			Emissive && GlowFrom.Contains(TEXT("GlowColor")) && GlowFrom.Contains(TEXT("Glow")) && !GlowFrom.Contains(TEXT("Color")));
+#endif
+	}
+
+	if (const UMaterial* Bubble = Load(TEXT("M_AquariaBubble")))
+	{
+		TestEqual(TEXT("A bubble adds light to what is behind it"), Bubble->GetBlendMode(), BLEND_Additive);
+		TestTrue(TEXT("...unlit"), Bubble->GetShadingModels().HasOnlyShadingModel(MSM_Unlit));
+		TestTrue(TEXT("...on instanced meshes (the bubbles are drawn instanced)"), Bubble->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes));
+		TestTrue(TEXT("...with its colour and brightness as parameters"),
+			HasParameter(*Bubble, EMaterialParameterType::Vector, TEXT("Color")) && HasParameter(*Bubble, EMaterialParameterType::Scalar, TEXT("Brightness")));
+	}
+
+	if (const UMaterial* Equipment = Load(TEXT("M_AquariaEquipment")))
+	{
+		TestEqual(TEXT("The equipment is opaque"), Equipment->GetBlendMode(), BLEND_Opaque);
+		TestTrue(TEXT("...and lit"), Equipment->GetShadingModels().HasOnlyShadingModel(MSM_DefaultLit));
+		TestTrue(TEXT("...on instanced meshes"), Equipment->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes));
+#if WITH_EDITORONLY_DATA
+		// Each part's look from its instance's custom data (AquariaEquipmentLook): the colour from
+		// 0, 1 and 2 (appended in that order), the roughness from 3 and the metallic from 4.
+		const UMaterialEditorOnlyData* Inputs = Equipment->GetEditorOnlyData();
+		auto DataIndex = [](const UMaterialExpression* Expression)
+		{
+			const UMaterialExpressionPerInstanceCustomData* Data = Cast<UMaterialExpressionPerInstanceCustomData>(Expression);
+			return Data ? static_cast<int32>(Data->DataIndex) : INDEX_NONE;
+		};
+		const UMaterialExpressionAppendVector* Color = Inputs ? Cast<UMaterialExpressionAppendVector>(Inputs->BaseColor.Expression) : nullptr;
+		const UMaterialExpressionAppendVector* RedGreen = Color ? Cast<UMaterialExpressionAppendVector>(Color->A.Expression) : nullptr;
+		TestTrue(TEXT("Its colour is custom data 0, 1 and 2"), RedGreen && DataIndex(RedGreen->A.Expression) == 0 && DataIndex(RedGreen->B.Expression) == 1
+			&& DataIndex(Color->B.Expression) == 2);
+		TestTrue(FString::Printf(TEXT("Its roughness is custom data %d"), AquariaEquipmentLook::CustomDataRoughness),
+			Inputs && DataIndex(Inputs->Roughness.Expression) == AquariaEquipmentLook::CustomDataRoughness);
+		TestTrue(FString::Printf(TEXT("Its metallic is custom data %d"), AquariaEquipmentLook::CustomDataMetallic),
+			Inputs && DataIndex(Inputs->Metallic.Expression) == AquariaEquipmentLook::CustomDataMetallic);
+		TestEqual(TEXT("A look is five floats"), AquariaEquipmentLook::CustomDataCount, 5);
+#endif
 	}
 	return true;
 }

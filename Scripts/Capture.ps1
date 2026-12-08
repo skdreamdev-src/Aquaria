@@ -6,7 +6,8 @@
     Starts the game (the editor binary with -game, on uncooked content) with a graphics device,
     offscreen, at the resolution asked, and -AquariaCapture=<Out>: UAquariaCaptureSubsystem sets
     the room up (midday, the simulation paused, -Tanks aquariums; with -SimSpeed it runs while each
-    level is measured, and the report gives the game time it ran and the fish alive), and for each quality level waits
+    level is measured, and the report gives the game time it ran and the fish alive; with -Air the
+    air pumps run throughout, so the bubbles show), and for each quality level waits
     until no shader compiles and nothing streams, measures the frame, game, render, RHI and GPU
     times for -Seconds, takes a screenshot and logs the GPU's passes (ProfileGPU). Then it
     screenshots the four views, writes report.json and quits.
@@ -56,6 +57,9 @@ param(
     # the simulation's cost and run its events. The picture then changes with the time of day.
     [ValidateRange(0, 21600)]
     [double]$SimSpeed = 0,
+    # Run every aquarium's air pumps throughout, so the bubbles show (by default each keeps its mode,
+    # and the starter's rests while its light is on).
+    [switch]$Air,
     [string]$EngineDir
 )
 
@@ -95,7 +99,7 @@ $editorArgs = $gameArgs + @(
     '-unattended', '-nopause', '-nosplash', '-nosound', "-abslog=$logFile",
     "-AquariaCapture=$Out", "-AquariaCaptureTanks=$Tanks", "-AquariaCaptureQuality=$((($Quality -join ',') -replace '\s', ''))",
     "-AquariaCaptureSeconds=$Seconds", "-AquariaCaptureViews=$(if ($NoViews) { 0 } else { 1 })", "-AquariaCaptureAA=$AntiAliasing",
-    "-AquariaCaptureSpeed=$SimSpeed"
+    "-AquariaCaptureSpeed=$SimSpeed", "-AquariaCaptureAir=$(if ($Air) { 1 } else { 0 })"
 ) + $EngineArgs
 Write-Host "Capturing into $Out (this can take many minutes the first time: shaders compile)"
 # Piped so PowerShell waits for a packaged game too (a windowed program, which & alone does not wait for).

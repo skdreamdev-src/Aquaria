@@ -55,9 +55,10 @@ public:
 	/**
 	 * The light the ripples' brightest lines add at Strength 1 (M28): the material adds light rather
 	 * than tinting what it falls on. Set on screen against the sand a planted light (30 cd) lights,
-	 * so at Caustics 1 the brightest lines about double it.
+	 * so at Caustics 1 the brightest lines about double it. Halved in M40 with the sand's albedo
+	 * (the sand's art reflects about half the light the placeholder's colour did).
 	 */
-	static constexpr float CausticsBrightness = 60.0f;
+	static constexpr float CausticsBrightness = 30.0f;
 	/** The ripples' pattern repeats every this many cm. */
 	static constexpr float CausticsTileCm = 24.0f;
 	/** How fast they drift at full surface motion, cm/s. */

@@ -139,6 +139,11 @@ FAquariaCaptureOptions FAquariaCaptureOptions::Parse(const TCHAR* CommandLine, T
 	{
 		Options.bViews = Views != 0;
 	}
+	int32 Air = 0;
+	if (FParse::Value(CommandLine, TEXT("AquariaCaptureAir="), Air))
+	{
+		Options.bAirOn = Air != 0;
+	}
 	FString AntiAliasing;
 	if (FParse::Value(CommandLine, TEXT("AquariaCaptureAA="), AntiAliasing))
 	{
@@ -290,6 +295,26 @@ bool UAquariaCaptureSubsystem::SetUpRoom()
 		}
 	}
 	Simulation->SetPaused(true);
+	// The air pumps run throughout, if asked, so the bubbles show.
+	if (Options.bAirOn)
+	{
+		for (const FGuid& TankId : Simulation->GetTankIds())
+		{
+			const FAquariaTankState* State = Simulation->FindTank(TankId);
+			TArray<FGuid> Pumps;
+			for (const FAquariaAirPumpState& Pump : State ? State->AirPumps : TArray<FAquariaAirPumpState>())
+			{
+				Pumps.Add(Pump.AirPumpId);
+			}
+			for (const FGuid& PumpId : Pumps)
+			{
+				if (!Simulation->SetAirPumpMode(TankId, PumpId, EAquariaAirPumpMode::Always))
+				{
+					Notes.Add(FString::Printf(TEXT("Air pump %s in aquarium %s could not be set to run."), *PumpId.ToString(), *TankId.ToString()));
+				}
+			}
+		}
+	}
 	if (AAquariaPlayerController* Controller = Cast<AAquariaPlayerController>(World->GetFirstPlayerController()))
 	{
 		Controller->FocusTank(RoomTank);
@@ -578,6 +603,7 @@ void UAquariaCaptureSubsystem::WriteReport(bool bSucceeded, const FString& Why) 
 	Root->SetNumberField(TEXT("aquariums"), TanksInRoom);
 	Root->SetNumberField(TEXT("measure_seconds"), Options.MeasureSeconds);
 	Root->SetNumberField(TEXT("simulation_speed"), Options.SimSpeed);
+	Root->SetBoolField(TEXT("air_pumps_running"), Options.bAirOn);
 	Root->SetNumberField(TEXT("run_seconds"), RunSeconds);
 
 	TArray<TSharedPtr<FJsonValue>> LevelValues;

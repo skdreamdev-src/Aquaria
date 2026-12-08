@@ -83,6 +83,9 @@ bool FAquariaDiagnosticsCaptureOptionsTest::RunTest(const FString& Parameters)
 	const FAquariaCaptureOptions Clamped = FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureTanks=9 -AquariaCaptureSeconds=1000 -AquariaCaptureSettle=0 -AquariaCaptureTimeout=5 -AquariaCaptureSpeed=99999"), Errors);
 	TestTrue(TEXT("Values out of range are clamped: 4 aquariums, 120 s, 1 s settling, a 60 s timeout, the game's fastest speed"), Clamped.Tanks == 4 && Clamped.MeasureSeconds == 120.0 && Clamped.SettleSeconds == 1.0
 		&& Clamped.TimeoutSeconds == 60.0 && Clamped.SimSpeed == 21600.0 && Errors.IsEmpty());
+	TestTrue(TEXT("The air pumps keep their modes unless asked to run (-AquariaCaptureAir=1)"), !Defaults.bAirOn
+		&& FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureAir=1"), Errors).bAirOn
+		&& !FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureAir=0"), Errors).bAirOn && Errors.IsEmpty());
 	TestTrue(TEXT("The simulation is paused unless a speed is asked for; a negative one pauses it"), Defaults.SimSpeed == 0.0
 		&& FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureSpeed=3600"), Errors).SimSpeed == 3600.0
 		&& FAquariaCaptureOptions::Parse(TEXT("-AquariaCapture=X -AquariaCaptureSpeed=-5"), Errors).SimSpeed == 0.0 && Errors.IsEmpty());

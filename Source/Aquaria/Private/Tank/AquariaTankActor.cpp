@@ -13,13 +13,16 @@
 #include "Data/AquariaObjectiveDefinition.h"
 #include "Data/AquariaScapeItemDefinition.h"
 #include "Data/AquariaSpeciesDefinition.h"
+#include "Effects/AquariaSand.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Fish/AquariaFishSchoolComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Simulation/AquariaSimulationSubsystem.h"
+#include "Tank/AquariaEquipmentLook.h"
 #include "Tank/AquariaFilterComponent.h"
 #include "Tank/AquariaTankIdentity.h"
 #include "UI/AquariaEncyclopediaView.h"
@@ -67,6 +70,18 @@ namespace AquariaTankActorImpl
 	constexpr float TankLightCandelasPerLevel = 30.0f;
 	/** The tank light's emitting depth (across the bar), cm. */
 	constexpr float TankLightSourceDepthCm = 8.0f;
+	/** The fill light (M40): its emitting depth, how far in from the front glass and below the top it sits (cm), and its highlights' share. */
+	constexpr float TankFillSourceDepthCm = 2.0f;
+	constexpr double TankFillInsetCm = 1.0;
+	constexpr float TankFillSpecularScale = 0.5f;
+	// The setting's materials' parameters (M40, Scripts/Editor/BuildEffects.py).
+	const TCHAR* const SandColorsParameter = TEXT("Albedo");
+	const TCHAR* const SandNormalsParameter = TEXT("Normal");
+	const TCHAR* const SandTileParameter = TEXT("TileCm");
+	const TCHAR* const GlowParameter = TEXT("Glow");
+	/** The backdrop's glow colour (M40): its clean colour, dimmed by an algae film in front of it. */
+	const TCHAR* const GlowColorParameter = TEXT("GlowColor");
+	const TCHAR* const BrightnessParameter = TEXT("Brightness");
 	/** The bubbles' colour (the water effects draw them, M27). */
 	const FLinearColor BubbleColor(0.85f, 0.92f, 0.95f);
 
@@ -91,6 +106,8 @@ namespace AquariaTankActorImpl
 	const FLinearColor TintedWaterSurfaceColor(0.55f, 0.36f, 0.12f);
 	/** How far a full coat moves the glass colour toward the algae colour (glass stays see-through). */
 	constexpr float MaxGlassAlgaeTint = 0.7f;
+	/** How much of the backdrop's glow a full coat on the glass hides (M40): the film is in front of it. */
+	constexpr float MaxAlgaeGlowDimming = 0.7f;
 	// Construction mode's translucent markers.
 	const FLinearColor GhostValidColor(0.35f, 1.0f, 0.55f);
 	const FLinearColor GhostInvalidColor(1.0f, 0.25f, 0.2f);
@@ -176,12 +193,30 @@ namespace AquariaTankActorImpl
 		}
 	}
 
+	/** Sets a scalar parameter of a component's material instance (does nothing without one). */
+	void UpdateScalar(UPrimitiveComponent* Component, const TCHAR* Parameter, float Value)
+	{
+		if (UMaterialInstanceDynamic* Instance = Component ? Cast<UMaterialInstanceDynamic>(Component->GetMaterial(0)) : nullptr)
+		{
+			Instance->SetScalarParameterValue(Parameter, Value);
+		}
+	}
+
 	/** Changes the colour of a material instance SetColor made (does nothing before it). */
 	void UpdateColor(UPrimitiveComponent* Component, const FLinearColor& Color)
 	{
 		if (UMaterialInstanceDynamic* Instance = Component ? Cast<UMaterialInstanceDynamic>(Component->GetMaterial(0)) : nullptr)
 		{
 			Instance->SetVectorParameterValue(TEXT("Color"), Color);
+		}
+	}
+
+	/** Sets another colour of a material instance SetColor made (does nothing before it, nor to a material without it). */
+	void UpdateVector(UPrimitiveComponent* Component, const TCHAR* Parameter, const FLinearColor& Value)
+	{
+		if (UMaterialInstanceDynamic* Instance = Component ? Cast<UMaterialInstanceDynamic>(Component->GetMaterial(0)) : nullptr)
+		{
+			Instance->SetVectorParameterValue(Parameter, Value);
 		}
 	}
 
@@ -517,6 +552,11 @@ bool AquariaTankIdentity::IsReleased(const FGuid& TankId)
 }
 #endif
 
+const float AAquariaTankActor::TankFillShare = 0.5f;
+const float AAquariaTankActor::BackdropGlowPerLevel = 120.0f;
+const float AAquariaTankActor::BubbleBrightnessInDark = 0.3f;
+const float AAquariaTankActor::BubbleBrightnessPerLevel = 3.0f;
+
 AAquariaTankActor::AAquariaTankActor()
 {
 	using namespace AquariaTankActorImpl;
@@ -536,6 +576,10 @@ AAquariaTankActor::AAquariaTankActor()
 	ShapeMaterial = ShapeMaterialFinder.Object;
 	MarkerMaterial = MarkerMaterialFinder.Object;
 	GlassMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Aquaria/Effects/M_AquariaGlass.M_AquariaGlass")));
+	SubstrateMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Aquaria/Effects/M_AquariaSubstrate.M_AquariaSubstrate")));
+	BackdropMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Aquaria/Effects/M_AquariaBackdrop.M_AquariaBackdrop")));
+	BubbleMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Aquaria/Effects/M_AquariaBubble.M_AquariaBubble")));
+	EquipmentMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Aquaria/Effects/M_AquariaEquipment.M_AquariaEquipment")));
 
 	TankRoot = CreateDefaultSubobject<USceneComponent>(TEXT("TankRoot"));
 	TankRoot->SetMobility(EComponentMobility::Movable);
@@ -568,6 +612,9 @@ AAquariaTankActor::AAquariaTankActor()
 	LightPartsMesh = CreateInstancedMesh(this, TankRoot, TEXT("LightParts"), CylinderMesh, ShapeMaterial);
 	AirPumpPartsMesh = CreateInstancedMesh(this, TankRoot, TEXT("AirPumpParts"), CylinderMesh, ShapeMaterial);
 	FeederPartsMesh = CreateInstancedMesh(this, TankRoot, TEXT("FeederParts"), CylinderMesh, ShapeMaterial);
+	// Each part carries its look (M40), which the equipment material reads: DrawEquipmentLooks sets
+	// the custom data's size with the looks. Not here: a map saved before M40 holds these meshes'
+	// instances without custom data, which a size set here would warn about on every load.
 	BubblesMesh = CreateInstancedMesh(this, TankRoot, TEXT("Bubbles"), SphereMesh, ShapeMaterial);
 	BubblesMesh->SetCastShadow(false);
 	BubblesMesh->SetReceivesDecals(false);
@@ -587,6 +634,15 @@ AAquariaTankActor::AAquariaTankActor()
 	TankLight->SetIntensityUnits(ELightUnits::Candelas);
 	TankLight->SetIntensity(0.0f);
 	TankLight->SetVisibility(false);
+	TankFillLight = CreateDefaultSubobject<URectLightComponent>(TEXT("TankFillLight"));
+	TankFillLight->SetupAttachment(TankRoot);
+	TankFillLight->SetMobility(EComponentMobility::Movable);
+	TankFillLight->SetIntensityUnits(ELightUnits::Candelas);
+	TankFillLight->SetIntensity(0.0f);
+	TankFillLight->SetCastShadows(false);
+	TankFillLight->SetAffectTranslucentLighting(false);
+	TankFillLight->SetSpecularScale(TankFillSpecularScale);
+	TankFillLight->SetVisibility(false);
 
 	FishSchool = CreateDefaultSubobject<UAquariaFishSchoolComponent>(TEXT("FishSchool"));
 	FishSchool->SetupAttachment(TankRoot);
@@ -1206,25 +1262,18 @@ void AAquariaTankActor::DrawHeater()
 	DrawnHeaterModelId = GetInstalledHeaterModelId();
 	const UAquariaHeaterDefinition* Model = FindHeaterDefinition(DrawnHeaterModelId);
 	TArray<FTransform> Parts;
+	TArray<FAquariaPartLook> Looks;
 	for (const FAquariaHeaterPart& Part : AquariaHeaterLayout::Compute(Setup.Geometry, Model).Parts)
 	{
 		Parts.Add(Part.ToCylinderTransform());
+		Looks.Add(AquariaEquipmentLook::ForHeater(Part.Kind, Model ? Model->BodyColor : FrameColor));
 	}
 	if (HeaterPartsMesh)
 	{
 		SetInstances(HeaterPartsMesh, Parts);
-		const UWorld* World = GetWorld();
-		if (Model && World && World->IsGameWorld())
+		if (Model)
 		{
-			// One material instance, made on first use; a swap only recolours it.
-			if (Cast<UMaterialInstanceDynamic>(HeaterPartsMesh->GetMaterial(0)))
-			{
-				UpdateColor(HeaterPartsMesh, Model->BodyColor);
-			}
-			else
-			{
-				SetColor(HeaterPartsMesh, ShapeMaterial, Model->BodyColor);
-			}
+			DrawEquipmentLooks(HeaterPartsMesh, Looks, Model->BodyColor);
 		}
 	}
 }
@@ -1873,27 +1922,20 @@ void AAquariaTankActor::DrawFeeder()
 	DrawnFeederModelId = GetInstalledFeederModelId();
 	const UAquariaFeederDefinition* Model = FindFeederDefinition(DrawnFeederModelId);
 	TArray<FTransform> Parts;
+	TArray<FAquariaPartLook> Looks;
 	for (const FAquariaFeederPart& Part : AquariaFeederLayout::Compute(Setup.Geometry, Model).Parts)
 	{
 		Parts.Add(Part.ToCylinderTransform());
+		Looks.Add(AquariaEquipmentLook::ForFeeder(Part.Kind, Model ? Model->BodyColor : FrameColor));
 	}
 	if (!FeederPartsMesh)
 	{
 		return;
 	}
 	SetInstances(FeederPartsMesh, Parts);
-	const UWorld* World = GetWorld();
-	if (Model && World && World->IsGameWorld())
+	if (Model)
 	{
-		// One material instance, made on first use; a swap only recolours it.
-		if (Cast<UMaterialInstanceDynamic>(FeederPartsMesh->GetMaterial(0)))
-		{
-			UpdateColor(FeederPartsMesh, Model->BodyColor);
-		}
-		else
-		{
-			SetColor(FeederPartsMesh, ShapeMaterial, Model->BodyColor);
-		}
+		DrawEquipmentLooks(FeederPartsMesh, Looks, Model->BodyColor);
 	}
 }
 
@@ -2176,27 +2218,76 @@ void AAquariaTankActor::DrawFilter()
 	DrawnFilterModelId = GetInstalledFilterModelId();
 	const UAquariaFilterModelDefinition* Model = FindFilterDefinition(DrawnFilterModelId);
 	TArray<FTransform> Parts;
+	TArray<FAquariaPartLook> Looks;
 	for (const FAquariaFilterPart& Part : UAquariaFilterComponent::ComputeLayout(Setup.Geometry, Model).Parts)
 	{
 		Parts.Add(Part.ToCylinderTransform());
+		Looks.Add(AquariaEquipmentLook::ForFilter(Model ? Model->FilterType : EAquariaFilterType::Canister, Part.Group, Model ? Model->BodyColor : FrameColor));
 	}
 	if (!FilterPartsMesh)
 	{
 		return;
 	}
 	SetInstances(FilterPartsMesh, Parts);
-	const UWorld* World = GetWorld();
-	if (Model && World && World->IsGameWorld())
+	if (Model)
 	{
-		// One material instance, made on first use; a swap only recolours it.
-		if (Cast<UMaterialInstanceDynamic>(FilterPartsMesh->GetMaterial(0)))
+		DrawEquipmentLooks(FilterPartsMesh, Looks, Model->BodyColor);
+	}
+}
+
+UMaterialInterface* AAquariaTankActor::LoadSettingMaterial(const TSoftObjectPtr<UMaterialInterface>& Material)
+{
+	const FSoftObjectPath& Path = Material.ToSoftObjectPath();
+	if (MissingSettingMaterials.Contains(Path))
+	{
+		return nullptr;
+	}
+	UMaterialInterface* Loaded = Material.LoadSynchronous();
+	if (!Loaded)
+	{
+		MissingSettingMaterials.Add(Path);
+		UE_LOG(LogAquaria, Warning, TEXT("%s: no material at %s (Scripts/Editor/BuildEffects.py builds it); that part of the aquarium keeps its placeholder look."),
+			*GetPathName(), *Path.ToString());
+	}
+	return Loaded;
+}
+
+void AAquariaTankActor::DrawEquipmentLooks(UInstancedStaticMeshComponent* Mesh, const TArray<FAquariaPartLook>& Looks, const FLinearColor& Body)
+{
+	using namespace AquariaTankActorImpl;
+
+	if (!Mesh || Mesh->GetInstanceCount() != Looks.Num())
+	{
+		return;
+	}
+	if (Mesh->NumCustomDataFloats != AquariaEquipmentLook::CustomDataCount)
+	{
+		Mesh->SetNumCustomDataFloats(AquariaEquipmentLook::CustomDataCount);
+	}
+	for (int32 Index = 0; Index < Looks.Num(); ++Index)
+	{
+		Mesh->SetCustomData(Index, AquariaEquipmentLook::ToCustomData(Looks[Index]), /*bMarkRenderStateDirty*/ Index == Looks.Num() - 1);
+	}
+	const UWorld* World = GetWorld();
+	if (!World || !World->IsGameWorld())
+	{
+		return;
+	}
+	if (UMaterialInterface* Equipment = LoadSettingMaterial(EquipmentMaterial))
+	{
+		if (Mesh->GetMaterial(0) != Equipment)
 		{
-			UpdateColor(FilterPartsMesh, Model->BodyColor);
+			Mesh->SetMaterial(0, Equipment);
 		}
-		else
-		{
-			SetColor(FilterPartsMesh, ShapeMaterial, Model->BodyColor);
-		}
+	}
+	// Without it, one material instance in the body's colour, made on first use; a swap only recolours it.
+	else if (Cast<UMaterialInstanceDynamic>(Mesh->GetMaterial(0)))
+	{
+		UpdateColor(Mesh, Body);
+	}
+	else
+	{
+		SetColor(Mesh, ShapeMaterial, Body);
 	}
 }
 
@@ -2359,39 +2450,25 @@ void AAquariaTankActor::DrawLightAndAir()
 	const FAquariaFilterLayout FilterLayout = GetFilterLayout();
 	const FAquariaAirPumpLayout PumpLayout = AquariaAirPumpLayout::Compute(Setup.Geometry, Pump, &FilterLayout);
 	TArray<FTransform> LightParts;
+	TArray<FAquariaPartLook> LightLooks;
 	for (const FAquariaLightAirPart& Part : LightLayout.Parts)
 	{
 		LightParts.Add(Part.ToCylinderTransform());
+		LightLooks.Add(AquariaEquipmentLook::ForLightAir(Part.Kind, Light ? Light->BodyColor : FrameColor));
 	}
 	TArray<FTransform> PumpParts;
+	TArray<FAquariaPartLook> PumpLooks;
 	for (const FAquariaLightAirPart& Part : PumpLayout.Parts)
 	{
 		PumpParts.Add(Part.ToCylinderTransform());
+		PumpLooks.Add(AquariaEquipmentLook::ForLightAir(Part.Kind, Pump ? Pump->BodyColor : FrameColor));
 	}
-	const UWorld* World = GetWorld();
-	const bool bGameWorld = World && World->IsGameWorld();
-	auto Colour = [bGameWorld, this](UInstancedStaticMeshComponent* Mesh, const FLinearColor& Color)
-	{
-		if (!bGameWorld || !Mesh)
-		{
-			return;
-		}
-		// One material instance, made on first use; a swap only recolours it.
-		if (Cast<UMaterialInstanceDynamic>(Mesh->GetMaterial(0)))
-		{
-			UpdateColor(Mesh, Color);
-		}
-		else
-		{
-			SetColor(Mesh, ShapeMaterial, Color);
-		}
-	};
 	if (LightPartsMesh)
 	{
 		SetInstances(LightPartsMesh, LightParts);
 		if (Light)
 		{
-			Colour(LightPartsMesh, Light->BodyColor);
+			DrawEquipmentLooks(LightPartsMesh, LightLooks, Light->BodyColor);
 		}
 	}
 	if (AirPumpPartsMesh)
@@ -2399,12 +2476,31 @@ void AAquariaTankActor::DrawLightAndAir()
 		SetInstances(AirPumpPartsMesh, PumpParts);
 		if (Pump)
 		{
-			Colour(AirPumpPartsMesh, Pump->BodyColor);
+			DrawEquipmentLooks(AirPumpPartsMesh, PumpLooks, Pump->BodyColor);
 		}
 	}
-	// The bubbles and specks are placed and moved by the water's effects (M27).
-	Colour(BubblesMesh, BubbleColor);
-	Colour(MotesMesh, UAquariaWaterEffectsComponent::MoteColor);
+	// The bubbles and specks are placed and moved by the water's effects (M27). Their materials
+	// are set at run time (ApplyRuntimeMaterials); before that, the placeholder's in their colour.
+	const UWorld* World = GetWorld();
+	if (World && World->IsGameWorld())
+	{
+		for (const TPair<UInstancedStaticMeshComponent*, FLinearColor>& Specks : { TPair<UInstancedStaticMeshComponent*, FLinearColor>(BubblesMesh, BubbleColor),
+			TPair<UInstancedStaticMeshComponent*, FLinearColor>(MotesMesh, UAquariaWaterEffectsComponent::MoteColor) })
+		{
+			if (!Specks.Key)
+			{
+				continue;
+			}
+			if (Cast<UMaterialInstanceDynamic>(Specks.Key->GetMaterial(0)))
+			{
+				UpdateColor(Specks.Key, Specks.Value);
+			}
+			else
+			{
+				SetColor(Specks.Key, ShapeMaterial, Specks.Value);
+			}
+		}
+	}
 	if (TankLight)
 	{
 		TankLight->SetRelativeLocation(LightLayout.Emitter);
@@ -2414,6 +2510,23 @@ void AAquariaTankActor::DrawLightAndAir()
 		if (Light)
 		{
 			TankLight->SetLightColor(Light->LightColor);
+		}
+	}
+	if (TankFillLight)
+	{
+		// Along the top of the front glass, shining at the back of the floor.
+		const FAquariaTankGeometry& Geometry = Setup.Geometry;
+		const double Depth = FMath::Max(Geometry.InteriorDepthCm - 2.0 * TankFillInsetCm, 1.0);
+		const double Drop = FMath::Max(Geometry.InteriorHeightCm - TankFillInsetCm - Geometry.SubstrateDepthCm, 1.0);
+		TankFillLight->SetRelativeLocation(FVector(-0.5 * Geometry.InteriorDepthCm + TankFillInsetCm, 0.0, Geometry.InteriorHeightCm - TankFillInsetCm));
+		TankFillLight->SetRelativeRotation(FRotator(-FMath::RadiansToDegrees(FMath::Atan2(Drop, Depth)), 0.0, 0.0));
+		TankFillLight->SetSourceWidth(static_cast<float>(FMath::Max(Geometry.InteriorWidthCm - 2.0 * TankFillInsetCm, 1.0)));
+		TankFillLight->SetSourceHeight(TankFillSourceDepthCm);
+		// Its reach is measured from its middle: to the far corners of the floor, and a little more.
+		TankFillLight->SetAttenuationRadius(static_cast<float>(FVector(Geometry.InteriorDepthCm, 0.5 * Geometry.InteriorWidthCm, Geometry.InteriorHeightCm).Size() + 10.0));
+		if (Light)
+		{
+			TankFillLight->SetLightColor(Light->LightColor);
 		}
 	}
 	DrawnLightLevel = -1.0;
@@ -2427,11 +2540,21 @@ void AAquariaTankActor::UpdateLightAndAirLook(const FAquariaTankState& State, bo
 	if (bForce || Level != DrawnLightLevel)
 	{
 		DrawnLightLevel = Level;
+		const bool bLit = Level > 0.0 && !GetLightLayout().IsEmpty();
 		if (TankLight)
 		{
 			TankLight->SetIntensity(static_cast<float>(TankLightCandelasPerLevel * Level));
-			TankLight->SetVisibility(Level > 0.0 && !GetLightLayout().IsEmpty());
+			TankLight->SetVisibility(bLit);
 		}
+		if (TankFillLight)
+		{
+			TankFillLight->SetIntensity(static_cast<float>(TankFillShare * TankLightCandelasPerLevel * Level));
+			TankFillLight->SetVisibility(bLit);
+		}
+		// The backdrop glows and the bubbles catch the light as it is lit (M40).
+		const double ShownLevel = bLit ? Level : 0.0;
+		UpdateScalar(BackPanelMesh, GlowParameter, static_cast<float>(BackdropGlowPerLevel * ShownLevel));
+		UpdateScalar(BubblesMesh, BrightnessParameter, static_cast<float>(BubbleBrightnessInDark + BubbleBrightnessPerLevel * ShownLevel));
 	}
 	// The bubbles rise in the water's effects (M27), at the rate heard.
 }
@@ -2656,6 +2779,8 @@ void AAquariaTankActor::UpdateAlgaeLook(const FAquariaTankState& State, bool bFo
 	UpdateColor(LeftGlassMesh, GlassTint);
 	UpdateColor(RightGlassMesh, GlassTint);
 	UpdateColor(BackPanelMesh, FMath::Lerp(BackPanelColor, AlgaeBackPanelColor, static_cast<float>(Glass)));
+	// The backdrop's glow stays its own blue, dimmed by the film: a green film would otherwise make it glow brighter.
+	UpdateVector(BackPanelMesh, GlowColorParameter, BackPanelColor * (1.0f - MaxAlgaeGlowDimming * static_cast<float>(Glass)));
 	UpdateColor(WaterSurfaceMesh, FMath::Lerp(FMath::Lerp(WaterSurfaceColor, GreenWaterSurfaceColor, static_cast<float>(Green)), TintedWaterSurfaceColor, static_cast<float>(Tint)));
 }
 
@@ -3371,11 +3496,45 @@ void AAquariaTankActor::ApplyRuntimeMaterials()
 	using namespace AquariaTankActorImpl;
 
 	SetColor(FrameMesh, ShapeMaterial, FrameColor);
-	SetColor(SubstrateMesh, ShapeMaterial, SubstrateColor);
-	SetColor(BackPanelMesh, ShapeMaterial, BackPanelColor);
 	SetColor(StandMesh, ShapeMaterial, StandColor);
+
+	// The substrate's sand (M40): the shared tile, repeated TileCm to a tile.
+	UTexture2D* SandColors = nullptr;
+	UTexture2D* SandNormals = nullptr;
+	UMaterialInterface* Substrate = LoadSettingMaterial(SubstrateMaterial);
+	const bool bSandTextures = Substrate && AquariaSand::GetSharedTextures(SandColors, SandNormals);
+	if (Substrate && !bSandTextures)
+	{
+		UE_LOG(LogAquaria, Warning, TEXT("%s: the sand's textures could not be made; the substrate keeps its placeholder look."), *GetPathName());
+	}
+	if (bSandTextures)
+	{
+		if (UMaterialInstanceDynamic* Sand = SubstrateMesh->CreateDynamicMaterialInstance(0, Substrate))
+		{
+			Sand->SetTextureParameterValue(SandColorsParameter, SandColors);
+			Sand->SetTextureParameterValue(SandNormalsParameter, SandNormals);
+			Sand->SetScalarParameterValue(SandTileParameter, static_cast<float>(AquariaSand::TileCm));
+		}
+	}
+	else
+	{
+		SetColor(SubstrateMesh, ShapeMaterial, SubstrateColor);
+	}
+	// The backdrop (M40): its colour as the placeholder's (the algae film moves it), glowing as lit.
+	UMaterialInterface* Backdrop = LoadSettingMaterial(BackdropMaterial);
+	SetColor(BackPanelMesh, Backdrop ? Backdrop : ShapeMaterial.Get(), BackPanelColor);
+	UpdateVector(BackPanelMesh, GlowColorParameter, BackPanelColor);
+	// The bubbles (M40): light caught on their rims, as lit.
+	if (UMaterialInterface* Bubble = LoadSettingMaterial(BubbleMaterial))
+	{
+		SetColor(BubblesMesh, Bubble, BubbleColor);
+	}
+	DrawnLightLevel = -1.0;
 	const UAquariaFilterModelDefinition* InstalledFilter = GetInstalledFilterModel();
-	SetColor(FilterPartsMesh, ShapeMaterial, InstalledFilter ? InstalledFilter->BodyColor : FrameColor);
+	if (!InstalledFilter)
+	{
+		SetColor(FilterPartsMesh, ShapeMaterial, FrameColor);
+	}
 	UMaterialInterface* Glass = GlassMaterial.LoadSynchronous();
 	if (!Glass)
 	{

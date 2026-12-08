@@ -28,6 +28,7 @@ class UMaterialInterface;
 class UStaticMesh;
 class UStaticMeshComponent;
 struct FAquariaFeedResult;
+struct FAquariaPartLook;
 struct FAquariaStepReport;
 struct FAquariaTankState;
 enum class EAquariaEquipmentKind : uint8;
@@ -398,6 +399,10 @@ public:
 	 */
 	static FName GetScapePartName(FName ItemId, int32 ArtVariant = INDEX_NONE);
 
+	/** The substrate (M40: the sand's material, M_AquariaSubstrate) and the backdrop on the back glass (M_AquariaBackdrop). */
+	const UStaticMeshComponent* GetSubstrateMesh() const { return SubstrateMesh; }
+	const UStaticMeshComponent* GetBackPanelMesh() const { return BackPanelMesh; }
+
 	/** The heater's drawn parts (tube, head and cable), one instance per part. */
 	const UInstancedStaticMeshComponent* GetHeaterPartsMesh() const { return HeaterPartsMesh; }
 
@@ -426,6 +431,22 @@ public:
 
 	/** The light the bar casts into the tank, visible while the tank's lights are lit (placeholder look). */
 	const URectLightComponent* GetTankLight() const { return TankLight; }
+
+	/**
+	 * The fill light (M40): along the top of the front glass, shining back and down into the tank,
+	 * TankFillShare as bright as the tank's light and on with it. It stands in for the light the sand,
+	 * the glass and the water bounce about, which this renderer does not work out, so the sides of
+	 * fish and stones that face the viewer are not left dark. No shadows; it does not light the glass.
+	 */
+	const URectLightComponent* GetTankFillLight() const { return TankFillLight; }
+
+	/** The fill light's brightness as a share of the tank light's (M40). */
+	static const float TankFillShare;
+	/** How brightly the backdrop glows per unit of light level (M40, M_AquariaBackdrop's Glow). */
+	static const float BackdropGlowPerLevel;
+	/** How brightly the bubbles catch the light: in the dark, and more per unit of light level (M40, M_AquariaBubble's Brightness). */
+	static const float BubbleBrightnessInDark;
+	static const float BubbleBrightnessPerLevel;
 
 	/** The light level the tank is drawn with (FAquariaTankSimulator::GetLightLevel when last drawn). */
 	double GetDrawnLightLevel() const { return DrawnLightLevel; }
@@ -732,6 +753,10 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<URectLightComponent> TankLight;
 
+	/** See GetTankFillLight. */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<URectLightComponent> TankFillLight;
+
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UAquariaFishSchoolComponent> FishSchool;
 
@@ -763,6 +788,30 @@ private:
 	UPROPERTY()
 	TSoftObjectPtr<UMaterialInterface> GlassMaterial;
 	bool bWarnedNoGlassMaterial = false;
+
+	/**
+	 * The tank's setting (M40), built by Scripts/Editor/BuildEffects.py: the substrate's sand, the
+	 * backdrop, the bubbles and the equipment. A missing one is warned about once, and the part keeps
+	 * its placeholder look.
+	 */
+	UPROPERTY()
+	TSoftObjectPtr<UMaterialInterface> SubstrateMaterial;
+	UPROPERTY()
+	TSoftObjectPtr<UMaterialInterface> BackdropMaterial;
+	UPROPERTY()
+	TSoftObjectPtr<UMaterialInterface> BubbleMaterial;
+	UPROPERTY()
+	TSoftObjectPtr<UMaterialInterface> EquipmentMaterial;
+	/** The setting's materials found missing, warned about once each and not looked for again. */
+	TSet<FSoftObjectPath> MissingSettingMaterials;
+
+	/** The setting material at Path, loaded; null (warned about once) if it is missing. */
+	UMaterialInterface* LoadSettingMaterial(const TSoftObjectPtr<UMaterialInterface>& Material);
+	/**
+	 * Draws a piece of equipment's parts in their looks (AquariaEquipmentLook), in game worlds: the
+	 * equipment material reads each instance's look; without it, the placeholder's material in Body.
+	 */
+	void DrawEquipmentLooks(UInstancedStaticMeshComponent* Mesh, const TArray<FAquariaPartLook>& Looks, const FLinearColor& Body);
 
 	FGuid ActiveTankId;
 	bool bUsingSessionId = false;

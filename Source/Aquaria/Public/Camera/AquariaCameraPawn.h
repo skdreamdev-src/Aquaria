@@ -44,10 +44,21 @@ public:
 	 * tank whose light is off at night being brightened back to day.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera|Exposure", meta = (ClampMin = "-10", ClampMax = "20"))
-	float ExposureMinEV100 = 5.0f;
+	float ExposureMinEV100 = 6.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera|Exposure", meta = (ClampMin = "-10", ClampMax = "20"))
 	float ExposureMaxEV100 = 8.0f;
+
+	/**
+	 * Which of the view's pixels the exposure is metered on (M40), as percentiles of their
+	 * brightness: the brighter half but the brightest tenth. The dark room round an aquarium (half the
+	 * view from the front) then does not brighten the aquarium until its sand is white.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera|Exposure", meta = (ClampMin = "0", ClampMax = "100"))
+	float ExposureMeterLowPercent = 50.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera|Exposure", meta = (ClampMin = "0", ClampMax = "100"))
+	float ExposureMeterHighPercent = 90.0f;
 
 	/** Reduced motion (M24): the view jumps to where it is sent instead of gliding there. */
 	void SetReducedMotion(bool bInReducedMotion);

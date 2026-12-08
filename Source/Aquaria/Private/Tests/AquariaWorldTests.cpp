@@ -54,6 +54,11 @@
 #include "Audio/AquariaSynthComponent.h"
 #include "Components/DecalComponent.h"
 #include "Effects/AquariaCaustics.h"
+#include "Effects/AquariaSand.h"
+#include "Engine/Texture2D.h"
+#include "Tank/AquariaEquipmentLook.h"
+#include "Tank/AquariaHeaterLayout.h"
+#include "Tank/AquariaLightAirLayout.h"
 #include "Effects/AquariaWaterEffectsComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialParameterCollection.h"
@@ -7329,6 +7334,162 @@ bool FAquariaSoakKeeperWorldTest::RunTest(const FString& Parameters)
 	// Watching alone notes no fish twice.
 	Keeper.Watch(*Tank, *Simulation);
 	TestEqual(TEXT("A fish is counted dead once"), Keeper.GetDeathCount(), FishAtStart - State->Fish.Num());
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaTankSettingWorldTest, "Aquaria.World.TankSetting", AquariaTest::Flags)
+
+bool FAquariaTankSettingWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	const FContent Content;
+	AAquariaTankActor* Tank = SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0)));
+	if (!Simulation || !Tank || !TestTrue(TEXT("The tank runs"), Tank->IsRunningInSimulation()))
+	{
+		World.End(*this);
+		return false;
+	}
+	const FAquariaTankGeometry& Geometry = Tank->Setup.Geometry;
+	auto Instance = [](const UPrimitiveComponent* Component) { return Component ? Cast<UMaterialInstanceDynamic>(Component->GetMaterial(0)) : nullptr; };
+	auto From = [](const UMaterialInstanceDynamic* Material, const TCHAR* Name) { return Material && Material->Parent && Material->Parent->GetName() == Name; };
+	auto Scalar = [](const UMaterialInstanceDynamic* Material, const TCHAR* Name)
+	{
+		float Value = -1.0f;
+		return Material && Material->GetScalarParameterValue(FHashedMaterialParameterInfo(Name), Value) ? Value : -1.0f;
+	};
+
+	// The sand: the shared tile, repeated AquariaSand::TileCm to a tile.
+	const UMaterialInstanceDynamic* Sand = Instance(Tank->GetSubstrateMesh());
+	UTexture2D* SandColors = nullptr;
+	UTexture2D* SandNormals = nullptr;
+	UTexture* Albedo = nullptr;
+	UTexture* Normal = nullptr;
+	TestTrue(TEXT("The substrate is drawn in the sand's material"), From(Sand, TEXT("M_AquariaSubstrate")));
+	TestTrue(TEXT("...with the shared sand's colours and normals"), AquariaSand::GetSharedTextures(SandColors, SandNormals) && Sand
+		&& Sand->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("Albedo")), Albedo) && Albedo == SandColors
+		&& Sand->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("Normal")), Normal) && Normal == SandNormals);
+	TestTrue(FString::Printf(TEXT("...a tile every %g cm"), AquariaSand::TileCm), FMath::IsNearlyEqual(static_cast<double>(Scalar(Sand, TEXT("TileCm"))), AquariaSand::TileCm));
+
+	// The backdrop, the bubbles and the fill light, dark at 09:00.
+	const UMaterialInstanceDynamic* Backdrop = Instance(Tank->GetBackPanelMesh());
+	const UMaterialInstanceDynamic* Bubbles = Instance(Tank->GetBubblesMesh());
+	const URectLightComponent* Fill = Tank->GetTankFillLight();
+	TestTrue(TEXT("The back glass is drawn in the backdrop's material"), From(Backdrop, TEXT("M_AquariaBackdrop")));
+	FLinearColor Surface = FLinearColor::Black;
+	FLinearColor GlowColor = FLinearColor::Black;
+	TestTrue(TEXT("...glowing, behind clean glass, in its own colour"), Backdrop && Backdrop->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Color")), Surface)
+		&& Backdrop->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("GlowColor")), GlowColor) && GlowColor.Equals(Surface, 1e-6f) && GlowColor.GetLuminance() > 0.0f);
+	TestTrue(TEXT("The bubbles are drawn in theirs"), From(Bubbles, TEXT("M_AquariaBubble")));
+	if (!TestNotNull(TEXT("The tank has a fill light"), Fill))
+	{
+		World.End(*this);
+		return false;
+	}
+	TestTrue(TEXT("At 09:00 the tank is dark: the fill light is off, the backdrop does not glow and the bubbles show faintly"),
+		Tank->GetDrawnLightLevel() == 0.0 && !Fill->IsVisible() && Scalar(Backdrop, TEXT("Glow")) == 0.0f
+		&& FMath::IsNearlyEqual(Scalar(Bubbles, TEXT("Brightness")), AAquariaTankActor::BubbleBrightnessInDark));
+	TestTrue(TEXT("The fill light casts no shadows and leaves the glass alone"), !Fill->CastShadows && !Fill->bAffectTranslucentLighting);
+	const FVector FillAt = Fill->GetRelativeLocation();
+	TestTrue(FString::Printf(TEXT("It runs along the top of the front glass, inside (%s)"), *FillAt.ToString()),
+		FMath::IsNearlyEqual(FillAt.X, -0.5 * Geometry.InteriorDepthCm + 1.0) && FMath::IsNearlyZero(FillAt.Y) && FMath::IsNearlyEqual(FillAt.Z, Geometry.InteriorHeightCm - 1.0)
+		&& FMath::IsNearlyEqual(static_cast<double>(Fill->SourceWidth), Geometry.InteriorWidthCm - 2.0));
+	const FVector Shines = Fill->GetRelativeRotation().Vector();
+	const FVector BackOfFloor(0.5 * Geometry.InteriorDepthCm - 1.0, 0.0, Geometry.SubstrateDepthCm);
+	TestTrue(FString::Printf(TEXT("...shining back and down at the back of the floor (%s)"), *Shines.ToString()),
+		Shines.Equals((BackOfFloor - FillAt).GetSafeNormal(), 1e-4) && Shines.X > 0.0 && Shines.Z < 0.0);
+	const FVector FarCorner(0.5 * Geometry.InteriorDepthCm, 0.5 * Geometry.InteriorWidthCm, Geometry.SubstrateDepthCm);
+	TestTrue(FString::Printf(TEXT("...reaching the floor's far corners (%.0f cm away; its reach %.0f cm)"), (FarCorner - FillAt).Size(), Fill->AttenuationRadius),
+		Fill->AttenuationRadius > (FarCorner - FillAt).Size());
+
+	// Lit: the fill light with the tank's light, the backdrop glowing and the bubbles catching it.
+	Simulation->RunSteps(70); // 09:00 -> 10:10
+	const double Level = Tank->GetDrawnLightLevel();
+	const URectLightComponent* Main = Tank->GetTankLight();
+	TestTrue(FString::Printf(TEXT("At 10:10 the light is on (level %.2f)"), Level), Level > 0.0 && Main && Main->IsVisible());
+	TestTrue(FString::Printf(TEXT("...and the fill light, %.0f%% as bright, in its colour"), 100.0f * AAquariaTankActor::TankFillShare),
+		Fill->IsVisible() && Main && FMath::IsNearlyEqual(Fill->Intensity, AAquariaTankActor::TankFillShare * Main->Intensity, 1e-3f) && Fill->GetLightColor() == Main->GetLightColor());
+	TestTrue(FString::Printf(TEXT("...the backdrop glows (%.0f per level)"), AAquariaTankActor::BackdropGlowPerLevel),
+		FMath::IsNearlyEqual(Scalar(Backdrop, TEXT("Glow")), static_cast<float>(AAquariaTankActor::BackdropGlowPerLevel * Level), 1e-3f));
+	TestTrue(TEXT("...and the bubbles catch the light"),
+		FMath::IsNearlyEqual(Scalar(Bubbles, TEXT("Brightness")), static_cast<float>(AAquariaTankActor::BubbleBrightnessInDark + AAquariaTankActor::BubbleBrightnessPerLevel * Level), 1e-3f));
+
+	// Each piece of equipment drawn in the equipment material, each part in its look.
+	const UAquariaFilterModelDefinition* FilterModel = Tank->GetInstalledFilterModel();
+	const FAquariaFilterLayout FilterLayout = UAquariaFilterComponent::ComputeLayout(Geometry, FilterModel);
+	auto CheckLooks = [&](const TCHAR* What, const UInstancedStaticMeshComponent* Parts, const TArray<FAquariaPartLook>& Expected)
+	{
+		if (!TestTrue(FString::Printf(TEXT("The %s is drawn (%d parts)"), What, Expected.Num()), Parts && !Expected.IsEmpty() && Parts->GetInstanceCount() == Expected.Num()))
+		{
+			return;
+		}
+		const UMaterialInterface* Material = Parts->GetMaterial(0);
+		TestTrue(FString::Printf(TEXT("...the %s in the equipment material"), What), Material && Material->GetName() == TEXT("M_AquariaEquipment"));
+		bool bAllLooks = Parts->NumCustomDataFloats == AquariaEquipmentLook::CustomDataCount
+			&& Parts->PerInstanceSMCustomData.Num() == Expected.Num() * AquariaEquipmentLook::CustomDataCount;
+		for (int32 Index = 0; bAllLooks && Index < Expected.Num(); ++Index)
+		{
+			const TArray<float> Look = AquariaEquipmentLook::ToCustomData(Expected[Index]);
+			for (int32 Value = 0; Value < Look.Num(); ++Value)
+			{
+				bAllLooks &= Parts->PerInstanceSMCustomData[Index * AquariaEquipmentLook::CustomDataCount + Value] == Look[Value];
+			}
+		}
+		TestTrue(FString::Printf(TEXT("...each of the %s's parts in its look"), What), bAllLooks);
+	};
+	TArray<FAquariaPartLook> Expected;
+	for (const FAquariaFilterPart& Part : FilterLayout.Parts)
+	{
+		Expected.Add(AquariaEquipmentLook::ForFilter(FilterModel ? FilterModel->FilterType : EAquariaFilterType::Canister, Part.Group, FilterModel ? FilterModel->BodyColor : FLinearColor::Black));
+	}
+	CheckLooks(TEXT("filter"), Tank->GetFilterPartsMesh(), Expected);
+	Expected.Reset();
+	const UAquariaHeaterDefinition* Heater = Tank->GetInstalledHeaterModel();
+	for (const FAquariaHeaterPart& Part : AquariaHeaterLayout::Compute(Geometry, Heater).Parts)
+	{
+		Expected.Add(AquariaEquipmentLook::ForHeater(Part.Kind, Heater ? Heater->BodyColor : FLinearColor::Black));
+	}
+	CheckLooks(TEXT("heater"), Tank->GetHeaterPartsMesh(), Expected);
+	Expected.Reset();
+	const UAquariaLightDefinition* Light = Tank->GetInstalledLightModel();
+	for (const FAquariaLightAirPart& Part : AquariaLightLayout::Compute(Geometry, Light).Parts)
+	{
+		Expected.Add(AquariaEquipmentLook::ForLightAir(Part.Kind, Light ? Light->BodyColor : FLinearColor::Black));
+	}
+	CheckLooks(TEXT("light bar"), Tank->GetLightPartsMesh(), Expected);
+	Expected.Reset();
+	const UAquariaAirPumpDefinition* Pump = Tank->GetInstalledAirPumpModel();
+	for (const FAquariaLightAirPart& Part : AquariaAirPumpLayout::Compute(Geometry, Pump, &FilterLayout).Parts)
+	{
+		Expected.Add(AquariaEquipmentLook::ForLightAir(Part.Kind, Pump ? Pump->BodyColor : FLinearColor::Black));
+	}
+	CheckLooks(TEXT("air pump"), Tank->GetAirPumpPartsMesh(), Expected);
+	Expected.Reset();
+	const UAquariaFeederDefinition* Feeder = Tank->GetInstalledFeederModel();
+	for (const FAquariaFeederPart& Part : AquariaFeederLayout::Compute(Geometry, Feeder).Parts)
+	{
+		Expected.Add(AquariaEquipmentLook::ForFeeder(Part.Kind, Feeder ? Feeder->BodyColor : FLinearColor::Black));
+	}
+	CheckLooks(TEXT("feeder"), Tank->GetFeederPartsMesh(), Expected);
+
+	// A light swapped in is drawn in its own look.
+	UAquariaLightDefinition* Bright = Content.Scape.Equipment.HighLight.Get();
+	Bright->BodyColor = FLinearColor(0.3f, 0.2f, 0.1f);
+	FText Reason;
+	TestTrue(TEXT("The bright light is swapped in"), Tank->ReplaceLight(TEXT("light.test_high"), Reason) && Tank->GetInstalledLightModel() == Bright);
+	Expected.Reset();
+	for (const FAquariaLightAirPart& Part : AquariaLightLayout::Compute(Geometry, Bright).Parts)
+	{
+		Expected.Add(AquariaEquipmentLook::ForLightAir(Part.Kind, Bright->BodyColor));
+	}
+	CheckLooks(TEXT("swapped light bar"), Tank->GetLightPartsMesh(), Expected);
+
 	World.End(*this);
 	return true;
 }

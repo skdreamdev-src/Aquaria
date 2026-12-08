@@ -39,6 +39,11 @@ struct AQUARIA_API FAquariaCaptureOptions
 	 * picture changes with the time of day, so the GPU's times are not comparable between levels.
 	 */
 	double SimSpeed = 0.0;
+	/**
+	 * Runs every aquarium's air pumps throughout (M40, -AquariaCaptureAir=1), so the bubbles show in
+	 * the screenshots: by default each keeps its mode, and the starter's rests while its light is on.
+	 */
+	bool bAirOn = false;
 
 	bool IsActive() const { return !OutDir.IsEmpty(); }
 

@@ -21,7 +21,8 @@ function Get-AquariaIdentity {
 }
 
 # What a package's cooked manifest must list (Manifest_UFSFiles_Win64.txt; the cook writes to the
-# engine's store, not to loose files): the materials the game loads by path, and the art (M37):
+# engine's store, not to loose files): the materials the game loads by path (the setting's, M40,
+# among them), and the art (M37):
 # the art materials, the plants' motion collection (M38) and every mesh Scripts\Art\Blender
 # exported (Art\Export\<kind>\<name>.json), which ImportArt.py imports to
 # /Game/Aquaria/Art/<kind>/<name>. Paths as the manifest spells them.
@@ -30,6 +31,10 @@ function Get-AquariaCookedAssets {
     $assets = @(
         'Aquaria/Content/Aquaria/Effects/M_AquariaCaustics.uasset',
         'Aquaria/Content/Aquaria/Effects/M_AquariaGlass.uasset',
+        'Aquaria/Content/Aquaria/Effects/M_AquariaSubstrate.uasset',
+        'Aquaria/Content/Aquaria/Effects/M_AquariaBackdrop.uasset',
+        'Aquaria/Content/Aquaria/Effects/M_AquariaBubble.uasset',
+        'Aquaria/Content/Aquaria/Effects/M_AquariaEquipment.uasset',
         'Aquaria/Content/Aquaria/Art/Materials/M_AquariaScape.uasset',
         'Aquaria/Content/Aquaria/Art/Materials/M_AquariaPlant.uasset',
         'Aquaria/Content/Aquaria/Art/Materials/MPC_AquariaMotion.uasset',

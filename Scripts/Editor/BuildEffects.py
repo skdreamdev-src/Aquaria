@@ -1,9 +1,11 @@
-"""Build AQUARIA's effect materials (M27, M28). Safe to run repeatedly.
+"""Build AQUARIA's effect and setting materials (M27, M28, M40). Safe to run repeatedly.
 
 - /Game/Aquaria/Effects/M_AquariaCaustics: the light's ripples on an aquarium's bottom, a deferred
   decal material (translucent) that adds light (emissive only, M28): the ripples brighten what they
-  fall on rather than tinting it, and fade on steep faces (a slope's normal is found from how the
-  surface's position changes across the screen), where light from above would streak. The pattern is
+  fall on rather than tinting it, and fade on faces that do not look up, where light from above would
+  streak. The face's normal is the scene's (the WorldNormal scene texture, which a deferred decal may
+  read, M40); M28 found it from how the position changed across the screen, which broke into bright
+  dots along every outline, and folded faces looking down in with those looking up. The pattern is
   made in code at run time (AquariaCaustics::MakePattern) and set on the material's Pattern texture
   parameter; the game ships no texture for it.
   Parameters (UAquariaWaterEffectsComponent sets them):
@@ -30,10 +32,33 @@
     Color       (vector)  its tint (the algae film and the water's colour move it)
     Opacity     (scalar)  how much it hides, seen straight on
     EdgeOpacity (scalar)  how much it hides at a grazing angle (Fresnel), so the glass shows as glass
+- /Game/Aquaria/Effects/M_AquariaSubstrate (M40): the sand, lit and opaque. Its colours (with the
+  roughness in alpha) and normals are a tile made in code (AquariaSand::MakeTile: sand grains with
+  scattered pebbles), laid on the box from above (top) or from the side (its sides, along the face) in
+  world space, so it never stretches whatever the tank's size. Parameters (the tank actor sets them):
+    Albedo (texture)  the tile's colours, sRGB, roughness in alpha
+    Normal (texture)  its normals, linear, 0.5 + 0.5 x the normal
+    TileCm (scalar)   how wide a tile is on the sand (AquariaSand::TileCm)
+- /Game/Aquaria/Effects/M_AquariaBackdrop (M40): the backdrop on the back glass, lit and opaque, in
+  its colour, glowing while the tank's light is on (the light caught in it): brightest just above
+  the sand, fading upward and toward its sides, so the fish stand out against a soft gradient rather
+  than a flat wall. Parameters: Color (vector: the surface's colour, green as an algae film covers
+  the glass), GlowColor (vector: the glow's colour, the clean backdrop's, dimmed by the film), Glow
+  (scalar: the glow's brightness; 0 with the light off).
+- /Game/Aquaria/Effects/M_AquariaBubble (M40): a rising bubble, additive and unlit: a bright rim
+  (Fresnel), a highlight where it faces the camera and a faint core, so it shows as a bright, clear
+  bead rather than a dark dot. Instanced. Parameters: Color (vector), Brightness (scalar; the tank
+  actor raises it with the tank's light).
+- /Game/Aquaria/Effects/M_AquariaEquipment (M40): the equipment's parts (filters, heaters, lights,
+  air pumps, feeders), lit and opaque, each instance in its own look from its custom data: 0-2 the
+  colour (linear), 3 the roughness, 4 the metallic (AquariaEquipmentLook::ToCustomData). No
+  parameters.
 
-An existing material with the right domain, blend mode, lighting and parameters, which compiles, is
-left as it is, so a second run changes no file. One that differs or does not compile is rebuilt. To
-rebuild after changing a graph below, delete the asset first.
+An existing material with the right domain, blend mode, lighting and parameters, which compiles and
+carries this script's version of its graph (the AquariaGraphVersion metadata tag: a hash of the
+constants it is built with and of its build function's compiled code), is left as it is, so a second
+run changes no file. One that differs, carries another version or does not compile is rebuilt:
+changing a constant, a number in a graph or its wiring rebuilds the material; a comment does not.
 
 The material's shaders are compiled only with a real graphics device: run with -Render (offscreen,
 no window), which checks that it compiles. Without it (-nullrhi) nothing is compiled, and the
@@ -42,15 +67,44 @@ script says so with a warning.
 The log ends with "[AQUARIA] BuildEffects OK" or "[AQUARIA] BuildEffects FAILED".
 """
 
+import hashlib
+import types
+
 import unreal
 
 EFFECTS_PATH = "/Game/Aquaria/Effects"
 CAUSTICS_NAME = "M_AquariaCaustics"
 GLASS_NAME = "M_AquariaGlass"
+SUBSTRATE_NAME = "M_AquariaSubstrate"
+BACKDROP_NAME = "M_AquariaBackdrop"
+BUBBLE_NAME = "M_AquariaBubble"
+EQUIPMENT_NAME = "M_AquariaEquipment"
 SCALARS = {"Speed", "Strength", "Brightness"}
 VECTORS = {"Tiles", "Tint", "Offset", "Ways"}
 GLASS_SCALARS = {"Opacity", "EdgeOpacity"}
 GLASS_VECTORS = {"Color"}
+# Each material's graph version, kept in its metadata: one of another version (or none) is rebuilt.
+# A version is a hash of the module constants its graph is built from and of its build function's
+# compiled code (graph_version), so changing a graph, or a number in it, rebuilds it by itself.
+GRAPH_TAG = "AquariaGraphVersion"
+# The ripples show on a surface whose normal points up by more than this (z), fully from
+# CAUSTICS_LEVEL_FROM + 1 / CAUSTICS_LEVEL_GAIN.
+CAUSTICS_LEVEL_FROM = 0.35
+CAUSTICS_LEVEL_GAIN = 2.0
+# AquariaSand::TileCm, the substrate's TileCm parameter's default (the tank sets it).
+SAND_TILE_CM = 20.0
+# A linear engine texture holding a flat normal (0.5, 0.5, 1), the Normal parameter's default.
+FLAT_NORMAL_TEXTURE = "/Engine/EngineMaterials/DefaultNormal_Uncompressed.DefaultNormal_Uncompressed"
+# AquariaEquipmentLook::CustomDataCount: R, G, B, roughness, metallic.
+EQUIPMENT_CUSTOM_DATA = 5
+# The backdrop's glow across it (local position, the unit cube's -50..50): brightest just above the
+# sand, fading upward to BACKDROP_TOP_SHARE at the top and toward the sides by BACKDROP_SIDE_FADE.
+BACKDROP_TOP_SHARE = 0.12
+BACKDROP_SIDE_FADE = 0.4
+# A bubble: how much its middle shows, its rim (Fresnel exponent) and its highlight's tightness.
+BUBBLE_CORE = 0.12
+BUBBLE_RIM_EXPONENT = 2.5
+BUBBLE_HIGHLIGHT_EXPONENT = 40.0
 # Ways' default, for the material's preview only: the game sets it from
 # UAquariaWaterEffectsComponent::CausticsFirstWay and CausticsSecondWay.
 DEFAULT_WAYS = unreal.LinearColor(0.8, 0.6, -0.6, 0.75)
@@ -96,8 +150,84 @@ def missing_parameters(material, scalars, vectors, textures):
     return problems
 
 
-def caustics_problems(material):
+def code_fingerprint(code):
+    """A function's compiled code: its instructions, the names it uses and its constants (nested
+    functions' too), without its comments or line numbers. Editing a graph's wiring or a number in it
+    changes it; editing a comment does not. The helpers a graph calls (expression, connect) are not
+    in it: a change to them that changes what they build needs the materials deleted."""
+    parts = [code.co_code.hex(), repr(code.co_names)]
+    for const in code.co_consts:
+        parts.append(code_fingerprint(const) if isinstance(const, types.CodeType) else repr(const))
+    return "|".join(parts)
+
+
+def graph_version(name):
+    """The version a material's graph is built at (see GRAPH_TAG)."""
+    ways = (DEFAULT_WAYS.r, DEFAULT_WAYS.g, DEFAULT_WAYS.b, DEFAULT_WAYS.a)
+    constants = {
+        CAUSTICS_NAME: [CAUSTICS_LEVEL_FROM, CAUSTICS_LEVEL_GAIN, sorted(SCALARS), sorted(VECTORS), sorted(TEXTURES), ways, DEFAULT_TEXTURES],
+        GLASS_NAME: [sorted(GLASS_SCALARS), sorted(GLASS_VECTORS)],
+        SUBSTRATE_NAME: [SAND_TILE_CM, FLAT_NORMAL_TEXTURE],
+        BACKDROP_NAME: [BACKDROP_TOP_SHARE, BACKDROP_SIDE_FADE],
+        BUBBLE_NAME: [BUBBLE_CORE, BUBBLE_RIM_EXPONENT, BUBBLE_HIGHLIGHT_EXPONENT],
+        EQUIPMENT_NAME: [EQUIPMENT_CUSTOM_DATA],
+    }[name]
+    code = code_fingerprint(GRAPH_BUILDERS[name].__code__)
+    return hashlib.sha256(repr(constants).encode("utf-8") + code.encode("utf-8")).hexdigest()[:16]
+
+
+def version_problems(material, name):
+    found = unreal.EditorAssetLibrary.get_metadata_tag(material, GRAPH_TAG)
+    return [] if found == graph_version(name) else [f"its graph is version {found or '(none)'}, not {graph_version(name)}"]
+
+
+def surface_problems(material, blend, shading, instanced):
     problems = []
+    if material.get_editor_property("material_domain") != unreal.MaterialDomain.MD_SURFACE:
+        problems.append("its domain is not Surface")
+    if material.get_editor_property("blend_mode") != blend:
+        problems.append(f"its blend mode is not {blend}")
+    if material.get_editor_property("shading_model") != shading:
+        problems.append(f"its shading model is not {shading}")
+    if instanced and not material.get_editor_property("used_with_instanced_static_meshes"):
+        problems.append("it is not marked for instanced static meshes")
+    return problems
+
+
+def substrate_problems(material):
+    problems = version_problems(material, SUBSTRATE_NAME) + surface_problems(
+        material, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_DEFAULT_LIT, False)
+    if material.get_editor_property("tangent_space_normal"):
+        problems.append("its normal is in tangent space (it writes a world-space one)")
+    return problems + missing_parameters(material, {"TileCm"}, set(), {"Albedo", "Normal"})
+
+
+def backdrop_problems(material):
+    problems = version_problems(material, BACKDROP_NAME) + surface_problems(
+        material, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_DEFAULT_LIT, False)
+    if MEL.get_material_property_input_node(material, unreal.MaterialProperty.MP_EMISSIVE_COLOR) is None:
+        problems.append("it does not glow (nothing on Emissive Color)")
+    return problems + missing_parameters(material, {"Glow"}, {"Color", "GlowColor"}, set())
+
+
+def bubble_problems(material):
+    problems = version_problems(material, BUBBLE_NAME) + surface_problems(
+        material, unreal.BlendMode.BLEND_ADDITIVE, unreal.MaterialShadingModel.MSM_UNLIT, True)
+    return problems + missing_parameters(material, {"Brightness"}, {"Color"}, set())
+
+
+def equipment_problems(material):
+    problems = version_problems(material, EQUIPMENT_NAME) + surface_problems(
+        material, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_DEFAULT_LIT, True)
+    for prop, what in ((unreal.MaterialProperty.MP_BASE_COLOR, "Base Color"), (unreal.MaterialProperty.MP_ROUGHNESS, "Roughness"),
+                       (unreal.MaterialProperty.MP_METALLIC, "Metallic")):
+        if MEL.get_material_property_input_node(material, prop) is None:
+            problems.append(f"nothing drives its {what}")
+    return problems
+
+
+def caustics_problems(material):
+    problems = version_problems(material, CAUSTICS_NAME)
     if material.get_editor_property("material_domain") != unreal.MaterialDomain.MD_DEFERRED_DECAL:
         problems.append("its domain is not Deferred Decal")
     if material.get_editor_property("blend_mode") != unreal.BlendMode.BLEND_TRANSLUCENT:
@@ -110,7 +240,7 @@ def caustics_problems(material):
 
 
 def glass_problems(material):
-    problems = []
+    problems = version_problems(material, GLASS_NAME)
     if material.get_editor_property("material_domain") != unreal.MaterialDomain.MD_SURFACE:
         problems.append("its domain is not Surface")
     if material.get_editor_property("blend_mode") != unreal.BlendMode.BLEND_TRANSLUCENT:
@@ -220,27 +350,17 @@ def build_caustics_graph(material):
     connect(first, "R", crossing, "A")
     connect(second, "R", crossing, "B")
 
-    # How level the surface is: its normal from the position's change across the screen (a decal
-    # has no surface normal of its own). Flat (up) shows the ripples; from about 70 degrees of slope
-    # they are gone.
-    position = expression(material, unreal.MaterialExpressionWorldPosition, -600, 1000,
-                          world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE)
-    across = expression(material, unreal.MaterialExpressionDDX, -400, 950)
-    connect(position, "", across, "")
-    down = expression(material, unreal.MaterialExpressionDDY, -400, 1050)
-    connect(position, "", down, "")
-    perpendicular = expression(material, unreal.MaterialExpressionCrossProduct, -200, 1000)
-    connect(across, "", perpendicular, "A")
-    connect(down, "", perpendicular, "B")
-    normal = expression(material, unreal.MaterialExpressionNormalize, 0, 1000)
-    connect(perpendicular, "", normal, "")
+    # How level the surface is, from its own normal (the scene's, which a decal may read): facing up
+    # shows the ripples; from about 70 degrees of slope, and on faces that turn down (a stone's
+    # underside), they are gone. M40: the normal was worked out from the position's change across the
+    # screen, which broke along every outline (dots) and could not tell up from down (streaks).
+    normals = expression(material, unreal.MaterialExpressionSceneTexture, 0, 1000,
+                         scene_texture_id=unreal.SceneTextureId.PPI_WORLD_NORMAL)
     normal_up = expression(material, unreal.MaterialExpressionComponentMask, 200, 1000, r=False, g=False, b=True, a=False)
-    connect(normal, "", normal_up, "")
-    upness = expression(material, unreal.MaterialExpressionAbs, 400, 1000)
-    connect(normal_up, "", upness, "")
-    lifted = expression(material, unreal.MaterialExpressionSubtract, 600, 1000, const_b=0.35)
-    connect(upness, "", lifted, "A")
-    stretched = expression(material, unreal.MaterialExpressionMultiply, 800, 1000, const_b=2.0)
+    connect(normals, "Color", normal_up, "")
+    lifted = expression(material, unreal.MaterialExpressionSubtract, 600, 1000, const_b=CAUSTICS_LEVEL_FROM)
+    connect(normal_up, "", lifted, "A")
+    stretched = expression(material, unreal.MaterialExpressionMultiply, 800, 1000, const_b=CAUSTICS_LEVEL_GAIN)
     connect(lifted, "", stretched, "A")
     level = expression(material, unreal.MaterialExpressionSaturate, 1000, 1000)
     connect(stretched, "", level, "")
@@ -290,6 +410,236 @@ def build_glass_graph(material):
     connect_property(mix, "", unreal.MaterialProperty.MP_OPACITY)
 
 
+def build_substrate_graph(material):
+    material.set_editor_property("material_domain", unreal.MaterialDomain.MD_SURFACE)
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    material.set_editor_property("tangent_space_normal", False)
+
+    # Each face of the substrate's box takes the sand along two world axes: the top along X and Y,
+    # a side along its own horizontal (the normal turned a quarter about Z) and Z. The box's faces
+    # are flat, so a face's normal says which.
+    position = expression(material, unreal.MaterialExpressionWorldPosition, -1600, 0,
+                          world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_EXCLUDE_ALL_SHADER_OFFSETS)
+    normal = expression(material, unreal.MaterialExpressionVertexNormalWS, -1600, 300)
+    normal_x = expression(material, unreal.MaterialExpressionComponentMask, -1400, 250, r=True, g=False, b=False, a=False)
+    connect(normal, "", normal_x, "")
+    normal_y = expression(material, unreal.MaterialExpressionComponentMask, -1400, 350, r=False, g=True, b=False, a=False)
+    connect(normal, "", normal_y, "")
+    normal_z = expression(material, unreal.MaterialExpressionComponentMask, -1400, 450, r=False, g=False, b=True, a=False)
+    connect(normal, "", normal_z, "")
+    upness = expression(material, unreal.MaterialExpressionAbs, -1250, 450)
+    connect(normal_z, "", upness, "")
+    over_half = expression(material, unreal.MaterialExpressionSubtract, -1100, 450, const_b=0.5)
+    connect(upness, "", over_half, "A")
+    sharpened = expression(material, unreal.MaterialExpressionMultiply, -950, 450, const_b=1000.0)
+    connect(over_half, "", sharpened, "A")
+    top = expression(material, unreal.MaterialExpressionSaturate, -800, 450)
+    connect(sharpened, "", top, "")
+    minus_y = expression(material, unreal.MaterialExpressionMultiply, -1250, 300, const_b=-1.0)
+    connect(normal_y, "", minus_y, "A")
+    side_xy = expression(material, unreal.MaterialExpressionAppendVector, -1100, 250)
+    connect(minus_y, "", side_xy, "A")
+    connect(normal_x, "", side_xy, "B")
+    zero = expression(material, unreal.MaterialExpressionConstant, -1100, 350, r=0.0)
+    side = expression(material, unreal.MaterialExpressionAppendVector, -950, 250)
+    connect(side_xy, "", side, "A")
+    connect(zero, "", side, "B")
+    world_x = expression(material, unreal.MaterialExpressionConstant3Vector, -950, 600, constant=unreal.LinearColor(1.0, 0.0, 0.0, 0.0))
+    world_y = expression(material, unreal.MaterialExpressionConstant3Vector, -950, 700, constant=unreal.LinearColor(0.0, 1.0, 0.0, 0.0))
+    world_z = expression(material, unreal.MaterialExpressionConstant3Vector, -950, 800, constant=unreal.LinearColor(0.0, 0.0, 1.0, 0.0))
+    u_axis = expression(material, unreal.MaterialExpressionLinearInterpolate, -650, 250)
+    connect(side, "", u_axis, "A")
+    connect(world_x, "", u_axis, "B")
+    connect(top, "", u_axis, "Alpha")
+    v_axis = expression(material, unreal.MaterialExpressionLinearInterpolate, -650, 600)
+    connect(world_z, "", v_axis, "A")
+    connect(world_y, "", v_axis, "B")
+    connect(top, "", v_axis, "Alpha")
+    u = expression(material, unreal.MaterialExpressionDotProduct, -500, 100)
+    connect(position, "", u, "A")
+    connect(u_axis, "", u, "B")
+    v = expression(material, unreal.MaterialExpressionDotProduct, -500, 200)
+    connect(position, "", v, "A")
+    connect(v_axis, "", v, "B")
+    uv_cm = expression(material, unreal.MaterialExpressionAppendVector, -350, 150)
+    connect(u, "", uv_cm, "A")
+    connect(v, "", uv_cm, "B")
+    tile = expression(material, unreal.MaterialExpressionScalarParameter, -350, 300, parameter_name="TileCm", default_value=SAND_TILE_CM)
+    uv = expression(material, unreal.MaterialExpressionDivide, -200, 150)
+    connect(uv_cm, "", uv, "A")
+    connect(tile, "", uv, "B")
+
+    colors = expression(material, unreal.MaterialExpressionTextureSampleParameter2D, 0, 0, parameter_name="Albedo",
+                        texture=default_texture(), sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    connect(uv, "", colors, "UVs")
+    connect_property(colors, "RGB", unreal.MaterialProperty.MP_BASE_COLOR)
+    connect_property(colors, "A", unreal.MaterialProperty.MP_ROUGHNESS)
+
+    # The sand's normal, from the tile's (0.5 + 0.5 n) along the face's two axes and its normal.
+    flat = unreal.load_asset(FLAT_NORMAL_TEXTURE)
+    if flat is None or flat.get_editor_property("srgb"):
+        raise BuildError(f"{FLAT_NORMAL_TEXTURE} is missing or sRGB: the Normal parameter needs a linear default.")
+    tile_normals = expression(material, unreal.MaterialExpressionTextureSampleParameter2D, 0, 300, parameter_name="Normal",
+                              texture=flat, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    connect(uv, "", tile_normals, "UVs")
+    doubled = expression(material, unreal.MaterialExpressionMultiply, 200, 300, const_b=2.0)
+    connect(tile_normals, "RGB", doubled, "A")
+    unpacked = expression(material, unreal.MaterialExpressionSubtract, 350, 300, const_b=1.0)
+    connect(doubled, "", unpacked, "A")
+    along_u = expression(material, unreal.MaterialExpressionComponentMask, 500, 250, r=True, g=False, b=False, a=False)
+    connect(unpacked, "", along_u, "")
+    along_v = expression(material, unreal.MaterialExpressionComponentMask, 500, 350, r=False, g=True, b=False, a=False)
+    connect(unpacked, "", along_v, "")
+    out_of = expression(material, unreal.MaterialExpressionComponentMask, 500, 450, r=False, g=False, b=True, a=False)
+    connect(unpacked, "", out_of, "")
+    on_u = expression(material, unreal.MaterialExpressionMultiply, 650, 250)
+    connect(u_axis, "", on_u, "A")
+    connect(along_u, "", on_u, "B")
+    on_v = expression(material, unreal.MaterialExpressionMultiply, 650, 350)
+    connect(v_axis, "", on_v, "A")
+    connect(along_v, "", on_v, "B")
+    on_normal = expression(material, unreal.MaterialExpressionMultiply, 650, 450)
+    connect(normal, "", on_normal, "A")
+    connect(out_of, "", on_normal, "B")
+    in_plane = expression(material, unreal.MaterialExpressionAdd, 800, 300)
+    connect(on_u, "", in_plane, "A")
+    connect(on_v, "", in_plane, "B")
+    summed = expression(material, unreal.MaterialExpressionAdd, 950, 350)
+    connect(in_plane, "", summed, "A")
+    connect(on_normal, "", summed, "B")
+    world_normal = expression(material, unreal.MaterialExpressionNormalize, 1100, 350)
+    connect(summed, "", world_normal, "")
+    connect_property(world_normal, "", unreal.MaterialProperty.MP_NORMAL)
+
+
+def build_backdrop_graph(material):
+    material.set_editor_property("material_domain", unreal.MaterialDomain.MD_SURFACE)
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+
+    color = expression(material, unreal.MaterialExpressionVectorParameter, -800, 0, parameter_name="Color",
+                       default_value=unreal.LinearColor(0.006, 0.025, 0.04, 1.0))
+    connect_property(color, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    roughness = expression(material, unreal.MaterialExpressionConstant, -800, 150, r=0.9)
+    connect_property(roughness, "", unreal.MaterialProperty.MP_ROUGHNESS)
+
+    # The glow's shape across the panel, in the unit cube's own space (-50..50): brightest at the
+    # bottom (just above the sand), fading upward and toward the sides.
+    local = expression(material, unreal.MaterialExpressionLocalPosition, -1400, 400)
+    height = expression(material, unreal.MaterialExpressionComponentMask, -1200, 350, r=False, g=False, b=True, a=False)
+    connect(local, "", height, "")
+    across = expression(material, unreal.MaterialExpressionComponentMask, -1200, 500, r=False, g=True, b=False, a=False)
+    connect(local, "", across, "")
+    scaled_height = expression(material, unreal.MaterialExpressionMultiply, -1050, 350, const_b=0.01)
+    connect(height, "", scaled_height, "A")
+    raised = expression(material, unreal.MaterialExpressionAdd, -900, 350, const_b=0.5)
+    connect(scaled_height, "", raised, "A")
+    up = expression(material, unreal.MaterialExpressionSaturate, -750, 350)
+    connect(raised, "", up, "")
+    vertical = expression(material, unreal.MaterialExpressionLinearInterpolate, -600, 350, const_a=1.0, const_b=BACKDROP_TOP_SHARE)
+    connect(up, "", vertical, "Alpha")
+    side = expression(material, unreal.MaterialExpressionMultiply, -1050, 500, const_b=0.02)
+    connect(across, "", side, "A")
+    side_squared = expression(material, unreal.MaterialExpressionMultiply, -900, 500)
+    connect(side, "", side_squared, "A")
+    connect(side, "", side_squared, "B")
+    fade = expression(material, unreal.MaterialExpressionMultiply, -750, 500, const_b=BACKDROP_SIDE_FADE)
+    connect(side_squared, "", fade, "A")
+    sideways = expression(material, unreal.MaterialExpressionSubtract, -600, 500, const_a=1.0)
+    connect(fade, "", sideways, "B")
+    shape = expression(material, unreal.MaterialExpressionMultiply, -450, 400)
+    connect(vertical, "", shape, "A")
+    connect(sideways, "", shape, "B")
+    glow = expression(material, unreal.MaterialExpressionScalarParameter, -600, 200, parameter_name="Glow", default_value=0.0)
+    # The glow in its own colour: the backdrop's clean blue, which the tank actor dims as an algae
+    # film covers the glass (Color, the surface's, turns green with the film).
+    glow_color = expression(material, unreal.MaterialExpressionVectorParameter, -800, 250, parameter_name="GlowColor",
+                            default_value=unreal.LinearColor(0.006, 0.025, 0.04, 1.0))
+    lit = expression(material, unreal.MaterialExpressionMultiply, -450, 150)
+    connect(glow_color, "", lit, "A")
+    connect(glow, "", lit, "B")
+    emissive = expression(material, unreal.MaterialExpressionMultiply, -250, 250)
+    connect(lit, "", emissive, "A")
+    connect(shape, "", emissive, "B")
+    connect_property(emissive, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+
+
+def build_bubble_graph(material):
+    material.set_editor_property("material_domain", unreal.MaterialDomain.MD_SURFACE)
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    MEL.set_material_usage(material, unreal.MaterialUsage.MATUSAGE_INSTANCED_STATIC_MESHES)
+
+    # Light caught on a bubble: a bright rim (Fresnel), a highlight on its top toward the viewer,
+    # and a little in its middle; added to what is behind it.
+    color = expression(material, unreal.MaterialExpressionVectorParameter, -800, 0, parameter_name="Color",
+                       default_value=unreal.LinearColor(0.85, 0.92, 0.95, 1.0))
+    brightness = expression(material, unreal.MaterialExpressionScalarParameter, -800, 150, parameter_name="Brightness", default_value=1.0)
+    rim = expression(material, unreal.MaterialExpressionFresnel, -800, 300, exponent=BUBBLE_RIM_EXPONENT, base_reflect_fraction=0.0)
+    camera = expression(material, unreal.MaterialExpressionCameraVectorWS, -1200, 450)
+    up = expression(material, unreal.MaterialExpressionConstant3Vector, -1200, 550, constant=unreal.LinearColor(0.0, 0.0, 1.0, 0.0))
+    halfway = expression(material, unreal.MaterialExpressionAdd, -1050, 500)
+    connect(camera, "", halfway, "A")
+    connect(up, "", halfway, "B")
+    toward = expression(material, unreal.MaterialExpressionNormalize, -900, 500)
+    connect(halfway, "", toward, "")
+    normal = expression(material, unreal.MaterialExpressionVertexNormalWS, -900, 650)
+    facing = expression(material, unreal.MaterialExpressionDotProduct, -750, 550)
+    connect(normal, "", facing, "A")
+    connect(toward, "", facing, "B")
+    facing_up = expression(material, unreal.MaterialExpressionSaturate, -600, 550)
+    connect(facing, "", facing_up, "")
+    highlight = expression(material, unreal.MaterialExpressionPower, -450, 550, const_exponent=BUBBLE_HIGHLIGHT_EXPONENT)
+    connect(facing_up, "", highlight, "Base")
+    caught = expression(material, unreal.MaterialExpressionAdd, -450, 350)
+    connect(rim, "", caught, "A")
+    connect(highlight, "", caught, "B")
+    shine = expression(material, unreal.MaterialExpressionAdd, -300, 350, const_b=BUBBLE_CORE)
+    connect(caught, "", shine, "A")
+    lit = expression(material, unreal.MaterialExpressionMultiply, -450, 100)
+    connect(color, "", lit, "A")
+    connect(brightness, "", lit, "B")
+    emissive = expression(material, unreal.MaterialExpressionMultiply, -150, 200)
+    connect(lit, "", emissive, "A")
+    connect(shine, "", emissive, "B")
+    connect_property(emissive, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+
+
+def build_equipment_graph(material):
+    material.set_editor_property("material_domain", unreal.MaterialDomain.MD_SURFACE)
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    MEL.set_material_usage(material, unreal.MaterialUsage.MATUSAGE_INSTANCED_STATIC_MESHES)
+
+    # Each part's look from its instance's custom data (AquariaEquipmentLook): R, G, B, roughness, metallic.
+    def custom_data(index, default, y):
+        return expression(material, unreal.MaterialExpressionPerInstanceCustomData, -800, y, data_index=index, const_default_value=default)
+
+    red = custom_data(0, 0.05, 0)
+    green = custom_data(1, 0.05, 100)
+    blue = custom_data(2, 0.05, 200)
+    red_green = expression(material, unreal.MaterialExpressionAppendVector, -600, 50)
+    connect(red, "", red_green, "A")
+    connect(green, "", red_green, "B")
+    color = expression(material, unreal.MaterialExpressionAppendVector, -450, 100)
+    connect(red_green, "", color, "A")
+    connect(blue, "", color, "B")
+    connect_property(color, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    connect_property(custom_data(3, 0.5, 350), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    connect_property(custom_data(4, 0.0, 450), "", unreal.MaterialProperty.MP_METALLIC)
+
+
+GRAPH_BUILDERS = {
+    CAUSTICS_NAME: build_caustics_graph,
+    GLASS_NAME: build_glass_graph,
+    SUBSTRATE_NAME: build_substrate_graph,
+    BACKDROP_NAME: build_backdrop_graph,
+    BUBBLE_NAME: build_bubble_graph,
+    EQUIPMENT_NAME: build_equipment_graph,
+}
+
+
 def build_material(name, problems_with, build_graph):
     path = f"{EFFECTS_PATH}/{name}"
     if unreal.EditorAssetLibrary.does_asset_exist(path):
@@ -312,6 +662,7 @@ def build_material(name, problems_with, build_graph):
     if material is None:
         raise BuildError(f"could not create {path}.")
     build_graph(material)
+    unreal.EditorAssetLibrary.set_metadata_tag(material, GRAPH_TAG, graph_version(name))
     MEL.layout_material_expressions(material)
     errors = [str(error) for error in MEL.recompile_material(material)]
     if errors:
@@ -329,6 +680,10 @@ try:
         unreal.log_warning("[AQUARIA] BuildEffects: no graphics device (-nullrhi), so no shader was compiled; run with -Render to check the material compiles.")
     build_material(CAUSTICS_NAME, caustics_problems, build_caustics_graph)
     build_material(GLASS_NAME, glass_problems, build_glass_graph)
+    build_material(SUBSTRATE_NAME, substrate_problems, build_substrate_graph)
+    build_material(BACKDROP_NAME, backdrop_problems, build_backdrop_graph)
+    build_material(BUBBLE_NAME, bubble_problems, build_bubble_graph)
+    build_material(EQUIPMENT_NAME, equipment_problems, build_equipment_graph)
     unreal.log("[AQUARIA] BuildEffects OK")
 except Exception as error:  # pylint: disable=broad-except
     unreal.log_error(f"[AQUARIA] BuildEffects FAILED: {error}")

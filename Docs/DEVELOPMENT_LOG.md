@@ -4,6 +4,131 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-07 — M40: The tank's setting
+
+The fourth and last planned step of the art pass (approved 2026-12-07). The sand, the backdrop, the equipment and the bubbles get their own materials. The lighting faults M37–M39 left are fixed: the fish's dark flanks, the dots along outlines and the sand washing out to white.
+
+### Decisions
+- **The setting is made in code and by `BuildEffects.py`, not in Blender.** There is nothing to model. The sand is a tile generated at start, as the caustics pattern is, and the game ships no texture for it.
+- **The sand is laid in world space**, 20 cm to a tile: from above on its top and along each face on its sides. It never stretches, whatever the tank's size.
+- **A fill light stands in for bounce light.** This chip has no Lumen. The tank's light is a strip down the middle of the lid shining down, so the side of a fish that faces the viewer faced away from every light.
+  - The fill is a shadowless rect light along the inside top of the front glass. It is aimed at the back of the floor, half as bright as the tank's light and in its colour, and it switches with it.
+  - It costs 1.27 ms of GPU at Low for the aquarium in view.
+  - Rejected alternatives:
+    - A spot light: cheaper, but its tube source runs along its aim, not along the tank's width, so it could not light the tank evenly from end to end.
+    - Moving the tank's light toward the front: that would change its shadows and the main look.
+- **The exposure no longer reaches the room's darkness.** The bottom of its range is EV100 6, up from 5. It meters on the 50th to 90th percentiles of the picture's brightness.
+- **The ripples fade by the scene's own normal** (the WorldNormal scene texture, which a deferred decal may read). They are half as bright as before (30), because the sand's art reflects half the light the placeholder's colour did.
+- **One material draws all the equipment, each part in its own look.** The look (colour, roughness, metallic) is written into the instance's custom data. The looks are art choices, kept dark and quiet so the equipment sits back. The parts are still the layouts' cylinders.
+- **The bubbles are additive and unlit**: a bright rim and a highlight, brighter with the light, glinting faintly at night.
+- **The backdrop glows in its own colour.** The algae film dims the glow rather than tinting it.
+- **A material's version is a fingerprint of its graph.** `BuildEffects.py` tags each material with a hash of the constants it is built from and of its build function's compiled code. Changing a number or a connection rebuilds it; a comment does not.
+- **Nothing persistent changes.** The save version stays 16 and the settings version 4.
+
+### Completed work
+- **C++**
+  - `Effects/AquariaSand`: `MakeTile`, `HalveTile`, `GetSharedTextures`. One pair of textures, 512 × 512 with mips, serves every aquarium.
+  - `Tank/AquariaEquipmentLook`: each part's look, and `ToCustomData`.
+  - The tank actor:
+    - `TankFillLight`;
+    - `LoadSettingMaterial`, which warns once per missing material;
+    - `DrawEquipmentLooks`;
+    - in `ApplyRuntimeMaterials`, the sand, backdrop and bubble materials;
+    - in `UpdateLightAndAirLook`, the fill light, the backdrop's glow and the bubbles' brightness;
+    - in `UpdateAlgaeLook`, the glow's colour.
+  - The camera pawn's exposure range and metering, and `CausticsBrightness` 30.
+  - The capture's `-AquariaCaptureAir=1` (`Capture.ps1 -Air`), which runs the air pumps so the bubbles show.
+- **`Scripts/Editor/BuildEffects.py`**
+  - `M_AquariaSubstrate`, `M_AquariaBackdrop`, `M_AquariaBubble` and `M_AquariaEquipment`.
+  - The caustics' slope from the scene's normal.
+  - The graph fingerprint.
+- **`ReleaseTools.ps1`**: the package must hold the four new materials.
+- **Tests**
+  - `Aquaria.Art.SettingMaterials`: each material's domain, blend, lighting and parameters. The caustics read the scene's normal, not screen derivatives. The backdrop glows in GlowColor × Glow, not in its surface colour. The equipment's colour, roughness and metallic come from custom data 0–2, 3 and 4.
+  - `Aquaria.Effects.Sand`: size rounding, determinism, ranges, gravel share and luminance, seamless tiling of colour, normals and pebbles, mips, and the shared textures.
+  - `Aquaria.Effects.EquipmentLook`.
+  - `Aquaria.World.TankSetting`:
+    - the sand's, backdrop's and bubbles' material instances and parameters, dark at 09:00 and lit at 10:10;
+    - the fill light's place, aim, reach, colour and brightness;
+    - every piece of equipment's per-part looks, the feeder's included;
+    - a swapped light redrawn in its own look.
+  - The capture's new option in the diagnostics test.
+- **Docs**
+  - `TECHNICAL_ARCHITECTURE.md`: the setting, the fill light and its cost, the exposure, the caustics' normal, the material versions and the capture option.
+  - `ART_AND_ASSET_PIPELINE.md`: §3 status; §9, *The tank's setting*; known issues.
+  - `RELEASE_CHECKLIST.md`: check 11, the setting, and the pace's numbers.
+  - `CLAUDE.md`: `-Air`.
+
+### Findings on the way
+- **The dots along outlines came from the caustics decal, not the shadows.** A capture without the decal had none.
+  - The decal worked out the slope from screen-space derivatives of the position, which jump at every outline.
+  - It used |n.z|, which lit the undersides of stones as if they faced up, drawing white streaks under them.
+- **The sand washed out because the exposure sat on its lower clamp.** Seen from the front, the dark room is half the picture.
+  - Halving the caustics and darkening the sand moved the sand's top only from 229 to 227 of 255.
+  - Raising the clamp and metering the brighter half brought it to 203, with its grain showing.
+- **The dark flanks were missing bounce light**, as M39 suspected. With the fill light, the gouramis' pearl spots and orange throats show.
+- **Sums of a quarter of a million floats drift.** The mip test summed them in float and failed by more than the halving changes the mean; it now sums in double.
+- **A new constructor default on a saved component warns on every load.** Setting the equipment meshes' custom-data size in the constructor gave `L_Aquarium`'s saved meshes (instances, but no custom data) five LogStaticMesh warnings at each load. The size is now set with the looks.
+
+### Verification
+- **Builds:** the editor and the game build with no warnings.
+- **Tests:** the full suite, 325 of 325, passed before the review and again after its fixes.
+- **Materials:** `BuildEffects.py` built the six materials and, run again, left them unchanged. This was checked under both the old and the new version scheme.
+- **Captures** (Intel UHD 630, 1920 × 1080):
+  - **Epic, one aquarium** (13.3 FPS; M39: 14.5):
+    - the sand's top reads 203 of 255 (229 before), with its grain and pebbles visible;
+    - the backdrop is 74 (blue) at the top and 108 halfway down;
+    - the fish's flanks are lit;
+    - no dots along outlines;
+    - with `-Air`, the bubbles rise as bright beads.
+  - **Low, packaged, four aquariums, FXAA:**
+
+    | | M39 | M40 |
+    |---|---|---|
+    | FPS | 79.9 | 70.1 |
+    | GPU median | 12.48 ms | 14.04 ms |
+    | GPU 95th percentile | 14.42 ms | 17.23 ms |
+
+    The fill light is 1.27 ms of that (ProfileGPU).
+- **Package and smoke test:** the Development package is 1,039 MB, holds the new materials (`ReleaseTools.ps1`) and its cook logged no warning. It ran 60 s offscreen and closed with no crash report.
+- **Soak** (15 min, four aquariums at the fastest speed, cared for): OK.
+  - 900 s, from game day 0 to 225; 60 samples; 8 saves and loads.
+  - Fish 20 → 50, none died; no state problem; no warning or error logged.
+  - Committed memory 437 → 446 MB (445.3 MB in the run's second quarter, 446.2 MB in its last); objects 35,818 → 35,791; handles 675 → 673; threads 38 → 37.
+  - The care matched M39's run but for four feedings (3,818 against 3,814).
+  - 59.8 → 60.0 FPS.
+
+### Review
+One read-only review found 1 important finding, 8 minor and 5 nits. Fixed:
+- **Load warnings** (the important one): the constructor's custom-data size, above.
+- **The fill light's aim ignored its own height.** It was aimed from the water line, at a point up the back glass in a tall tank. It now aims from where it is at the back of the floor, and the test checks the exact direction.
+- **An algae film made the backdrop glow three times brighter, in green**, since the glow used the surface's colour. The glow now has its own colour, dimmed by the film.
+- **The sand's texture was trilinear.** It now uses the World group's anisotropic filter, as the floor is seen at a grazing angle.
+- **The material version missed numbers inside the graph functions.** It now fingerprints their compiled code.
+- **Test gaps:** the feeder's looks, a swapped light's looks, the exact aim, the glow's colour, and a bright heater's tube kept within 0..1 are now tested. The save-and-load and missing-material paths were confirmed by reading and are not tested.
+- **Docs:** the glow and fill switch at the timer rather than fading; when the materials load; the fill light's cost.
+- **Nits:**
+  - the pebbles' cell size is passed in rather than assumed;
+  - the sand's textures failing now warns;
+  - part colours are clamped to an albedo.
+
+Not changed:
+- **The fill light's reach past the glass** (known issue below; lighting channels would fix it).
+- **The custom data's render-state refresh on the last instance**: it runs only when a model changes.
+- **The bubbles' interim material instance at start**: harmless.
+
+### Known issues
+- **The fill light's cost and reach.**
+  - It costs 1.27 ms per aquarium in view at Low. The GPU's 95th percentile at Low with four aquariums is now just over 16.7 ms on this chip.
+  - It has no shadows, so it reaches the inside of the stand's cabinet and what stands just behind the back glass. At Low, with no shadows at all, the tank's light reaches the cabinet too.
+- **The sand's front face reads as a dark band** (about 17 of 255): it faces away from both lights.
+- **The equipment is still made of cylinders**, in better looks.
+- **Fins a little small, and every fish of a species alike** (M39).
+- **Not looked at on a screen** beyond the captures: `RELEASE_CHECKLIST.md`, check 11.
+- **Open items from before:** as in M39.
+
+---
+
 ## 2026-12-07 — M39: The fish's art
 
 The third step of the art pass (approved 2026-12-07): each species gets a generated mesh with its markings, which bends as the fish swims. The tank's setting (M40) follows.

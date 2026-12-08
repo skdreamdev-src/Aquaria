@@ -11,6 +11,9 @@
 #include "AquariaTankState.h"
 #include "Audio/AquariaTankSounds.h"
 #include "Effects/AquariaCaustics.h"
+#include "Effects/AquariaSand.h"
+#include "Engine/Texture2D.h"
+#include "Tank/AquariaEquipmentLook.h"
 #include "Effects/AquariaWaterEffects.h"
 #include "Effects/AquariaWaterMotion.h"
 #include <limits>
@@ -546,6 +549,201 @@ bool FAquariaEffectsCausticsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The same seed gives the same pattern"), MakePattern(Size, 5) == Pattern);
 	TestTrue(TEXT("Another seed another"), MakePattern(Size, 6) != Pattern);
 	TestEqual(TEXT("Sizes are kept to 16..1024"), MakePattern(4, 5).Num(), 16 * 16);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaSandTest, "Aquaria.Effects.Sand", AquariaTest::Flags)
+
+bool FAquariaSandTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaSand;
+
+	TestEqual(TEXT("A tile's size is a power of two (100 -> 64)"), MakeTile(100, 1).Size, 64);
+	TestEqual(TEXT("...at least 16"), MakeTile(3, 1).Size, 16);
+	TestEqual(TEXT("...at most 1024"), MakeTile(5000, 1).Size, 1024);
+
+	// The tile at the game's size, where a pebble is a few texels across.
+	const FTile Tile = MakeTile(TileSize, 7);
+	const FTile Again = MakeTile(TileSize, 7);
+	const FTile Other = MakeTile(TileSize, 8);
+	if (!TestTrue(TEXT("A tile is made"), Tile.IsValid() && Tile.Size == TileSize))
+	{
+		return false;
+	}
+	TestTrue(TEXT("The same seed makes the same sand"), Tile.Colors == Again.Colors && Tile.Normals == Again.Normals);
+	TestTrue(TEXT("Another seed makes other sand"), Tile.Colors != Other.Colors);
+
+	// Its colours are albedo and roughness, its normals unit and facing out of it.
+	bool bColorsSound = true;
+	bool bNormalsSound = true;
+	int32 Gravel = 0;
+	double Luminance = 0.0;
+	for (int32 Index = 0; Index < Tile.Colors.Num(); ++Index)
+	{
+		const FLinearColor& Color = Tile.Colors[Index];
+		const bool bSand = Color.A == SandRoughness;
+		bColorsSound &= FMath::IsFinite(Color.R) && Color.R >= 0.0f && Color.R <= 1.0f && Color.G >= 0.0f && Color.G <= 1.0f && Color.B >= 0.0f && Color.B <= 1.0f
+			&& (bSand || (Color.A >= MinPebbleRoughness && Color.A <= MaxPebbleRoughness));
+		Gravel += bSand ? 0 : 1;
+		Luminance += Color.GetLuminance();
+		const FVector3f& Normal = Tile.Normals[Index];
+		bNormalsSound &= FMath::IsNearlyEqual(Normal.Size(), 1.0f, 1e-4f) && Normal.Z > 0.0f;
+	}
+	Luminance /= Tile.Colors.Num();
+	const double GravelShare = static_cast<double>(Gravel) / Tile.Colors.Num();
+	TestTrue(TEXT("Each texel is an albedo (0..1) with the sand's roughness or a pebble's"), bColorsSound);
+	TestTrue(TEXT("Each normal is a unit vector facing out of the tile"), bNormalsSound);
+	AddInfo(FString::Printf(TEXT("The shared tile: pebbles cover %.1f%% of it; it reflects %.1f%% of the light."), 100.0 * GravelShare, 100.0 * Luminance));
+	TestTrue(FString::Printf(TEXT("Gravel is strewn through the sand (%.0f%% of it)"), 100.0 * GravelShare), GravelShare > 0.05 && GravelShare < 0.3);
+	TestTrue(FString::Printf(TEXT("The sand is a mid-tone: it reflects %.0f%% of the light (15..35%%; the placeholder's colour reflected about 53%%)"), 100.0 * Luminance),
+		Luminance > 0.15 && Luminance < 0.35);
+
+	// It tiles: across its edges it changes no more than between neighbouring texels inside it.
+	auto Step = [&Tile](int32 FromX, int32 FromY, int32 ToX, int32 ToY)
+	{
+		const int32 N = Tile.Size;
+		const FLinearColor Delta = Tile.Colors[ToY * N + ToX] - Tile.Colors[FromY * N + FromX];
+		return FMath::Abs(Delta.R) + FMath::Abs(Delta.G) + FMath::Abs(Delta.B) + (Tile.Normals[ToY * N + ToX] - Tile.Normals[FromY * N + FromX]).Size();
+	};
+	// The gravel's edges: a pebble cut at the tile's edge would start or stop there.
+	auto Edge = [&Tile](int32 FromX, int32 FromY, int32 ToX, int32 ToY)
+	{
+		const int32 N = Tile.Size;
+		return (Tile.Colors[ToY * N + ToX].A == SandRoughness) != (Tile.Colors[FromY * N + FromX].A == SandRoughness) ? 1.0 : 0.0;
+	};
+	double Inside = 0.0;
+	double AcrossColumns = 0.0;
+	double AcrossRows = 0.0;
+	double EdgesInside = 0.0;
+	double EdgesAcrossColumns = 0.0;
+	double EdgesAcrossRows = 0.0;
+	const int32 Last = Tile.Size - 1;
+	for (int32 Along = 0; Along < Tile.Size; ++Along)
+	{
+		for (int32 Column = 0; Column < Last; ++Column)
+		{
+			Inside += Step(Column, Along, Column + 1, Along);
+			EdgesInside += Edge(Column, Along, Column + 1, Along);
+		}
+		AcrossColumns += Step(Last, Along, 0, Along);
+		AcrossRows += Step(Along, Last, Along, 0);
+		EdgesAcrossColumns += Edge(Last, Along, 0, Along);
+		EdgesAcrossRows += Edge(Along, Last, Along, 0);
+	}
+	Inside /= Last;
+	EdgesInside /= Last;
+	TestTrue(FString::Printf(TEXT("It tiles across its sides (%.2f against %.2f a column inside)"), AcrossColumns, Inside), AcrossColumns < 1.5 * Inside);
+	TestTrue(FString::Printf(TEXT("...and across its top and bottom (%.2f)"), AcrossRows), AcrossRows < 1.5 * Inside);
+	TestTrue(FString::Printf(TEXT("...its pebbles carrying on across its sides (%.0f gravel edges there, %.1f between columns inside)"), EdgesAcrossColumns, EdgesInside),
+		EdgesAcrossColumns < 1.6 * EdgesInside);
+	TestTrue(FString::Printf(TEXT("...and across its top and bottom (%.0f)"), EdgesAcrossRows), EdgesAcrossRows < 1.6 * EdgesInside);
+
+	// Its mips keep its mean light.
+	const FTile Half = HalveTile(Tile);
+	TestTrue(TEXT("Halved, it is half the size"), Half.IsValid() && Half.Size == TileSize / 2);
+	// Summed in double: a quarter of a million floats summed in float drift by more than the halving does.
+	FVector4d Mean(0.0, 0.0, 0.0, 0.0);
+	FVector4d HalfMean(0.0, 0.0, 0.0, 0.0);
+	for (const FLinearColor& Color : Tile.Colors)
+	{
+		Mean += FVector4d(Color.R, Color.G, Color.B, Color.A);
+	}
+	bool bHalfNormalsUnit = true;
+	for (int32 Index = 0; Index < Half.Colors.Num(); ++Index)
+	{
+		const FLinearColor& Color = Half.Colors[Index];
+		HalfMean += FVector4d(Color.R, Color.G, Color.B, Color.A);
+		bHalfNormalsUnit &= FMath::IsNearlyEqual(Half.Normals[Index].Size(), 1.0f, 1e-4f);
+	}
+	Mean /= static_cast<double>(Tile.Colors.Num());
+	HalfMean /= static_cast<double>(Half.Colors.Num());
+	TestTrue(FString::Printf(TEXT("...keeping its mean colour and roughness (%.5f %.5f %.5f %.5f; halved %.5f %.5f %.5f %.5f)"),
+		Mean.X, Mean.Y, Mean.Z, Mean.W, HalfMean.X, HalfMean.Y, HalfMean.Z, HalfMean.W),
+		FMath::Abs(Mean.X - HalfMean.X) < 1e-5 && FMath::Abs(Mean.Y - HalfMean.Y) < 1e-5 && FMath::Abs(Mean.Z - HalfMean.Z) < 1e-5 && FMath::Abs(Mean.W - HalfMean.W) < 1e-5);
+	TestTrue(TEXT("...and unit normals"), bHalfNormalsUnit);
+	FTile One;
+	One.Size = 1;
+	One.Colors.Add(FLinearColor::White);
+	One.Normals.Add(FVector3f::UnitZ());
+	TestFalse(TEXT("A 1 x 1 tile is not halved"), HalveTile(One).IsValid());
+	TestFalse(TEXT("An invalid tile is not halved"), HalveTile(FTile()).IsValid());
+
+	// The shared textures: made once, with their mips down to 1 x 1.
+	UTexture2D* Colors = nullptr;
+	UTexture2D* Normals = nullptr;
+	if (TestTrue(TEXT("The shared sand textures are made"), GetSharedTextures(Colors, Normals)))
+	{
+		TestTrue(FString::Printf(TEXT("They are %d texels a side, with every mip"), TileSize), Colors->GetSizeX() == TileSize && Normals->GetSizeX() == TileSize
+			&& Colors->GetNumMips() == FMath::FloorLog2(TileSize) + 1 && Normals->GetNumMips() == Colors->GetNumMips());
+		TestTrue(TEXT("The colours are sRGB, the normals linear"), Colors->SRGB && !Normals->SRGB);
+		TestTrue(TEXT("Both repeat"), Colors->AddressX == TA_Wrap && Colors->AddressY == TA_Wrap && Normals->AddressX == TA_Wrap && Normals->AddressY == TA_Wrap);
+		UTexture2D* SameColors = nullptr;
+		UTexture2D* SameNormals = nullptr;
+		TestTrue(TEXT("Asked again, the same textures (one set for every aquarium)"), GetSharedTextures(SameColors, SameNormals) && SameColors == Colors && SameNormals == Normals);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaEquipmentLookTest, "Aquaria.Effects.EquipmentLook", AquariaTest::Flags)
+
+bool FAquariaEquipmentLookTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaEquipmentLook;
+
+	const FLinearColor Body(0.2f, 0.3f, 0.4f);
+	TArray<TPair<FString, FAquariaPartLook>> Looks;
+	const EAquariaFilterType Types[] = { EAquariaFilterType::Canister, EAquariaFilterType::HangOnBack, EAquariaFilterType::Internal, EAquariaFilterType::Sponge };
+	const EAquariaFilterPartGroup Groups[] = { EAquariaFilterPartGroup::Canister, EAquariaFilterPartGroup::Intake, EAquariaFilterPartGroup::Return,
+		EAquariaFilterPartGroup::HangOnBody, EAquariaFilterPartGroup::Cable };
+	for (const EAquariaFilterType Type : Types)
+	{
+		for (const EAquariaFilterPartGroup Group : Groups)
+		{
+			Looks.Add({ FString::Printf(TEXT("filter %d, part %d"), static_cast<int32>(Type), static_cast<int32>(Group)), ForFilter(Type, Group, Body) });
+		}
+	}
+	for (const EAquariaHeaterPart Part : { EAquariaHeaterPart::Tube, EAquariaHeaterPart::Head, EAquariaHeaterPart::Cable })
+	{
+		Looks.Add({ FString::Printf(TEXT("heater part %d"), static_cast<int32>(Part)), ForHeater(Part, Body) });
+	}
+	for (const EAquariaLightAirPart Part : { EAquariaLightAirPart::LightBar, EAquariaLightAirPart::AirStone, EAquariaLightAirPart::AirLine, EAquariaLightAirPart::PumpBody })
+	{
+		Looks.Add({ FString::Printf(TEXT("light or air part %d"), static_cast<int32>(Part)), ForLightAir(Part, Body) });
+	}
+	for (const EAquariaFeederPart Part : { EAquariaFeederPart::Drum, EAquariaFeederPart::Clamp })
+	{
+		Looks.Add({ FString::Printf(TEXT("feeder part %d"), static_cast<int32>(Part)), ForFeeder(Part, Body) });
+	}
+	for (const TPair<FString, FAquariaPartLook>& Look : Looks)
+	{
+		const FAquariaPartLook& L = Look.Value;
+		TestTrue(FString::Printf(TEXT("The %s has a colour (0..1), a roughness and a metallic (0..1)"), *Look.Key),
+			L.Color.R >= 0.0f && L.Color.R <= 1.0f && L.Color.G >= 0.0f && L.Color.G <= 1.0f && L.Color.B >= 0.0f && L.Color.B <= 1.0f
+			&& L.Roughness >= 0.0f && L.Roughness <= 1.0f && L.Metallic >= 0.0f && L.Metallic <= 1.0f);
+	}
+	const FAquariaPartLook WhiteTube = ForHeater(EAquariaHeaterPart::Tube, FLinearColor::White);
+	TestTrue(TEXT("A white heater's tube, brightened as glass, is still an albedo (at most 1)"), WhiteTube.Color.R == 1.0f && WhiteTube.Color.G == 1.0f && WhiteTube.Color.B == 1.0f);
+	auto IsBody = [&Body](const FAquariaPartLook& Look) { return Look.Color.R == Body.R && Look.Color.G == Body.G && Look.Color.B == Body.B; };
+	TestTrue(TEXT("A model's body takes its body colour: a canister, a hang-on-back's box, a heater's head, a light bar, a pump, a feeder's drum"),
+		IsBody(ForFilter(EAquariaFilterType::Canister, EAquariaFilterPartGroup::Canister, Body)) && IsBody(ForFilter(EAquariaFilterType::HangOnBack, EAquariaFilterPartGroup::HangOnBody, Body))
+		&& IsBody(ForHeater(EAquariaHeaterPart::Head, Body)) && IsBody(ForLightAir(EAquariaLightAirPart::LightBar, Body))
+		&& IsBody(ForLightAir(EAquariaLightAirPart::PumpBody, Body)) && IsBody(ForFeeder(EAquariaFeederPart::Drum, Body)));
+	TestTrue(TEXT("...and an internal filter's body and outlet, and a sponge"), IsBody(ForFilter(EAquariaFilterType::Internal, EAquariaFilterPartGroup::Intake, Body))
+		&& IsBody(ForFilter(EAquariaFilterType::Internal, EAquariaFilterPartGroup::Return, Body)) && IsBody(ForFilter(EAquariaFilterType::Sponge, EAquariaFilterPartGroup::Intake, Body)));
+	TestTrue(TEXT("A canister's pipes are not its body's colour, and glossier"), !IsBody(ForFilter(EAquariaFilterType::Canister, EAquariaFilterPartGroup::Intake, Body))
+		&& ForFilter(EAquariaFilterType::Canister, EAquariaFilterPartGroup::Return, Body).Roughness < ForFilter(EAquariaFilterType::Canister, EAquariaFilterPartGroup::Canister, Body).Roughness);
+	TestTrue(TEXT("A heater's glass tube is glossier than its head"), ForHeater(EAquariaHeaterPart::Tube, Body).Roughness < ForHeater(EAquariaHeaterPart::Head, Body).Roughness);
+	TestTrue(TEXT("A light bar is metal; nothing else is"), ForLightAir(EAquariaLightAirPart::LightBar, Body).Metallic > 0.0f
+		&& !Looks.ContainsByPredicate([](const TPair<FString, FAquariaPartLook>& Look) { return Look.Value.Metallic > 0.0f && !Look.Key.StartsWith(TEXT("light or air part 0")); }));
+	TestTrue(TEXT("Cables are the same, whatever they belong to"), ForHeater(EAquariaHeaterPart::Cable, Body) == ForFilter(EAquariaFilterType::Internal, EAquariaFilterPartGroup::Cable, Body));
+
+	FAquariaPartLook Look;
+	Look.Color = FLinearColor(0.1f, 0.2f, 0.3f);
+	Look.Roughness = 0.4f;
+	Look.Metallic = 0.5f;
+	const TArray<float> Data = ToCustomData(Look);
+	TestTrue(TEXT("A look is written as R, G, B, roughness, metallic"), Data.Num() == CustomDataCount && Data[0] == 0.1f && Data[1] == 0.2f && Data[2] == 0.3f
+		&& Data[CustomDataRoughness] == 0.4f && Data[CustomDataMetallic] == 0.5f);
 	return true;
 }
 

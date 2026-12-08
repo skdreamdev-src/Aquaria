@@ -54,6 +54,10 @@ void AAquariaCameraPawn::ApplyExposure()
 	Post.AutoExposureMinBrightness = FMath::Min(ExposureMinEV100, ExposureMaxEV100);
 	Post.bOverride_AutoExposureMaxBrightness = true;
 	Post.AutoExposureMaxBrightness = FMath::Max(ExposureMinEV100, ExposureMaxEV100);
+	Post.bOverride_AutoExposureLowPercent = true;
+	Post.AutoExposureLowPercent = FMath::Clamp(FMath::Min(ExposureMeterLowPercent, ExposureMeterHighPercent), 0.0f, 100.0f);
+	Post.bOverride_AutoExposureHighPercent = true;
+	Post.AutoExposureHighPercent = FMath::Clamp(FMath::Max(ExposureMeterLowPercent, ExposureMeterHighPercent), 0.0f, 100.0f);
 	Camera->PostProcessBlendWeight = 1.0f;
 }
 
