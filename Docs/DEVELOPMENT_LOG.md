@@ -80,6 +80,7 @@ The owner asked (2026-12-07) for the whole source, with the Claude Code sessions
   - all 116,280 exported lines are valid JSON;
   - a plain search of the exports for each private term of five or more characters, in any case and as a JSON key too, found none.
 - **Every other file** git would commit checked clean, binary files included.
+- **The first publish** (`Sync-GitHub.ps1 -Reason milestone`, 2026-12-08 01:43) took 3.5 minutes. It checked the 162 objects the push would send, all clean, and pushed `main` from `ae22b36` to `8c4e059`. GitHub shows the repository public, its `main` at `8c4e059` signed by skdreamdev-src, and the tags `v0.9.0` and `v0.10.0`. The transcripts in it are 490 MB, in 131 files.
 
 ### Known issues
 - **A private term added later** is masked in the next export, but stays in the commits already published.
