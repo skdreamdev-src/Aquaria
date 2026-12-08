@@ -1786,4 +1786,70 @@ bool FAquariaFishRestingHeightTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFishIndividualLookTest, "Aquaria.Fish.BodyPlan.IndividualSizeAndTone", AquariaFishTests::Flags)
+
+bool FAquariaFishIndividualLookTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaFishBodyPlan;
+
+	// Each fish a little different (M43): a size share and a tone fixed by its id, within their
+	// ranges, never bigger than its species' length, spread across the ranges and independent.
+	TestEqual(TEXT("An invalid id: the species' own size"), GetIndividualSizeShare(FGuid()), 1.0);
+	TestEqual(TEXT("...and tone"), GetIndividualTone(FGuid()), 1.0);
+	const FGuid Id(0x12345678u, 0x9abcdef0u, 0x0fedcba9u, 0x87654321u);
+	TestEqual(TEXT("The same id: the same size"), GetIndividualSizeShare(Id), GetIndividualSizeShare(FGuid(0x12345678u, 0x9abcdef0u, 0x0fedcba9u, 0x87654321u)));
+	TestEqual(TEXT("...and tone"), GetIndividualTone(Id), GetIndividualTone(FGuid(0x12345678u, 0x9abcdef0u, 0x0fedcba9u, 0x87654321u)));
+
+	constexpr int32 Count = 2000;
+	double SizeLow = 2.0, SizeHigh = -1.0, ToneLow = 2.0, ToneHigh = -1.0, SizeSum = 0.0, ToneSum = 0.0, Cross = 0.0, SizeSquares = 0.0, ToneSquares = 0.0;
+	int32 NearFull = 0;
+	TArray<double> Sizes;
+	TArray<double> Tones;
+	for (int32 Index = 0; Index < Count; ++Index)
+	{
+		// Ids as the game makes them (FGuid::NewGuid), and as a seeded run would (counting).
+		const FGuid Fish = Index % 2 == 0 ? FGuid::NewGuid() : FGuid(static_cast<uint32>(Index), 0u, 0u, 1u);
+		const double Size = GetIndividualSizeShare(Fish);
+		const double Tone = GetIndividualTone(Fish);
+		Sizes.Add(Size);
+		Tones.Add(Tone);
+		SizeLow = FMath::Min(SizeLow, Size);
+		SizeHigh = FMath::Max(SizeHigh, Size);
+		ToneLow = FMath::Min(ToneLow, Tone);
+		ToneHigh = FMath::Max(ToneHigh, Tone);
+		SizeSum += Size;
+		ToneSum += Tone;
+		NearFull += Size >= 0.97 ? 1 : 0;
+	}
+	TestTrue(FString::Printf(TEXT("Sizes lie within %.2f..1 (%.4f..%.4f): never bigger than the species"), IndividualSizeShareMin, SizeLow, SizeHigh),
+		SizeLow >= IndividualSizeShareMin && SizeHigh <= 1.0);
+	TestTrue(FString::Printf(TEXT("...and spread across it (%.4f..%.4f)"), SizeLow, SizeHigh), SizeLow < IndividualSizeShareMin + 0.01 && SizeHigh > 0.995);
+	TestTrue(FString::Printf(TEXT("Most fish are near their species' length (%d of %d at 97%% or more; at least half)"), NearFull, Count), NearFull >= Count / 2);
+	TestTrue(FString::Printf(TEXT("Tones lie within %.2f..%.2f (%.4f..%.4f)"), IndividualToneMin, IndividualToneMax, ToneLow, ToneHigh),
+		ToneLow >= IndividualToneMin && ToneHigh <= IndividualToneMax);
+	TestTrue(FString::Printf(TEXT("...spread across it (%.4f..%.4f)"), ToneLow, ToneHigh), ToneLow < IndividualToneMin + 0.01 && ToneHigh > IndividualToneMax - 0.01);
+	const double ToneMean = ToneSum / Count;
+	TestTrue(FString::Printf(TEXT("...and centred (mean %.4f)"), ToneMean), FMath::Abs(ToneMean - 0.5 * (IndividualToneMin + IndividualToneMax)) < 0.01);
+	const double SizeMean = SizeSum / Count;
+	for (int32 Index = 0; Index < Count; ++Index)
+	{
+		Cross += (Sizes[Index] - SizeMean) * (Tones[Index] - ToneMean);
+		SizeSquares += FMath::Square(Sizes[Index] - SizeMean);
+		ToneSquares += FMath::Square(Tones[Index] - ToneMean);
+	}
+	const double Correlation = Cross / FMath::Sqrt(SizeSquares * ToneSquares);
+	TestTrue(FString::Printf(TEXT("A fish's size says nothing of its tone (correlation %.3f)"), Correlation), FMath::Abs(Correlation) < 0.1);
+
+	// The drawn size: the share scales the art; it never draws a fish bigger than its species.
+	FShape Shape;
+	Shape.LengthCm = 5.0;
+	FPose Pose;
+	TestTrue(TEXT("The art is drawn at the share of the species' length"),
+		ComputeArtTransform(Shape, Pose, 0.9).GetScale3D().Equals(FVector(0.9 * 5.0 / ArtMeshLengthCm), 1e-12));
+	TestTrue(TEXT("...at the species' length by default"), ComputeArtTransform(Shape, Pose).GetScale3D().Equals(FVector(5.0 / ArtMeshLengthCm), 1e-12));
+	TestTrue(TEXT("...never bigger"), ComputeArtTransform(Shape, Pose, 1.5).GetScale3D().Equals(FVector(5.0 / ArtMeshLengthCm), 1e-12));
+	TestTrue(TEXT("...and a share that is not a number draws it at its species' length"), ComputeArtTransform(Shape, Pose, NAN).GetScale3D().Equals(FVector(5.0 / ArtMeshLengthCm), 1e-12));
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

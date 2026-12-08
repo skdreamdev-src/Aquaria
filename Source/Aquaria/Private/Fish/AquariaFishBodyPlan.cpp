@@ -136,9 +136,51 @@ double AquariaFishBodyPlan::GetArtSwingSine(const FShape& Shape, bool bDead)
 	return FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(Shape.TailSwingDeg, 0.0, 90.0)));
 }
 
-FTransform AquariaFishBodyPlan::ComputeArtTransform(const FShape& Shape, const FPose& Pose)
+FTransform AquariaFishBodyPlan::ComputeArtTransform(const FShape& Shape, const FPose& Pose, double SizeShare)
 {
 	using namespace AquariaFishBodyPlanImpl;
-	const double Scale = FMath::IsFinite(Shape.LengthCm) ? FMath::Max(Shape.LengthCm, 0.0) / ArtMeshLengthCm : 0.0;
+	const double Share = FMath::IsFinite(SizeShare) ? FMath::Clamp(SizeShare, 0.0, 1.0) : 1.0;
+	const double Scale = FMath::IsFinite(Shape.LengthCm) ? FMath::Max(Shape.LengthCm, 0.0) * Share / ArtMeshLengthCm : 0.0;
 	return FTransform(MakeFishRotation(Pose), Pose.Position, FVector(Scale));
+}
+
+namespace AquariaFishBodyPlanImpl
+{
+	/** Two values in 0..1 from a fish's id, independent of each other (the two halves of a mixed hash). */
+	void IndividualDraws(const FGuid& FishId, double& OutSize, double& OutTone)
+	{
+		// The id's CRC, mixed (MurmurHash3's finalizer) so that each half varies with every bit.
+		uint32 Hash = GetTypeHash(FishId);
+		Hash ^= Hash >> 16;
+		Hash *= 0x85ebca6bu;
+		Hash ^= Hash >> 13;
+		Hash *= 0xc2b2ae35u;
+		Hash ^= Hash >> 16;
+		OutSize = static_cast<double>(Hash & 0xFFFFu) / 65535.0;
+		OutTone = static_cast<double>(Hash >> 16) / 65535.0;
+	}
+}
+
+double AquariaFishBodyPlan::GetIndividualSizeShare(const FGuid& FishId)
+{
+	if (!FishId.IsValid())
+	{
+		return 1.0;
+	}
+	double Size = 0.0;
+	double Tone = 0.0;
+	AquariaFishBodyPlanImpl::IndividualDraws(FishId, Size, Tone);
+	return 1.0 - (1.0 - IndividualSizeShareMin) * Size * Size;
+}
+
+double AquariaFishBodyPlan::GetIndividualTone(const FGuid& FishId)
+{
+	if (!FishId.IsValid())
+	{
+		return 1.0;
+	}
+	double Size = 0.0;
+	double Tone = 0.0;
+	AquariaFishBodyPlanImpl::IndividualDraws(FishId, Size, Tone);
+	return IndividualToneMin + (IndividualToneMax - IndividualToneMin) * Tone;
 }

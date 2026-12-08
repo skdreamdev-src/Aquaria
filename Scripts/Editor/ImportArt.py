@@ -25,7 +25,8 @@ Safe to run repeatedly.
   the instance's transform (which scales it with the fish). phase and swing are the instance's
   custom data 0 and 1; for the previous frame (motion vectors), 2 and 3. BendHead, BendTail and
   BendWave are scalar parameters holding AquariaFishBodyPlan's ArtBend* (FISH_BEND); the game sets
-  no parameter, the test reads them.
+  no parameter, the test reads them. Its colour is multiplied by the instance's custom data 4, the
+  fish's own tone (M43, AquariaFishBodyPlan::GetIndividualTone; 1 by default).
 - A fish mesh's record holds the bend it was checked against the swim's bounds with (bend_head,
   bend_tail, bend_wave): the import stops unless it is the material's. Its bounds are extended
   sideways by the furthest its tail bends at its species' swing, so a bent tail is not culled.
@@ -102,7 +103,7 @@ BOUNDS_SLACK_CM = 0.25
 FISH_BEND = {"BendHead": 0.04, "BendTail": 0.26, "BendWave": 2.4}
 FISH_RECORD_BEND = {"BendHead": "bend_head", "BendTail": "bend_tail", "BendWave": "bend_wave"}
 FISH_MESH_LENGTH_CM = 100.0
-FISH_CUSTOM_DATA = {"phase": 0, "swing": 1, "previous_phase": 2, "previous_swing": 3}
+FISH_CUSTOM_DATA = {"phase": 0, "swing": 1, "previous_phase": 2, "previous_swing": 3, "tone": 4}
 # A fish mesh's bounds reach this much further sideways than its bend needs (cm in the mesh).
 FISH_BOUNDS_SLACK_CM = 0.5
 
@@ -115,7 +116,7 @@ MAX_TRIANGLES = 25000
 # so a changed constant rebuilds the material by itself. The plant material's includes the scape
 # graph's (it is built on it) and the motion collection's token.
 GRAPH_TAG = "AquariaGraphVersion"
-GRAPH_WIRING = {SCAPE_MATERIAL: 2, PLANT_MATERIAL: 1, FISH_MATERIAL: 1}
+GRAPH_WIRING = {SCAPE_MATERIAL: 2, PLANT_MATERIAL: 1, FISH_MATERIAL: 2}
 # How many expressions the build made, in the material's metadata: a material holding others (nodes
 # left behind, or added by hand) is rebuilt. This engine's delete_all_material_expressions removes
 # only about half of a graph's nodes per call (found in M38: each rebuild had left orphans).
@@ -216,6 +217,9 @@ def fish_problems(material, version):
         problems.append("it is not two-sided")
     if MEL.get_material_property_input_node(material, unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET) is None:
         problems.append("nothing drives its World Position Offset (the bend)")
+    colour = MEL.get_material_property_input_node(material, unreal.MaterialProperty.MP_BASE_COLOR)
+    if colour is None or colour.get_class().get_name() != "MaterialExpressionMultiply":
+        problems.append("its colour is not multiplied by the fish's tone (M43)")
     names = [str(name) for name in MEL.get_scalar_parameter_names(material)]
     for name, value in FISH_BEND.items():
         if name not in names:
@@ -279,6 +283,15 @@ def build_fish_graph(material):
                        transform_type=unreal.MaterialVectorCoordTransform.TRANSFORM_WORLD)
     link(offset, "", world, "")
     MEL.connect_material_property(world, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+
+    # Each fish in its own tone (M43): the colour times the instance's custom data 4 (1 if unset).
+    colour = MEL.get_material_property_input_node(material, unreal.MaterialProperty.MP_BASE_COLOR)
+    if colour is None:
+        raise ArtError("the fish material's colour is not connected (build_scape_graph).")
+    tone = expression(material, unreal.MaterialExpressionPerInstanceCustomData, -100, 100,
+                      data_index=FISH_CUSTOM_DATA["tone"], const_default_value=1.0)
+    toned = combine(unreal.MaterialExpressionMultiply, colour, tone, 100, 0)
+    MEL.connect_material_property(toned, "", unreal.MaterialProperty.MP_BASE_COLOR)
 
 
 def fish_bounds_extension_cm(record):

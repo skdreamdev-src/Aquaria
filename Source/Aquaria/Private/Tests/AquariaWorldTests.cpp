@@ -3507,11 +3507,13 @@ bool FAquariaFishArtWorldTest::RunTest(const FString& Parameters)
 			const FAquariaFishSchoolSim::FFish& Fish = School->GetSchool().GetFish()[Members[Instance]];
 			FTransform Drawn;
 			Art->GetInstanceTransform(Instance, Drawn, /*bWorldSpace*/ false);
-			const FTransform Expected = ComputeArtTransform(Shape, Fish.GetPose());
+			const double Size = GetIndividualSizeShare(Fish.FishId);
+			const FTransform Expected = ComputeArtTransform(Shape, Fish.GetPose(), Size);
 			TestTrue(FString::Printf(TEXT("%s: fish %d is drawn at its pose (%s; expected %s)"), When, Instance, *Drawn.ToString(), *Expected.ToString()), Drawn.Equals(Expected, 1e-3));
-			TestTrue(FString::Printf(TEXT("%s: ...scaled to its length, %.1f cm (%s)"), When, Shape.LengthCm, *Drawn.GetScale3D().ToString()),
-				Drawn.GetScale3D().Equals(FVector(Shape.LengthCm / ArtMeshLengthCm), 1e-6));
+			TestTrue(FString::Printf(TEXT("%s: ...scaled to its own share (%.3f) of its species' length, %.1f cm (%s)"), When, Size, Shape.LengthCm, *Drawn.GetScale3D().ToString()),
+				Fish.FishId.IsValid() && Size < 1.0 + 1e-12 && Drawn.GetScale3D().Equals(FVector(Size * Shape.LengthCm / ArtMeshLengthCm), 1e-6));
 			const float* Values = &Data[Instance * ArtCustomDataCount];
+			TestEqual(FString::Printf(TEXT("%s: ...in its own tone"), When), Values[ArtCustomDataTone], static_cast<float>(GetIndividualTone(Fish.FishId)));
 			TestEqual(FString::Printf(TEXT("%s: ...its tail phase"), When), Values[ArtCustomDataPhase], static_cast<float>(Fish.TailPhaseRad));
 			TestEqual(FString::Printf(TEXT("%s: ...its swing"), When), Values[ArtCustomDataSwing], static_cast<float>(GetArtSwingSine(Shape, Fish.bDead)));
 			if (LastFrame.Num() == Data.Num())

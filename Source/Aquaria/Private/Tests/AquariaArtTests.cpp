@@ -487,6 +487,12 @@ bool FAquariaFishArtTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Its sines have a period of 2 pi (radians)"), bSinesWhole);
 		TestTrue(TEXT("It reads u from UV channel 1 (the Bend channel)"), bBendUV);
 		TestTrue(TEXT("It turns the bend from the instance's space into the world's (so it scales with the fish)"), bToWorld);
+		// Each fish in its own tone (M43): the colour times custom data ArtCustomDataTone, 1 if unset.
+		const UMaterialEditorOnlyData* FishInputs = FishMaterial->GetEditorOnlyData();
+		const UMaterialExpressionMultiply* Toned = FishInputs ? Cast<UMaterialExpressionMultiply>(FishInputs->BaseColor.Expression) : nullptr;
+		const UMaterialExpressionPerInstanceCustomData* Tone = Toned ? Cast<UMaterialExpressionPerInstanceCustomData>(Toned->B.Expression) : nullptr;
+		TestTrue(FString::Printf(TEXT("Its colour is the vertex colour times the fish's tone (custom data %d, 1 if unset)"), ArtCustomDataTone),
+			Toned && Cast<UMaterialExpressionPower>(Toned->A.Expression) && Tone && Tone->DataIndex == static_cast<uint32>(ArtCustomDataTone) && Tone->ConstDefaultValue == 1.0f);
 #endif
 	}
 

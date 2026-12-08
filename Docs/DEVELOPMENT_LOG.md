@@ -4,6 +4,39 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-08 — M43: Each fish a little different
+
+Every fish of a species was drawn alike, at its species' adult length. `CLAUDE.md` asks for individual fish identity; the simulation keeps each fish's id, health and stress, but nothing on screen told two neons apart but their swimming.
+
+### Decisions
+- **Size and tone, from the fish's id.** Each art fish is drawn at a share of its species' length and with its colours multiplied by a tone, both from a mixed hash of its `FishId` (the CRC of the id through MurmurHash3's finalizer; its two halves give the two values). A fish keeps them through saves and loads, and no save changes.
+  - Size: 0.88–1 of the species' length, 1 − 0.12 v² for v uniform, so most fish are near full size and a few are smaller.
+  - Tone: 0.88–1.1, uniform: a little darker or lighter.
+- **Never bigger than the species.** The swim keeps each fish clear of the glass, the sand, the surface and the aquascape by bounds worked out for its species' length (M39). A fish drawn smaller stays inside them; a bigger one could cross them. A small fish therefore turns a little earlier than it needs to.
+- **Presentation only.** Nothing simulated uses them: the stocking, the appetite and the waste stay the species'. The simulation has no age or growth (no breeding either), so a size is not an age.
+- **Placeholder fish are unchanged.** They are only a fallback for a species without art.
+
+### Completed work
+- **C++:** `AquariaFishBodyPlan::GetIndividualSizeShare`, `GetIndividualTone`, `ArtCustomDataTone` (the art's custom values go from 4 to 5); `ComputeArtTransform` takes the size share (clamped to 0–1; a share that is not a number counts as 1). The school draws each art fish at its size and writes its tone.
+- **`ImportArt.py`:** `M_AquariaFish` multiplies its colour by custom data 4 (1 by default); its check requires it. Graph version 2.
+- **Tests**
+  - `Aquaria.Fish.BodyPlan.IndividualSizeAndTone` (new): an invalid id gets the species' look; the same id the same look; over 2,000 ids (random and counting), the sizes lie within 0.88–1 and reach both ends, most at 97% or more, the tones within 0.88–1.1, reaching both ends and centred, and size and tone uncorrelated; the drawn scale follows the share and never exceeds the species' length.
+  - `Aquaria.World.FishArt`: each fish drawn at its own share, with its tone in its custom data.
+  - `Aquaria.Art.FishMeshes`: the material's colour is the vertex colour times custom data 4, 1 if unset.
+- **Docs:** `TECHNICAL_ARCHITECTURE.md` (the fish's art), `ART_AND_ASSET_PIPELINE.md` §9 (the fish; the checks; known issues), `RELEASE_CHECKLIST.md` check 10.
+
+### Verification
+- **Build:** the editor target builds with no warnings.
+- **Material:** `ImportArt.py` rebuilt `M_AquariaFish` and imported no mesh again (they are unchanged); run again, it changed nothing.
+- **Tests:** the full suite, 327 of 327.
+- **Capture** (Epic, `Saved/Capture/m43-a`): a school of neons, enlarged, shows fish of slightly different sizes and tones, none out of place. 13.1 FPS (M42: 13.2).
+
+### Known issues
+- The differences are small by design; markings and proportions are still the species'.
+- A smaller fish keeps a full-sized fish's clearances.
+
+---
+
 ## 2026-12-08 — M42: The sand's sides and the stand's cabinet
 
 The two lighting faults M40 left as known issues are fixed: the sand's faces seen through the glass read as a dark band, and the tank's light reached into the stand's open cabinet.

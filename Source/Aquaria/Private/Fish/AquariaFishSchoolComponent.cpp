@@ -448,7 +448,8 @@ bool UAquariaFishSchoolComponent::UpdateInstanceTransforms()
 			}
 			else if (bArt)
 			{
-				Body = AquariaFishBodyPlan::ComputeArtTransform(Shape, AllFish[FishIndex].GetPose());
+				// Each fish at its own share of the species' length (M43).
+				Body = AquariaFishBodyPlan::ComputeArtTransform(Shape, AllFish[FishIndex].GetPose(), AquariaFishBodyPlan::GetIndividualSizeShare(AllFish[FishIndex].FishId));
 			}
 			else
 			{
@@ -529,6 +530,7 @@ bool UAquariaFishSchoolComponent::UpdateArtCustomData(UInstancedStaticMeshCompon
 		float* Now = &ArtCustomData[Instance * ArtCustomDataCount];
 		Now[ArtCustomDataPhase] = static_cast<float>(FMath::IsFinite(Fish.TailPhaseRad) ? Fish.TailPhaseRad : 0.0);
 		Now[ArtCustomDataSwing] = static_cast<float>(GetArtSwingSine(Shape, Fish.bDead));
+		Now[ArtCustomDataTone] = static_cast<float>(GetIndividualTone(Fish.FishId));
 		// An instance never written (just made, or a fish that just joined) has all zeros: its last
 		// frame is this one, so it does not seem to move from a straight pose.
 		const bool bFresh = Was[ArtCustomDataPhase] == 0.0f && Was[ArtCustomDataSwing] == 0.0f && Was[ArtCustomDataPreviousPhase] == 0.0f && Was[ArtCustomDataPreviousSwing] == 0.0f;

@@ -117,7 +117,9 @@ namespace AquariaFishBodyPlan
 	inline constexpr int32 ArtCustomDataSwing = 1;
 	inline constexpr int32 ArtCustomDataPreviousPhase = 2;
 	inline constexpr int32 ArtCustomDataPreviousSwing = 3;
-	inline constexpr int32 ArtCustomDataCount = 4;
+	/** The fish's tone (M43, GetIndividualTone): its colours multiplied by it. */
+	inline constexpr int32 ArtCustomDataTone = 4;
+	inline constexpr int32 ArtCustomDataCount = 5;
 
 	/** u along the fish at a fish-local X given as a fraction of length: 0 at the snout (+0.5), 1 at the tail's tip (-0.5). */
 	inline double GetArtBendU(double XFraction) { return 0.5 - XFraction; }
@@ -128,6 +130,29 @@ namespace AquariaFishBodyPlan
 	/** The sine of the shape's tail swing (0..90 degrees): an art fish's swing; a dead fish's is 0, so it lies straight. */
 	AQUARIA_API double GetArtSwingSine(const FShape& Shape, bool bDead);
 
-	/** The instance transform of an art fish: the fish's frame (as ComputeTransforms poses it) scaled by LengthCm / ArtMeshLengthCm. */
-	AQUARIA_API FTransform ComputeArtTransform(const FShape& Shape, const FPose& Pose);
+	/**
+	 * The instance transform of an art fish: the fish's frame (as ComputeTransforms poses it) scaled
+	 * by LengthCm / ArtMeshLengthCm and by the fish's own size share (M43; clamped to 0..1, so a fish
+	 * is never drawn bigger than the shape the swim keeps clear).
+	 */
+	AQUARIA_API FTransform ComputeArtTransform(const FShape& Shape, const FPose& Pose, double SizeShare = 1.0);
+
+	/*
+	 * Each fish a little different (M43). An art fish is drawn at a share of its species' length and
+	 * in a tone of its species' colours, both fixed by its id, so it keeps them through saves and
+	 * loads. Presentation only: nothing simulated depends on them. The share is never above 1, so a
+	 * fish stays within the bounds its species' length gives the swim (the clearances it keeps from
+	 * the glass, the sand and the aquascape are its species' adult ones). Most fish are near their
+	 * species' length: the share is 1 - (1 - IndividualSizeShareMin) x v^2 for v uniform in 0..1.
+	 */
+	inline constexpr double IndividualSizeShareMin = 0.88;
+	/** The tone's range: a fish's colours multiplied by IndividualToneMin..IndividualToneMax (uniform). */
+	inline constexpr double IndividualToneMin = 0.88;
+	inline constexpr double IndividualToneMax = 1.1;
+
+	/** A fish's size share, IndividualSizeShareMin..1, from its id (1 for an invalid id). */
+	AQUARIA_API double GetIndividualSizeShare(const FGuid& FishId);
+
+	/** A fish's tone, IndividualToneMin..IndividualToneMax, from its id (1 for an invalid id). */
+	AQUARIA_API double GetIndividualTone(const FGuid& FishId);
 }
