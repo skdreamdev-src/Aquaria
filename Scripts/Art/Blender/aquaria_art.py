@@ -22,6 +22,11 @@ sways most), in a second UV channel named "Sway" (its U): the plant material mov
 that share of its sway (M38). Plants are authored in centimetres from their item's size
 (item_size, read from Data/scape_items.json) and put into the unit box by cm_to_unit.
 
+A fish's mesh (M39) is authored in the fish-local frame (shape "fish": X forward, Y right, Z up,
+origin at the fish's centre) for a fish 1 unit (100 cm) long, which the game scales to the fish's
+length. Its second UV channel, "Bend", holds u along the fish (0 at the snout, 1 at the tail's tip;
+its U): the fish material bends the fish sideways by it.
+
 Each export writes <name>.fbx and <name>.json (the geometry's hash, counts, bounds and shape). An
 FBX whose geometry is unchanged is left as it is (FBX files carry their export time), so running a
 generator again changes no file and Scripts/Editor/ImportArt.py has nothing to reimport.
@@ -246,13 +251,16 @@ def cm_to_unit(point, size):
 
 class Builder:
     """A bmesh in item space with a per-vertex colour (linear RGB, roughness in alpha) and, for
-    plants, a per-vertex sway (the "Sway" UV channel)."""
+    plants, a per-vertex sway (the "Sway" UV channel), for fish where it is along the fish (the
+    "Bend" channel)."""
 
-    def __init__(self, shape):
+    def __init__(self, shape, second_uv="Sway"):
         self.shape = shape
         self.bm = bmesh.new()
         self.color = self.bm.verts.layers.float_color.new("Col")
         self.uv = self.bm.loops.layers.uv.new("UVMap")
+        # Per vertex: the U of the second UV channel (its V is 0), named second_uv.
+        self.second_uv = second_uv
         self.sway = {}
 
     def set_color(self, vert, rgb, roughness):
@@ -262,6 +270,10 @@ class Builder:
     def set_sway(self, vert, weight):
         """How far this vertex sways, 0..1 (a mesh with any sway gets the "Sway" UV channel)."""
         self.sway[vert] = clamp(weight, 0.0, 1.0)
+
+    def set_bend(self, vert, u):
+        """Where along the fish this vertex is, 0 (snout) .. 1 (tail's tip): the "Bend" channel."""
+        self.sway[vert] = clamp(u, 0.0, 1.0)
 
     def normals(self):
         self.bm.normal_update()
@@ -301,6 +313,9 @@ class Builder:
                 elif mode == "cylinder_y":
                     u = math.atan2(p.z, p.x) / (2.0 * math.pi) + 0.5
                     v = p.y + 0.5
+                elif mode == "side":
+                    u = p.x + 0.5
+                    v = p.z + 0.5
                 else:  # top-down
                     u = p.x + 0.5
                     v = p.y + 0.5
@@ -336,7 +351,7 @@ class Builder:
         # Unreal's -Y; for 'lying', after the game's roll, which is a rotation), which turn the faces
         # inside out: flip them back, so they face outward in Blender as they did in item space.
         if self.sway:
-            sway_layer = self.bm.loops.layers.uv.new("Sway")
+            sway_layer = self.bm.loops.layers.uv.new(self.second_uv)
             for face in self.bm.faces:
                 for loop in face.loops:
                     loop[sway_layer].uv = (self.sway.get(loop.vert, 0.0), 0.0)

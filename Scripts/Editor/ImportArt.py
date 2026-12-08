@@ -18,9 +18,22 @@ Safe to run repeatedly.
 - A plant mesh's record says how far a vertex of sway 1 may move (sway_reach_cm): the generator
   kept its leaves that far from the glass (aquaria_art.SWAY_REACH_CM). The material must not move
   them further: the import stops if PLANT_SWAY_CM x |(1, PLANT_SWAY_SIDE)| is above it.
-- Art/Export/Scape/<name>.fbx -> /Game/Aquaria/Art/Scape/<name> (static mesh), drawn with the
-  material its record names ("material": "scape", the default, or "plant"). Data/scape_items.json
-  names them (an item's "meshes"); run this before Scripts/Editor/ImportContent.py.
+- /Game/Aquaria/Art/Materials/M_AquariaFish (M39): the same colour and roughness, drawn from both
+  sides (fins are single sheets), and bent sideways in a wave from the snout to the tail: a vertex
+  at u along the fish (its "Bend" UV channel, U = 0.5 - x) moves ArtMeshLengthCm x swing x
+  (BendHead + BendTail u^2) x sin(phase - BendWave u) along the mesh's Y, turned into the world by
+  the instance's transform (which scales it with the fish). phase and swing are the instance's
+  custom data 0 and 1; for the previous frame (motion vectors), 2 and 3. BendHead, BendTail and
+  BendWave are scalar parameters holding AquariaFishBodyPlan's ArtBend* (FISH_BEND); the game sets
+  no parameter, the test reads them.
+- A fish mesh's record holds the bend it was checked against the swim's bounds with (bend_head,
+  bend_tail, bend_wave): the import stops unless it is the material's. Its bounds are extended
+  sideways by the furthest its tail bends at its species' swing, so a bent tail is not culled.
+- Art/Export/<Kind>/<name>.fbx -> /Game/Aquaria/Art/<Kind>/<name> (static mesh) for each kind
+  (Scape, Fish), drawn with the material its record names ("material": "scape", the default,
+  "plant" or "fish"). Data/scape_items.json names the scape meshes (an item's "meshes") and
+  Data/species.json the fish (a species' visual "mesh"); run this before
+  Scripts/Editor/ImportContent.py.
 
 Every mesh is set up the same way: no Nanite (the engine's basic shapes it replaces had none, and
 this machine's D3D11 renderer has none), no collision (the game measures items from their shapes),
@@ -53,9 +66,11 @@ PLANT_MATERIAL = "M_AquariaPlant"
 MOTION_COLLECTION = "MPC_AquariaMotion"
 SWAY_PARAMETER = "Sway"
 # Export folders under Art/Export, imported into /Game/Aquaria/Art/<folder>.
-KINDS = ["Scape"]
+FISH_MATERIAL = "M_AquariaFish"
+
+KINDS = ["Scape", "Fish"]
 # A record's "material" -> the material its mesh draws with.
-RECORD_MATERIALS = {"scape": SCAPE_MATERIAL, "plant": PLANT_MATERIAL}
+RECORD_MATERIALS = {"scape": SCAPE_MATERIAL, "plant": PLANT_MATERIAL, "fish": FISH_MATERIAL}
 # The plants' current: how far a vertex of sway 1 moves (cm), how fast (radians per second), and
 # how the wave travels across the tank (radians per cm of world X and Y). A second, smaller sine
 # across it keeps the motion from looking like a metronome.
@@ -77,6 +92,15 @@ GEOMETRY_TAG = "AquariaGeometry"
 UNIT_HALF_CM = 50.0
 BOUNDS_SLACK_CM = 0.25
 # aquaria_art.py: vertex alpha 0..1 is roughness ROUGHNESS_MIN..ROUGHNESS_MAX.
+# The fish's bend (M39): AquariaFishBodyPlan's ArtBendHeadShare, ArtBendTailShare, ArtBendWaveRad
+# (as the material's scalar parameters of these names), ArtMeshLengthCm and ArtCustomData*.
+FISH_BEND = {"BendHead": 0.04, "BendTail": 0.26, "BendWave": 2.4}
+FISH_RECORD_BEND = {"BendHead": "bend_head", "BendTail": "bend_tail", "BendWave": "bend_wave"}
+FISH_MESH_LENGTH_CM = 100.0
+FISH_CUSTOM_DATA = {"phase": 0, "swing": 1, "previous_phase": 2, "previous_swing": 3}
+# A fish mesh's bounds reach this much further sideways than its bend needs (cm in the mesh).
+FISH_BOUNDS_SLACK_CM = 0.5
+
 ROUGHNESS_MIN = 0.25
 ROUGHNESS_MAX = 0.95
 MAX_TRIANGLES = 25000
@@ -86,7 +110,7 @@ MAX_TRIANGLES = 25000
 # so a changed constant rebuilds the material by itself. The plant material's includes the scape
 # graph's (it is built on it) and the motion collection's token.
 GRAPH_TAG = "AquariaGraphVersion"
-GRAPH_WIRING = {SCAPE_MATERIAL: 2, PLANT_MATERIAL: 1}
+GRAPH_WIRING = {SCAPE_MATERIAL: 2, PLANT_MATERIAL: 1, FISH_MATERIAL: 1}
 # How many expressions the build made, in the material's metadata: a material holding others (nodes
 # left behind, or added by hand) is rebuilt. This engine's delete_all_material_expressions removes
 # only about half of a graph's nodes per call (found in M38: each rebuild had left orphans).
@@ -146,6 +170,9 @@ def graph_version(name, motion_token=""):
     if name == PLANT_MATERIAL:
         constants += [PLANT_SWAY_CM, PLANT_SWAY_SPEED, *PLANT_SWAY_WAVE, PLANT_SWAY_SIDE, PLANT_SWAY_SIDE_SPEED, PLANT_SWAY_SIDE_PHASE, SWAY_PARAMETER, motion_token]
         wiring.append(GRAPH_WIRING[PLANT_MATERIAL])
+    if name == FISH_MATERIAL:
+        constants += [sorted(FISH_BEND.items()), FISH_MESH_LENGTH_CM, sorted(FISH_CUSTOM_DATA.items())]
+        wiring.append(GRAPH_WIRING[FISH_MATERIAL])
     digest = hashlib.sha256(repr(constants).encode("utf-8")).hexdigest()[:12]
     return f"{'.'.join(str(number) for number in wiring)}-{digest}"
 
@@ -176,6 +203,89 @@ def plant_problems(material, version):
     if MEL.get_material_property_input_node(material, unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET) is None:
         problems.append("nothing drives its World Position Offset (the sway)")
     return problems
+
+
+def fish_problems(material, version):
+    problems = scape_problems(material, version)
+    if not material.get_editor_property("two_sided"):
+        problems.append("it is not two-sided")
+    if MEL.get_material_property_input_node(material, unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET) is None:
+        problems.append("nothing drives its World Position Offset (the bend)")
+    names = [str(name) for name in MEL.get_scalar_parameter_names(material)]
+    for name, value in FISH_BEND.items():
+        if name not in names:
+            problems.append(f"it has no scalar parameter {name}")
+        elif abs(MEL.get_material_default_scalar_parameter_value(material, name) - value) > 1e-6:
+            problems.append(f"its {name} is {MEL.get_material_default_scalar_parameter_value(material, name)}, not {value}")
+    return problems
+
+
+def build_fish_graph(material):
+    build_scape_graph(material)
+    material.set_editor_property("two_sided", True)
+    # The bend (AquariaFishBodyPlan::GetArtBendFraction, in the mesh's centimetres):
+    # (0, FISH_MESH_LENGTH_CM x swing x (BendHead + BendTail u^2) x sin(phase - BendWave u), 0) in the
+    # instance's space, u = UV1.x; phase and swing from the instance's custom data (last frame's
+    # when the renderer works out the previous frame's position, for motion vectors).
+    def link(source, output, target, input_name):
+        # The editing library names an expression's only input "" (it shortens "Input" to nothing).
+        if not MEL.connect_material_expressions(source, output, target, input_name):
+            raise ArtError(f"could not connect {source.get_name()} to {target.get_name()}'s input {input_name!r}.")
+
+    def custom_data(key, x, y):
+        return expression(material, unreal.MaterialExpressionPerInstanceCustomData, x, y,
+                          data_index=FISH_CUSTOM_DATA[key], const_default_value=0.0)
+
+    def this_or_last_frame(key, x, y):
+        switch = expression(material, unreal.MaterialExpressionPreviousFrameSwitch, x + 200, y)
+        link(custom_data(key, x, y), "", switch, "Current Frame")
+        link(custom_data("previous_" + key, x, y + 100), "", switch, "Previous Frame")
+        return switch
+
+    def parameter(name, x, y):
+        return expression(material, unreal.MaterialExpressionScalarParameter, x, y, parameter_name=name, default_value=FISH_BEND[name])
+
+    def combine(cls, a, b, x, y):
+        node = expression(material, cls, x, y)
+        link(a, "", node, "A")
+        link(b, "", node, "B")
+        return node
+
+    phase = this_or_last_frame("phase", -1600, 400)
+    swing = this_or_last_frame("swing", -1600, 650)
+    bend_uv = expression(material, unreal.MaterialExpressionTextureCoordinate, -1600, 900, coordinate_index=1)
+    u = expression(material, unreal.MaterialExpressionComponentMask, -1400, 900, r=True, g=False, b=False, a=False)
+    link(bend_uv, "", u, "")
+    u_squared = combine(unreal.MaterialExpressionMultiply, u, u, -1200, 950)
+    envelope = combine(unreal.MaterialExpressionAdd, parameter("BendHead", -1200, 1100),
+                       combine(unreal.MaterialExpressionMultiply, parameter("BendTail", -1200, 1200), u_squared, -1000, 1150), -800, 1100)
+    lag = combine(unreal.MaterialExpressionMultiply, parameter("BendWave", -1200, 800), u, -1000, 800)
+    wave = combine(unreal.MaterialExpressionSubtract, phase, lag, -800, 500)
+    sine = expression(material, unreal.MaterialExpressionSine, -650, 500, period=6.283185307)
+    link(wave, "", sine, "")
+    reach = expression(material, unreal.MaterialExpressionMultiply, -1200, 650, const_b=FISH_MESH_LENGTH_CM)
+    link(swing, "", reach, "A")
+    side = combine(unreal.MaterialExpressionMultiply, combine(unreal.MaterialExpressionMultiply, reach, envelope, -600, 800), sine, -450, 600)
+    zero = expression(material, unreal.MaterialExpressionConstant, -450, 750, r=0.0)
+    across = combine(unreal.MaterialExpressionAppendVector, zero, side, -300, 600)
+    offset = combine(unreal.MaterialExpressionAppendVector, across, zero, -150, 600)
+    world = expression(material, unreal.MaterialExpressionTransform, 0, 600,
+                       transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_LOCAL,
+                       transform_type=unreal.MaterialVectorCoordTransform.TRANSFORM_WORLD)
+    link(offset, "", world, "")
+    MEL.connect_material_property(world, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+
+
+def fish_bounds_extension_cm(record):
+    """How far a fish mesh's bounds reach past its geometry on each side (Y): the furthest its
+    tail bends at its species' swing, with FISH_BOUNDS_SLACK_CM."""
+    swing = math.sin(math.radians(min(max(float(record.get("tail_swing_deg", 90.0)), 0.0), 90.0)))
+    return round(FISH_MESH_LENGTH_CM * swing * (FISH_BEND["BendHead"] + FISH_BEND["BendTail"]) + FISH_BOUNDS_SLACK_CM, 3)
+
+
+def bounds_extension(record):
+    side = fish_bounds_extension_cm(record) if record.get("material") == "fish" else 0.0
+    return unreal.Vector(0.0, side, 0.0)
 
 
 def build_plant_graph(material, collection):
@@ -350,7 +460,7 @@ def collision_count(mesh):
     return editor.get_simple_collision_count(mesh) + editor.get_convex_collision_count(mesh)
 
 
-def configure_mesh(mesh, material):
+def configure_mesh(mesh, material, record):
     """The set-up every AQUARIA mesh has (see the docstring), whatever the import made."""
     nanite = mesh.get_editor_property("nanite_settings")
     if nanite.get_editor_property("enabled"):
@@ -365,6 +475,9 @@ def configure_mesh(mesh, material):
     if collision_count(mesh) > 0:
         editor.remove_collisions(mesh)  # every shape, the convex hull included
     mesh.set_material(0, material)
+    extension = bounds_extension(record)
+    mesh.set_editor_property("positive_bounds_extension", extension)
+    mesh.set_editor_property("negative_bounds_extension", extension)
 
 
 def mesh_problems(mesh, material, record):
@@ -393,8 +506,14 @@ def mesh_problems(mesh, material, record):
     triangles = record.get("triangles", 0)
     if triangles > MAX_TRIANGLES:
         problems.append(f"it has {triangles} triangles, above {MAX_TRIANGLES}")
-    if record.get("material") == "plant" and editor.get_num_uv_channels(mesh, 0) < 2:
-        problems.append("it has no Sway UV channel (UV 1)")
+    channel = {"plant": "Sway", "fish": "Bend"}.get(record.get("material"))
+    if channel and editor.get_num_uv_channels(mesh, 0) < 2:
+        problems.append(f"it has no {channel} UV channel (UV 1)")
+    extension = bounds_extension(record)
+    for prop in ("positive_bounds_extension", "negative_bounds_extension"):
+        found = mesh.get_editor_property(prop)
+        if max(abs(found.x - extension.x), abs(found.y - extension.y), abs(found.z - extension.z)) > 1e-3:
+            problems.append(f"its {prop} is ({found.x:g}, {found.y:g}, {found.z:g}), not ({extension.x:g}, {extension.y:g}, {extension.z:g})")
     return problems
 
 
@@ -424,7 +543,7 @@ def import_mesh(fbx_path, folder, name, material, record):
     mesh = unreal.EditorAssetLibrary.load_asset(path) if unreal.EditorAssetLibrary.does_asset_exist(path) else None
     if not isinstance(mesh, unreal.StaticMesh) or not any(made_path.split(".")[0] == path for made_path in made):
         raise ArtError(f"importing {fbx_path} made no static mesh at {path} (made: {', '.join(made) or 'nothing'}; the log's Interchange lines say why).")
-    configure_mesh(mesh, material)
+    configure_mesh(mesh, material, record)
     unreal.EditorAssetLibrary.set_metadata_tag(mesh, GEOMETRY_TAG, digest)
     problems = mesh_problems(mesh, material, record)
     if problems:
@@ -461,6 +580,12 @@ def import_kind(kind, materials):
             raise ArtError(f"{name} was made for a sway of {record.get('sway_reach_cm', 0.0)} cm, and the plant material sways "
                            f"{PLANT_SWAY_REACH_CM:.3f} cm: its leaves could reach the glass. Raise aquaria_art.SWAY_REACH_CM and run "
                            f"Scripts/Art/Blender/MakePlants.py again, or lower PLANT_SWAY_*.")
+        if material_key == "fish":
+            made_for = {key: record.get(field) for key, field in FISH_RECORD_BEND.items()}
+            if any(not isinstance(made_for[key], (int, float)) or abs(made_for[key] - value) > 1e-9 for key, value in FISH_BEND.items()):
+                raise ArtError(f"{name} was checked against the swim's bounds for a bend of {made_for}, and the fish material bends "
+                               f"{FISH_BEND}: make MakeFish.py's BEND_* and FISH_BEND here AquariaFishBodyPlan's ArtBend* and run "
+                               f"Scripts/Art/Blender/MakeFish.py again.")
         counts[import_mesh(fbx_path, folder, name, materials[RECORD_MATERIALS[material_key]], record)] += 1
     # Meshes whose source is gone are reported, not deleted: the data may still name them.
     for path in unreal.EditorAssetLibrary.list_assets(folder, recursive=False, include_folder=False):
@@ -479,6 +604,7 @@ try:
         SCAPE_MATERIAL: build_material(SCAPE_MATERIAL, graph_version(SCAPE_MATERIAL), scape_problems, build_scape_graph),
         PLANT_MATERIAL: build_material(PLANT_MATERIAL, graph_version(PLANT_MATERIAL, motion_token), plant_problems,
                                        lambda material: build_plant_graph(material, motion)),
+        FISH_MATERIAL: build_material(FISH_MATERIAL, graph_version(FISH_MATERIAL), fish_problems, build_fish_graph),
     }
     summary = []
     for kind in KINDS:

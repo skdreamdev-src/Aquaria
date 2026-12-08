@@ -1,0 +1,29 @@
+{
+  "name": "SM_Fish_Otocinclus",
+  "shape": "fish",
+  "generator_version": 1,
+  "geometry_sha256": "6fc5dd9ff77dda7a11aa77503ea8e19ede8908f41ed33fbb16926562d32c078c",
+  "vertices": 1555,
+  "triangles": 2950,
+  "item_bounds_cm": {
+    "min": [
+      -47.5,
+      -9.5,
+      -8.91
+    ],
+    "max": [
+      47.0,
+      9.5,
+      10.307
+    ]
+  },
+  "species": "species.otocinclus",
+  "material": "fish",
+  "length_cm": 4.0,
+  "height_ratio": 0.22,
+  "width_ratio": 0.2,
+  "tail_swing_deg": 12.0,
+  "bend_head": 0.04,
+  "bend_tail": 0.26,
+  "bend_wave": 2.4
+}

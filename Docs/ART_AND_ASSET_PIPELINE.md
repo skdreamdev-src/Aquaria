@@ -32,6 +32,8 @@ A beautiful, artistic aquarium simulator with rich aquatic life and a calm premi
 - LODs and sensible material complexity.
 - Avoid obvious repeated clones; use variation in size, markings, and behavior.
 
+*Status (M39): each of the six species has one generated mesh with its markings, drawn instanced (one instance per fish) and bent by its material in a wave from the snout to the tail, from each fish's tail phase. There is no rig: the swim already turns, banks, speeds and slows each fish, and the bend is the only deformation. One level of detail (at most 4,504 triangles). Fish of a species share a mesh and a size; their behaviour and their tail's phase differ. How it works: §9, *The fish*.*
+
 ## 5. Plant and hardscape assets
 - Modular plant groups with variation.
 - Natural pivot placement.
@@ -40,7 +42,7 @@ A beautiful, artistic aquarium simulator with rich aquatic life and a calm premi
 - Use instancing for repeated plants/rocks where possible.
 - Maintain consistent naming and collision conventions.
 
-*Status (M37): the hardscape has its art: three river stones, three lava rocks, two slate slabs and two driftwood branches, drawn instanced, each placed item one of its item's meshes. They have one level of detail each (at most 20,480 triangles; small in the frame and few), and no collision: the game picks items and steers fish by their shapes. The plants have theirs (M38): two meshes each of Vallisneria, Amazon sword, Java fern and a dwarf carpet, drawn from both sides and swaying in the water; reduced motion stills them. Fish are next (M39), then the tank's setting (M40). How the art is made: §9.*
+*Status (M37): the hardscape has its art: three river stones, three lava rocks, two slate slabs and two driftwood branches, drawn instanced, each placed item one of its item's meshes. They have one level of detail each (at most 20,480 triangles; small in the frame and few), and no collision: the game picks items and steers fish by their shapes. The plants have theirs (M38): two meshes each of Vallisneria, Amazon sword, Java fern and a dwarf carpet, drawn from both sides and swaying in the water; reduced motion stills them. The fish have theirs (M39, §4). The tank's setting (M40) follows. How the art is made: §9.*
 
 ## 6. Blender workflow
 1. Create source assets in Blender.
@@ -73,13 +75,13 @@ A beautiful, artistic aquarium simulator with rich aquatic life and a calm premi
 - Use natural accents and restrained cyan highlights.
 - Avoid tiny decorative text that cannot be read at normal game resolution.
 
-## 9. The pipeline as built (M37, M38)
+## 9. The pipeline as built (M37–M39)
 The game's art is generated. Each mesh is built from a seed by a Python script that runs in Blender (Blender 5.3, headless); none is modelled by hand, bought or downloaded, so all of it is original, can be reviewed as code and can be made again. The scripts (`Scripts/Art/Blender`) are the source. The `.blend` a generator saves (`Saved/Art`) is for looking at, not for editing.
 
 **Steps**, from the repository root:
-1. `powershell -ExecutionPolicy Bypass -File Scripts\RunBlender.ps1 -Script Scripts\Art\Blender\MakeScape.py` writes the hardscape's `Art/Export/Scape/<name>.fbx` and `<name>.json` (add `-Only <name>,<name>` for some meshes); `MakePlants.py` writes the plants' beside them (M38). `RunBlender.ps1` finds Blender from `-BlenderExe`, else `AQUARIA_BLENDER`, else the newest under `Program Files\Blender Foundation`, and exits 1 unless the generator logs `[AQUARIA] <Script> OK`.
-2. `powershell -ExecutionPolicy Bypass -File Scripts\RunEditorScript.ps1 -Render -Script Scripts\Editor\ImportArt.py` builds the art materials and the motion collection, and imports the meshes into `/Game/Aquaria/Art`.
-3. `powershell -ExecutionPolicy Bypass -File Scripts\RunEditorScript.ps1 -Script Scripts\Editor\ImportContent.py` gives the items their meshes (an item's `meshes` in `Data/scape_items.json`).
+1. `powershell -ExecutionPolicy Bypass -File Scripts\RunBlender.ps1 -Script Scripts\Art\Blender\MakeScape.py` writes the hardscape's `Art/Export/Scape/<name>.fbx` and `<name>.json` (add `-Only <name>,<name>` for some meshes); `MakePlants.py` writes the plants' beside them (M38), and `MakeFish.py` the fish's to `Art/Export/Fish` (M39). `RunBlender.ps1` finds Blender from `-BlenderExe`, else `AQUARIA_BLENDER`, else the newest under `Program Files\Blender Foundation`, and exits 1 unless the generator logs `[AQUARIA] <Script> OK`.
+2. `powershell -ExecutionPolicy Bypass -File Scripts\RunEditorScript.ps1 -Render -Script Scripts\Editor\ImportArt.py` builds the art materials and the motion collection, and imports the meshes into `/Game/Aquaria/Art/<Kind>` (`Scape`, `Fish`).
+3. `powershell -ExecutionPolicy Bypass -File Scripts\RunEditorScript.ps1 -Script Scripts\Editor\ImportContent.py` gives the items their meshes (an item's `meshes` in `Data/scape_items.json`) and the species theirs (a species' `visual.mesh` in `Data/species.json`; `null` draws the placeholder).
 
 A step leaves what has not changed as it is, so running it again changes no file. A generator does not rewrite an FBX whose geometry is unchanged (FBX files carry their export time). `ImportArt.py` skips a mesh whose geometry hash (its record's, kept in the asset's metadata) matches and whose set-up is right.
 
@@ -87,9 +89,10 @@ A step leaves what has not changed as it is, so running it again changes no file
 - Units and axes: 1 Blender metre is 100 cm in Unreal. Blender +X is Unreal +X, Blender +Y is Unreal −Y, and Z is up in both. This was checked with an asymmetric test mesh before the first batch export (`DEVELOPMENT_LOG.md`, M37).
 - An item's mesh is made in its placeholder shape's 100 cm box, pivot at the centre, inside that shape's envelope: the sphere, the upright or lying cylinder, the cone (point up) or the box. The game sizes and places it exactly as it did the shape (`AquariaScapePlacement::GetShapeTransform`). The fish's obstacles, picking and the placement rules use the shape, so they and the saves are the same with the art as without it. A lying item's mesh stands along Z like the engine's cylinder; the game rolls it onto the item's width.
 - Colour is per vertex: the albedo in RGB, and the roughness in alpha (0.25–0.95 mapped to 0–1). There are no textures yet; the meshes carry simple projected UVs for later.
-- One material per kind of art, named by a mesh's record (`"material"`, `"scape"` when there is none): `M_AquariaScape` (opaque, lit, used with instanced meshes) for the hardscape, and `M_AquariaPlant` for the plants (M38): the same colour and roughness, drawn from both sides, and swaying (below).
+- One material per kind of art, named by a mesh's record (`"material"`, `"scape"` when there is none): `M_AquariaScape` (opaque, lit, used with instanced meshes) for the hardscape, `M_AquariaPlant` for the plants (M38): the same colour and roughness, drawn from both sides, and swaying (below), and `M_AquariaFish` for the fish (M39): the same again, drawn from both sides, and bending (below).
 - A plant is authored in centimetres from its item's size (`base_size_cm` in `Data/scape_items.json`) and put into the unit box. Its leaves are thin strips folded along the midrib, each fitted into the shape by leaning it less or, if that is not enough, shortening it. How far each vertex sways, 0 at the roots and up to 1 at the tips, is in a second UV channel named `Sway` (its U).
-- Names: `SM_<Kind>_<Family>_<NN>`, such as `SM_Rock_River_01`, `SM_Driftwood_Branch_02` and `SM_Plant_Vallisneria_01`.
+- A fish is authored 1 Blender unit (100 cm) long in the fish's own frame (X forward, its snout toward +0.5; Y right; Z up; the pivot at its centre), from its species' proportions in `Data/species.json`. The game scales it uniformly to the species' length (`AquariaFishBodyPlan::ComputeArtTransform`). How far along the fish a vertex is, u = 0.5 − x (0 at the snout, 1 at the tail's tip), is in a second UV channel named `Bend` (its U).
+- Names: `SM_<Kind>_<Family>_<NN>`, such as `SM_Rock_River_01`, `SM_Driftwood_Branch_02` and `SM_Plant_Vallisneria_01`; a fish is `SM_Fish_<Species>`, such as `SM_Fish_NeonTetra`.
 - A mesh has at most 25,000 triangles, one level of detail, no Nanite (the basic shapes it replaces had none, and this machine's D3D11 renderer has none) and no collision.
 - An item may have several meshes. Each placed item shows the one its id picks (`AquariaScapePlacement::GetMeshVariant`, a hash of the id), so it keeps its look through saves, and its construction ghost shows that look. A plant's ghost and selection marker are its shape (M38): its leaves are single sheets, which the one-sided marker material would draw by halves, and a still copy would cut through its swaying leaves.
 
@@ -114,6 +117,17 @@ A step leaves what has not changed as it is, so running it again changes no file
 - A plant grows by the game stretching its mesh upward, as it did its shape; the sway is in world centimetres and does not stretch with it.
 - The sway takes a leaf a little outside the item's shape (the fish, which steer by the shape, may brush its tips), but never through the glass. The placement rules keep an item's footprint 0.5 cm from the glass (`AquariaScapePlacement::GlassClearanceCm`). `MakePlants.py` scales each leaf's sway down, the whole leaf together so it keeps its motion, until none of its vertices could come nearer the glass than 1 mm, at the item's smallest scale, wherever it stands and however it is turned (`Plant.limit_sway`). Its record keeps the reach it allowed for (`sway_reach_cm`, 1.8 cm at sway 1), and `ImportArt.py` stops if the material would move a vertex further (1.6 × |(1, 0.5)| = 1.79 cm). Java ferns and carpets keep all their sway; Vallisneria and sword leaves that reach their shape's edge keep about a quarter to a half of it.
 
+**The fish (M39).** Each species has one mesh, drawn in place of its placeholder (a sphere body and a cone tail fin) by the school's instanced meshes, one instance per fish.
+- The bend: `M_AquariaFish` moves each vertex sideways (the mesh's Y) by L × s × (0.04 + 0.26 u²) × sin(φ − 2.4 u), where L is the mesh's 100 cm, u its `Bend`, φ the fish's tail phase and s the sine of its species' tail swing. The wave runs from the snout to the tail: the head barely moves, the tail most. The constants are `AquariaFishBodyPlan`'s `ArtBend*`, held in the material as the scalar parameters `BendHead`, `BendTail` and `BendWave` (the game sets none; the test reads them). The offset is turned into the world by the instance's transform, so it scales with the fish.
+- φ and s are each instance's custom data 0 and 1, which the school writes every frame (`UAquariaFishSchoolComponent::UpdateArtCustomData`). A dead fish's s is 0: it lies straight. Data 2 and 3 hold the values the fish was drawn with at the last frame: the material bends the last frame's position with them (`PreviousFrameSwitch`), so the motion vectors anti-aliasing and motion blur use follow the bend. A fish just added has no last frame, so its own values stand in.
+- The swim keeps a fish clear of the glass, the sand, the surface and the aquascape by bounds worked out for its placeholder: how far any point reaches from its centre, along it, up or down as it swims level and banks, and as it lies dead on its side (`AquariaFishBodyPlan::GetMaxExtentFraction`, `GetMaxAxialExtentFraction`, `GetLevelHalfHeightCm`, `GetRestingHalfHeightCm`). `MakeFish.py` checks every vertex against them at the species' proportions, bent as far as the material bends it at the species' swing, and keeps it 0.2% of the length inside. So the art changes nothing the swim keeps clear, and the saves are unchanged. In effect a fish, its fins included, keeps within its placeholder's height and width, so its fins are a little smaller than a real fish's.
+- A mesh's record keeps what it was checked for: its species, length, proportions, tail swing and the bend's constants. `ImportArt.py` stops if the record's bend is not the material's. `Aquaria.Art.FishMeshes` fails if the species' proportions or swing have changed since: run `MakeFish.py` and the import again.
+- The bounds a fish mesh is culled by reach as far to each side as its tail can bend at its species' swing (plus 0.5 cm), so a bent tail is never cut off at the edge of the view.
+- Painting: the colours are painted per vertex from where a vertex is along the fish and around its section. A section's vertices are spaced evenly along its outline, so its flanks, where the stripes run, have as many as its back and belly.
+- Fins are single sheets, drawn from both sides. Eyes are small domes with a pupil and an iris ring.
+- A species with no mesh, or one whose mesh cannot be loaded, is drawn as the placeholder in its body and fin colours; the school says once which mesh did not load.
+- Reduced motion does not still the fish: they swim as before, and the bend is their swimming.
+
 **The materials' versions.** `ImportArt.py` keeps each material's graph version in its metadata: a number raised by hand when a graph's wiring changes, and a hash of the constants it is built from, so a changed constant rebuilds the material by itself. The plant material's includes the scape graph's (it is built on it) and the motion collection's token, so a collection made again rebuilds it. A material is rebuilt in place, so the meshes that use it keep it.
 
 **A finding: deleting a material's nodes.** This engine's `delete_all_material_expressions` removes only about half of a graph's nodes per call. Each rebuild in place had left orphans (`M_AquariaScape` carried one from M37's rebuild). `ImportArt.py` now deletes until none is left, records how many nodes its build made, and rebuilds a material holding any other number.
@@ -121,6 +135,7 @@ A step leaves what has not changed as it is, so running it again changes no file
 **A finding: vertex colours.** The colours reach the shader as the FBX's bytes. Blender writes them sRGB-encoded. The import keeps them so: its FBX reader decodes them and the mesh build encodes them again. The vertex factory does not decode them. The material therefore decodes them itself (a power of 2.2); without that step they draw washed out.
 
 **Checks**
+- `MakeFish.py` checks every fish vertex against the swim's bounds, as above.
 - Each generator checks that every mesh lies inside its envelope (0.2% of the box allowed) and faces outward, by a positive signed volume. A tube built inside out once drew as a flat, striped ribbon.
 - `Aquaria.Art.ScapeMeshes` checks what was imported against the generators' records (`Art/Export/<Kind>/<name>.json`) and the items:
   - each mesh is made for its item and shape;
@@ -131,6 +146,7 @@ A step leaves what has not changed as it is, so running it again changes no file
   - the import is of the export as it is now (the geometry hash);
   - nothing is made or imported that no item draws.
   - the plants (M38): their material is two-sided and moves its vertices, by the motion collection's Sway (1 by default); their meshes draw with it and carry the sway channel (identified by its V, one value throughout), their lowest centimetre of the box does not sway, something of them sways at least 0.1, and no vertex could sway into the glass at the item's smallest scale (its record's reach and glass clearance, which must be the placement rules').
+- `Aquaria.Art.FishMeshes` checks the fish material (two-sided, bending, its three parameters equal to the code's constants, and its wiring: the phase from custom data 0 and 2, the swing from 1 and 3 scaled to the mesh's 100 cm, u from UV channel 1, sines of period 2π, the offset from the instance's space to the world's) and each species' mesh (a species may have none, and is then drawn as the placeholder) against its record: made and checked for the species' current length, proportions and swing and for the code's bend; the set-up above; the `Bend` channel (u = 0.5 − x, its V one value throughout); every vertex, bent as far as it bends, within the swim's bounds (0.1% of the length allowed for rounding), banked up to 20° and rolled dead from 0° to 90°; bounds that hold the bent fish; varied colours; the geometry hash. `Aquaria.World.FishArt` checks that the school draws a species with its art (one instance per fish, the fish material, no tail instances), places and scales each fish as `ComputeArtTransform` does, writes each fish's phase and swing and the last frame's (kept when a frame draws twice), stills a dead fish, and draws a species whose mesh cannot be loaded as the placeholder, saying so once.
 - `Aquaria.World.ScapeArt` checks that the tank draws the art, and that a plant's markers are its shape. `Aquaria.Scape.MeshVariant` pins the variant choice. `Aquaria.World.WaterEffects` checks that reduced motion sets the world's Sway to 0, and turned off, back to 1.
 - `Package.ps1` and `ReleaseCheck.ps1` check that every mesh in `Art/Export` is in the package.
 
@@ -147,6 +163,12 @@ A step leaves what has not changed as it is, so running it again changes no file
 | `SM_Plant_AmazonSword_01`, `02` | Amazon sword | upright | 1,515; 1,212 | 2,340; 1,872 |
 | `SM_Plant_JavaFern_01`, `02` | Java fern | cone | 1,175; 1,013 | 1,852; 1,604 |
 | `SM_Plant_Carpet_01`, `02` | dwarf carpet | block | 14,220; 13,212 | 7,110; 6,606 |
+| `SM_Fish_NeonTetra` | neon tetra | fish | 1,617 | 3,044 |
+| `SM_Fish_BronzeCorydoras` | bronze corydoras | fish | 1,605 | 3,010 |
+| `SM_Fish_PearlGourami` | pearl gourami | fish | 1,981 | 3,764 |
+| `SM_Fish_HarlequinRasbora` | harlequin rasbora | fish | 2,341 | 4,504 |
+| `SM_Fish_Otocinclus` | otocinclus | fish | 1,555 | 2,950 |
+| `SM_Fish_Kribensis` | kribensis | fish | 1,647 | 3,100 |
 
 - River stones: squashed lumps with mottling, mineral flecks and, on one, a quartz vein.
 - Lava rocks: cut by a few flat planes, then cragged and pitted, rust-patched and very rough.
@@ -156,8 +178,17 @@ A step leaves what has not changed as it is, so running it again changes no file
 - Amazon sword: a rosette of 15 and 12 broad leaves on stalks, young and pale at the heart, darker and older outside, each with a pale midrib.
 - Java fern: a brown, creeping rhizome with 13 and 11 dark, wavy fronds.
 - Dwarf carpet: a low mat of tiny plantlets, three to five leaves each. The patch has a rounded, ragged outline, thinning toward it, with a few runners past it, so it reads as grown rather than as a square tile.
+- Neon tetra: slim, with an electric-blue line from the eye to the adipose fin above a red rear belly, a silver front belly and clear fins.
+- Bronze corydoras: deep and short, with a flat belly, bony plates down its flanks, a greenish sheen, barbels and a spotted tail.
+- Pearl gourami: tall and flat, its silver body covered in pearly spots, a dark wandering line along its side, an orange throat, long, thread-like pelvic fins and a long anal fin.
+- Harlequin rasbora: copper-pink, with a black wedge from below its back fin to the tail's stalk, and red-edged fins.
+- Otocinclus: a small, low fish with a flat belly, mottled brown above a cream belly, with a dark stripe from the snout to a spot on the tail.
+- Kribensis: a dwarf cichlid with a dark band along its side, a cherry-red belly, a long, gold-edged back fin with two eye-spots, and a rounded, spotted tail.
 
 **Known issues**
+- A fish's fins are a little smaller than a real fish's, as they keep within the bounds its placeholder was drawn in (above).
+- Some fish near the surface draw dark, the gouramis most (captures at Low and Epic, M39): their sides get little light. The likely cause, not yet confirmed: the tank's light is a narrow strip along the middle of the lid shining down, so the side of a flat fish that faces the viewer, when the fish swims nearer the front than that strip, faces away from it, and this renderer has no bounce light to fill it. The rounder placeholders showed it less. For the lighting work (M40).
+- Every fish of a species has the same markings, proportions and size (its adult length, as its placeholder had); they differ in their behaviour and their tail's phase.
 - Dark dots along the edges of shadows on the stones. They showed on the placeholder shapes too, so they come from the shadows or the caustics decal; to look into with the lighting (M40).
 - The driftwood's side branches are short, because the item is 6 cm thick and the branches stay inside its cylinder.
 - The editor's preview of a tank's starting aquascape still draws the placeholder shapes; game worlds draw the art.

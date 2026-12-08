@@ -1,0 +1,29 @@
+{
+  "name": "SM_Fish_Kribensis",
+  "shape": "fish",
+  "generator_version": 1,
+  "geometry_sha256": "abdf61c3bbfc5f7be5ef5248134c22843b55789331057fb65a668851816fe0f0",
+  "vertices": 1647,
+  "triangles": 3100,
+  "item_bounds_cm": {
+    "min": [
+      -47.8,
+      -7.6,
+      -12.24
+    ],
+    "max": [
+      47.5,
+      7.6,
+      13.99
+    ]
+  },
+  "species": "species.kribensis",
+  "material": "fish",
+  "length_cm": 8.5,
+  "height_ratio": 0.32,
+  "width_ratio": 0.16,
+  "tail_swing_deg": 16.0,
+  "bend_head": 0.04,
+  "bend_tail": 0.26,
+  "bend_wave": 2.4
+}

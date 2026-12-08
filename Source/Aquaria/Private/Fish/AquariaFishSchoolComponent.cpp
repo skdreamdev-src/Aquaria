@@ -3,6 +3,7 @@
 #include "Aquaria.h"
 #include "AquariaTankState.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "CoreGlobals.h"
 #include "Data/AquariaSpeciesDefinition.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Actor.h"
@@ -82,10 +83,21 @@ void UAquariaFishSchoolComponent::StartSchool(const FAquariaFishSchoolSetup& Set
 	{
 		const UAquariaSpeciesDefinition* Definition = Species[Index];
 		const int32 Count = FishBySpecies[Index].Num();
-		BodyInstances.Add(Definition ? CreateInstances(TEXT("FishBodies"), Index, BodyMesh, Definition->BodyColor, Count) : nullptr);
-		TailInstances.Add(Definition ? CreateInstances(TEXT("FishTails"), Index, TailMesh, Definition->FinColor, Count) : nullptr);
+		UStaticMesh* Art = Definition ? LoadArtMesh(*Definition) : nullptr;
+		DrawnWithArt.Add(Art != nullptr);
+		if (Art)
+		{
+			// The art (M39): one mesh per fish in its own material, bent by each instance's custom data.
+			BodyInstances.Add(CreateInstances(TEXT("FishArt"), Index, Art, nullptr, Count, AquariaFishBodyPlan::ArtCustomDataCount));
+			TailInstances.Add(nullptr);
+		}
+		else
+		{
+			BodyInstances.Add(Definition ? CreateInstances(TEXT("FishBodies"), Index, BodyMesh, &Definition->BodyColor, Count) : nullptr);
+			TailInstances.Add(Definition ? CreateInstances(TEXT("FishTails"), Index, TailMesh, &Definition->FinColor, Count) : nullptr);
+		}
 	}
-	PelletInstances = CreateInstances(TEXT("FoodPellets"), 0, PelletMesh, AquariaFishSchoolComponentImpl::PelletColor, School.GetSettings().MaxPellets);
+	PelletInstances = CreateInstances(TEXT("FoodPellets"), 0, PelletMesh, &AquariaFishSchoolComponentImpl::PelletColor, School.GetSettings().MaxPellets);
 	ShownPellets = 0;
 
 	bRunning = true;
@@ -111,6 +123,8 @@ void UAquariaFishSchoolComponent::StopSchool()
 	bRunning = false;
 	DestroyInstances();
 	Species.Reset();
+	DrawnWithArt.Reset();
+	bWroteArt = false;
 	FishBySpecies.Reset();
 	PelletRoundingCredits.Reset();
 	EatenPelletCredit = 0.0;
@@ -171,7 +185,8 @@ int32 UAquariaFishSchoolComponent::SyncWithTank(const FAquariaTankState& State, 
 			Changed += School.HideFish(FishId) ? 1 : 0;
 		}
 	}
-	// Fish the tank gained (bought, M21) join the school, each with a body and tail instance of its species.
+	// Fish the tank gained (bought, M21) join the school, each with a body and tail instance of its
+	// species (or an instance of its art).
 	for (const FAquariaFishState& Living : State.Fish)
 	{
 		if (School.FindFishIndex(Living.FishId) != INDEX_NONE)
@@ -181,7 +196,7 @@ int32 UAquariaFishSchoolComponent::SyncWithTank(const FAquariaTankState& State, 
 		const int32 SpeciesIndex = Species.IndexOfByPredicate([&Living](const TObjectPtr<const UAquariaSpeciesDefinition>& Definition) { return Definition && Definition->SpeciesId == Living.SpeciesId; });
 		UInstancedStaticMeshComponent* Bodies = BodyInstances.IsValidIndex(SpeciesIndex) ? BodyInstances[SpeciesIndex].Get() : nullptr;
 		UInstancedStaticMeshComponent* Tails = TailInstances.IsValidIndex(SpeciesIndex) ? TailInstances[SpeciesIndex].Get() : nullptr;
-		if (!Bodies || !Tails)
+		if (!Bodies || (!Tails && !IsDrawnWithArt(SpeciesIndex)))
 		{
 			continue; // a species the school does not draw (the tank warns about those)
 		}
@@ -198,7 +213,10 @@ int32 UAquariaFishSchoolComponent::SyncWithTank(const FAquariaTankState& State, 
 		FishBySpecies[SpeciesIndex].Add(FishIndex);
 		const FTransform Hidden(FQuat::Identity, School.GetFoodArea().GetCenter(), FVector(AquariaFishSchoolComponentImpl::HiddenScale));
 		Bodies->AddInstance(Hidden, /*bWorldSpace*/ false);
-		Tails->AddInstance(Hidden, /*bWorldSpace*/ false);
+		if (Tails)
+		{
+			Tails->AddInstance(Hidden, /*bWorldSpace*/ false);
+		}
 		++Changed;
 	}
 	if (Changed > 0)
@@ -312,7 +330,26 @@ void UAquariaFishSchoolComponent::EndPlay(const EEndPlayReason::Type EndPlayReas
 	Super::EndPlay(EndPlayReason);
 }
 
-UInstancedStaticMeshComponent* UAquariaFishSchoolComponent::CreateInstances(const TCHAR* BaseName, int32 Index, UStaticMesh* Mesh, const FLinearColor& Color, int32 Count)
+UStaticMesh* UAquariaFishSchoolComponent::LoadArtMesh(const UAquariaSpeciesDefinition& Definition)
+{
+	if (Definition.Mesh.IsNull())
+	{
+		return nullptr;
+	}
+	UStaticMesh* Mesh = Definition.Mesh.Get();
+	if (!Mesh && !MissingArt.Contains(Definition.Mesh.ToSoftObjectPath()))
+	{
+		Mesh = Definition.Mesh.LoadSynchronous();
+		if (!Mesh)
+		{
+			MissingArt.Add(Definition.Mesh.ToSoftObjectPath());
+			UE_LOG(LogAquaria, Warning, TEXT("%s: %s's mesh %s could not be loaded; its placeholder is drawn."), *GetPathName(), *Definition.SpeciesId.ToString(), *Definition.Mesh.ToString());
+		}
+	}
+	return Mesh;
+}
+
+UInstancedStaticMeshComponent* UAquariaFishSchoolComponent::CreateInstances(const TCHAR* BaseName, int32 Index, UStaticMesh* Mesh, const FLinearColor* Color, int32 Count, int32 CustomDataFloats)
 {
 	AActor* Owner = GetOwner();
 	if (!Owner || !Mesh || !GetWorld())
@@ -329,12 +366,16 @@ UInstancedStaticMeshComponent* UAquariaFishSchoolComponent::CreateInstances(cons
 	Instances->SetGenerateOverlapEvents(false);
 	Instances->SetCanEverAffectNavigation(false);
 	Instances->RegisterComponent();
-	if (ShapeMaterial)
+	if (Color && ShapeMaterial)
 	{
 		if (UMaterialInstanceDynamic* ColorInstance = Instances->CreateDynamicMaterialInstance(0, ShapeMaterial))
 		{
-			ColorInstance->SetVectorParameterValue(TEXT("Color"), Color);
+			ColorInstance->SetVectorParameterValue(TEXT("Color"), *Color);
 		}
+	}
+	if (CustomDataFloats > 0)
+	{
+		Instances->SetNumCustomDataFloats(CustomDataFloats);
 	}
 
 	if (Count > 0)
@@ -374,13 +415,18 @@ bool UAquariaFishSchoolComponent::UpdateInstanceTransforms()
 	using namespace AquariaFishSchoolComponentImpl;
 
 	bool bAllUpdated = true;
+	// The art's custom data keeps the last frame's values beside this frame's (for motion vectors):
+	// only an update in a new frame makes this frame's values the last's.
+	const bool bNewArtFrame = !bWroteArt || LastArtFrame != GFrameCounter;
+	bool bWroteArtNow = false;
 	const TArray<FAquariaFishSchoolSim::FFish>& AllFish = School.GetFish();
 	for (int32 SpeciesIndex = 0; SpeciesIndex < Species.Num(); ++SpeciesIndex)
 	{
 		UInstancedStaticMeshComponent* Bodies = BodyInstances.IsValidIndex(SpeciesIndex) ? BodyInstances[SpeciesIndex].Get() : nullptr;
 		UInstancedStaticMeshComponent* Tails = TailInstances.IsValidIndex(SpeciesIndex) ? TailInstances[SpeciesIndex].Get() : nullptr;
+		const bool bArt = IsDrawnWithArt(SpeciesIndex);
 		const TArray<int32>& Members = FishBySpecies[SpeciesIndex];
-		if (!Bodies || !Tails || Members.Num() == 0)
+		if (!Bodies || (!Tails && !bArt) || Members.Num() == 0)
 		{
 			continue;
 		}
@@ -400,17 +446,37 @@ bool UAquariaFishSchoolComponent::UpdateInstanceTransforms()
 				Body = FTransform(FQuat::Identity, AllFish[FishIndex].Position, FVector(HiddenScale));
 				Tail = Body;
 			}
+			else if (bArt)
+			{
+				Body = AquariaFishBodyPlan::ComputeArtTransform(Shape, AllFish[FishIndex].GetPose());
+			}
 			else
 			{
 				AquariaFishBodyPlan::ComputeTransforms(Shape, AllFish[FishIndex].GetPose(), Body, Tail);
 			}
 			BodyTransforms.Add(Body);
-			TailTransforms.Add(Tail);
+			if (!bArt)
+			{
+				TailTransforms.Add(Tail);
+			}
 		}
 		// Instance changes reach the renderer through the instance data manager, so the render
 		// state need not be marked dirty (that would rebuild the scene proxy every frame).
 		bAllUpdated &= Bodies->BatchUpdateInstancesTransforms(0, BodyTransforms, /*bWorldSpace*/ false, /*bMarkRenderStateDirty*/ false, /*bTeleport*/ false);
-		bAllUpdated &= Tails->BatchUpdateInstancesTransforms(0, TailTransforms, false, false, false);
+		if (bArt)
+		{
+			bAllUpdated &= UpdateArtCustomData(*Bodies, Members, Shape, bNewArtFrame);
+			bWroteArtNow = true;
+		}
+		else
+		{
+			bAllUpdated &= Tails->BatchUpdateInstancesTransforms(0, TailTransforms, false, false, false);
+		}
+	}
+	if (bWroteArtNow)
+	{
+		LastArtFrame = GFrameCounter;
+		bWroteArt = true;
 	}
 
 	if (PelletInstances)
@@ -442,4 +508,41 @@ bool UAquariaFishSchoolComponent::UpdateInstanceTransforms()
 		UE_LOG(LogAquaria, Error, TEXT("%s: updating fish or pellet instances failed; visuals may be stale."), *GetPathName());
 	}
 	return bAllUpdated;
+}
+
+bool UAquariaFishSchoolComponent::UpdateArtCustomData(UInstancedStaticMeshComponent& Instances, const TArray<int32>& Members, const AquariaFishBodyPlan::FShape& Shape, bool bNewFrame)
+{
+	using namespace AquariaFishBodyPlan;
+
+	const int32 Count = Members.Num();
+	if (Count == 0 || Instances.NumCustomDataFloats != ArtCustomDataCount || Instances.PerInstanceSMCustomData.Num() < Count * ArtCustomDataCount)
+	{
+		return false;
+	}
+	const TArray<FAquariaFishSchoolSim::FFish>& AllFish = School.GetFish();
+	const TArray<float>& Old = Instances.PerInstanceSMCustomData;
+	ArtCustomData.SetNumUninitialized(Count * ArtCustomDataCount);
+	for (int32 Instance = 0; Instance < Count; ++Instance)
+	{
+		const FAquariaFishSchoolSim::FFish& Fish = AllFish[Members[Instance]];
+		const float* Was = &Old[Instance * ArtCustomDataCount];
+		float* Now = &ArtCustomData[Instance * ArtCustomDataCount];
+		Now[ArtCustomDataPhase] = static_cast<float>(FMath::IsFinite(Fish.TailPhaseRad) ? Fish.TailPhaseRad : 0.0);
+		Now[ArtCustomDataSwing] = static_cast<float>(GetArtSwingSine(Shape, Fish.bDead));
+		// An instance never written (just made, or a fish that just joined) has all zeros: its last
+		// frame is this one, so it does not seem to move from a straight pose.
+		const bool bFresh = Was[ArtCustomDataPhase] == 0.0f && Was[ArtCustomDataSwing] == 0.0f && Was[ArtCustomDataPreviousPhase] == 0.0f && Was[ArtCustomDataPreviousSwing] == 0.0f;
+		if (bFresh)
+		{
+			Now[ArtCustomDataPreviousPhase] = Now[ArtCustomDataPhase];
+			Now[ArtCustomDataPreviousSwing] = Now[ArtCustomDataSwing];
+		}
+		else
+		{
+			Now[ArtCustomDataPreviousPhase] = bNewFrame ? Was[ArtCustomDataPhase] : Was[ArtCustomDataPreviousPhase];
+			Now[ArtCustomDataPreviousSwing] = bNewFrame ? Was[ArtCustomDataSwing] : Was[ArtCustomDataPreviousSwing];
+		}
+	}
+	// Like the transforms, the custom data reaches the renderer through the instance data manager.
+	return Instances.SetCustomData(0, Count - 1, ArtCustomData, /*bMarkRenderStateDirty*/ false);
 }

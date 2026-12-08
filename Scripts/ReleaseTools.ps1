@@ -32,7 +32,8 @@ function Get-AquariaCookedAssets {
         'Aquaria/Content/Aquaria/Effects/M_AquariaGlass.uasset',
         'Aquaria/Content/Aquaria/Art/Materials/M_AquariaScape.uasset',
         'Aquaria/Content/Aquaria/Art/Materials/M_AquariaPlant.uasset',
-        'Aquaria/Content/Aquaria/Art/Materials/MPC_AquariaMotion.uasset'
+        'Aquaria/Content/Aquaria/Art/Materials/MPC_AquariaMotion.uasset',
+        'Aquaria/Content/Aquaria/Art/Materials/M_AquariaFish.uasset'
     )
     $export = Join-Path $Root 'Art\Export'
     if (Test-Path -LiteralPath $export) {

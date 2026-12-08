@@ -90,9 +90,9 @@ The tests check the Help panel's controls against the keys the game reads, and t
 
 Record each check's result.
 
-## The aquascape's art (M37, M38)
+## The aquascape's art (M37–M39)
 
-The tests check the meshes (inside their items' shapes, coloured, within budget) and that the tank draws them; `ReleaseCheck.ps1` checks they are in the packages. These checks look at them on a screen.
+The tests check the meshes (inside their items' shapes, or the fish within their swim bounds; coloured, within budget) and that the tank draws them; `ReleaseCheck.ps1` checks they are in the packages. These checks look at them on a screen.
 
 1. **The starting aquarium.** Start a new game with a Shipping package. Expect the stones, the slate and the driftwood drawn as rocks and wood (mottled stone, layered slate, a brown grooved branch), not as smooth coloured shapes. Expect no item to poke through the glass or float above the sand.
 2. **Each item.** In construction mode (B), place a river stone, a lava rock, a slate slab and a driftwood branch. Expect the ghost to show the item's art, then the placed item to look as its ghost did. Place a few of each: expect them not all alike (an item has two or three looks).
@@ -104,5 +104,8 @@ The tests check the meshes (inside their items' shapes, coloured, within budget)
 7. **Reduced motion stills the plants.** In Settings turn Reduced motion on. Expect every plant to stop at once and stay still. Turn it off: expect them to sway again.
 8. **The plants grow.** Run the game at 6 h/s for a few game days. Expect young plants to grow taller as their shapes did, still swaying, with no leaf through the glass.
 9. **The pace.** With a Development package and the graphics the game chose, press the console key (` or ~, under Esc) and type `stat unit`. Watch each view (C) while the plants sway. Expect Frame at about 16.7 ms (the frame limit's 60 FPS) wherever the GPU's time stays below that. This machine's Intel UHD 630 needs about 9 ms at Low at 1280 × 720, and about 12 ms at 1920 × 1080. A soak cannot check this offscreen: with the screen off it reads about 48 FPS (M38).
+10. **The fish (M39).** Expect each species in the starting aquarium drawn as itself, not as an oval and a cone: neon tetras with a blue line over a red rear belly, bronze corydoras with a flat belly and barbels, and so on (`ART_AND_ASSET_PIPELINE.md` §9 describes each). Buy one of each other species as it is unlocked. Expect each fish's body to flex as it swims, the tail most and the head barely, faster when it hurries, and its fins to look right from both sides (C: front, top and side views).
+   - Watch a school close up (zoom in) for a minute. Expect no fin or tail through the glass, the sand, the surface or a stone, and no fish flickering or ghosting as it bends (anti-aliasing at Epic uses the bend's motion).
+   - Expect a dead fish to lie still and straight, on its side.
 
 Record each check's result.

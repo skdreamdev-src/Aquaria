@@ -1,0 +1,29 @@
+{
+  "name": "SM_Fish_NeonTetra",
+  "shape": "fish",
+  "generator_version": 1,
+  "geometry_sha256": "cb73d3d475af54b50a8ab291ebab14e22d88442ac9bc403ad5e36483bdaac503",
+  "vertices": 1617,
+  "triangles": 3044,
+  "item_bounds_cm": {
+    "min": [
+      -47.5,
+      -5.7,
+      -10.172
+    ],
+    "max": [
+      47.0,
+      5.7,
+      10.56
+    ]
+  },
+  "species": "species.neon_tetra",
+  "material": "fish",
+  "length_cm": 3.5,
+  "height_ratio": 0.22,
+  "width_ratio": 0.12,
+  "tail_swing_deg": 18.0,
+  "bend_head": 0.04,
+  "bend_tail": 0.26,
+  "bend_wave": 2.4
+}

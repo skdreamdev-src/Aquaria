@@ -1,7 +1,9 @@
 """Import AQUARIA content from Data/*.json into the project. Safe to run repeatedly.
 
 - Data/species.json       -> /Game/Aquaria/Data/Species/<asset_name>  (UAquariaSpeciesDefinition), and
-  /Game/Aquaria/Data/Species/<catalog_asset_name> (UAquariaSpeciesCatalog) listing every species in file order
+  /Game/Aquaria/Data/Species/<catalog_asset_name> (UAquariaSpeciesCatalog) listing every species in file order;
+  a species' visual "mesh" names its art, /Game/Aquaria/Art/Fish/<name> (M39; null: the placeholder),
+  which Scripts/Editor/ImportArt.py imports: run it first
 - Data/filter_media.json  -> /Game/Aquaria/Data/Media/<asset_name>    (UAquariaFilterMediaDefinition), and
   /Game/Aquaria/Data/Media/<catalog_asset_name> (UAquariaFilterMediaCatalog) listing every medium in file order
 - Data/filter_models.json -> /Game/Aquaria/Data/Filters/<asset_name>  (UAquariaFilterModelDefinition), each
@@ -61,6 +63,7 @@ FILTER_PATH = "/Game/Aquaria/Data/Filters"
 MEDIA_PATH = "/Game/Aquaria/Data/Media"
 SCAPE_PATH = "/Game/Aquaria/Data/Scape"
 SCAPE_ART_PATH = "/Game/Aquaria/Art/Scape"
+FISH_ART_PATH = "/Game/Aquaria/Art/Fish"
 EQUIPMENT_PATH = "/Game/Aquaria/Data/Equipment"
 OBJECTIVES_PATH = "/Game/Aquaria/Data/Objectives"
 TANKS_PATH = "/Game/Aquaria/Data/Tanks"
@@ -375,11 +378,12 @@ def check_species_file(data, problems, objective_ids):
         animation = checker.fields(entry["animation"], where, "animation", ANIMATION_NUMBERS) if "animation" in entry else None
         for key in ANIMATION_NUMBERS:
             checker.number(animation, key, where, "animation.")
-        visual = checker.fields(entry["visual"], where, "visual", ("body_color", "fin_color", "body_height_ratio", "body_width_ratio")) if "visual" in entry else None
+        visual = checker.fields(entry["visual"], where, "visual", ("body_color", "fin_color", "body_height_ratio", "body_width_ratio", "mesh")) if "visual" in entry else None
         checker.numbers(visual, "body_color", where, (3, 4), "visual.")
         checker.numbers(visual, "fin_color", where, (3, 4), "visual.")
         checker.number(visual, "body_height_ratio", where, "visual.")
         checker.number(visual, "body_width_ratio", where, "visual.")
+        check_fish_mesh(checker, visual, where)
     check_unique(checker, entries, "id", "id")
     check_unique(checker, entries, "asset_name", "asset_name")
     if isinstance(data, dict) and any(isinstance(entry, dict) and entry.get("asset_name") == data.get("catalog_asset_name") for entry in entries):
@@ -576,6 +580,26 @@ def check_scape_meshes(checker, entry, where):
             checker.report(where, field, f"{path} does not exist: run Scripts/Editor/ImportArt.py first")
         elif not isinstance(unreal.EditorAssetLibrary.load_asset(path), unreal.StaticMesh):
             checker.report(where, field, f"{path} is not a static mesh")
+
+
+def fish_mesh_path(name):
+    return f"{FISH_ART_PATH}/{name}.{name}"
+
+
+def check_fish_mesh(checker, visual, where):
+    """visual.mesh: the species' art mesh name, an imported static mesh (ImportArt.py), or null for
+    the placeholder."""
+    if visual is None or "mesh" not in visual or visual["mesh"] is None:
+        return
+    name = visual["mesh"]
+    if not isinstance(name, str) or ASSET_NAME_PATTERN.match(name) is None:
+        checker.report(where, "visual.mesh", f"must be an asset name or null (is {kind(name)}: {name!r})")
+        return
+    path = fish_mesh_path(name)
+    if not unreal.EditorAssetLibrary.does_asset_exist(path):
+        checker.report(where, "visual.mesh", f"{path} does not exist: run Scripts/Editor/ImportArt.py first")
+    elif not isinstance(unreal.EditorAssetLibrary.load_asset(path), unreal.StaticMesh):
+        checker.report(where, "visual.mesh", f"{path} is not a static mesh")
 
 
 def check_objectives_file(data, problems):
@@ -913,6 +937,7 @@ def apply_species(entry):
         "fin_color": linear_color(visual["fin_color"]),
         "body_height_ratio": float(visual["body_height_ratio"]),
         "body_width_ratio": float(visual["body_width_ratio"]),
+        "mesh": unreal.EditorAssetLibrary.load_asset(fish_mesh_path(visual["mesh"])) if visual["mesh"] is not None else None,
     })
     return Staged(asset, created, changed)
 

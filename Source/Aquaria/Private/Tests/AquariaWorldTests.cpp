@@ -29,6 +29,7 @@
 #include "Dom/JsonObject.h"
 #include "EnhancedInputComponent.h"
 #include "Engine/World.h"
+#include "Fish/AquariaFishBodyPlan.h"
 #include "Fish/AquariaFishSchoolComponent.h"
 #include "InputAction.h"
 #include "Materials/Material.h"
@@ -3416,6 +3417,141 @@ bool FAquariaScapeArtWorldTest::RunTest(const FString& Parameters)
 	Tank->SetSelectedScapeItem(Fern.ItemId);
 	TestTrue(TEXT("...and so is its selection marker"), Cone && Tank->GetScapeSelectionMesh() && Tank->GetScapeSelectionMesh()->GetStaticMesh() == Cone);
 	Tank->SetSelectedScapeItem(FGuid());
+
+	World.End(*this);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFishArtWorldTest, "Aquaria.World.FishArt", AquariaTest::Flags)
+
+bool FAquariaFishArtWorldTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaWorldTests;
+	using namespace AquariaFishBodyPlan;
+	// The school tries to load the missing mesh once (the engine says it failed), and says so once.
+	AddExpectedMessagePlain(TEXT("species.test_large's mesh /Game/Aquaria/Art/Fish/SM_Fish_NotMade.SM_Fish_NotMade could not be loaded; its placeholder is drawn."),
+		ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("Failed to find object 'Object /Game/Aquaria/Art/Fish/SM_Fish_NotMade.SM_Fish_NotMade'"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
+	const TSoftObjectPtr<UStaticMesh> NeonArt(FSoftObjectPath(TEXT("/Game/Aquaria/Art/Fish/SM_Fish_NeonTetra.SM_Fish_NeonTetra")));
+	const UStaticMesh* Neon = NeonArt.LoadSynchronous();
+	const UMaterialInterface* FishMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Aquaria/Art/Materials/M_AquariaFish.M_AquariaFish"));
+	const UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	if (!TestNotNull(TEXT("The neon tetra's art is imported (Scripts/Editor/ImportArt.py)"), Neon) || !TestNotNull(TEXT("The fish material is imported"), FishMaterial)
+		|| !TestNotNull(TEXT("The engine sphere loads"), Sphere))
+	{
+		return false;
+	}
+
+	// The small test fish are drawn with the neon tetra's art; the large ones name a mesh never made.
+	const FContent Content;
+	Content.Small->Mesh = NeonArt;
+	Content.Large->Mesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Aquaria/Art/Fish/SM_Fish_NotMade.SM_Fish_NotMade")));
+
+	AquariaTest::FWorld World;
+	if (!World.Begin(*this))
+	{
+		return false;
+	}
+	UAquariaSimulationSubsystem* Simulation = GetSimulation(World.Get());
+	AAquariaTankActor* Tank = Simulation ? SpawnTank(*this, World.Get(), Content, FTransform(FVector(0.0, 0.0, 81.0))) : nullptr;
+	UAquariaFishSchoolComponent* School = Tank ? Tank->GetFishSchool() : nullptr;
+	if (!School || !TestTrue(TEXT("The fish school runs"), School->IsRunning()) || !TestEqual(TEXT("Both species are drawn"), School->GetSpeciesCount(), 2))
+	{
+		World.End(*this);
+		return false;
+	}
+
+	TestTrue(TEXT("The small fish are drawn with their art"), School->IsDrawnWithArt(0));
+	const UInstancedStaticMeshComponent* Art = School->GetBodyInstances(0);
+	TestTrue(TEXT("...one art mesh for each of the 6"), Art && Art->GetStaticMesh() == Neon && Art->GetInstanceCount() == 6);
+	TestNull(TEXT("...and no tail fins of their own"), School->GetTailInstances(0));
+	TestTrue(TEXT("...in the mesh's own material, the fish material"), Art && Art->GetNumOverrideMaterials() == 0 && Art->GetMaterial(0) == FishMaterial);
+	TestTrue(FString::Printf(TEXT("...each instance with the bend's %d custom values"), ArtCustomDataCount), Art && Art->NumCustomDataFloats == ArtCustomDataCount);
+	TestFalse(TEXT("The large fish's mesh does not load: they are drawn as the placeholder"), School->IsDrawnWithArt(1));
+	TestTrue(TEXT("...a sphere body and a cone tail for each of the 2"), School->GetBodyInstances(1) && School->GetBodyInstances(1)->GetStaticMesh() == Sphere
+		&& School->GetBodyInstances(1)->GetInstanceCount() == 2 && School->GetTailInstances(1) && School->GetTailInstances(1)->GetInstanceCount() == 2);
+	if (!Art || Art->GetInstanceCount() != 6 || Art->NumCustomDataFloats != ArtCustomDataCount)
+	{
+		World.End(*this);
+		return false;
+	}
+
+	// The small fish, in instance order (the school's order).
+	TArray<int32> Members;
+	for (int32 Index = 0; Index < School->GetSchool().GetFish().Num(); ++Index)
+	{
+		if (School->GetSchool().GetFish()[Index].ProfileIndex == 0)
+		{
+			Members.Add(Index);
+		}
+	}
+	const FShape Shape = School->GetSchool().GetProfiles()[0].GetShape();
+	// Every art fish drawn at its pose, scaled to its length, with its tail phase and swing (none
+	// when dead) in its custom data and, for the motion vectors, the values it was drawn with at
+	// the last frame.
+	auto CheckDrawn = [&](const TCHAR* When, const TArray<float>& LastFrame)
+	{
+		const TArray<float>& Data = Art->PerInstanceSMCustomData;
+		if (!TestEqual(FString::Printf(TEXT("%s: the custom data holds every fish"), When), Data.Num(), Members.Num() * ArtCustomDataCount))
+		{
+			return;
+		}
+		for (int32 Instance = 0; Instance < Members.Num(); ++Instance)
+		{
+			const FAquariaFishSchoolSim::FFish& Fish = School->GetSchool().GetFish()[Members[Instance]];
+			FTransform Drawn;
+			Art->GetInstanceTransform(Instance, Drawn, /*bWorldSpace*/ false);
+			const FTransform Expected = ComputeArtTransform(Shape, Fish.GetPose());
+			TestTrue(FString::Printf(TEXT("%s: fish %d is drawn at its pose (%s; expected %s)"), When, Instance, *Drawn.ToString(), *Expected.ToString()), Drawn.Equals(Expected, 1e-3));
+			TestTrue(FString::Printf(TEXT("%s: ...scaled to its length, %.1f cm (%s)"), When, Shape.LengthCm, *Drawn.GetScale3D().ToString()),
+				Drawn.GetScale3D().Equals(FVector(Shape.LengthCm / ArtMeshLengthCm), 1e-6));
+			const float* Values = &Data[Instance * ArtCustomDataCount];
+			TestEqual(FString::Printf(TEXT("%s: ...its tail phase"), When), Values[ArtCustomDataPhase], static_cast<float>(Fish.TailPhaseRad));
+			TestEqual(FString::Printf(TEXT("%s: ...its swing"), When), Values[ArtCustomDataSwing], static_cast<float>(GetArtSwingSine(Shape, Fish.bDead)));
+			if (LastFrame.Num() == Data.Num())
+			{
+				TestEqual(FString::Printf(TEXT("%s: ...the last frame's phase"), When), Values[ArtCustomDataPreviousPhase], LastFrame[Instance * ArtCustomDataCount + ArtCustomDataPhase]);
+				TestEqual(FString::Printf(TEXT("%s: ...the last frame's swing"), When), Values[ArtCustomDataPreviousSwing], LastFrame[Instance * ArtCustomDataCount + ArtCustomDataSwing]);
+			}
+		}
+	};
+
+	World.Tick(0.25);
+	TArray<float> LastFrame = Art->PerInstanceSMCustomData;
+	CheckDrawn(TEXT("Swimming"), TArray<float>());
+	TestTrue(FString::Printf(TEXT("A living fish swings (%.3f)"), LastFrame[ArtCustomDataSwing]), LastFrame[ArtCustomDataSwing] > 0.1f);
+
+	// The next frame: its values become the last frame's.
+	World.Tick(1.0 / 60.0);
+	CheckDrawn(TEXT("The next frame"), LastFrame);
+	int32 Beating = 0;
+	for (int32 Instance = 0; Instance < Members.Num(); ++Instance)
+	{
+		Beating += Art->PerInstanceSMCustomData[Instance * ArtCustomDataCount + ArtCustomDataPhase] != LastFrame[Instance * ArtCustomDataCount + ArtCustomDataPhase] ? 1 : 0;
+	}
+	TestEqual(TEXT("Every tail beats from one frame to the next"), Beating, Members.Num());
+
+	// Drawn more than once in a frame (the fish moving in between): the values it was drawn with
+	// at the last frame stay the last frame's. The test world counts a new frame after its tick,
+	// so the first of these draws starts one; the second is in the same frame.
+	LastFrame = Art->PerInstanceSMCustomData;
+	for (int32 Draw = 0; Draw < 2; ++Draw)
+	{
+		School->GetMutableSchool().Tick(1.0 / 60.0);
+		TestTrue(FString::Printf(TEXT("Draw %d in the frame works"), Draw + 1), School->UpdateInstanceTransforms());
+	}
+	CheckDrawn(TEXT("Drawn twice in a frame"), LastFrame);
+	World.Tick(1.0 / 60.0);  // The world's tick is that frame's too; it ends it.
+
+	// A fish that dies lies straight: no swing.
+	const FGuid DyingId = School->GetSchool().GetFish()[Members[2]].FishId;
+	TestTrue(TEXT("A small fish dies"), School->GetMutableSchool().SetFishDead(DyingId, /*bAtRest*/ true));
+	LastFrame = Art->PerInstanceSMCustomData;
+	World.Tick(1.0 / 60.0);
+	CheckDrawn(TEXT("One dead"), LastFrame);
+	TestEqual(TEXT("The dead fish does not swing"), Art->PerInstanceSMCustomData[2 * ArtCustomDataCount + ArtCustomDataSwing], 0.0f);
+	TestTrue(TEXT("...the living ones still do"), Art->PerInstanceSMCustomData[1 * ArtCustomDataCount + ArtCustomDataSwing] > 0.1f);
 
 	World.End(*this);
 	return true;

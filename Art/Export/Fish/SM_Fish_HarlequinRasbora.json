@@ -1,0 +1,29 @@
+{
+  "name": "SM_Fish_HarlequinRasbora",
+  "shape": "fish",
+  "generator_version": 1,
+  "geometry_sha256": "f0e980859a3236e0221e80b790807eaa6cf2ed1f58554044216a4522a57ce074",
+  "vertices": 2341,
+  "triangles": 4504,
+  "item_bounds_cm": {
+    "min": [
+      -47.5,
+      -5.7,
+      -12.825
+    ],
+    "max": [
+      47.0,
+      5.7,
+      14.195
+    ]
+  },
+  "species": "species.harlequin_rasbora",
+  "material": "fish",
+  "length_cm": 4.5,
+  "height_ratio": 0.3,
+  "width_ratio": 0.12,
+  "tail_swing_deg": 18.0,
+  "bend_head": 0.04,
+  "bend_tail": 0.26,
+  "bend_wave": 2.4
+}

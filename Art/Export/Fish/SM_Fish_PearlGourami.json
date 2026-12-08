@@ -1,0 +1,29 @@
+{
+  "name": "SM_Fish_PearlGourami",
+  "shape": "fish",
+  "generator_version": 1,
+  "geometry_sha256": "1da2ac9c917f50d464071e4e0bc83496274c8e1835503e5eccda8bb3d6bfa8eb",
+  "vertices": 1981,
+  "triangles": 3764,
+  "item_bounds_cm": {
+    "min": [
+      -47.5,
+      -6.65,
+      -19.52
+    ],
+    "max": [
+      47.5,
+      6.65,
+      18.249
+    ]
+  },
+  "species": "species.pearl_gourami",
+  "material": "fish",
+  "length_cm": 11.0,
+  "height_ratio": 0.42,
+  "width_ratio": 0.14,
+  "tail_swing_deg": 12.0,
+  "bend_head": 0.04,
+  "bend_tail": 0.26,
+  "bend_wave": 2.4
+}

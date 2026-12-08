@@ -29,8 +29,11 @@ struct AQUARIA_API FAquariaFishSchoolSetup
 
 /**
  * Shows a tank's fish and visual food: runs FAquariaFishSchoolSim every frame and draws each
- * species as placeholder instanced meshes (a sphere body and a cone tail fin per fish, see
- * AquariaFishBodyPlan). Presentation only; fish keep swimming while the simulation is paused.
+ * species as instanced meshes. A species with art (UAquariaSpeciesDefinition::Mesh, M39) is one
+ * mesh per fish, bent by its material from each instance's custom data (the tail phase and swing,
+ * AquariaFishBodyPlan's ArtCustomData*); one without is the placeholder, a sphere body and a cone
+ * tail fin per fish (AquariaFishBodyPlan). Presentation only; fish keep swimming while the
+ * simulation is paused.
  */
 UCLASS(ClassGroup = (Aquaria), meta = (BlueprintSpawnableComponent))
 class AQUARIA_API UAquariaFishSchoolComponent : public USceneComponent
@@ -117,7 +120,11 @@ public:
 
 	int32 GetSpeciesCount() const { return Species.Num(); }
 	const UAquariaSpeciesDefinition* GetSpecies(int32 SpeciesIndex) const;
+	/** Whether a species is drawn with its art mesh (M39) rather than the placeholder. */
+	bool IsDrawnWithArt(int32 SpeciesIndex) const { return DrawnWithArt.IsValidIndex(SpeciesIndex) && DrawnWithArt[SpeciesIndex]; }
+	/** A species' fish: its art mesh's instances, or the placeholder's bodies. */
 	const UInstancedStaticMeshComponent* GetBodyInstances(int32 SpeciesIndex) const;
+	/** The placeholder's tail fins; none for a species drawn with its art. */
 	const UInstancedStaticMeshComponent* GetTailInstances(int32 SpeciesIndex) const;
 	const UInstancedStaticMeshComponent* GetPelletInstances() const { return PelletInstances; }
 
@@ -148,8 +155,13 @@ public:
 	TObjectPtr<UMaterialInterface> ShapeMaterial;
 
 private:
-	UInstancedStaticMeshComponent* CreateInstances(const TCHAR* BaseName, int32 Index, UStaticMesh* Mesh, const FLinearColor& Color, int32 Count);
+	/** Color: tints the placeholder's shape material; null keeps the mesh's own material (the art). */
+	UInstancedStaticMeshComponent* CreateInstances(const TCHAR* BaseName, int32 Index, UStaticMesh* Mesh, const FLinearColor* Color, int32 Count, int32 CustomDataFloats = 0);
 	void DestroyInstances();
+	/** A species' art mesh, loaded; null if it has none or it does not load (said once per mesh). */
+	UStaticMesh* LoadArtMesh(const UAquariaSpeciesDefinition& Definition);
+	/** Writes an art species' custom data (its fish's tail phase and swing, now and at the last frame). */
+	bool UpdateArtCustomData(UInstancedStaticMeshComponent& Instances, const TArray<int32>& Members, const AquariaFishBodyPlan::FShape& Shape, bool bNewFrame);
 
 	FAquariaFishSchoolSim School;
 
@@ -170,6 +182,19 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UInstancedStaticMeshComponent>> TailInstances;
+
+	/** Per species: drawn with its art mesh (BodyInstances holds it; TailInstances none). */
+	TArray<bool> DrawnWithArt;
+
+	/** Art meshes that did not load, said once each (kept across restarts of the school). */
+	TSet<FSoftObjectPath> MissingArt;
+
+	/** Scratch for an art species' custom data. */
+	TArray<float> ArtCustomData;
+
+	/** The frame the art's custom data was last written in: a new frame makes this frame's values the last's. */
+	uint64 LastArtFrame = 0;
+	bool bWroteArt = false;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UInstancedStaticMeshComponent> PelletInstances;

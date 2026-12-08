@@ -92,4 +92,42 @@ namespace AquariaFishBodyPlan
 	 * (0..90) and with its tail straight (StraightTailPhaseRad, no turning).
 	 */
 	AQUARIA_API double GetRestingHalfHeightCm(const FShape& Shape, double RollDeg);
+
+	/*
+	 * The fish's art (M39). A species may have one mesh, made by Scripts/Art/Blender/MakeFish.py
+	 * for a fish ArtMeshLengthCm long in the fish-local frame above, and drawn in place of the
+	 * sphere and cone with a uniform scale of LengthCm / ArtMeshLengthCm (ComputeArtTransform).
+	 * Its material, M_AquariaFish, bends it sideways in a wave that runs from the snout to the tail
+	 * (GetArtBendFraction), from each instance's custom data: the tail phase and the sine of the
+	 * tail swing, this frame's and the last's (for motion vectors). The mesh's UV channel 1 holds u
+	 * along the fish (GetArtBendU). The generator keeps every vertex, bent at any phase, within the
+	 * bounds above (GetMaxExtentFraction, GetMaxAxialExtentFraction, GetLevelHalfHeightCm, and
+	 * GetRestingHalfHeightCm straight), so the clearances the swim keeps hold for the art; the art
+	 * test checks them. The material holds the bend's constants as the scalar parameters BendHead,
+	 * BendTail and BendWave (the art test checks they equal these).
+	 */
+	inline constexpr double ArtMeshLengthCm = 100.0;
+	/** The bend per unit of sin(swing), as a fraction of length: ArtBendHeadShare at the snout, growing by ArtBendTailShare x u^2 to the tail. */
+	inline constexpr double ArtBendHeadShare = 0.04;
+	inline constexpr double ArtBendTailShare = 0.26;
+	/** How far the wave lags from the snout to the tail tip, radians. */
+	inline constexpr double ArtBendWaveRad = 2.4;
+	/** An art fish's per-instance custom data. */
+	inline constexpr int32 ArtCustomDataPhase = 0;
+	inline constexpr int32 ArtCustomDataSwing = 1;
+	inline constexpr int32 ArtCustomDataPreviousPhase = 2;
+	inline constexpr int32 ArtCustomDataPreviousSwing = 3;
+	inline constexpr int32 ArtCustomDataCount = 4;
+
+	/** u along the fish at a fish-local X given as a fraction of length: 0 at the snout (+0.5), 1 at the tail's tip (-0.5). */
+	inline double GetArtBendU(double XFraction) { return 0.5 - XFraction; }
+
+	/** The bend's sideways offset (fish-local +Y) at u, as a fraction of length, for a tail phase and the sine of the swing (0: straight). */
+	AQUARIA_API double GetArtBendFraction(double U, double PhaseRad, double SwingSine);
+
+	/** The sine of the shape's tail swing (0..90 degrees): an art fish's swing; a dead fish's is 0, so it lies straight. */
+	AQUARIA_API double GetArtSwingSine(const FShape& Shape, bool bDead);
+
+	/** The instance transform of an art fish: the fish's frame (as ComputeTransforms poses it) scaled by LengthCm / ArtMeshLengthCm. */
+	AQUARIA_API FTransform ComputeArtTransform(const FShape& Shape, const FPose& Pose);
 }

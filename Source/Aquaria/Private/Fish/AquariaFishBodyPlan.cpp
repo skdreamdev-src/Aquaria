@@ -117,3 +117,28 @@ double AquariaFishBodyPlan::GetRestingHalfHeightCm(const FShape& Shape, double R
 	const double TailZ = 0.5 * TailHeightShare * Shape.HeightRatio * Length;
 	return FMath::Max(BodyY * SinRoll + BodyZ * CosRoll, TailY * SinRoll + TailZ * CosRoll);
 }
+
+double AquariaFishBodyPlan::GetArtBendFraction(double U, double PhaseRad, double SwingSine)
+{
+	if (!FMath::IsFinite(U) || !FMath::IsFinite(PhaseRad) || !FMath::IsFinite(SwingSine))
+	{
+		return 0.0;
+	}
+	return SwingSine * (ArtBendHeadShare + ArtBendTailShare * U * U) * FMath::Sin(PhaseRad - ArtBendWaveRad * U);
+}
+
+double AquariaFishBodyPlan::GetArtSwingSine(const FShape& Shape, bool bDead)
+{
+	if (bDead || !FMath::IsFinite(Shape.TailSwingDeg))
+	{
+		return 0.0;
+	}
+	return FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(Shape.TailSwingDeg, 0.0, 90.0)));
+}
+
+FTransform AquariaFishBodyPlan::ComputeArtTransform(const FShape& Shape, const FPose& Pose)
+{
+	using namespace AquariaFishBodyPlanImpl;
+	const double Scale = FMath::IsFinite(Shape.LengthCm) ? FMath::Max(Shape.LengthCm, 0.0) / ArtMeshLengthCm : 0.0;
+	return FTransform(MakeFishRotation(Pose), Pose.Position, FVector(Scale));
+}

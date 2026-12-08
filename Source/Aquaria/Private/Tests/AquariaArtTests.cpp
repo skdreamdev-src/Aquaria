@@ -5,7 +5,10 @@
 // coloured, within the triangle budget, and drawn with the art material: the plants (M38) with the
 // plant material, which sways each vertex by its "Sway" UV channel times the motion collection's
 // Sway. Aquaria.World.ScapeArt tests the tank drawing them, Aquaria.World.WaterEffects the sway's
-// following reduced motion.
+// following reduced motion. The fish (M39, Aquaria.Art.FishMeshes): one mesh per species, drawn
+// with the fish material, which bends it by its "Bend" UV channel and each instance's custom data;
+// bent as far as it bends, each keeps within the bounds the swim keeps clear for its species.
+// Aquaria.World.FishArt tests the school drawing them.
 
 #include "Misc/AutomationTest.h"
 
@@ -13,12 +16,21 @@
 
 #include "AquariaTestHelpers.h"
 #include "Data/AquariaScapeItemDefinition.h"
+#include "Data/AquariaSpeciesDefinition.h"
 #include "Dom/JsonObject.h"
 #include "Effects/AquariaWaterEffectsComponent.h"
+#include "Fish/AquariaFishBodyPlan.h"
 #include "Engine/StaticMesh.h"
 #include "HAL/FileManager.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionCollectionParameter.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionPerInstanceCustomData.h"
+#include "Materials/MaterialExpressionPreviousFrameSwitch.h"
+#include "Materials/MaterialExpressionSine.h"
+#include "Materials/MaterialExpressionSubtract.h"
+#include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -43,6 +55,11 @@ namespace AquariaArtTests
 	const TCHAR* const ScapeMaterialPath = TEXT("/Game/Aquaria/Art/Materials/M_AquariaScape.M_AquariaScape");
 	const TCHAR* const PlantMaterialPath = TEXT("/Game/Aquaria/Art/Materials/M_AquariaPlant.M_AquariaPlant");
 	const TCHAR* const ScapeCatalogPath = TEXT("/Game/Aquaria/Data/Scape/DA_ScapeCatalog_Slice.DA_ScapeCatalog_Slice");
+	const TCHAR* const FishArtFolder = TEXT("/Game/Aquaria/Art/Fish");
+	const TCHAR* const FishMaterialPath = TEXT("/Game/Aquaria/Art/Materials/M_AquariaFish.M_AquariaFish");
+	const TCHAR* const SpeciesCatalogPath = TEXT("/Game/Aquaria/Data/Species/DA_SpeciesCatalog_Slice.DA_SpeciesCatalog_Slice");
+	/** A fish's vertex may lie this share of its length beyond a swim bound: MakeFish.py keeps 0.002 inside; the rest is FBX rounding. */
+	constexpr double FishBoundToleranceShare = 0.001;
 	/** The metadata tag ImportArt.py gives a mesh: the geometry hash of the export it came from. */
 	const TCHAR* const GeometryTag = TEXT("AquariaGeometry");
 
@@ -373,6 +390,284 @@ bool FAquariaScapeArtTest::RunTest(const FString& Parameters)
 	for (const FString& AssetName : AssetNamesOnDisk(ScapeArtFolder))
 	{
 		TestTrue(FString::Printf(TEXT("%s/%s has a generator record"), ScapeArtFolder, *AssetName), Records.Contains(AssetName));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAquariaFishArtTest, "Aquaria.Art.FishMeshes", AquariaTest::Flags)
+
+bool FAquariaFishArtTest::RunTest(const FString& Parameters)
+{
+	using namespace AquariaArtTests;
+	using namespace AquariaFishBodyPlan;
+
+	// The fish material: the art material's colour, both sides of a fin, and the bend, from the
+	// constants the code and the generator use.
+	const UMaterial* FishMaterial = LoadObject<UMaterial>(nullptr, FishMaterialPath);
+	if (TestNotNull(TEXT("The fish art material is imported"), FishMaterial))
+	{
+		TestArtMaterial(*this, *FishMaterial);
+		TestTrue(TEXT("The fish material draws both sides (a fin is one sheet)"), FishMaterial->IsTwoSided());
+		TestTrue(TEXT("The fish material moves its vertices (World Position Offset: the bend)"), FishMaterial->HasVertexPositionOffsetConnected());
+		const TPair<const TCHAR*, double> Bend[] = { { TEXT("BendHead"), ArtBendHeadShare }, { TEXT("BendTail"), ArtBendTailShare }, { TEXT("BendWave"), ArtBendWaveRad } };
+		for (const TPair<const TCHAR*, double>& Parameter : Bend)
+		{
+			float Value = -1.0f;
+			const bool bFound = FishMaterial->GetScalarParameterDefaultValue(FHashedMaterialParameterInfo(Parameter.Key), Value);
+			TestTrue(FString::Printf(TEXT("The fish material's %s is AquariaFishBodyPlan's (%g; it has %g)"), Parameter.Key, Parameter.Value, Value),
+				bFound && FMath::IsNearlyEqual(static_cast<double>(Value), Parameter.Value, 1e-6));
+		}
+#if WITH_EDITORONLY_DATA
+		// The wiring the bounds were checked for: each frame switch takes this frame's and the
+		// last frame's of one value (the phase into the wave, the swing scaled to the mesh's
+		// length), u from UV channel 1, a sine of period 2 pi, and the offset turned from the
+		// instance's space into the world's.
+		const UMaterialExpressionPreviousFrameSwitch* PhaseSwitch = nullptr;
+		const UMaterialExpressionPreviousFrameSwitch* SwingSwitch = nullptr;
+		int32 Switches = 0;
+		bool bSinesWhole = true;
+		bool bBendUV = true;
+		bool bToWorld = false;
+		for (const UMaterialExpression* Expression : FishMaterial->GetExpressions())
+		{
+			Switches += Cast<UMaterialExpressionPreviousFrameSwitch>(Expression) ? 1 : 0;
+			if (const UMaterialExpressionSubtract* Subtract = Cast<UMaterialExpressionSubtract>(Expression))
+			{
+				PhaseSwitch = Cast<UMaterialExpressionPreviousFrameSwitch>(Subtract->A.Expression) ? Cast<UMaterialExpressionPreviousFrameSwitch>(Subtract->A.Expression) : PhaseSwitch;
+			}
+			if (const UMaterialExpressionMultiply* Multiply = Cast<UMaterialExpressionMultiply>(Expression))
+			{
+				const UMaterialExpressionPreviousFrameSwitch* Scaled = Cast<UMaterialExpressionPreviousFrameSwitch>(Multiply->A.Expression);
+				if (Scaled)
+				{
+					SwingSwitch = Scaled;
+					TestTrue(FString::Printf(TEXT("The fish material scales the swing to the mesh's %.0f cm (x %g)"), ArtMeshLengthCm, Multiply->ConstB),
+						!Multiply->B.Expression && FMath::IsNearlyEqual(static_cast<double>(Multiply->ConstB), ArtMeshLengthCm));
+				}
+			}
+			if (const UMaterialExpressionSine* Sine = Cast<UMaterialExpressionSine>(Expression))
+			{
+				bSinesWhole &= FMath::IsNearlyEqual(static_cast<double>(Sine->Period), UE_DOUBLE_TWO_PI, 1e-5);
+			}
+			if (const UMaterialExpressionTextureCoordinate* Coordinate = Cast<UMaterialExpressionTextureCoordinate>(Expression))
+			{
+				bBendUV &= Coordinate->CoordinateIndex == 1;
+			}
+			if (const UMaterialExpressionTransform* Transform = Cast<UMaterialExpressionTransform>(Expression))
+			{
+				bToWorld |= Transform->TransformSourceType == TRANSFORMSOURCE_Local && Transform->TransformType == TRANSFORM_World;
+			}
+		}
+		auto Reads = [](const UMaterialExpressionPreviousFrameSwitch* Switch, int32 Now, int32 Last)
+		{
+			const UMaterialExpressionPerInstanceCustomData* Current = Switch ? Cast<UMaterialExpressionPerInstanceCustomData>(Switch->CurrentFrame.Expression) : nullptr;
+			const UMaterialExpressionPerInstanceCustomData* Previous = Switch ? Cast<UMaterialExpressionPerInstanceCustomData>(Switch->PreviousFrame.Expression) : nullptr;
+			return Current && Previous && Current->DataIndex == static_cast<uint32>(Now) && Previous->DataIndex == static_cast<uint32>(Last);
+		};
+		TestEqual(TEXT("The fish material switches two values to the last frame's (phase and swing)"), Switches, 2);
+		TestTrue(FString::Printf(TEXT("Its wave's phase is custom data %d, %d at the last frame"), ArtCustomDataPhase, ArtCustomDataPreviousPhase), Reads(PhaseSwitch, ArtCustomDataPhase, ArtCustomDataPreviousPhase));
+		TestTrue(FString::Printf(TEXT("Its swing is custom data %d, %d at the last frame"), ArtCustomDataSwing, ArtCustomDataPreviousSwing), Reads(SwingSwitch, ArtCustomDataSwing, ArtCustomDataPreviousSwing));
+		TestTrue(TEXT("Its sines have a period of 2 pi (radians)"), bSinesWhole);
+		TestTrue(TEXT("It reads u from UV channel 1 (the Bend channel)"), bBendUV);
+		TestTrue(TEXT("It turns the bend from the instance's space into the world's (so it scales with the fish)"), bToWorld);
+#endif
+	}
+
+	// The bend itself: still at no swing, at most its envelope, a wave that lags toward the tail.
+	TestEqual(TEXT("No swing: no bend"), GetArtBendFraction(0.7, 1.3, 0.0), 0.0);
+	TestEqual(TEXT("u is 0 at the snout"), GetArtBendU(0.5), 0.0);
+	TestEqual(TEXT("...and 1 at the tail's tip"), GetArtBendU(-0.5), 1.0);
+	TestEqual(TEXT("At the snout, the bend is the head's share"), GetArtBendFraction(0.0, HALF_PI, 1.0), ArtBendHeadShare, 1e-12);
+	TestEqual(TEXT("At the tail's tip, the head's and the tail's"), GetArtBendFraction(1.0, HALF_PI + ArtBendWaveRad, 1.0), ArtBendHeadShare + ArtBendTailShare, 1e-12);
+	TestEqual(TEXT("Not a number bends nothing"), GetArtBendFraction(0.5, NAN, 1.0), 0.0);
+	FShape Dead;
+	Dead.TailSwingDeg = 30.0;
+	TestEqual(TEXT("A dead fish lies straight"), GetArtSwingSine(Dead, true), 0.0);
+	TestEqual(TEXT("A living one swings by the sine of its swing"), GetArtSwingSine(Dead, false), 0.5, 1e-12);
+
+	const TMap<FString, TSharedPtr<FJsonObject>> Records = ReadExportRecords(*this, TEXT("Fish"));
+	TestTrue(TEXT("The generator's records are in Art/Export/Fish"), Records.Num() > 0);
+	const UAquariaSpeciesCatalog* Catalog = LoadObject<UAquariaSpeciesCatalog>(nullptr, SpeciesCatalogPath);
+	if (!TestNotNull(TEXT("The species catalog is imported"), Catalog))
+	{
+		return false;
+	}
+
+	TSet<FString> Drawn;
+	for (const UAquariaSpeciesDefinition* Species : Catalog->GetSpecies())
+	{
+		if (!Species)
+		{
+			continue;
+		}
+		const FString Id = Species->SpeciesId.ToString();
+		if (Species->Mesh.IsNull())
+		{
+			// Allowed (visual.mesh null): the species is drawn as the placeholder.
+			AddInfo(FString::Printf(TEXT("%s has no art mesh: it is drawn as the placeholder"), *Id));
+			continue;
+		}
+		const FString Name = Species->Mesh.GetAssetName();
+		const FString What = FString::Printf(TEXT("%s's mesh %s"), *Id, *Name);
+		TestEqual(FString::Printf(TEXT("%s is in %s"), *What, FishArtFolder), Species->Mesh.ToSoftObjectPath().GetLongPackageName(), FString::Printf(TEXT("%s/%s"), FishArtFolder, *Name));
+		TestFalse(FString::Printf(TEXT("%s is used once"), *What), Drawn.Contains(Name));
+		Drawn.Add(Name);
+		// The shape the game swims and draws the species with.
+		const FShape Shape = Species->MakeSwimProfile().GetShape();
+
+		// What the generator made it for: this species, its proportions and swing, and the bend.
+		const TSharedPtr<FJsonObject>* Record = Records.Find(Name);
+		if (TestNotNull(FString::Printf(TEXT("%s has a generator record (Art/Export/Fish/%s.json)"), *What, *Name), Record))
+		{
+			const FJsonObject& Made = **Record;
+			TestEqual(FString::Printf(TEXT("%s was made for this species"), *What), Made.GetStringField(TEXT("species")), Id);
+			TestEqual(FString::Printf(TEXT("%s was made for the fish material"), *What), Made.GetStringField(TEXT("material")), FString(TEXT("fish")));
+			const TPair<const TCHAR*, double> MadeFor[] = {
+				{ TEXT("length_cm"), Shape.LengthCm }, { TEXT("height_ratio"), Shape.HeightRatio }, { TEXT("width_ratio"), Shape.WidthRatio },
+				{ TEXT("tail_swing_deg"), Shape.TailSwingDeg }, { TEXT("bend_head"), ArtBendHeadShare }, { TEXT("bend_tail"), ArtBendTailShare },
+				{ TEXT("bend_wave"), ArtBendWaveRad } };
+			for (const TPair<const TCHAR*, double>& Field : MadeFor)
+			{
+				double Value = -1.0;
+				const bool bSame = Made.TryGetNumberField(Field.Key, Value) && FMath::IsNearlyEqual(Value, Field.Value, 1e-9);
+				TestTrue(FString::Printf(TEXT("%s was made and checked for %s %g (it was for %g: run Scripts/Art/Blender/MakeFish.py and ImportArt.py again)"), *What, Field.Key, Field.Value, Value), bSame);
+			}
+		}
+
+		const UStaticMesh* Mesh = Species->Mesh.LoadSynchronous();
+		if (!TestNotNull(FString::Printf(TEXT("%s loads"), *What), Mesh))
+		{
+			continue;
+		}
+#if WITH_EDITORONLY_DATA
+		TestFalse(FString::Printf(TEXT("%s does not use Nanite"), *What), Mesh->IsNaniteEnabled());
+#endif
+		TestFalse(FString::Printf(TEXT("%s has no Nanite data to draw"), *What), Mesh->HasValidNaniteData());
+		TestEqual(FString::Printf(TEXT("%s has one level of detail"), *What), Mesh->GetNumLODs(), 1);
+		const TArray<FStaticMaterial>& Materials = Mesh->GetStaticMaterials();
+		TestTrue(FString::Printf(TEXT("%s draws with M_AquariaFish alone"), *What), FishMaterial && Materials.Num() == 1 && Materials[0].MaterialInterface == FishMaterial);
+		const UBodySetup* Body = Mesh->GetBodySetup();
+		TestTrue(FString::Printf(TEXT("%s has no collision (picking and the swim use the fish's bounds)"), *What), !Body || Body->AggGeom.GetElementCount() == 0);
+
+		const FStaticMeshRenderData* RenderData = Mesh->GetRenderData();
+		if (TestTrue(FString::Printf(TEXT("%s has render data"), *What), RenderData && RenderData->LODResources.Num() > 0))
+		{
+			const FStaticMeshLODResources& Lod = RenderData->LODResources[0];
+			const int32 Triangles = Lod.GetNumTriangles();
+			TestTrue(FString::Printf(TEXT("%s has at most %d triangles (%d)"), *What, MaxTriangles, Triangles), Triangles > 0 && Triangles <= MaxTriangles);
+			if (Record)
+			{
+				TestEqual(FString::Printf(TEXT("%s has the generator's triangles"), *What), Triangles, static_cast<int32>((*Record)->GetNumberField(TEXT("triangles"))));
+			}
+			const uint32 Vertices = Lod.VertexBuffers.PositionVertexBuffer.GetNumVertices();
+			TestTrue(FString::Printf(TEXT("%s draws a colour for each of its %u vertices"), *What, Vertices), Vertices > 0 && Lod.VertexBuffers.ColorVertexBuffer.GetNumVertices() == Vertices);
+			TestTrue(FString::Printf(TEXT("%s draws its bend (UV channel 1; it has %u)"), *What, Lod.GetNumTexCoords()), Lod.GetNumTexCoords() >= 2);
+		}
+
+#if WITH_EDITOR
+		if (TestTrue(FString::Printf(TEXT("%s has a source model"), *What), Mesh->GetNumSourceModels() > 0))
+		{
+			const FMeshBuildSettings& Build = Mesh->GetSourceModel(0).BuildSettings;
+			TestFalse(FString::Printf(TEXT("%s keeps the file's normals"), *What), Build.bRecomputeNormals);
+			TestFalse(FString::Printf(TEXT("%s makes no lightmap UVs"), *What), Build.bGenerateLightmapUVs);
+		}
+
+		const FMeshDescription* Description = Mesh->GetMeshDescription(0);
+		if (TestNotNull(FString::Printf(TEXT("%s has a source mesh"), *What), Description) && Description->Vertices().Num() > 0)
+		{
+			const TVertexInstanceAttributesConstRef<FVector2f> UVs = FStaticMeshConstAttributes(*Description).GetVertexInstanceUVs();
+			const TVertexInstanceAttributesConstRef<FVector4f> Colors = FStaticMeshConstAttributes(*Description).GetVertexInstanceColors();
+			if (TestTrue(FString::Printf(TEXT("%s has a bend channel (UV 1)"), *What), UVs.GetNumChannels() >= 2))
+			{
+				// Every vertex, bent as far as the material bends it at the species' swing (its
+				// envelope: the bend at the phase whose sine is 1), within the bounds the swim keeps
+				// clear for the species, and straight within a dead fish's at every roll.
+				const double SwingSine = GetArtSwingSine(Shape, false);
+				const double LevelHalf = GetLevelHalfHeightCm(Shape) / Shape.LengthCm;
+				double RestingHalf[91];
+				for (int32 Roll = 0; Roll <= 90; ++Roll)
+				{
+					RestingHalf[Roll] = GetRestingHalfHeightCm(Shape, Roll) / Shape.LengthCm;
+				}
+				double Worst = -1.0;
+				FString WorstBound;
+				FVector WorstPoint = FVector::ZeroVector;
+				auto Consider = [&](double Excess, const TCHAR* Bound, const FVector& Point)
+				{
+					if (Excess > Worst)
+					{
+						Worst = Excess;
+						WorstBound = Bound;
+						WorstPoint = Point;
+					}
+				};
+				double WorstU = 0.0;
+				float LeastV = TNumericLimits<float>::Max();
+				float MostV = -TNumericLimits<float>::Max();
+				double WidestBentCm = 0.0;
+				FVector4f Low(TNumericLimits<float>::Max());
+				FVector4f High(-TNumericLimits<float>::Max());
+				for (const FVertexInstanceID Instance : Description->VertexInstances().GetElementIDs())
+				{
+					const FVector MeshCm(Description->GetVertexPosition(Description->GetVertexInstanceVertex(Instance)));
+					const FVector P = MeshCm / ArtMeshLengthCm;
+					const FVector2f BendUV = UVs.Get(Instance, 1);
+					WorstU = FMath::Max(WorstU, FMath::Abs(BendUV.X - GetArtBendU(P.X)));
+					LeastV = FMath::Min(LeastV, BendUV.Y);
+					MostV = FMath::Max(MostV, BendUV.Y);
+					const double Bend = FMath::Abs(GetArtBendFraction(BendUV.X, HALF_PI + ArtBendWaveRad * BendUV.X, SwingSine));
+					const double ReachY = FMath::Abs(P.Y) + Bend;
+					WidestBentCm = FMath::Max(WidestBentCm, ReachY * ArtMeshLengthCm);
+					Consider(FMath::Sqrt(P.X * P.X + ReachY * ReachY + P.Z * P.Z) - GetMaxExtentFraction(Shape), TEXT("reach from the centre"), P);
+					Consider(FMath::Abs(P.X) - GetMaxAxialExtentFraction(Shape), TEXT("length"), P);
+					for (int32 Bank = 0; Bank <= static_cast<int32>(MaxBankDeg); ++Bank)
+					{
+						const double Rad = FMath::DegreesToRadians(static_cast<double>(Bank));
+						Consider(ReachY * FMath::Sin(Rad) + FMath::Abs(P.Z) * FMath::Cos(Rad) - LevelHalf, TEXT("height swimming level, banked"), P);
+					}
+					for (int32 Roll = 0; Roll <= 90; ++Roll)
+					{
+						const double Rad = FMath::DegreesToRadians(static_cast<double>(Roll));
+						Consider(FMath::Abs(P.Y) * FMath::Sin(Rad) + FMath::Abs(P.Z) * FMath::Cos(Rad) - RestingHalf[Roll], TEXT("height lying dead"), P);
+					}
+					const FVector4f Color = Colors.Get(Instance);
+					Low = FVector4f(FMath::Min(Low.X, Color.X), FMath::Min(Low.Y, Color.Y), FMath::Min(Low.Z, Color.Z), FMath::Min(Low.W, Color.W));
+					High = FVector4f(FMath::Max(High.X, Color.X), FMath::Max(High.Y, Color.Y), FMath::Max(High.Z, Color.Z), FMath::Max(High.W, Color.W));
+				}
+				TestTrue(FString::Printf(TEXT("%s's bend channel is u along the fish, 0.5 - x (worst off by %.5f)"), *What, WorstU), WorstU <= 1e-4);
+				TestTrue(FString::Printf(TEXT("%s's bend channel is its bend (V is one value throughout; %.3f..%.3f)"), *What, LeastV, MostV), LeastV == MostV);
+				TestTrue(FString::Printf(TEXT("%s, bent as far as it bends, keeps within the swim's bounds (worst %.4f of its length beyond the %s, at %s; %.4f allowed)"),
+					*What, Worst, *WorstBound, *WorstPoint.ToString(), FishBoundToleranceShare), Worst <= FishBoundToleranceShare);
+				const float Spread = FMath::Max3(High.X - Low.X, High.Y - Low.Y, High.Z - Low.Z);
+				TestTrue(FString::Printf(TEXT("%s's colours vary (by %.3f)"), *What, Spread), Spread >= 0.02f);
+				TestTrue(FString::Printf(TEXT("%s's colours and roughness are within 0..1"), *What),
+					FMath::Min(FMath::Min3(Low.X, Low.Y, Low.Z), Low.W) >= 0.0f && FMath::Max(FMath::Max3(High.X, High.Y, High.Z), High.W) <= 1.0f);
+				// Its bounds reach as far sideways as its tail bends, so a bent tail is never culled.
+				const FBox Bounds = Mesh->GetBoundingBox();
+				TestTrue(FString::Printf(TEXT("%s's bounds hold it bent (%.2f cm to each side; bounds %s)"), *What, WidestBentCm, *Bounds.ToString()),
+					Bounds.IsValid && Bounds.Max.Y >= WidestBentCm && Bounds.Min.Y <= -WidestBentCm);
+				TestTrue(FString::Printf(TEXT("%s fits the 100 cm box (bounds %s)"), *What, *Bounds.ToString()),
+					Bounds.Min.GetMin() >= -HalfCm - EnvelopeToleranceCm && Bounds.Max.GetMax() <= HalfCm + EnvelopeToleranceCm);
+			}
+		}
+#endif
+#if WITH_METADATA
+		if (Record)
+		{
+			const FString* Imported = Mesh->GetPackage()->GetMetaData().FindValue(Mesh, GeometryTag);
+			TestTrue(FString::Printf(TEXT("%s is imported from its export as it is now (run Scripts/Editor/ImportArt.py after Scripts/RunBlender.ps1)"), *What),
+				Imported && *Imported == (*Record)->GetStringField(TEXT("geometry_sha256")));
+		}
+#endif
+	}
+
+	for (const TPair<FString, TSharedPtr<FJsonObject>>& Record : Records)
+	{
+		TestTrue(FString::Printf(TEXT("Art/Export/Fish/%s is drawn by a species"), *Record.Key), Drawn.Contains(Record.Key));
+	}
+	for (const FString& AssetName : AssetNamesOnDisk(FishArtFolder))
+	{
+		TestTrue(FString::Printf(TEXT("%s/%s has a generator record"), FishArtFolder, *AssetName), Records.Contains(AssetName));
 	}
 	return true;
 }

@@ -2518,6 +2518,11 @@ bool FAquariaImportedContentTest::RunTest(const FString& Parameters)
 		Same(TEXT("visual.fin_color"), SameColor(Visual.GetArrayField(TEXT("fin_color")), Species->FinColor));
 		Same(TEXT("visual.body_height_ratio"), Species->BodyHeightRatio == Visual.GetNumberField(TEXT("body_height_ratio")));
 		Same(TEXT("visual.body_width_ratio"), Species->BodyWidthRatio == Visual.GetNumberField(TEXT("body_width_ratio")));
+		// The art mesh (M39), by name in the fish art folder; null: the placeholder.
+		FString MeshName;
+		Same(TEXT("visual.mesh"), Visual.TryGetStringField(TEXT("mesh"), MeshName)
+			? Species->Mesh.ToSoftObjectPath() == FSoftObjectPath(FString::Printf(TEXT("/Game/Aquaria/Art/Fish/%s.%s"), *MeshName, *MeshName))
+			: Species->Mesh.IsNull());
 
 		TArray<FString> Errors;
 		TArray<FString> Warnings;

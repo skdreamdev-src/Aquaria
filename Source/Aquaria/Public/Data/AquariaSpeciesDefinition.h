@@ -8,6 +8,8 @@
 #include "Fish/AquariaFishSchoolSim.h"
 #include "AquariaSpeciesDefinition.generated.h"
 
+class UStaticMesh;
+
 /**
  * One fish species: identity, care requirements, simulation inputs, movement style and
  * placeholder visuals. Generic code reads these values; no species is special-cased in code.
@@ -123,7 +125,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animation", meta = (ClampMin = "0", ClampMax = "45"))
 	double TailSwingDeg = 20.0;
 
-	/** Placeholder body colour, until species meshes exist. */
+	/** The placeholder's body colour (a species without a Mesh). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual")
 	FLinearColor BodyColor = FLinearColor(0.6f, 0.6f, 0.6f);
 
@@ -137,6 +139,14 @@ public:
 	/** Body width as a fraction of body length (placeholder shape). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual", meta = (ClampMin = "0.05", ClampMax = "0.6"))
 	double BodyWidthRatio = 0.15;
+
+	/**
+	 * The fish's art (M39): one mesh, made for a fish AquariaFishBodyPlan::ArtMeshLengthCm long
+	 * within the placeholder's bounds (so the swim's clearances hold), drawn with M_AquariaFish.
+	 * None, or a mesh that does not load: the placeholder sphere and cone in BodyColor and FinColor.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Visual")
+	TSoftObjectPtr<UStaticMesh> Mesh;
 
 	/** Appends a readable message for every invalid value. Returns true if the species is valid. */
 	bool Validate(TArray<FString>& OutErrors) const;

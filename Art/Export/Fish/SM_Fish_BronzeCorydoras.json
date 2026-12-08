@@ -1,0 +1,29 @@
+{
+  "name": "SM_Fish_BronzeCorydoras",
+  "shape": "fish",
+  "generator_version": 1,
+  "geometry_sha256": "f0b4e852aab8e63d1aa8faebb3993d203ff7f7c22a90212ab5adbb2c237def17",
+  "vertices": 1605,
+  "triangles": 3010,
+  "item_bounds_cm": {
+    "min": [
+      -47.5,
+      -11.875,
+      -13.392
+    ],
+    "max": [
+      47.0,
+      11.875,
+      15.36
+    ]
+  },
+  "species": "species.bronze_corydoras",
+  "material": "fish",
+  "length_cm": 6.0,
+  "height_ratio": 0.32,
+  "width_ratio": 0.25,
+  "tail_swing_deg": 15.0,
+  "bend_head": 0.04,
+  "bend_tail": 0.26,
+  "bend_wave": 2.4
+}

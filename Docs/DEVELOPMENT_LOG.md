@@ -4,6 +4,66 @@ Concise record of decisions, completed work, verification results and known issu
 
 ---
 
+## 2026-12-07 — M39: The fish's art
+
+The third step of the art pass (approved 2026-12-07): each species gets a generated mesh with its markings, which bends as the fish swims. The tank's setting (M40) follows.
+
+### Decisions
+- **One mesh per species, no rig.** The swim already turns, banks, speeds and slows each fish; what the placeholder lacked was a body that flexes. A rig and animation per fish would cost far more than the fish are on screen. So `Scripts/Art/Blender/MakeFish.py` builds one mesh per species, and its material bends it.
+- **The bend is in the material, from per-instance custom data.** `M_AquariaFish` moves each vertex sideways by L × s × (0.04 + 0.26 u²) × sin(φ − 2.4 u): u along the fish (a second UV channel, `Bend`), φ the fish's tail phase and s the sine of its species' tail swing. The school writes φ and s for each fish every frame (four floats per instance, with last frame's two for the motion vectors). The constants are `AquariaFishBodyPlan`'s, held in the material as parameters the test reads.
+- **The art keeps within the placeholder's bounds.** The swim keeps each fish clear of the glass, the sand, the surface and the aquascape by bounds worked out for the sphere and cone. `MakeFish.py` checks every vertex against those bounds, bent as far as the material bends it, at the species' proportions; the test checks the same in the game. So nothing about the swim, picking or the saves changes; the save version stays 16. The cost: fins a little smaller than a real fish's.
+- **A fish is drawn at its species' size** (its adult length), as the placeholder was, scaled uniformly from a 100 cm mesh.
+- **A dead fish lies straight** (swing 0).
+- **Reduced motion does not still the fish.** The bend is their swimming, which went on under reduced motion before.
+- **Vertex colours, no textures**, as for the hardscape and plants. A body's section has its vertices spaced evenly along its outline rather than by angle, so the flanks, where the stripes run, are not starved of vertices.
+
+### Completed work
+- `Scripts/Art/Blender/MakeFish.py`: neon tetra, bronze corydoras, pearl gourami, harlequin rasbora, otocinclus and kribensis, each a body from a few curves, fins (single sheets), eyes and painted markings; the bounds check (`Bounds`). `aquaria_art.py`: the second UV channel is named by the builder (`Sway` for plants, `Bend` for fish), so the plants' exports are unchanged.
+- `Data/species.json`: each species' `visual.mesh`. `ImportContent.py` checks it (an asset name or null) and sets `UAquariaSpeciesDefinition::Mesh`.
+- `ImportArt.py`: the `Fish` kind; builds `M_AquariaFish` (two-sided, opaque, lit; the bend from custom data 0–3 through a `PreviousFrameSwitch`, turned into the world by the instance's transform); stops if a record's bend is not the material's; extends each fish mesh's bounds sideways by its tail's furthest bend. Every connection in the fish graph is checked.
+- C++: `AquariaFishBodyPlan` (`ArtBend*`, `ArtCustomData*`, `GetArtBendU`, `GetArtBendFraction`, `GetArtSwingSine`, `ComputeArtTransform`); `UAquariaFishSchoolComponent` draws a species with its art (one instance per fish, no tail instances) or, without art or if its mesh does not load (said once), the placeholder; `UpdateArtCustomData`.
+- `ReleaseTools.ps1`: the package must hold the fish material (the meshes come from `Art/Export` as before).
+- Tests:
+  - `Aquaria.Art.FishMeshes`: the material (two-sided, bending, its parameters equal to the code's constants, reading custom data 0–3, switching to last frame's); each species' mesh against its record (made for the species' current length, proportions and swing, and the code's bend), its set-up, its `Bend` channel, every vertex bent within the swim's bounds (banked 0–20°, dead and rolled 0–90°), bounds that hold the bent fish, colours, the geometry hash; no stray exports or assets.
+  - `Aquaria.World.FishArt`: the school draws a species with its art, places and scales each fish as `ComputeArtTransform` does, writes each fish's phase and swing and last frame's (kept when a frame draws twice), stills a dead fish, and draws a species whose mesh does not load as the placeholder, saying so once.
+  - `Aquaria.Content.ImportedAssetsMatchJson` compares `visual.mesh`.
+- Docs: `ART_AND_ASSET_PIPELINE.md` (§4 and §5 status; §9: the fish, their checks, the table, descriptions, known issues), `TECHNICAL_ARCHITECTURE.md`, `RELEASE_CHECKLIST.md` (check 10, the fish), `CLAUDE.md`.
+
+### Findings on the way
+- **Fins against the bounds.** The first neon's pectoral fins reached past the bound of a fish lying dead on its side, its back fin past the bound of one lying flat, and the gourami's thread-like fins far below its body. Paired fins are now kept within 95% of the placeholder's half-width and median fins within 96% of its half-height, and the threads hang at a shallower angle.
+- **Stripes need vertices.** Spaced by angle, a squarish section put only two or three vertices on its flanks, and the otocinclus' and kribensis' stripes drew as thin lines or not at all. Spacing them along the outline, and widening those stripes, fixed it.
+- **The editing library names a node's only input "".** Connecting to the Transform node's "Input" silently failed (the material then failed to compile, "Missing Transform input vector"); the library shortens "Input" to nothing. The fish graph now fails at once on any connection that does not take.
+- **The test world counts a frame after its tick.** A draw straight after a test tick belongs to the next frame, so the test of "two draws in one frame" draws twice between ticks.
+
+### Verification
+- **Builds:** the editor and the game build with no warnings.
+- **Tests:** the full suite, 321 of 321, passed twice; the last run came after every fix below.
+- **The art is repeatable:** `MakeFish.py`, `MakeScape.py` and `MakePlants.py` run again changed no file; `ImportArt.py` imported nothing (24 unchanged) and `ImportContent.py` changed nothing.
+- **Captures** (Intel UHD 630, 1920 × 1080): at Epic, the six species are drawn with their art and markings (14.5 FPS, one aquarium; M38: 13.8–14.3). At Low, packaged, four aquariums, FXAA: 79.9 FPS, GPU 12.51 ms (M38: 82.3 FPS, 12.15 ms): the fish's art costs about 0.4 ms.
+- **Package and smoke test:** the Development package (1,038 MB) holds the fish material and meshes (`ReleaseTools.ps1`). It ran 60 s offscreen and closed with no crash report.
+- **Soak** (15 min, four aquariums at the fastest speed, cared for): OK.
+  - 900 s, from game day 0 to 225; 60 samples; 8 saves and loads.
+  - Fish 20 → 50, none died; no state problem; no warning or error logged.
+  - Committed memory 444 → 441 MB; objects 35,815 → 35,788; handles 672 → 670; threads 39 → 37.
+  - The care matched M38's run but for four feedings (3,814 against 3,818).
+  - 59.7 → 60.0 FPS.
+
+### Review
+One read-only review. It found no defect in the drawing code, the import scripts or the bounds argument. Fixed:
+- **Nothing tied the fish material's wiring to the code.** The test checked the bend's three parameters and that custom data 0–3 were read somewhere, so a material reading the phase as the swing (a tail bent about six times too far, through the glass) would have passed. `Aquaria.Art.FishMeshes` now follows the graph: the phase from custom data 0 and 2 into the wave, the swing from 1 and 3 scaled by 100, u from UV channel 1, sines of period 2π, the offset from the instance's space to the world's.
+- **The test required art for every species**, where the data and docs allow `null` (the placeholder). It now skips a species without art, saying so.
+- **Doc gaps:** the parameters' names in `AquariaFishBodyPlan.h`; the missing-mesh warning is said once per mesh by each school, not once in all.
+
+### Known issues
+- **Fins a little small**, kept within the placeholder's bounds (above).
+- **Every fish of a species looks the same and is the same size**; they differ in behaviour and tail phase.
+- **Some fish near the surface draw dark**, the gouramis most: their sides get little light (captures at Low and Epic, in several views; plants and the back wall at that height are lit). The likely cause, not yet confirmed: the tank's light is a narrow strip along the middle of the lid shining down, so the side of a flat fish that faces the viewer, when the fish swims nearer the front than that strip, faces away from it, and this renderer has no bounce light to fill it. The rounder placeholders showed it less. For the lighting work (M40).
+- **Dark dots along shadow edges** on the stones and plants (M37, M38), and jagged shadow edges on the larger fish: also for M40.
+- **Not looked at on a screen** beyond the captures: `RELEASE_CHECKLIST.md`, *The aquascape's art*, check 10.
+- **Open items from before:** as in M38.
+
+---
+
 ## 2026-12-07 — M38: The plants' art
 
 The second step of the art pass (approved 2026-12-07): the four plants get generated meshes that sway in the water. Fish (M39) and the tank's setting (M40) follow.
