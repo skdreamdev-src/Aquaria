@@ -39,6 +39,11 @@ What is new since 1.1.0. No save or settings version changed (saves 16, settings
 6. **On a screen:** not yet made. They are the owner's, on the archive above. The change to look at is the room: what is round the aquarium is now lit.
 7. **On a clean PC:** not yet made, as step 6.
 8. **Recorded** here. The commit is tagged `v1.1.1`, with a note that steps 6 and 7 are still to make.
+9. **Published:** `main` and the tag were pushed (main `d14e811`).
+10. **The release page** (2026-12-09, at the owner's request; the first for any version): https://github.com/skdreamdev-src/Aquaria/releases/tag/v1.1.1. It is marked the latest release and holds the archive and its `.sha256`, with notes for players.
+    - GitHub's digest of the uploaded archive equals the SHA-256 above, and the archive can be downloaded without signing in.
+    - Before the upload, the archive (29 files, 474.5 MB unpacked) was searched for private strings, in UTF-8 and UTF-16. It holds none of the terms the sync masks, no home folder, no email address and neither of the engine's machine ids.
+    - The game's executable holds the project folder's path three times, in source-file names compiled into it (`AquariaHUD.cpp`, `SAquariaHud.cpp`, `AquariaEquipmentDefinition.h`). The published session transcripts show that folder anyway.
 
 ### Known issues
 - **Steps 6 and 7 are still to make,** by the owner, on this archive (and on 1.1.0's).

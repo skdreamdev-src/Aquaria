@@ -30,6 +30,15 @@ Run every command from the repository root, as `powershell -ExecutionPolicy Bypa
 7. **On a clean PC.** On a Windows 10 or 11 PC (or Windows Sandbox) where the game has never run and the Visual C++ runtime is not installed, unpack the archive and start `Aquaria.exe`. Expect the starter to say the runtime is missing and offer to install it. Accept: expect the runtime's installer (it asks for administrator rights), then the game. Starting the game's own executable (`Aquaria\Binaries\Win64\…`) skips this offer: players start `Aquaria.exe`.
 8. **Record** the version, the commit, the archive's SHA-256, each check's result and the machines in `DEVELOPMENT_LOG.md`, and tag the commit (`git tag v<version>`).
 9. **Publish.** Delete `.git\aquaria-sync.hold`. Commit the log, then run `Scripts\Sync\Sync-GitHub.ps1 -Reason milestone`, which pushes `main` and the new tag.
+10. **The release page** (from 1.1.1). First look through the archive for anything private: the terms the sync masks, the home folder, an email address, the engine's machine ids. The game's executable holds a few source-file paths under the project folder; the published session transcripts show that folder anyway. Then put the archive and its `.sha256` on a GitHub release page, as skdreamdev-src, without switching the GitHub CLI's active account:
+
+    ```powershell
+    $env:GH_TOKEN = gh auth token -h github.com -u skdreamdev-src
+    gh release create v<version> Saved\Release\AQUARIA-<version>-Windows.zip Saved\Release\AQUARIA-<version>-Windows.zip.sha256 --repo skdreamdev-src/Aquaria --title "AQUARIA <version>" --notes-file <notes.md> --verify-tag --latest
+    Remove-Item Env:GH_TOKEN
+    ```
+
+    The notes are for players: what is new, how to start the game, the SHA-256 and the known issues. Check that the digest GitHub shows for the archive equals its SHA-256.
 
 What a release does not have yet: an installer (the archive is unpacked anywhere, and the player starts `Aquaria.exe`), a code signature (Windows SmartScreen may warn on the first start), and measured performance on a discrete GPU. Before signing the starter, clear the security directory entry left from the engine's stripped signature (UAT's resource patch keeps it).
 
